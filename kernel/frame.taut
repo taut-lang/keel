@@ -1,0 +1,207 @@
+// Keel Microkernel — Zero-Heap Physical Frame Bitmap Allocator (MAX_FRAMES = 256)
+// Enforces non-double-allocation, non-double-free, and exact `free + used == total` conservation.
+
+import std.mem
+import std.verify
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_word_idx_bounds")
+pub pure fn frame_word_idx(idx Int) Int
+    requires idx >= 0 && idx < 256
+    ensures result >= 0 && result < 4
+{
+    idx / 64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_bit_pos_bounds")
+pub pure fn frame_bit_pos(idx Int) Int
+    requires idx >= 0 && idx < 256
+    ensures result >= 0 && result < 64
+{
+    idx % 64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_conservation")
+pub pure fn frame_conservation_ok(free_n Int, used_n Int, total_n Int) Bool
+    requires total_n >= 0 && total_n <= 256
+    requires free_n >= 0 && free_n <= 256
+    requires used_n >= 0 && used_n <= 256
+    ensures result == (free_n + used_n == total_n)
+{
+    free_n + used_n == total_n
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_alloc_preserves_conservation")
+pub pure fn frame_alloc_next_free(free_n Int, used_n Int, total_n Int) Int
+    requires total_n > 0 && total_n <= 256
+    requires free_n > 0 && used_n >= 0 && free_n + used_n == total_n
+    ensures result >= 0 && result + (used_n + 1) == total_n
+{
+    free_n - 1
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_free_preserves_conservation")
+pub pure fn frame_free_next_free(free_n Int, used_n Int, total_n Int) Int
+    requires total_n > 0 && total_n <= 256
+    requires free_n >= 0 && free_n < 256 && used_n > 0 && free_n + used_n == total_n
+    ensures result <= total_n && result + (used_n - 1) == total_n
+{
+    free_n + 1
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn frame_bit_is_set(word UInt64, bit Int) Bool
+    requires bit >= 0 && bit < 64
+{
+    let mask = (1 as UInt64) << (bit as UInt64)
+    (word & mask) != (0 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn frame_bit_set(word UInt64, bit Int) UInt64
+    requires bit >= 0 && bit < 64
+{
+    let mask = (1 as UInt64) << (bit as UInt64)
+    word | mask
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn frame_bit_clear(word UInt64, bit Int) UInt64
+    requires bit >= 0 && bit < 64
+{
+    let mask = (1 as UInt64) << (bit as UInt64)
+    word & (~mask)
+}
+
+@mem.no_heap
+pub fn frame_init(kmem MutPtr[UInt64], base_phys PhysAddr, total Int) KernelErr
+    requires total > 0 && total <= 256
+{
+    if !is_page_aligned(base_phys.raw()) {
+        return KernelErr.Unaligned
+    }
+    kmem_store(kmem, FRAME_OFF_BASE_PHYS, base_phys.raw())
+    kmem_store(kmem, FRAME_OFF_TOTAL, total as UInt64)
+    kmem_store(kmem, FRAME_OFF_FREE, total as UInt64)
+    kmem_store(kmem, FRAME_OFF_USED, 0 as UInt64)
+    var w Int = 0
+    while w < 4
+        invariant w >= 0 && w <= 4
+        decreases 4 - w
+    {
+        kmem_store(kmem, FRAME_OFF_BITMAP + w, 0 as UInt64)
+        w = w + 1
+    }
+    KernelErr.Ok
+}
+
+@mem.no_heap
+pub fn frame_total_count(kmem MutPtr[UInt64]) Int
+    ensures result >= 0 && result <= 256
+{
+    let raw = kmem_load(kmem, FRAME_OFF_TOTAL)
+    if raw > (256 as UInt64) {
+        256
+    } else {
+        raw as Int
+    }
+}
+
+@mem.no_heap
+pub fn frame_free_count(kmem MutPtr[UInt64]) Int
+    ensures result >= 0 && result <= 256
+{
+    let raw = kmem_load(kmem, FRAME_OFF_FREE)
+    if raw > (256 as UInt64) {
+        256
+    } else {
+        raw as Int
+    }
+}
+
+@mem.no_heap
+pub fn frame_used_count(kmem MutPtr[UInt64]) Int
+    ensures result >= 0 && result <= 256
+{
+    let raw = kmem_load(kmem, FRAME_OFF_USED)
+    if raw > (256 as UInt64) {
+        256
+    } else {
+        raw as Int
+    }
+}
+
+@mem.no_heap
+pub fn frame_to_phys(kmem MutPtr[UInt64], idx Int) PhysAddr
+    requires idx >= 0 && idx < 256
+{
+    let base = kmem_load(kmem, FRAME_OFF_BASE_PHYS)
+    let off = (idx as UInt64) << (12 as UInt64)
+    PhysAddr.from(wrapping { base + off })
+}
+
+// Allocates the lowest free frame index in [0..total), or returns -1 on OOM.
+@mem.no_heap
+pub fn frame_alloc(kmem MutPtr[UInt64]) Int {
+    let total = frame_total_count(kmem)
+    let free_n = frame_free_count(kmem)
+    let used_n = frame_used_count(kmem)
+    if total <= 0 || free_n <= 0 || used_n < 0 || free_n + used_n != total {
+        return -1
+    }
+    var idx Int = 0
+    while idx < total
+        invariant idx >= 0 && idx <= total && total <= 256
+        decreases total - idx
+    {
+        let w = frame_word_idx(idx)
+        let b = frame_bit_pos(idx)
+        let word = kmem_load(kmem, FRAME_OFF_BITMAP + w)
+        if !frame_bit_is_set(word, b) {
+            kmem_store(kmem, FRAME_OFF_BITMAP + w, frame_bit_set(word, b))
+            let next_free = frame_alloc_next_free(free_n, used_n, total)
+            kmem_store(kmem, FRAME_OFF_FREE, next_free as UInt64)
+            kmem_store(kmem, FRAME_OFF_USED, (used_n + 1) as UInt64)
+            return idx
+        }
+        idx = idx + 1
+    }
+    -1
+}
+
+// Frees an allocated frame index; rejects out-of-range slots and double-free fail-closed.
+@mem.no_heap
+pub fn frame_free(kmem MutPtr[UInt64], idx Int) KernelErr {
+    let total = frame_total_count(kmem)
+    let free_n = frame_free_count(kmem)
+    let used_n = frame_used_count(kmem)
+    if total <= 0 || idx < 0 || idx >= total {
+        return KernelErr.InvalidSlot
+    }
+    if free_n < 0 || used_n <= 0 || free_n + used_n != total {
+        return KernelErr.DoubleFree
+    }
+    let w = frame_word_idx(idx)
+    let b = frame_bit_pos(idx)
+    let word = kmem_load(kmem, FRAME_OFF_BITMAP + w)
+    if !frame_bit_is_set(word, b) {
+        return KernelErr.DoubleFree
+    }
+    kmem_store(kmem, FRAME_OFF_BITMAP + w, frame_bit_clear(word, b))
+    let next_free = frame_free_next_free(free_n, used_n, total)
+    kmem_store(kmem, FRAME_OFF_FREE, next_free as UInt64)
+    kmem_store(kmem, FRAME_OFF_USED, (used_n - 1) as UInt64)
+    KernelErr.Ok
+}

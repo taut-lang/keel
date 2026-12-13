@@ -1,0 +1,465 @@
+// Keel Microkernel — Tier 2 Exhaustive State-Space Model Checking (`@verify.model_check`)
+//
+// Models 3 core microkernel safety/liveness invariants + 3 negative-control
+// fault injections (proving each invariant catches real kernel bugs):
+//   1. CSpace Capability Monotonicity & Transitive Revocation (+ escalation fault)
+//   2. Physical Frame Bitmap Allocator Conservation & Non-Aliasing (+ double-free fault)
+//   3. Synchronous IPC Rendezvous Deadlock-Freedom & Wakeup Consistency (+ lost-wakeup fault)
+
+import std.verify
+import kernel
+
+// ============================================================================
+// Model 1: Capability Space Monotonic Attenuation & Transitive Revocation
+// ============================================================================
+
+pub record CSpaceModelState {
+    root_rights UInt64
+    c1_live Bool
+    c1_rights UInt64
+    c2_live Bool
+    c2_rights UInt64
+}
+
+pub enum CSpaceEvent {
+    DeriveC1ReadGrant
+    DeriveC1ReadOnly
+    DeriveC2Read
+    DeriveC2WriteAttempt
+    RevokeC1
+    FaultEscalateC1
+}
+
+pub enum ModelReject {
+    Disabled
+}
+
+pub pure fn init_cspace() CSpaceModelState {
+    CSpaceModelState {
+        root_rights = (1 + 8 + 16) as UInt64,
+        c1_live = false,
+        c1_rights = 0 as UInt64,
+        c2_live = false,
+        c2_rights = 0 as UInt64,
+    }
+}
+
+pub pure fn cspace_safe_events(s CSpaceModelState) List[CSpaceEvent] {
+    discard s
+    [
+        CSpaceEvent.DeriveC1ReadGrant,
+        CSpaceEvent.DeriveC1ReadOnly,
+        CSpaceEvent.DeriveC2Read,
+        CSpaceEvent.DeriveC2WriteAttempt,
+        CSpaceEvent.RevokeC1,
+    ]
+}
+
+pub pure fn cspace_fault_events(s CSpaceModelState) List[CSpaceEvent] {
+    discard s
+    [
+        CSpaceEvent.DeriveC1ReadGrant,
+        CSpaceEvent.DeriveC2Read,
+        CSpaceEvent.RevokeC1,
+        CSpaceEvent.FaultEscalateC1,
+    ]
+}
+
+pub pure fn inv_c1_monotonic(s CSpaceModelState) Bool {
+    if !s.c1_live {
+        true
+    } else {
+        (s.c1_rights & (~s.root_rights)) == (0 as UInt64)
+    }
+}
+
+pub pure fn inv_c2_monotonic(s CSpaceModelState) Bool {
+    if !s.c2_live {
+        true
+    } else {
+        s.c1_live && ((s.c2_rights & (~s.c1_rights)) == (0 as UInt64))
+            && ((s.c2_rights & (~s.root_rights)) == (0 as UInt64))
+    }
+}
+
+pub pure fn inv_no_orphan_descendant(s CSpaceModelState) Bool {
+    !s.c2_live || s.c1_live
+}
+
+pub pure fn witness_transitive_derive(s CSpaceModelState) Bool {
+    s.c1_live && s.c2_live
+}
+
+@verify.model_check(
+    name = "keel_cspace_monotonic_safe",
+    init = init_cspace,
+    events = cspace_safe_events,
+    invariants = [inv_c1_monotonic, inv_c2_monotonic, inv_no_orphan_descendant],
+    witnesses = [witness_transitive_derive],
+    max_states = 256
+)
+@verify.model_check(
+    name = "keel_cspace_fault_escalation",
+    baseline = keel_cspace_monotonic_safe,
+    fault_action = FaultEscalateC1,
+    init = init_cspace,
+    events = cspace_fault_events,
+    invariants = [inv_c1_monotonic, inv_c2_monotonic, inv_no_orphan_descendant],
+    expect_violation = "inv_c1_monotonic",
+    max_states = 256
+)
+impl StateMachine for CSpaceModelState {
+    type Event = CSpaceEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev CSpaceEvent) Result[CSpaceModelState, ModelReject] {
+        match ev {
+            CSpaceEvent.DeriveC1ReadGrant => {
+                if !self.c1_live && kernel.cap_has_rights(self.root_rights, kernel.RIGHT_GRANT) {
+                    let r = kernel.cap_attenuate_rights(self.root_rights, (1 + 8) as UInt64)
+                    Ok(CSpaceModelState { ..self, c1_live = true, c1_rights = r })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            CSpaceEvent.DeriveC1ReadOnly => {
+                if !self.c1_live && kernel.cap_has_rights(self.root_rights, kernel.RIGHT_GRANT) {
+                    let r = kernel.cap_attenuate_rights(self.root_rights, kernel.RIGHT_READ)
+                    Ok(CSpaceModelState { ..self, c1_live = true, c1_rights = r })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            CSpaceEvent.DeriveC2Read => {
+                if self.c1_live && !self.c2_live && kernel.cap_has_rights(self.c1_rights, kernel.RIGHT_GRANT) {
+                    let r = kernel.cap_attenuate_rights(self.c1_rights, kernel.RIGHT_READ)
+                    Ok(CSpaceModelState { ..self, c2_live = true, c2_rights = r })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            CSpaceEvent.DeriveC2WriteAttempt => {
+                // Attempt to request RIGHT_WRITE (not held by root) — must attenuate away cleanly.
+                if self.c1_live && !self.c2_live && kernel.cap_has_rights(self.c1_rights, kernel.RIGHT_GRANT) {
+                    let r = kernel.cap_attenuate_rights(self.c1_rights, kernel.RIGHT_READ | kernel.RIGHT_WRITE)
+                    Ok(CSpaceModelState { ..self, c2_live = true, c2_rights = r })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            CSpaceEvent.RevokeC1 => {
+                if self.c1_live {
+                    // Transitive revocation invalidates both C1 and its descendant C2.
+                    Ok(CSpaceModelState { ..self, c1_live = false, c1_rights = 0 as UInt64, c2_live = false, c2_rights = 0 as UInt64 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            CSpaceEvent.FaultEscalateC1 => {
+                // Negative-control bug: bypass attenuation and forge RIGHT_WRITE + RIGHT_EXEC.
+                if !self.c1_live {
+                    Ok(CSpaceModelState { ..self, c1_live = true, c1_rights = kernel.RIGHT_ALL })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 2: Physical Frame Bitmap Allocator Conservation & Non-Double-Free
+// ============================================================================
+
+pub record FrameModelState {
+    bitmap Int
+    free_cnt Int
+    used_cnt Int
+    double_alloc Bool
+    double_free Bool
+}
+
+pub enum FrameEvent {
+    AllocNext
+    Free0
+    Free1
+    Free2
+    Free3
+    FaultDoubleFree0
+}
+
+pub pure fn init_frame_model() FrameModelState {
+    FrameModelState {
+        bitmap = 0,
+        free_cnt = 4,
+        used_cnt = 0,
+        double_alloc = false,
+        double_free = false,
+    }
+}
+
+pub pure fn frame_safe_events(s FrameModelState) List[FrameEvent] {
+    discard s
+    [FrameEvent.AllocNext, FrameEvent.Free0, FrameEvent.Free1, FrameEvent.Free2, FrameEvent.Free3]
+}
+
+pub pure fn frame_fault_events(s FrameModelState) List[FrameEvent] {
+    discard s
+    [FrameEvent.AllocNext, FrameEvent.Free0, FrameEvent.Free1, FrameEvent.FaultDoubleFree0]
+}
+
+pub pure fn popcount4(m Int) Int {
+    let b0 = if (m & 1) != 0 { 1 } else { 0 }
+    let b1 = if (m & 2) != 0 { 1 } else { 0 }
+    let b2 = if (m & 4) != 0 { 1 } else { 0 }
+    let b3 = if (m & 8) != 0 { 1 } else { 0 }
+    b0 + b1 + b2 + b3
+}
+
+pub pure fn inv_frame_conserved(s FrameModelState) Bool {
+    if s.free_cnt < 0 || s.free_cnt > 4 || s.used_cnt < 0 || s.used_cnt > 4 {
+        false
+    } else {
+        kernel.frame_conservation_ok(s.free_cnt, s.used_cnt, 4)
+    }
+}
+
+pub pure fn inv_frame_bitmap_exact(s FrameModelState) Bool {
+    popcount4(s.bitmap) == s.used_cnt
+}
+
+pub pure fn inv_frame_no_double_ops(s FrameModelState) Bool {
+    !s.double_alloc && !s.double_free
+}
+
+pub pure fn witness_frame_full(s FrameModelState) Bool {
+    s.used_cnt == 4 && s.free_cnt == 0
+}
+
+pub pure fn free_slot_safe(s FrameModelState, idx Int) Result[FrameModelState, ModelReject]
+    requires idx >= 0 && idx < 4
+{
+    let bit = 1 << idx
+    if (s.bitmap & bit) != 0 && s.free_cnt >= 0 && s.free_cnt < 4 && s.used_cnt > 0 && s.free_cnt + s.used_cnt == 4 {
+        let nf = kernel.frame_free_next_free(s.free_cnt, s.used_cnt, 4)
+        Ok(FrameModelState {
+                ..s,
+                bitmap = s.bitmap & (~bit),
+                free_cnt = nf,
+                used_cnt = s.used_cnt - 1,
+        })
+    } else {
+        Err(ModelReject.Disabled)
+    }
+}
+
+@verify.model_check(
+    name = "keel_frame_alloc_safe",
+    init = init_frame_model,
+    events = frame_safe_events,
+    invariants = [inv_frame_conserved, inv_frame_bitmap_exact, inv_frame_no_double_ops],
+    witnesses = [witness_frame_full],
+    max_states = 256
+)
+@verify.model_check(
+    name = "keel_frame_fault_double_free",
+    baseline = keel_frame_alloc_safe,
+    fault_action = FaultDoubleFree0,
+    init = init_frame_model,
+    events = frame_fault_events,
+    invariants = [inv_frame_conserved, inv_frame_bitmap_exact, inv_frame_no_double_ops],
+    expect_violation = "inv_frame_no_double_ops",
+    max_states = 256
+)
+impl StateMachine for FrameModelState {
+    type Event = FrameEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev FrameEvent) Result[FrameModelState, ModelReject] {
+        match ev {
+            FrameEvent.AllocNext => {
+                if self.free_cnt <= 0 || self.used_cnt < 0 || self.free_cnt + self.used_cnt != 4 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let slot = if (self.bitmap & 1) == 0 {
+                        0
+                    } else if (self.bitmap & 2) == 0 {
+                        1
+                    } else if (self.bitmap & 4) == 0 {
+                        2
+                    } else if (self.bitmap & 8) == 0 {
+                        3
+                    } else {
+                        -1
+                    }
+                    if slot < 0 {
+                        Ok(FrameModelState { ..self, double_alloc = true })
+                    } else {
+                        let nf = kernel.frame_alloc_next_free(self.free_cnt, self.used_cnt, 4)
+                        let bit = 1 << slot
+                        Ok(FrameModelState {
+                                ..self,
+                                bitmap = self.bitmap | bit,
+                                free_cnt = nf,
+                                used_cnt = self.used_cnt + 1,
+                        })
+                    }
+                }
+            },
+            FrameEvent.Free0 => free_slot_safe(self, 0),
+            FrameEvent.Free1 => free_slot_safe(self, 1),
+            FrameEvent.Free2 => free_slot_safe(self, 2),
+            FrameEvent.Free3 => free_slot_safe(self, 3),
+            FrameEvent.FaultDoubleFree0 => {
+                // Negative-control bug: freeing already-free slot 0 corrupts accounting.
+                if (self.bitmap & 1) == 0 {
+                    Ok(FrameModelState { ..self, double_free = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 3: Synchronous IPC Rendezvous Deadlock-Freedom & Wakeup Safety
+// ============================================================================
+
+pub record IpcModelState {
+    // 0 = Ready, 1 = BlockedSend, 2 = BlockedRecv
+    t0 Int
+    t1 Int
+    // 0 = Idle, 1 = WaitingRecv (T1 waiting), 2 = WaitingSend (T0 waiting)
+    ep Int
+    delivered Int
+    lost_wakeup Bool
+}
+
+pub enum IpcEvent {
+    T0Send
+    T1Recv
+    T1Reply
+    FaultLostWakeup
+}
+
+pub pure fn init_ipc_model() IpcModelState {
+    IpcModelState {
+        t0 = 0,
+        t1 = 0,
+        ep = 0,
+        delivered = 0,
+        lost_wakeup = false,
+    }
+}
+
+pub pure fn ipc_safe_events(s IpcModelState) List[IpcEvent] {
+    discard s
+    [IpcEvent.T0Send, IpcEvent.T1Recv, IpcEvent.T1Reply]
+}
+
+pub pure fn ipc_fault_events(s IpcModelState) List[IpcEvent] {
+    discard s
+    [IpcEvent.T0Send, IpcEvent.T1Recv, IpcEvent.T1Reply, IpcEvent.FaultLostWakeup]
+}
+
+pub pure fn inv_ipc_no_mutual_block(s IpcModelState) Bool {
+    !(s.t0 != 0 && s.t1 != 0)
+}
+
+pub pure fn inv_ipc_ep_sync(s IpcModelState) Bool {
+    let ep_idle_ok = s.ep != 0 || (s.t0 == 0 && s.t1 == 0)
+    let ep_recv_ok = s.ep != 1 || (s.t1 == 2 && s.t0 == 0)
+    let ep_send_ok = s.ep != 2 || (s.t0 == 1 && s.t1 == 0)
+    ep_idle_ok && ep_recv_ok && ep_send_ok
+}
+
+pub pure fn inv_ipc_no_lost_wakeup(s IpcModelState) Bool {
+    !s.lost_wakeup
+}
+
+pub pure fn witness_ipc_completed(s IpcModelState) Bool {
+    s.delivered >= 2 && s.ep == 0 && s.t0 == 0 && s.t1 == 0
+}
+
+@verify.model_check(
+    name = "keel_ipc_rendezvous_safe",
+    init = init_ipc_model,
+    events = ipc_safe_events,
+    invariants = [inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup],
+    witnesses = [witness_ipc_completed],
+    deadlock_free = true,
+    max_states = 256
+)
+@verify.model_check(
+    name = "keel_ipc_fault_lost_wakeup",
+    baseline = keel_ipc_rendezvous_safe,
+    fault_action = FaultLostWakeup,
+    init = init_ipc_model,
+    events = ipc_fault_events,
+    invariants = [inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup],
+    expect_violation = "inv_ipc_ep_sync",
+    max_states = 256
+)
+impl StateMachine for IpcModelState {
+    type Event = IpcEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev IpcEvent) Result[IpcModelState, ModelReject] {
+        match ev {
+            IpcEvent.T0Send => {
+                if self.t0 != 0 || self.delivered >= 3 {
+                    Err(ModelReject.Disabled)
+                } else if self.ep == 1 && self.t1 == 2 {
+                    // Direct rendezvous: wake T1 immediately.
+                    Ok(IpcModelState {
+                            ..self,
+                            t0 = 0,
+                            t1 = 0,
+                            ep = 0,
+                            delivered = self.delivered + 1,
+                    })
+                } else if self.ep == 0 {
+                    // No receiver yet: park T0 as BlockedSend.
+                    Ok(IpcModelState { ..self, t0 = 1, ep = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            IpcEvent.T1Recv => {
+                if self.t1 != 0 || self.delivered >= 3 {
+                    Err(ModelReject.Disabled)
+                } else if self.ep == 2 && self.t0 == 1 {
+                    // Direct rendezvous: wake waiting sender T0 immediately.
+                    Ok(IpcModelState {
+                            ..self,
+                            t0 = 0,
+                            t1 = 0,
+                            ep = 0,
+                            delivered = self.delivered + 1,
+                    })
+                } else if self.ep == 0 {
+                    // No sender yet: park T1 as BlockedRecv.
+                    Ok(IpcModelState { ..self, t1 = 2, ep = 1 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            IpcEvent.T1Reply => {
+                if self.t0 == 0 && self.t1 == 0 && self.ep == 0 && self.delivered > 0 {
+                    Ok(IpcModelState { ..self, delivered = self.delivered - 1 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            IpcEvent.FaultLostWakeup => {
+                // Negative-control bug: receiver consumes endpoint without waking sender T0.
+                if self.ep == 2 && self.t0 == 1 {
+                    Ok(IpcModelState { ..self, ep = 0, lost_wakeup = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}

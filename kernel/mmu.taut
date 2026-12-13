@@ -1,0 +1,250 @@
+// Keel Microkernel — MMU Page-Table Descriptors & W^X Safety (RISC-V Sv39 & AArch64 Stage-1)
+// Uses C-style `: N` 64-bit register-packed bitfields with static W^X contracts.
+
+import std.ffi
+import std.mem
+import std.verify
+
+// RISC-V Sv39 64-bit Page Table Entry (Privileged Spec §4.4.1):
+//   [0] V, [1] R, [2] W, [3] X, [4] U, [5] G, [6] A, [7] D, [9:8] RSW, [53:10] PPN, [63:54] Reserved
+@ffi.repr(UInt64)
+pub record Sv39Pte {
+    valid UInt64: 1
+    read UInt64: 1
+    write UInt64: 1
+    exec UInt64: 1
+    user UInt64: 1
+    global UInt64: 1
+    accessed UInt64: 1
+    dirty UInt64: 1
+    rsw UInt64: 2
+    ppn UInt64: 44
+    reserved UInt64: 10
+}
+
+// AArch64 Stage-1 4 KiB L3 Page Descriptor (ARMv8-A DDI 0487):
+//   [0] Valid, [1] Page, [4:2] AttrIndx, [5] NS, [7:6] AP, [9:8] SH, [10] AF, [11] nG,
+//   [47:12] OA (PPN[35:0]), [52:48] RES0/Contig, [53] PXN, [54] UXN, [63:55] SW/RES0
+@ffi.repr(UInt64)
+pub record A64Pte {
+    valid UInt64: 1
+    page UInt64: 1
+    attr_idx UInt64: 3
+    ns UInt64: 1
+    ap UInt64: 2
+    sh UInt64: 2
+    af UInt64: 1
+    ng UInt64: 1
+    oa UInt64: 36
+    rsv_hi UInt64: 5
+    pxn UInt64: 1
+    uxn UInt64: 1
+    sw UInt64: 9
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_wx_policy_sound")
+pub pure fn wx_policy_ok(writable Bool, executable Bool) Bool
+    ensures result == !(writable && executable)
+{
+    !(writable && executable)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_page_aligned_sound")
+pub pure fn is_page_aligned(addr UInt64) Bool
+    ensures result == ((addr & (4095 as UInt64)) == (0 as UInt64))
+{
+    (addr & (4095 as UInt64)) == (0 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn phys_to_ppn(pa PhysAddr) Ppn {
+    Ppn.from(pa.raw() >> (12 as UInt64))
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn ppn_to_phys(ppn Ppn) PhysAddr {
+    PhysAddr.from(ppn.raw() << (12 as UInt64))
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn0_bounds")
+pub pure fn sv39_vpn0_raw(va UInt64) UInt64
+    ensures result <= (511 as UInt64)
+{
+    (va >> (12 as UInt64)) & (511 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn1_bounds")
+pub pure fn sv39_vpn1_raw(va UInt64) UInt64
+    ensures result <= (511 as UInt64)
+{
+    (va >> (21 as UInt64)) & (511 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn2_bounds")
+pub pure fn sv39_vpn2_raw(va UInt64) UInt64
+    ensures result <= (511 as UInt64)
+{
+    (va >> (30 as UInt64)) & (511 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_vpn0(va VirtAddr) UInt64
+    ensures result <= (511 as UInt64)
+{
+    sv39_vpn0_raw(va.raw())
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_vpn1(va VirtAddr) UInt64
+    ensures result <= (511 as UInt64)
+{
+    sv39_vpn1_raw(va.raw())
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_vpn2(va VirtAddr) UInt64
+    ensures result <= (511 as UInt64)
+{
+    sv39_vpn2_raw(va.raw())
+}
+
+// Pure bit-level Sv39 leaf PTE builder with W^X enforcement (bit 2 = W, bit 3 = X).
+// Bit layout matches `Sv39Pte` 1:1 and proves W^X directly in L0Fast + L1 QF_BV.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_make_leaf_wx")
+pub pure fn sv39_make_leaf_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
+    requires !(w && x)
+    requires !(w && !r)
+    ensures ((result & (4 as UInt64)) == (0 as UInt64)) || ((result & (8 as UInt64)) == (0 as UInt64))
+{
+    let rb UInt64 = if r { 1 as UInt64 } else { 0 as UInt64 }
+    let wb UInt64 = if w { 1 as UInt64 } else { 0 as UInt64 }
+    let xb UInt64 = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let ub UInt64 = if u { 1 as UInt64 } else { 0 as UInt64 }
+    let masked_ppn = ppn & (0xFFFFFFFFFFF as UInt64)
+    let p0 = (1 as UInt64) | (rb << (1 as UInt64)) | (wb << (2 as UInt64)) | (xb << (3 as UInt64))
+    let p1 = (ub << (4 as UInt64)) | ((1 as UInt64) << (6 as UInt64)) | (wb << (7 as UInt64))
+    p0 | p1 | (masked_ppn << (10 as UInt64))
+}
+
+// Construct a register-packed `: N` `Sv39Pte` bitfield and return its raw 64-bit word.
+@mem.no_heap
+pub fn sv39_pte_record_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
+    requires !(w && x)
+    requires !(w && !r)
+{
+    let rb UInt64 = if r { 1 as UInt64 } else { 0 as UInt64 }
+    let wb UInt64 = if w { 1 as UInt64 } else { 0 as UInt64 }
+    let xb UInt64 = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let ub UInt64 = if u { 1 as UInt64 } else { 0 as UInt64 }
+    let pte = Sv39Pte {
+        valid = 1 as UInt64,
+        read = rb,
+        write = wb,
+        exec = xb,
+        user = ub,
+        global = 0 as UInt64,
+        accessed = 1 as UInt64,
+        dirty = wb,
+        rsw = 0 as UInt64,
+        ppn = ppn & (0xFFFFFFFFFFF as UInt64),
+        reserved = 0 as UInt64,
+    }
+    pte.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_wx_check")
+pub pure fn sv39_raw_is_wx_safe(raw UInt64) Bool
+    ensures result == (((raw & (4 as UInt64)) == (0 as UInt64)) || ((raw & (8 as UInt64)) == (0 as UInt64)))
+{
+    let w = (raw & (4 as UInt64)) != (0 as UInt64)
+    let x = (raw & (8 as UInt64)) != (0 as UInt64)
+    !(w && x)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_raw_ppn(raw UInt64) UInt64 {
+    (raw >> (10 as UInt64)) & (0xFFFFFFFFFFF as UInt64)
+}
+
+// Pure bit-level AArch64 Stage-1 4KB leaf PTE builder with W^X enforcement.
+// AP[2:1] in bits [7:6]: bit 7 = 1 means Read-Only, 0 means Read-Write.
+// PXN (bit 53) & UXN (bit 54) are set to 1 whenever `!executable`.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_make_leaf_wx")
+pub pure fn a64_make_leaf_raw(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires !(writable && executable)
+    ensures ((result & (128 as UInt64)) != (0 as UInt64)) || (((result >> (53 as UInt64)) & (3 as UInt64)) == (3 as UInt64))
+{
+    let ap_ro UInt64 = if writable { 0 as UInt64 } else { 2 as UInt64 }
+    let ap_el0 UInt64 = if user { 1 as UInt64 } else { 0 as UInt64 }
+    let nx UInt64 = if executable { 0 as UInt64 } else { 1 as UInt64 }
+    let ap = ap_ro | ap_el0
+    let oa = ppn & (0xFFFFFFFFF as UInt64)
+    let q0 = (3 as UInt64) | (ap << (6 as UInt64)) | ((3 as UInt64) << (8 as UInt64)) | ((1 as UInt64) << (10 as UInt64))
+    let q1 = (ap_el0 << (11 as UInt64)) | (oa << (12 as UInt64)) | (nx << (53 as UInt64)) | (nx << (54 as UInt64))
+    q0 | q1
+}
+
+// Construct a register-packed `: N` `A64Pte` bitfield and return its raw 64-bit word.
+@mem.no_heap
+pub fn a64_pte_record_raw(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires !(writable && executable)
+{
+    let ap_ro UInt64 = if writable { 0 as UInt64 } else { 2 as UInt64 }
+    let ap_el0 UInt64 = if user { 1 as UInt64 } else { 0 as UInt64 }
+    let nx UInt64 = if executable { 0 as UInt64 } else { 1 as UInt64 }
+    let pte = A64Pte {
+        valid = 1 as UInt64,
+        page = 1 as UInt64,
+        attr_idx = 0 as UInt64,
+        ns = 0 as UInt64,
+        ap = ap_ro | ap_el0,
+        sh = 3 as UInt64,
+        af = 1 as UInt64,
+        ng = ap_el0,
+        oa = ppn & (0xFFFFFFFFF as UInt64),
+        rsv_hi = 0 as UInt64,
+        pxn = nx,
+        uxn = nx,
+        sw = 0 as UInt64,
+    }
+    pte.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_raw_wx_check")
+pub pure fn a64_raw_is_wx_safe(raw UInt64) Bool
+    ensures result == (((raw & (128 as UInt64)) != (0 as UInt64)) || (((raw >> (53 as UInt64)) & (3 as UInt64)) == (3 as UInt64)))
+{
+    let is_ro = (raw & (128 as UInt64)) != (0 as UInt64)
+    let is_nx = ((raw >> (53 as UInt64)) & (3 as UInt64)) == (3 as UInt64)
+    is_ro || is_nx
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_raw_ppn(raw UInt64) UInt64 {
+    (raw >> (12 as UInt64)) & (0xFFFFFFFFF as UInt64)
+}
