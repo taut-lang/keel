@@ -1,0 +1,11 @@
+build/
+.taut-cache/
+*.o
+*.elf
+*.bin
+*.kir
+*.ll
+*.log
+__pycache__/
+*.pyc
+.DS_Store
