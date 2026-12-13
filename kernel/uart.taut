@@ -1,0 +1,204 @@
+// Keel Microkernel — Wave 3 `trait Console` & Architecture-Specific Zero-Heap MMIO UARTs
+//   - RISC-V 64 QEMU `virt`: NS16550A @ 0x1000_0000
+//   - AArch64   QEMU `virt`: ARM PL011 @ 0x0900_0000
+//   - Hosted unit tests:     silent no-op console
+
+import std.mem
+
+pub trait Console {
+    @mem.no_heap
+    fn put_byte(self, b UInt8)
+}
+
+// Nominal zero-cost UART handle (`@distinct`, 100% `@mem.no_heap`, zero allocation).
+@distinct
+pub type MmioUart = UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_uart_base() UInt64 {
+    0x10000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"riscv64"
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    243 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn uart_hw_putc(base UInt64, b UInt8) {
+    unsafe {
+        let thr = base as MutPtr[UInt8]
+        let lsr = wrapping { base + (5 as UInt64) } as MutPtr[UInt8]
+        var spin Int = 0
+        while spin < 65536
+            invariant spin >= 0 && spin <= 65536
+            decreases 65536 - spin
+        {
+            let st = lsr.read_volatile()
+            if (st & (0x20 as UInt8)) != (0 as UInt8) {
+                break
+            }
+            spin = spin + 1
+        }
+        thr.write_volatile(b)
+        atomic_fence(4)
+    }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_uart_base() UInt64 {
+    0x09000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"aarch64"
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    183 as UInt64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn uart_hw_putc(base UInt64, b UInt8) {
+    unsafe {
+        let dr = base as MutPtr[UInt32]
+        let fr = wrapping { base + (0x18 as UInt64) } as MutPtr[UInt32]
+        var spin Int = 0
+        while spin < 65536
+            invariant spin >= 0 && spin <= 65536
+            decreases 65536 - spin
+        {
+            let st = fr.read_volatile()
+            if (st & (0x20 as UInt32)) == (0 as UInt32) {
+                break
+            }
+            spin = spin + 1
+        }
+        dr.write_volatile(b as UInt32)
+        atomic_fence(4)
+    }
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_uart_base() UInt64 {
+    0 as UInt64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"host-unix"
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    0 as UInt64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn uart_hw_putc(base UInt64, b UInt8) {
+    discard base
+    discard b
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_uart_base() UInt64 {
+    0 as UInt64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"host-windows"
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    0 as UInt64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn uart_hw_putc(base UInt64, b UInt8) {
+    discard base
+    discard b
+}
+
+impl Console for MmioUart {
+    @mem.no_heap
+    fn put_byte(self, b UInt8) {
+        uart_hw_putc(self.raw(), b)
+    }
+}
+
+@mem.no_heap
+pub pure fn hex_nibble_ascii(n UInt64) UInt8 {
+    let d = n & (15 as UInt64)
+    if d < (10 as UInt64) {
+        ((48 as UInt64) + d) as UInt8
+    } else {
+        ((87 as UInt64) + d) as UInt8
+    }
+}
+
+// Generic static `trait Console` writers (monomorphized; zero vtable, zero heap).
+@mem.no_heap
+pub fn console_puts[C Console](con C, s Ptr[UInt8]) {
+    var i UInt64 = 0 as UInt64
+    let base = s as UInt64
+    while i < (1024 as UInt64)
+        invariant i <= (1024 as UInt64)
+        decreases 1024 - (i as Int)
+    {
+        var ch UInt8 = 0 as UInt8
+        unsafe {
+            let p = wrapping { base + i } as Ptr[UInt8]
+            ch = p.read()
+        }
+        if ch == (0 as UInt8) {
+            break
+        }
+        con.put_byte(ch)
+        i = i + (1 as UInt64)
+    }
+}
+
+@mem.no_heap
+pub fn console_put_nl[C Console](con C) {
+    con.put_byte(10 as UInt8)
+}
+
+@mem.no_heap
+pub fn console_put_hex[C Console](con C, val UInt64) {
+    con.put_byte(48 as UInt8)
+    con.put_byte(120 as UInt8)
+    var shift Int = 60
+    while shift >= 0
+        invariant shift >= -4 && shift <= 60
+        decreases shift + 4
+    {
+        let nib = (val >> (shift as UInt64)) & (15 as UInt64)
+        con.put_byte(hex_nibble_ascii(nib))
+        shift = shift - 4
+    }
+}

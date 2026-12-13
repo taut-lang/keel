@@ -1,0 +1,266 @@
+// Keel Microkernel — Capability Space (CSpace) with Monotonic Attenuation & Revocation
+// Zero ambient authority: every kernel object operation requires a valid, right-bearing capability.
+
+import std.mem
+import std.verify
+
+// Strict capability rights attenuation: derived child can NEVER gain a bit absent from parent.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_attenuate_monotonic")
+pub pure fn cap_attenuate_rights(parent UInt64, requested UInt64) UInt64
+    ensures (result & (~parent)) == (0 as UInt64)
+    ensures (result & (~(63 as UInt64))) == (0 as UInt64)
+{
+    (parent & requested) & (63 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_has_rights")
+pub pure fn cap_has_rights(held UInt64, needed UInt64) Bool
+    ensures result == ((held & needed) == needed)
+{
+    (held & needed) == needed
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_pack_unpack_valid")
+pub pure fn cap_pack_meta(valid Bool, kind UInt8, rights UInt64) UInt64 {
+    let v UInt64 = if valid { 1 as UInt64 } else { 0 as UInt64 }
+    let k UInt64 = (kind as UInt64) & (255 as UInt64)
+    let r UInt64 = rights & (63 as UInt64)
+    v | (k << (8 as UInt64)) | (r << (16 as UInt64))
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn cap_meta_valid(meta UInt64) Bool {
+    (meta & (1 as UInt64)) != (0 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn cap_meta_kind(meta UInt64) UInt8 {
+    ((meta >> (8 as UInt64)) & (255 as UInt64)) as UInt8
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn cap_meta_rights(meta UInt64) UInt64 {
+    (meta >> (16 as UInt64)) & (63 as UInt64)
+}
+
+pub const CAP_NO_PARENT UInt64 = 0xFFFFFFFF as UInt64
+
+@mem.no_heap
+pure fn cap_slot_word(slot Int, field Int) Int
+    requires slot >= 0 && slot < 64 && field >= 0 && field < 4
+    ensures result >= 8 && result < 264
+{
+    CAP_TABLE_OFF + slot * CAP_STRIDE + field
+}
+
+@mem.no_heap
+pub fn cspace_init(kmem MutPtr[UInt64]) {
+    var s Int = 0
+    while s < 64
+        invariant s >= 0 && s <= 64
+        decreases 64 - s
+    {
+        kmem_store(kmem, cap_slot_word(s, 0), 0 as UInt64)
+        kmem_store(kmem, cap_slot_word(s, 1), 0 as UInt64)
+        kmem_store(kmem, cap_slot_word(s, 2), 0 as UInt64)
+        kmem_store(kmem, cap_slot_word(s, 3), CAP_NO_PARENT)
+        s = s + 1
+    }
+}
+
+@mem.no_heap
+pub fn cspace_is_valid(kmem MutPtr[UInt64], slot Int) Bool {
+    if slot < 0 || slot >= 64 {
+        return false
+    }
+    cap_meta_valid(kmem_load(kmem, cap_slot_word(slot, 0)))
+}
+
+@mem.no_heap
+pub fn cspace_get_rights(kmem MutPtr[UInt64], slot Int) UInt64 {
+    if slot < 0 || slot >= 64 {
+        return 0 as UInt64
+    }
+    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
+    if !cap_meta_valid(meta) {
+        return 0 as UInt64
+    }
+    cap_meta_rights(meta)
+}
+
+@mem.no_heap
+pub fn cspace_get_object(kmem MutPtr[UInt64], slot Int) UInt64 {
+    if slot < 0 || slot >= 64 {
+        return 0 as UInt64
+    }
+    kmem_load(kmem, cap_slot_word(slot, 1))
+}
+
+@mem.no_heap
+pub fn cspace_get_badge(kmem MutPtr[UInt64], slot Int) UInt64 {
+    if slot < 0 || slot >= 64 {
+        return 0 as UInt64
+    }
+    kmem_load(kmem, cap_slot_word(slot, 2))
+}
+
+@mem.no_heap
+pub fn cspace_mint_root(
+    kmem MutPtr[UInt64],
+    slot Int,
+    kind CapKind,
+    obj_id UInt64,
+    rights UInt64,
+    badge UInt64,
+) KernelErr {
+    if slot < 0 || slot >= 64 {
+        return KernelErr.InvalidSlot
+    }
+    let cur = kmem_load(kmem, cap_slot_word(slot, 0))
+    if cap_meta_valid(cur) {
+        return KernelErr.InvalidSlot
+    }
+    let meta = cap_pack_meta(true, cap_kind_u8(kind), rights & RIGHT_ALL)
+    kmem_store(kmem, cap_slot_word(slot, 0), meta)
+    kmem_store(kmem, cap_slot_word(slot, 1), obj_id)
+    kmem_store(kmem, cap_slot_word(slot, 2), badge)
+    kmem_store(kmem, cap_slot_word(slot, 3), CAP_NO_PARENT)
+    KernelErr.Ok
+}
+
+// Derives a strictly attenuated child capability from `src_slot` into empty `dst_slot`.
+@mem.no_heap
+pub fn cspace_derive(
+    kmem MutPtr[UInt64],
+    src_slot Int,
+    dst_slot Int,
+    requested_rights UInt64,
+    badge UInt64,
+) KernelErr {
+    if src_slot < 0 || src_slot >= 64 || dst_slot < 0 || dst_slot >= 64 || src_slot == dst_slot {
+        return KernelErr.InvalidSlot
+    }
+    let src_meta = kmem_load(kmem, cap_slot_word(src_slot, 0))
+    if !cap_meta_valid(src_meta) {
+        return KernelErr.InvalidCap
+    }
+    let src_rights = cap_meta_rights(src_meta)
+    if !cap_has_rights(src_rights, RIGHT_GRANT) {
+        return KernelErr.InsufficientRights
+    }
+    let dst_meta = kmem_load(kmem, cap_slot_word(dst_slot, 0))
+    if cap_meta_valid(dst_meta) {
+        return KernelErr.InvalidSlot
+    }
+    let child_rights = cap_attenuate_rights(src_rights, requested_rights)
+    let src_kind = cap_meta_kind(src_meta)
+    let src_obj = kmem_load(kmem, cap_slot_word(src_slot, 1))
+    let src_badge = kmem_load(kmem, cap_slot_word(src_slot, 2))
+    let eff_badge = if src_badge != (0 as UInt64) { src_badge } else { badge }
+    kmem_store(kmem, cap_slot_word(dst_slot, 0), cap_pack_meta(true, src_kind, child_rights))
+    kmem_store(kmem, cap_slot_word(dst_slot, 1), src_obj)
+    kmem_store(kmem, cap_slot_word(dst_slot, 2), eff_badge)
+    kmem_store(kmem, cap_slot_word(dst_slot, 3), src_slot as UInt64)
+    KernelErr.Ok
+}
+
+// Validates that `slot` holds a live capability of `expected_kind` with all `needed_rights`.
+@mem.no_heap
+pub fn cspace_check(
+    kmem MutPtr[UInt64],
+    slot Int,
+    expected_kind CapKind,
+    needed_rights UInt64,
+) KernelErr {
+    if slot < 0 || slot >= 64 {
+        return KernelErr.InvalidSlot
+    }
+    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
+    if !cap_meta_valid(meta) {
+        return KernelErr.InvalidCap
+    }
+    if cap_meta_kind(meta) != cap_kind_u8(expected_kind) {
+        return KernelErr.InvalidCap
+    }
+    if !cap_has_rights(cap_meta_rights(meta), needed_rights) {
+        return KernelErr.InsufficientRights
+    }
+    KernelErr.Ok
+}
+
+// Revokes all direct and transitive children derived from `parent_slot` (preserving `parent_slot`).
+// Bounded non-recursive fixed-point sweep (zero stack recursion, zero heap).
+@mem.no_heap
+pub fn cspace_revoke_children(kmem MutPtr[UInt64], parent_slot Int) Int {
+    if parent_slot < 0 || parent_slot >= 64 {
+        return 0
+    }
+    var revoked Int = 0
+    var pass Int = 0
+    while pass < 64
+        invariant pass >= 0 && pass <= 64
+        decreases 64 - pass
+    {
+        var changed Bool = false
+        var s Int = 0
+        while s < 64
+            invariant s >= 0 && s <= 64
+            decreases 64 - s
+        {
+            let meta = kmem_load(kmem, cap_slot_word(s, 0))
+            if cap_meta_valid(meta) {
+                let p = kmem_load(kmem, cap_slot_word(s, 3))
+                var should_revoke Bool = false
+                if p == (parent_slot as UInt64) {
+                    should_revoke = true
+                } else if p < (64 as UInt64) {
+                    let p_idx = p as Int
+                    let p_meta = kmem_load(kmem, cap_slot_word(p_idx, 0))
+                    if !cap_meta_valid(p_meta) {
+                        should_revoke = true
+                    }
+                }
+                if should_revoke {
+                    kmem_store(kmem, cap_slot_word(s, 0), 0 as UInt64)
+                    kmem_store(kmem, cap_slot_word(s, 1), 0 as UInt64)
+                    kmem_store(kmem, cap_slot_word(s, 2), 0 as UInt64)
+                    kmem_store(kmem, cap_slot_word(s, 3), CAP_NO_PARENT)
+                    revoked = wrapping { revoked + 1 }
+                    changed = true
+                }
+            }
+            s = s + 1
+        }
+        if !changed {
+            return revoked
+        }
+        pass = pass + 1
+    }
+    revoked
+}
+
+@mem.no_heap
+pub fn cspace_delete(kmem MutPtr[UInt64], slot Int) KernelErr {
+    if slot < 0 || slot >= 64 {
+        return KernelErr.InvalidSlot
+    }
+    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
+    if !cap_meta_valid(meta) {
+        return KernelErr.InvalidCap
+    }
+    discard cspace_revoke_children(kmem, slot)
+    kmem_store(kmem, cap_slot_word(slot, 0), 0 as UInt64)
+    kmem_store(kmem, cap_slot_word(slot, 1), 0 as UInt64)
+    kmem_store(kmem, cap_slot_word(slot, 2), 0 as UInt64)
+    kmem_store(kmem, cap_slot_word(slot, 3), CAP_NO_PARENT)
+    KernelErr.Ok
+}

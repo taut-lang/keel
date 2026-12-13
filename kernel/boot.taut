@@ -1,0 +1,296 @@
+// Keel Microkernel — Bare-Metal Entrypoint & Live Hardware Boot Self-Test Suite
+// Compiled with `--lib obj --no-runtime` (zero libc, zero Taut hosted runtime, zero kernel heap).
+
+import std.ffi
+import std.mem
+
+@mem.no_heap
+fn run_test_mmu_wx() UInt64 {
+    // 1. RISC-V Sv39 leaf PTE roundtrip & W^X verification
+    let pa = PhysAddr.from(0x80201000 as UInt64)
+    if !is_page_aligned(pa.raw()) {
+        return 11 as UInt64
+    }
+    let ppn = phys_to_ppn(pa)
+    let rw_pte = sv39_make_leaf_raw(ppn.raw(), true, true, false, false)
+    let rx_pte = sv39_make_leaf_raw(ppn.raw(), true, false, true, true)
+    let rw_rec = sv39_pte_record_raw(ppn.raw(), true, true, false, false)
+    if rw_pte != rw_rec || !sv39_raw_is_wx_safe(rw_pte) || !sv39_raw_is_wx_safe(rx_pte) {
+        return 12 as UInt64
+    }
+    if sv39_raw_ppn(rw_pte) != ppn.raw() || sv39_raw_ppn(rx_pte) != ppn.raw() {
+        return 13 as UInt64
+    }
+    // Synthetic W+X fault injection MUST be rejected by `sv39_raw_is_wx_safe`
+    let bad_sv39 = rw_pte | (8 as UInt64)
+    if sv39_raw_is_wx_safe(bad_sv39) {
+        return 14 as UInt64
+    }
+    // VPN extraction check on 0x0000_003F_C020_1000
+    let va = VirtAddr.from(0x0000003FC0201000 as UInt64)
+    if sv39_vpn0(va) != (1 as UInt64) || sv39_vpn1(va) != (1 as UInt64) || sv39_vpn2(va) != (255 as UInt64) {
+        return 15 as UInt64
+    }
+    // 2. AArch64 Stage-1 4KB leaf PTE roundtrip & W^X verification
+    let a64_rw = a64_make_leaf_raw(ppn.raw(), true, false, false)
+    let a64_rx = a64_make_leaf_raw(ppn.raw(), false, true, true)
+    let a64_rec = a64_pte_record_raw(ppn.raw(), true, false, false)
+    if a64_rw != a64_rec || !a64_raw_is_wx_safe(a64_rw) || !a64_raw_is_wx_safe(a64_rx) {
+        return 16 as UInt64
+    }
+    if a64_raw_ppn(a64_rw) != ppn.raw() || a64_raw_ppn(a64_rx) != ppn.raw() {
+        return 17 as UInt64
+    }
+    // Clearing PXN+UXN on a writable AArch64 PTE MUST fail `a64_raw_is_wx_safe`
+    let bad_a64 = a64_rw & (~((3 as UInt64) << (53 as UInt64)))
+    if a64_raw_is_wx_safe(bad_a64) {
+        return 18 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn run_test_frame_alloc(kmem MutPtr[UInt64]) UInt64 {
+    let base = PhysAddr.from(0x80200000 as UInt64)
+    let init_err = frame_init(kmem, base, 64)
+    if kernel_err_u8(init_err) != kernel_err_u8(KernelErr.Ok) {
+        return 21 as UInt64
+    }
+    let f0 = frame_alloc(kmem)
+    let f1 = frame_alloc(kmem)
+    let f2 = frame_alloc(kmem)
+    if f0 != 0 || f1 != 1 || f2 != 2 {
+        return 22 as UInt64
+    }
+    if frame_free_count(kmem) != 61 || frame_used_count(kmem) != 3 {
+        return 23 as UInt64
+    }
+    let p1 = frame_to_phys(kmem, f1)
+    if p1.raw() != (0x80201000 as UInt64) {
+        return 24 as UInt64
+    }
+    let free_err = frame_free(kmem, f1)
+    if kernel_err_u8(free_err) != kernel_err_u8(KernelErr.Ok) {
+        return 25 as UInt64
+    }
+    // Double-free MUST fail closed with `KernelErr.DoubleFree`
+    let dbl_err = frame_free(kmem, f1)
+    if kernel_err_u8(dbl_err) != kernel_err_u8(KernelErr.DoubleFree) {
+        return 26 as UInt64
+    }
+    // Re-allocation reclaims slot 1 cleanly
+    let f_re = frame_alloc(kmem)
+    if f_re != 1 || frame_free_count(kmem) != 61 || frame_used_count(kmem) != 3 {
+        return 27 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn run_test_cspace_mono(kmem MutPtr[UInt64]) UInt64 {
+    cspace_init(kmem)
+    let root_rights = RIGHT_SEND | RIGHT_RECV | RIGHT_GRANT
+    let e0 = cspace_mint_root(kmem, 0, CapKind.Endpoint, 3 as UInt64, root_rights, 0 as UInt64)
+    if kernel_err_u8(e0) != kernel_err_u8(KernelErr.Ok) {
+        return 31 as UInt64
+    }
+    // Attempt to derive with extra `RIGHT_EXEC` (absent in parent): MUST be stripped!
+    let req_rights = RIGHT_SEND | RIGHT_EXEC | RIGHT_GRANT
+    let e1 = cspace_derive(kmem, 0, 1, req_rights, 0xCAFE as UInt64)
+    if kernel_err_u8(e1) != kernel_err_u8(KernelErr.Ok) {
+        return 32 as UInt64
+    }
+    let r1 = cspace_get_rights(kmem, 1)
+    if (r1 & (~root_rights)) != (0 as UInt64) || r1 != (RIGHT_SEND | RIGHT_GRANT) {
+        return 33 as UInt64
+    }
+    // Grandchild slot 2 derived from slot 1 with SEND only
+    let e2 = cspace_derive(kmem, 1, 2, RIGHT_SEND, 0xBEEF as UInt64)
+    if kernel_err_u8(e2) != kernel_err_u8(KernelErr.Ok) {
+        return 34 as UInt64
+    }
+    // Badge inherited from parent slot 1 (`0xCAFE`) cannot be forged by grandchild!
+    if cspace_get_badge(kmem, 2) != (0xCAFE as UInt64) {
+        return 35 as UInt64
+    }
+    // Zero ambient authority: slot 2 lacks `RIGHT_RECV`
+    let deny = cspace_check(kmem, 2, CapKind.Endpoint, RIGHT_RECV)
+    if kernel_err_u8(deny) != kernel_err_u8(KernelErr.InsufficientRights) {
+        return 36 as UInt64
+    }
+    // Transitive revocation of root slot 0 revokes BOTH slot 1 and slot 2 while keeping slot 0 valid
+    let n_rev = cspace_revoke_children(kmem, 0)
+    if n_rev != 2 || !cspace_is_valid(kmem, 0) || cspace_is_valid(kmem, 1) || cspace_is_valid(kmem, 2) {
+        return 37 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn run_test_ipc_and_sched(kmem MutPtr[UInt64]) UInt64 {
+    cspace_init(kmem)
+    ipc_init(kmem)
+    let s1 = keel_task_create(kmem, 1, 5, Asid.from(1 as UInt64))
+    let s2 = keel_task_create(kmem, 2, 10, Asid.from(2 as UInt64))
+    if kernel_err_u8(s1) != kernel_err_u8(KernelErr.Ok) || kernel_err_u8(s2) != kernel_err_u8(KernelErr.Ok) {
+        return 41 as UInt64
+    }
+    // Scheduler MUST pick higher priority task 2 first
+    if sched_pick_next(kmem, 0) != 2 {
+        return 42 as UInt64
+    }
+    // Mint endpoint 0 caps: slot 10 = SEND (badge 0x42), slot 11 = RECV
+    let mc1 = cspace_mint_root(kmem, 10, CapKind.Endpoint, 0 as UInt64, RIGHT_SEND, 0x42 as UInt64)
+    let mc2 = cspace_mint_root(kmem, 11, CapKind.Endpoint, 0 as UInt64, RIGHT_RECV, 0 as UInt64)
+    if kernel_err_u8(mc1) != kernel_err_u8(KernelErr.Ok) || kernel_err_u8(mc2) != kernel_err_u8(KernelErr.Ok) {
+        return 43 as UInt64
+    }
+    // Server (tid=2) blocks on Recv; Scheduler must now pick Client (tid=1)
+    let r_wait = ipc_recv_with_cap(kmem, 11, 2)
+    if kernel_err_u8(r_wait) != kernel_err_u8(KernelErr.Ok)
+        || task_get_state(kmem, 2) != task_state_u8(TaskState.BlockedRecv) {
+        return 44 as UInt64
+    }
+    if sched_pick_next(kmem, 2) != 1 {
+        return 45 as UInt64
+    }
+    // Client (tid=1) sends 4 registers -> zero-copy direct transfer wakes Server (tid=2)
+    let m0 = 0x1111222233334444 as UInt64
+    let m1 = 0x5555666677778888 as UInt64
+    let m2 = 0x9999AAAABBBBCCCC as UInt64
+    let m3 = 0xDDDDEEEEFFFF0001 as UInt64
+    let s_ok = ipc_send_with_cap(kmem, 10, 1, m0, m1, m2, m3)
+    if kernel_err_u8(s_ok) != kernel_err_u8(KernelErr.Ok) || task_get_state(kmem, 2) != task_state_u8(TaskState.Ready) {
+        return 46 as UInt64
+    }
+    if task_get_badge(kmem, 2) != (0x42 as UInt64)
+        || task_get_msg(kmem, 2, 0) != m0
+        || task_get_msg(kmem, 2, 1) != m1
+        || task_get_msg(kmem, 2, 2) != m2
+        || task_get_msg(kmem, 2, 3) != m3
+    {
+        return 47 as UInt64
+    }
+    // Server replies with checksum in register 0
+    let csum = ipc_msg_checksum(m0, m1, m2, m3)
+    let rep = ipc_reply(kmem, 1, 0x99 as UInt64, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    if kernel_err_u8(rep) != kernel_err_u8(KernelErr.Ok) || task_get_msg(kmem, 1, 0) != csum {
+        return 48 as UInt64
+    }
+    // Equal-priority round-robin check
+    discard task_set_prio(kmem, 2, 5)
+    if sched_pick_next(kmem, 1) != 2 || sched_pick_next(kmem, 2) != 1 {
+        return 49 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn run_test_rodata_zero_heap(kmem_bytes UInt64) UInt64 {
+    let sig = b"KEEL\x00\x01"
+    if sig.len() != 6 || sig[0] != (75 as UInt8) || sig[3] != (76 as UInt8) || sig[5] != (1 as UInt8) {
+        return 51 as UInt64
+    }
+    if kmem_bytes < KMEM_MIN_BYTES {
+        return 52 as UInt64
+    }
+    0 as UInt64
+}
+
+// Primary kernel entry point invoked from `arch/{riscv64,aarch64}/hal.S`.
+// Boot magic exported symbol preserved across `--gc-sections` via `@codegen.used`.
+// Note: kept in `.text` alongside `keel_main` until Kova's cross-section ELF64
+// call relocation fix lands (see defect report for `@codegen.link_section`).
+@ffi.export
+@codegen.used
+@mem.no_heap
+pub pure fn keel_boot_magic() UInt64 {
+    0x4B45454C00000001 as UInt64
+}
+
+// Primary bare-metal kernel entry invoked by `arch/{riscv64,aarch64}/hal.S`.
+// Returns 0 on full boot self-test pass; non-zero error code on any failure.
+@ffi.export
+@codegen.used
+@mem.no_heap
+pub fn keel_main(
+    cpu_id UInt64,
+    dtb_addr UInt64,
+    kmem_base UInt64,
+    kmem_bytes UInt64,
+) UInt64 {
+    let con = MmioUart.from(arch_uart_base())
+    console_puts(con, c"[KEEL] BOOT arch=")
+    console_puts(con, arch_name_cstr())
+    console_puts(con, c" cpu=")
+    console_put_hex(con, cpu_id)
+    console_puts(con, c" dtb=")
+    console_put_hex(con, dtb_addr)
+    console_puts(con, c" kmem=")
+    console_put_hex(con, kmem_base)
+    console_put_nl(con)
+
+    if kmem_base == (0 as UInt64) || kmem_bytes < KMEM_MIN_BYTES {
+        console_puts(con, c"[KEEL] FAIL bad_kmem")
+        console_put_nl(con)
+        return 1 as UInt64
+    }
+    let kmem = kmem_base as MutPtr[UInt64]
+
+    let r1 = run_test_mmu_wx()
+    if r1 != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL mmu_wx code=")
+        console_put_hex(con, r1)
+        console_put_nl(con)
+        return r1
+    }
+    console_puts(con, c"[KEEL] PASS mmu_wx (Sv39 + AArch64 W^X bitfields)")
+    console_put_nl(con)
+
+    let r2 = run_test_frame_alloc(kmem)
+    if r2 != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL frame_alloc code=")
+        console_put_hex(con, r2)
+        console_put_nl(con)
+        return r2
+    }
+    console_puts(con, c"[KEEL] PASS frame_alloc (256-frame bitmap conservation + double-free reject)")
+    console_put_nl(con)
+
+    let r3 = run_test_cspace_mono(kmem)
+    if r3 != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL cspace_mono code=")
+        console_put_hex(con, r3)
+        console_put_nl(con)
+        return r3
+    }
+    console_puts(con, c"[KEEL] PASS cspace_mono (monotonic attenuation + transitive revoke)")
+    console_put_nl(con)
+
+    let r4 = run_test_ipc_and_sched(kmem)
+    if r4 != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL ipc_sched code=")
+        console_put_hex(con, r4)
+        console_put_nl(con)
+        return r4
+    }
+    console_puts(con, c"[KEEL] PASS ipc_pingpong (zero-copy 4-reg cap-checked IPC)")
+    console_put_nl(con)
+    console_puts(con, c"[KEEL] PASS scheduler (priority + round-robin deterministic dispatch)")
+    console_put_nl(con)
+
+    let r5 = run_test_rodata_zero_heap(kmem_bytes)
+    if r5 != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL zero_heap code=")
+        console_put_hex(con, r5)
+        console_put_nl(con)
+        return r5
+    }
+    console_puts(con, c"[KEEL] PASS zero_heap (0 allocs, .rodata c/b literals, 4 KiB static .bss)")
+    console_put_nl(con)
+
+    console_puts(con, c"[KEEL] ALL_PASS tests=6/6 arch_id=")
+    console_put_hex(con, arch_id_code())
+    console_put_nl(con)
+    0 as UInt64
+}

@@ -1,0 +1,306 @@
+// Keel Microkernel — Bounded Task Table, Deterministic Scheduler & Zero-Copy Register IPC
+// Zero kernel heap: 16 tasks + 16 synchronous endpoints with 4-register message transfer.
+
+import std.mem
+import std.verify
+
+// Endpoint state tags
+pub const EP_IDLE UInt64 = 0 as UInt64
+pub const EP_RECV_WAIT UInt64 = 1 as UInt64
+pub const EP_SEND_WAIT UInt64 = 2 as UInt64
+pub const NO_TID UInt64 = 0xFFFFFFFF as UInt64
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_rr_bounds")
+pub pure fn sched_advance_rr(cur Int, count Int) Int
+    requires count > 0 && count <= 16 && cur >= 0 && cur < count
+    ensures result >= 0 && result < count
+{
+    if cur + 1 < count {
+        cur + 1
+    } else {
+        0
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_checksum_deterministic")
+pub pure fn ipc_msg_checksum(m0 UInt64, m1 UInt64, m2 UInt64, m3 UInt64) UInt64 {
+    let s01 = wrapping { m0 + (m1 * (31 as UInt64)) }
+    let s23 = wrapping { (m2 * (131 as UInt64)) + (m3 * (1009 as UInt64)) }
+    wrapping { s01 ^ s23 }
+}
+
+@mem.no_heap
+pure fn task_word(tid Int, field Int) Int
+    requires tid >= 0 && tid < 16 && field >= 0 && field < 8
+    ensures result >= 264 && result < 392
+{
+    TASK_TABLE_OFF + tid * TASK_STRIDE + field
+}
+
+@mem.no_heap
+pure fn ep_word(ep_id Int, field Int) Int
+    requires ep_id >= 0 && ep_id < 16 && field >= 0 && field < 4
+    ensures result >= 392 && result < 456
+{
+    EP_TABLE_OFF + ep_id * EP_STRIDE + field
+}
+
+@mem.no_heap
+pub fn ipc_init(kmem MutPtr[UInt64]) {
+    var t Int = 0
+    while t < 16
+        invariant t >= 0 && t <= 16
+        decreases 16 - t
+    {
+        var f Int = 0
+        while f < 8
+            invariant f >= 0 && f <= 8
+            decreases 8 - f
+        {
+            kmem_store(kmem, task_word(t, f), 0 as UInt64)
+            f = f + 1
+        }
+        t = t + 1
+    }
+    var e Int = 0
+    while e < 16
+        invariant e >= 0 && e <= 16
+        decreases 16 - e
+    {
+        kmem_store(kmem, ep_word(e, 0), EP_IDLE)
+        kmem_store(kmem, ep_word(e, 1), NO_TID)
+        kmem_store(kmem, ep_word(e, 2), NO_TID)
+        kmem_store(kmem, ep_word(e, 3), 0 as UInt64)
+        e = e + 1
+    }
+}
+
+@mem.no_heap
+pub fn keel_task_create(kmem MutPtr[UInt64], tid Int, prio Int, asid Asid) KernelErr {
+    if tid < 0 || tid >= 16 || prio < 0 || prio > 255 {
+        return KernelErr.InvalidTask
+    }
+    let st = kmem_load(kmem, task_word(tid, 0))
+    if st != (task_state_u8(TaskState.Free) as UInt64) {
+        return KernelErr.InvalidTask
+    }
+    kmem_store(kmem, task_word(tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+    kmem_store(kmem, task_word(tid, 1), prio as UInt64)
+    kmem_store(kmem, task_word(tid, 2), asid.raw())
+    kmem_store(kmem, task_word(tid, 3), 0 as UInt64)
+    kmem_store(kmem, task_word(tid, 4), 0 as UInt64)
+    kmem_store(kmem, task_word(tid, 5), 0 as UInt64)
+    kmem_store(kmem, task_word(tid, 6), 0 as UInt64)
+    kmem_store(kmem, task_word(tid, 7), 0 as UInt64)
+    KernelErr.Ok
+}
+
+@mem.no_heap
+pub fn task_set_prio(kmem MutPtr[UInt64], tid Int, prio Int) KernelErr {
+    if tid < 0 || tid >= 16 || prio < 0 || prio > 255 {
+        return KernelErr.InvalidTask
+    }
+    kmem_store(kmem, task_word(tid, 1), prio as UInt64)
+    KernelErr.Ok
+}
+
+@mem.no_heap
+pub fn task_get_state(kmem MutPtr[UInt64], tid Int) UInt8 {
+    if tid < 0 || tid >= 16 {
+        return task_state_u8(TaskState.Free)
+    }
+    (kmem_load(kmem, task_word(tid, 0)) & (255 as UInt64)) as UInt8
+}
+
+@mem.no_heap
+pub fn task_get_badge(kmem MutPtr[UInt64], tid Int) UInt64 {
+    if tid < 0 || tid >= 16 {
+        return 0 as UInt64
+    }
+    kmem_load(kmem, task_word(tid, 3))
+}
+
+@mem.no_heap
+pub fn task_get_msg(kmem MutPtr[UInt64], tid Int, reg_idx Int) UInt64 {
+    if tid < 0 || tid >= 16 || reg_idx < 0 || reg_idx >= 4 {
+        return 0 as UInt64
+    }
+    kmem_load(kmem, task_word(tid, 4 + reg_idx))
+}
+
+@mem.no_heap
+fn task_store_regs(
+    kmem MutPtr[UInt64],
+    tid Int,
+    badge UInt64,
+    m0 UInt64,
+    m1 UInt64,
+    m2 UInt64,
+    m3 UInt64,
+)
+    requires tid >= 0 && tid < 16
+{
+    kmem_store(kmem, task_word(tid, 3), badge)
+    kmem_store(kmem, task_word(tid, 4), m0)
+    kmem_store(kmem, task_word(tid, 5), m1)
+    kmem_store(kmem, task_word(tid, 6), m2)
+    kmem_store(kmem, task_word(tid, 7), m3)
+}
+
+// Deterministic O(MAX_TASKS) priority scheduler with round-robin tie-breaking starting after `cur_tid`.
+@mem.no_heap
+pub fn sched_pick_next(kmem MutPtr[UInt64], cur_tid Int) Int {
+    let start = if cur_tid >= 0 && cur_tid < 16 {
+        sched_advance_rr(cur_tid, 16)
+    } else {
+        0
+    }
+    var best_tid Int = -1
+    var best_prio UInt64 = 0 as UInt64
+    var found Bool = false
+    var step Int = 0
+    var probe Int = start
+    while step < 16
+        invariant step >= 0 && step <= 16
+        invariant probe >= 0 && probe < 16
+        decreases 16 - step
+    {
+        let st = kmem_load(kmem, task_word(probe, 0))
+        if st == (task_state_u8(TaskState.Ready) as UInt64) || st == (task_state_u8(TaskState.Running) as UInt64) {
+            let p = kmem_load(kmem, task_word(probe, 1))
+            if !found || p > best_prio {
+                best_tid = probe
+                best_prio = p
+                found = true
+            }
+        }
+        probe = sched_advance_rr(probe, 16)
+        step = step + 1
+    }
+    best_tid
+}
+
+// Capability-checked zero-copy 4-register synchronous IPC Send.
+@mem.no_heap
+pub fn ipc_send_with_cap(
+    kmem MutPtr[UInt64],
+    cap_slot Int,
+    sender_tid Int,
+    m0 UInt64,
+    m1 UInt64,
+    m2 UInt64,
+    m3 UInt64,
+) KernelErr {
+    if sender_tid < 0 || sender_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
+    let chk = cspace_check(kmem, cap_slot, CapKind.Endpoint, RIGHT_SEND)
+    if kernel_err_u8(chk) != kernel_err_u8(KernelErr.Ok) {
+        return chk
+    }
+    let ep_raw = cspace_get_object(kmem, cap_slot)
+    if ep_raw >= (16 as UInt64) {
+        return KernelErr.InvalidSlot
+    }
+    let ep_id = ep_raw as Int
+    let badge = cspace_get_badge(kmem, cap_slot)
+    let ep_st = kmem_load(kmem, ep_word(ep_id, 0))
+    if ep_st == EP_RECV_WAIT {
+        let waiter_raw = kmem_load(kmem, ep_word(ep_id, 1))
+        if waiter_raw >= (16 as UInt64) {
+            return KernelErr.InvalidTask
+        }
+        let recv_tid = waiter_raw as Int
+        // Zero-copy direct register transfer into receiver TCB and wake both tasks.
+        task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
+        kmem_store(kmem, task_word(recv_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+        kmem_store(kmem, task_word(sender_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+        kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
+        kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
+        kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+        kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+        return KernelErr.Ok
+    }
+    if ep_st == EP_IDLE {
+        // Park sender message in its own TCB and mark endpoint waiting for receiver.
+        task_store_regs(kmem, sender_tid, badge, m0, m1, m2, m3)
+        kmem_store(kmem, task_word(sender_tid, 0), task_state_u8(TaskState.BlockedSend) as UInt64)
+        kmem_store(kmem, ep_word(ep_id, 0), EP_SEND_WAIT)
+        kmem_store(kmem, ep_word(ep_id, 2), sender_tid as UInt64)
+        kmem_store(kmem, ep_word(ep_id, 3), badge)
+        return KernelErr.Ok
+    }
+    KernelErr.WouldBlock
+}
+
+// Capability-checked zero-copy 4-register synchronous IPC Receive.
+@mem.no_heap
+pub fn ipc_recv_with_cap(
+    kmem MutPtr[UInt64],
+    cap_slot Int,
+    recv_tid Int,
+) KernelErr {
+    if recv_tid < 0 || recv_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
+    let chk = cspace_check(kmem, cap_slot, CapKind.Endpoint, RIGHT_RECV)
+    if kernel_err_u8(chk) != kernel_err_u8(KernelErr.Ok) {
+        return chk
+    }
+    let ep_raw = cspace_get_object(kmem, cap_slot)
+    if ep_raw >= (16 as UInt64) {
+        return KernelErr.InvalidSlot
+    }
+    let ep_id = ep_raw as Int
+    let ep_st = kmem_load(kmem, ep_word(ep_id, 0))
+    if ep_st == EP_SEND_WAIT {
+        let sender_raw = kmem_load(kmem, ep_word(ep_id, 2))
+        if sender_raw >= (16 as UInt64) {
+            return KernelErr.InvalidTask
+        }
+        let sender_tid = sender_raw as Int
+        let badge = kmem_load(kmem, ep_word(ep_id, 3))
+        let m0 = kmem_load(kmem, task_word(sender_tid, 4))
+        let m1 = kmem_load(kmem, task_word(sender_tid, 5))
+        let m2 = kmem_load(kmem, task_word(sender_tid, 6))
+        let m3 = kmem_load(kmem, task_word(sender_tid, 7))
+        task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
+        kmem_store(kmem, task_word(sender_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+        kmem_store(kmem, task_word(recv_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+        kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
+        kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
+        kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+        kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+        return KernelErr.Ok
+    }
+    if ep_st == EP_IDLE {
+        kmem_store(kmem, task_word(recv_tid, 0), task_state_u8(TaskState.BlockedRecv) as UInt64)
+        kmem_store(kmem, ep_word(ep_id, 0), EP_RECV_WAIT)
+        kmem_store(kmem, ep_word(ep_id, 1), recv_tid as UInt64)
+        return KernelErr.Ok
+    }
+    KernelErr.WouldBlock
+}
+
+// Fast reply delivering 4 registers directly to target task and waking it Ready.
+@mem.no_heap
+pub fn ipc_reply(
+    kmem MutPtr[UInt64],
+    target_tid Int,
+    badge UInt64,
+    m0 UInt64,
+    m1 UInt64,
+    m2 UInt64,
+    m3 UInt64,
+) KernelErr {
+    if target_tid < 0 || target_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
+    task_store_regs(kmem, target_tid, badge, m0, m1, m2, m3)
+    kmem_store(kmem, task_word(target_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+    KernelErr.Ok
+}
