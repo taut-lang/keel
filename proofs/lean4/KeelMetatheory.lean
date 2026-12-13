@@ -527,9 +527,9 @@ private theorem a64_leaf_bit7 (ppn : Int) (writable executable user : Bool) :
 
 private theorem a64_leaf_nx_bits (ppn : Int) (writable executable user : Bool) :
     tautBand (tautShr (a64_make_leaf_raw ppn writable executable user) 53) 3 =
-    (if executable then 0 else 3) := by
+    (if !executable then 3 else if user then 1 else 2) := by
   dsimp only [a64_make_leaf_raw]
-  apply tautBand_eq_of_bv _ _ _ (by cases executable <;> omega)
+  apply tautBand_eq_of_bv _ _ _ (by cases executable <;> cases user <;> omega)
   rw [taut_bv_ofInt_shr]
   repeat rw [taut_bv_ofInt_bor]
   repeat rw [taut_bv_ofInt_shl]
@@ -545,10 +545,12 @@ private theorem a64_leaf_nx_bits (ppn : Int) (writable executable user : Bool) :
     rcases h01 with rfl | rfl
     · cases writable <;> cases executable <;> cases user <;> simp <;> decide
     · cases writable <;> cases executable <;> cases user <;> simp <;> decide
-  · have hrhs : (BitVec.ofInt 64 (if executable then 0 else 3)).getLsbD i = false := by
-      cases executable
+  · have hrhs : (BitVec.ofInt 64 (if !executable then 3 else if user then 1 else 2)).getLsbD i = false := by
+      cases executable <;> cases user
       · simpa [hi2] using hmask
-      · exact bv_ofInt_zero_getLsbD i
+      · simpa [hi2] using hmask
+      · exact taut_bv_getLsbD_ofInt_zero 2 2 i (by decide) (by omega) (by omega)
+      · exact taut_bv_getLsbD_ofInt_zero 1 1 i (by decide) (by omega) (by omega)
     simp only [hmask, hi2, decide_false, Bool.and_false, hrhs]
 
 -- Pinned to `kernel/mmu.taut::a64_make_leaf_raw`
@@ -562,6 +564,34 @@ theorem keel_a64_make_leaf_wx (ppn : Int) (writable executable user : Bool)
   · left; decide
   · right; rfl
   · exfalso; exact hwx ⟨rfl, rfl⟩
+
+-- Compositional M1 Metatheorem: EVERY AArch64 user page enforces PXN=1 (EL1 NEVER executes EL0 code!)
+theorem keel_a64_user_page_pxn_enforced (ppn : Int) (writable executable : Bool) :
+    tautBand (tautShr (a64_make_leaf_raw ppn writable executable true) 53) 1 = 1 := by
+  have h := a64_leaf_nx_bits ppn writable executable true
+  have hbv : BitVec.ofInt 64 (tautShr (a64_make_leaf_raw ppn writable executable true) 53) &&&
+      BitVec.ofInt 64 1 = BitVec.ofInt 64 1 := by
+    have h3 : BitVec.ofInt 64 (tautBand (tautShr (a64_make_leaf_raw ppn writable executable true) 53) 3) &&&
+        BitVec.ofInt 64 1 = BitVec.ofInt 64 1 := by
+      rw [h]; cases executable <;> decide
+    rw [taut_bv_ofInt_band] at h3
+    rw [BitVec.and_assoc] at h3
+    simpa [show BitVec.ofInt 64 3 &&& BitVec.ofInt 64 1 = BitVec.ofInt 64 1 from rfl] using h3
+  exact tautBand_eq_of_bv _ _ _ (by omega) hbv
+
+-- Compositional M1 Metatheorem: EVERY AArch64 kernel page enforces UXN=1 (EL0 NEVER executes EL1 code!)
+theorem keel_a64_kernel_page_uxn_enforced (ppn : Int) (writable executable : Bool) :
+    tautBand (tautShr (a64_make_leaf_raw ppn writable executable false) 53) 2 = 2 := by
+  have h := a64_leaf_nx_bits ppn writable executable false
+  have hbv : BitVec.ofInt 64 (tautShr (a64_make_leaf_raw ppn writable executable false) 53) &&&
+      BitVec.ofInt 64 2 = BitVec.ofInt 64 2 := by
+    have h3 : BitVec.ofInt 64 (tautBand (tautShr (a64_make_leaf_raw ppn writable executable false) 53) 3) &&&
+        BitVec.ofInt 64 2 = BitVec.ofInt 64 2 := by
+      rw [h]; cases executable <;> decide
+    rw [taut_bv_ofInt_band] at h3
+    rw [BitVec.and_assoc] at h3
+    simpa [show BitVec.ofInt 64 3 &&& BitVec.ofInt 64 2 = BitVec.ofInt 64 2 from rfl] using h3
+  exact tautBand_eq_of_bv _ _ _ (by omega) hbv
 
 -- Pinned to `kernel/mmu.taut::a64_raw_is_wx_safe`
 theorem keel_a64_raw_wx_check (raw : Int) :
@@ -644,3 +674,168 @@ theorem keel_ipc_checksum_deterministic (m0 m1 m2 m3 : Int) :
     tautBxor
       (tautWrapAdd m0 (tautWrapMul m1 31))
       (tautWrapAdd (tautWrapMul m2 131) (tautWrapMul m3 1009)) := rfl
+
+-- ============================================================================
+-- 5. M1 Hardware Virtual Memory, Bitfield `.raw()` Equivalence & Syscall Gate Proofs
+-- ============================================================================
+
+-- Pinned to `kernel/mmu.taut::addr_ranges_disjoint`
+theorem keel_addr_ranges_disjoint_sound (a0 a1 b0 b1 : Int) :
+    addr_ranges_disjoint a0 a1 b0 b1 =
+    (((decide (a0 ≤ a1)) && (decide (b0 ≤ b1))) && ((decide (a1 ≤ b0)) || (decide (b1 ≤ a0)))) :=
+  taut_obl_addr_ranges_disjoint_ensures_0 a0 a1 b0 b1
+
+-- Pinned to `kernel/mmu.taut::user_buf_in_range`
+theorem keel_user_buf_in_range_sound (ptr len lo hi : Int) :
+    (¬ (user_buf_in_range ptr len lo hi = true)) ∨ ((ptr ≥ lo ∧ ptr ≤ hi) ∧ (ptr + len ≤ hi)) := by
+  by_cases h : user_buf_in_range ptr len lo hi = true
+  · right
+    dsimp only [user_buf_in_range] at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    omega
+  · left; exact h
+
+-- Compositional M1 Metatheorem: Any validated user buffer in disjoint user range is strictly outside kernel RAM!
+theorem keel_user_buf_disjoint_from_kernel (k0 k1 u0 u1 ptr len : Int)
+    (hdisj : addr_ranges_disjoint k0 k1 u0 u1 = true)
+    (hin : user_buf_in_range ptr len u0 u1 = true)
+    (_hlen : 0 < len) :
+    ptr + len ≤ k0 ∨ k1 ≤ ptr := by
+  have h1 := keel_user_buf_in_range_sound ptr len u0 u1
+  rcases h1 with hnot | ⟨⟨hlo, hhi⟩, hsum⟩
+  · exact absurd hin hnot
+  · dsimp only [addr_ranges_disjoint] at hdisj
+    simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hdisj
+    rcases hdisj with ⟨⟨_, _⟩, hle | hge⟩
+    · right; omega
+    · left; omega
+
+-- Pinned to `kernel/mmu.taut::sv39_make_branch_raw`
+theorem keel_sv39_branch_nonleaf (next_table_pa : Int) :
+    tautBand (sv39_make_branch_raw next_table_pa) 15 = 1 :=
+  taut_obl_sv39_make_branch_raw_ensures_0 next_table_pa
+
+-- Pinned to `kernel/mmu.taut::a64_make_table_raw`
+theorem keel_a64_table_desc_valid (next_table_pa : Int) :
+    tautBand (a64_make_table_raw next_table_pa) 3 = 3 :=
+  taut_obl_a64_make_table_raw_ensures_0 next_table_pa
+
+-- Pinned to `kernel/mmu.taut::a64_make_device_leaf_raw` (EL1-only, PXN=1 & UXN=1)
+theorem keel_a64_device_leaf_nx (ppn : Int) :
+    tautBand (tautShr (a64_make_device_leaf_raw ppn) 53) 3 = 3 ∧
+    tautBand (a64_make_device_leaf_raw ppn) 64 = 0 := by
+  constructor
+  · dsimp only [a64_make_device_leaf_raw]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_shr]
+    repeat rw [taut_bv_ofInt_bor]
+    repeat rw [taut_bv_ofInt_shl]
+    rw [taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
+               BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
+               decide_false, Bool.not_false, Bool.true_and]
+    have hmask : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) :=
+      taut_bv_mask_getLsbD 2 i (by omega)
+    by_cases hi2 : i < 2
+    · have h01 : i = 0 ∨ i = 1 := by omega
+      rcases h01 with rfl | rfl <;> simp <;> decide
+    · simp only [hmask, hi2, decide_false, Bool.and_false]
+  · dsimp only [a64_make_device_leaf_raw]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    repeat rw [taut_bv_ofInt_bor]
+    repeat rw [taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    by_cases h6 : i = 6
+    · subst h6; rfl
+    · have hm : (BitVec.ofInt 64 64).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 6 i (by omega)
+        have hne : ¬ (6 = i) := fun h => h6 h.symm
+        simpa [hne] using this
+      rw [hm, bv_ofInt_zero_getLsbD i, Bool.and_false]
+
+private theorem bv_and_mask_twice (x m : BitVec 64) : (x &&& m) &&& m = x &&& m := by
+  rw [BitVec.and_assoc, BitVec.and_self]
+
+private theorem bv_or_pull_l (a p b : BitVec 64) : (a ||| p) ||| b = p ||| (a ||| b) := by
+  rw [BitVec.or_comm a p, BitVec.or_assoc]
+
+private theorem bv_or_pull_r (a p b : BitVec 64) : a ||| (p ||| b) = p ||| (a ||| b) := by
+  rw [← BitVec.or_assoc, BitVec.or_comm a p, BitVec.or_assoc]
+
+-- Pinned to `kernel/mmu.taut::sv39_pte_record_raw` (DEF-71: bitfield `.raw()` == `sv39_make_leaf_raw`!)
+theorem keel_sv39_record_raw_eq_leaf (ppn : Int) (r w x u : Bool) :
+    sv39_pte_record_raw ppn r w x u = sv39_make_leaf_raw ppn r w x u := by
+  dsimp only [sv39_pte_record_raw, sv39_make_leaf_raw, Sv39Pte.raw]
+  change (BitVec.ofInt 64 _ ||| BitVec.ofInt 64 _).toInt =
+         (BitVec.ofInt 64 _ ||| BitVec.ofInt 64 _).toInt
+  congr 1
+  repeat rw [taut_bv_ofInt_bor]
+  repeat rw [taut_bv_ofInt_shl]
+  repeat rw [taut_bv_ofInt_band]
+  rw [bv_and_mask_twice]
+  generalize ((BitVec.ofInt 64 ppn &&& BitVec.ofInt 64 17592186044415) <<< (10 : Int).toNat) = p
+  rw [bv_or_pull_l _ p, BitVec.or_comm _ p]
+  cases r <;> cases w <;> cases x <;> cases u <;> exact congrArg (p ||| ·) rfl
+
+-- Discharges `taut_obl_sv39_pte_record_raw_ensures_0` directly via `keel_sv39_record_raw_eq_leaf`!
+theorem keel_sv39_record_raw_wx (ppn : Int) (r w x u : Bool)
+    (hwx : ¬ (w ∧ x)) (hwr : ¬ (w ∧ ¬ r)) :
+    tautBand (sv39_pte_record_raw ppn r w x u) 4 = 0 ∨
+    tautBand (sv39_pte_record_raw ppn r w x u) 8 = 0 := by
+  rw [keel_sv39_record_raw_eq_leaf]
+  exact keel_sv39_make_leaf_wx ppn r w x u hwx hwr
+
+-- Pinned to `kernel/mmu.taut::a64_pte_record_raw` (DEF-71: bitfield `.raw()` == `a64_make_leaf_raw`!)
+theorem keel_a64_record_raw_eq_leaf (ppn : Int) (writable executable user : Bool) :
+    a64_pte_record_raw ppn writable executable user = a64_make_leaf_raw ppn writable executable user := by
+  dsimp only [a64_pte_record_raw, a64_make_leaf_raw, A64Pte.raw]
+  change (BitVec.ofInt 64 _ ||| BitVec.ofInt 64 _).toInt =
+         (BitVec.ofInt 64 _ ||| BitVec.ofInt 64 _).toInt
+  congr 1
+  repeat rw [taut_bv_ofInt_bor]
+  repeat rw [taut_bv_ofInt_shl]
+  repeat rw [taut_bv_ofInt_band]
+  rw [bv_and_mask_twice]
+  generalize ((BitVec.ofInt 64 ppn &&& BitVec.ofInt 64 68719476735) <<< (12 : Int).toNat) = p
+  -- Pull `p` to the outermost left operand on BOTH LHS and RHS!
+  rw [bv_or_pull_l _ p, BitVec.or_assoc p, BitVec.or_assoc p, BitVec.or_assoc p]
+  rw [bv_or_pull_l _ p, BitVec.or_assoc p, bv_or_pull_r _ p]
+  cases writable <;> cases executable <;> cases user <;> exact congrArg (p ||| ·) rfl
+
+-- Discharges `taut_obl_a64_pte_record_raw_ensures_0` directly via `keel_a64_record_raw_eq_leaf`!
+theorem keel_a64_record_raw_wx (ppn : Int) (writable executable user : Bool)
+    (hwx : ¬ (writable ∧ executable)) :
+    tautBand (a64_pte_record_raw ppn writable executable user) 128 ≠ 0 ∨
+    tautBand (tautShr (a64_pte_record_raw ppn writable executable user) 53) 3 = 3 := by
+  rw [keel_a64_record_raw_eq_leaf]
+  exact keel_a64_make_leaf_wx ppn writable executable user hwx
+
+-- Pinned to `kernel/trap.taut::syscall_needed_right`
+theorem keel_syscall_needed_right_sound (op : Int) :
+    let result := syscall_needed_right op
+    ((((result = 0 ∨ result = 2) ∨ result = 8) ∨ result = 16) ∨ result = 32) :=
+  taut_obl_syscall_needed_right_ensures_0 op
+
+-- Pinned to `kernel/trap.taut::syscall_cap_allowed`
+theorem keel_syscall_cap_gate_sound (op : Int) (cap_valid : Bool) (cap_rights : Int) :
+    (¬ (syscall_cap_allowed op cap_valid cap_rights = true)) ∨
+    syscall_needed_right op = 0 ∨
+    (cap_valid = true ∧ tautBand cap_rights (syscall_needed_right op) = syscall_needed_right op) := by
+  dsimp only [syscall_cap_allowed, cap_has_rights]
+  split
+  · next h0 => right; left; exact h0
+  · next hne =>
+    cases cap_valid
+    · left; simp
+    · by_cases heq : tautBand cap_rights (syscall_needed_right op) = syscall_needed_right op
+      · right; right; exact ⟨rfl, heq⟩
+      · left; simp [heq]
+
+-- Compositional M1 Metatheorem: Zero Ambient Authority — invalid cap ALWAYS denied for resource syscalls!
+theorem keel_syscall_resource_requires_valid_cap (op cap_rights : Int)
+    (hres : op = 1 ∨ op = 2 ∨ op = 3 ∨ op = 4 ∨ op = 7 ∨ op = 8) :
+    syscall_cap_allowed op false cap_rights = false := by
+  rcases hres with rfl | rfl | rfl | rfl | rfl | rfl <;>
+    dsimp only [syscall_cap_allowed, syscall_needed_right] <;> simp

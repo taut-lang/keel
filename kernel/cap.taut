@@ -129,7 +129,7 @@ pub fn cspace_mint_root(
     if cap_meta_valid(cur) {
         return KernelErr.InvalidSlot
     }
-    let meta = cap_pack_meta(true, cap_kind_u8(kind), rights & RIGHT_ALL)
+    let meta = cap_pack_meta(true, kind.tag(), rights & RIGHT_ALL)
     kmem_store(kmem, cap_slot_word(slot, 0), meta)
     kmem_store(kmem, cap_slot_word(slot, 1), obj_id)
     kmem_store(kmem, cap_slot_word(slot, 2), badge)
@@ -155,7 +155,7 @@ pub fn cspace_derive(
     }
     let src_rights = cap_meta_rights(src_meta)
     if !cap_has_rights(src_rights, RIGHT_GRANT) {
-        return KernelErr.InsufficientRights
+        return KernelErr.PermDenied
     }
     let dst_meta = kmem_load(kmem, cap_slot_word(dst_slot, 0))
     if cap_meta_valid(dst_meta) {
@@ -188,11 +188,11 @@ pub fn cspace_check(
     if !cap_meta_valid(meta) {
         return KernelErr.InvalidCap
     }
-    if cap_meta_kind(meta) != cap_kind_u8(expected_kind) {
+    if cap_meta_kind(meta) != expected_kind.tag() {
         return KernelErr.InvalidCap
     }
     if !cap_has_rights(cap_meta_rights(meta), needed_rights) {
-        return KernelErr.InsufficientRights
+        return KernelErr.PermDenied
     }
     KernelErr.Ok
 }

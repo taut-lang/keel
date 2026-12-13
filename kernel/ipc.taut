@@ -85,10 +85,10 @@ pub fn keel_task_create(kmem MutPtr[UInt64], tid Int, prio Int, asid Asid) Kerne
         return KernelErr.InvalidTask
     }
     let st = kmem_load(kmem, task_word(tid, 0))
-    if st != (task_state_u8(TaskState.Free) as UInt64) {
+    if st != (TaskState.Free.tag() as UInt64) {
         return KernelErr.InvalidTask
     }
-    kmem_store(kmem, task_word(tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+    kmem_store(kmem, task_word(tid, 0), TaskState.Ready.tag() as UInt64)
     kmem_store(kmem, task_word(tid, 1), prio as UInt64)
     kmem_store(kmem, task_word(tid, 2), asid.raw())
     kmem_store(kmem, task_word(tid, 3), 0 as UInt64)
@@ -111,7 +111,7 @@ pub fn task_set_prio(kmem MutPtr[UInt64], tid Int, prio Int) KernelErr {
 @mem.no_heap
 pub fn task_get_state(kmem MutPtr[UInt64], tid Int) UInt8 {
     if tid < 0 || tid >= 16 {
-        return task_state_u8(TaskState.Free)
+        return TaskState.Free.tag()
     }
     (kmem_load(kmem, task_word(tid, 0)) & (255 as UInt64)) as UInt8
 }
@@ -170,7 +170,7 @@ pub fn sched_pick_next(kmem MutPtr[UInt64], cur_tid Int) Int {
         decreases 16 - step
     {
         let st = kmem_load(kmem, task_word(probe, 0))
-        if st == (task_state_u8(TaskState.Ready) as UInt64) || st == (task_state_u8(TaskState.Running) as UInt64) {
+        if st == (TaskState.Ready.tag() as UInt64) || st == (TaskState.Running.tag() as UInt64) {
             let p = kmem_load(kmem, task_word(probe, 1))
             if !found || p > best_prio {
                 best_tid = probe
@@ -199,7 +199,7 @@ pub fn ipc_send_with_cap(
         return KernelErr.InvalidTask
     }
     let chk = cspace_check(kmem, cap_slot, CapKind.Endpoint, RIGHT_SEND)
-    if kernel_err_u8(chk) != kernel_err_u8(KernelErr.Ok) {
+    if chk.tag() != KernelErr.Ok.tag() {
         return chk
     }
     let ep_raw = cspace_get_object(kmem, cap_slot)
@@ -217,8 +217,8 @@ pub fn ipc_send_with_cap(
         let recv_tid = waiter_raw as Int
         // Zero-copy direct register transfer into receiver TCB and wake both tasks.
         task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
-        kmem_store(kmem, task_word(recv_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
-        kmem_store(kmem, task_word(sender_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+        kmem_store(kmem, task_word(recv_tid, 0), TaskState.Ready.tag() as UInt64)
+        kmem_store(kmem, task_word(sender_tid, 0), TaskState.Ready.tag() as UInt64)
         kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
         kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
         kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
@@ -228,7 +228,7 @@ pub fn ipc_send_with_cap(
     if ep_st == EP_IDLE {
         // Park sender message in its own TCB and mark endpoint waiting for receiver.
         task_store_regs(kmem, sender_tid, badge, m0, m1, m2, m3)
-        kmem_store(kmem, task_word(sender_tid, 0), task_state_u8(TaskState.BlockedSend) as UInt64)
+        kmem_store(kmem, task_word(sender_tid, 0), TaskState.BlockedSend.tag() as UInt64)
         kmem_store(kmem, ep_word(ep_id, 0), EP_SEND_WAIT)
         kmem_store(kmem, ep_word(ep_id, 2), sender_tid as UInt64)
         kmem_store(kmem, ep_word(ep_id, 3), badge)
@@ -248,7 +248,7 @@ pub fn ipc_recv_with_cap(
         return KernelErr.InvalidTask
     }
     let chk = cspace_check(kmem, cap_slot, CapKind.Endpoint, RIGHT_RECV)
-    if kernel_err_u8(chk) != kernel_err_u8(KernelErr.Ok) {
+    if chk.tag() != KernelErr.Ok.tag() {
         return chk
     }
     let ep_raw = cspace_get_object(kmem, cap_slot)
@@ -269,8 +269,8 @@ pub fn ipc_recv_with_cap(
         let m2 = kmem_load(kmem, task_word(sender_tid, 6))
         let m3 = kmem_load(kmem, task_word(sender_tid, 7))
         task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
-        kmem_store(kmem, task_word(sender_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
-        kmem_store(kmem, task_word(recv_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+        kmem_store(kmem, task_word(sender_tid, 0), TaskState.Ready.tag() as UInt64)
+        kmem_store(kmem, task_word(recv_tid, 0), TaskState.Ready.tag() as UInt64)
         kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
         kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
         kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
@@ -278,7 +278,7 @@ pub fn ipc_recv_with_cap(
         return KernelErr.Ok
     }
     if ep_st == EP_IDLE {
-        kmem_store(kmem, task_word(recv_tid, 0), task_state_u8(TaskState.BlockedRecv) as UInt64)
+        kmem_store(kmem, task_word(recv_tid, 0), TaskState.BlockedRecv.tag() as UInt64)
         kmem_store(kmem, ep_word(ep_id, 0), EP_RECV_WAIT)
         kmem_store(kmem, ep_word(ep_id, 1), recv_tid as UInt64)
         return KernelErr.Ok
@@ -301,6 +301,6 @@ pub fn ipc_reply(
         return KernelErr.InvalidTask
     }
     task_store_regs(kmem, target_tid, badge, m0, m1, m2, m3)
-    kmem_store(kmem, task_word(target_tid, 0), task_state_u8(TaskState.Ready) as UInt64)
+    kmem_store(kmem, task_word(target_tid, 0), TaskState.Ready.tag() as UInt64)
     KernelErr.Ok
 }
