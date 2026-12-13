@@ -1,10 +1,12 @@
 // Keel Microkernel — Tier 2 Exhaustive State-Space Model Checking (`@verify.model_check`)
 //
-// Models 3 core microkernel safety/liveness invariants + 3 negative-control
-// fault injections (proving each invariant catches real kernel bugs):
+// Models 5 core microkernel safety/liveness invariants + 5 negative-control
+// fault injections (10/10 models proving each invariant catches real kernel bugs):
 //   1. CSpace Capability Monotonicity & Transitive Revocation (+ escalation fault)
 //   2. Physical Frame Bitmap Allocator Conservation & Non-Aliasing (+ double-free fault)
 //   3. Synchronous IPC Rendezvous Deadlock-Freedom & Wakeup Consistency (+ lost-wakeup fault)
+//   4. M1 Address-Space Isolation & W^X across Sv39/EL1 Page Tables (+ W+X fault)
+//   5. M1 Syscall Capability Gating & User-Pointer Bounds Enforcement (+ cap-bypass fault)
 
 import std.verify
 import kernel
@@ -459,6 +461,346 @@ impl StateMachine for IpcModelState {
                 } else {
                     Err(ModelReject.Disabled)
                 }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 4 (M1): Address-Space Isolation & W^X Across Sv39 / EL1 Page Tables
+// ============================================================================
+
+pub record MmuMapModelState {
+    ktext_mapped Bool
+    kdata_mapped Bool
+    utext_mapped Bool
+    udata_mapped Bool
+    sv39_pte UInt64
+    a64_pte UInt64
+    wx_ok Bool
+    uk_isolated Bool
+}
+
+pub enum MmuMapEvent {
+    MapKernelText
+    MapKernelData
+    MapUserText
+    MapUserData
+    UnmapUser
+    FaultMapWxPage
+}
+
+pub pure fn init_mmu_model() MmuMapModelState {
+    MmuMapModelState {
+        ktext_mapped = false,
+        kdata_mapped = false,
+        utext_mapped = false,
+        udata_mapped = false,
+        sv39_pte = 0 as UInt64,
+        a64_pte = 0 as UInt64,
+        wx_ok = true,
+        uk_isolated = true,
+    }
+}
+
+pub pure fn mmu_safe_events(s MmuMapModelState) List[MmuMapEvent] {
+    discard s
+    [
+        MmuMapEvent.MapKernelText,
+        MmuMapEvent.MapKernelData,
+        MmuMapEvent.MapUserText,
+        MmuMapEvent.MapUserData,
+        MmuMapEvent.UnmapUser,
+    ]
+}
+
+pub pure fn mmu_fault_events(s MmuMapModelState) List[MmuMapEvent] {
+    discard s
+    [
+        MmuMapEvent.MapKernelText,
+        MmuMapEvent.MapUserText,
+        MmuMapEvent.FaultMapWxPage,
+    ]
+}
+
+pub pure fn inv_mmu_wx_all(s MmuMapModelState) Bool {
+    let sv_ok = s.sv39_pte == (0 as UInt64) || kernel.sv39_raw_is_wx_safe(s.sv39_pte)
+    let a64_ok = s.a64_pte == (0 as UInt64) || kernel.a64_raw_is_wx_safe(s.a64_pte)
+    s.wx_ok && sv_ok && a64_ok
+}
+
+pub pure fn inv_mmu_no_user_kernel_overlap(s MmuMapModelState) Bool {
+    s.uk_isolated
+}
+
+pub pure fn witness_both_rings_mapped(s MmuMapModelState) Bool {
+    s.ktext_mapped && s.kdata_mapped && s.utext_mapped && s.udata_mapped
+}
+
+@verify.model_check(
+    name = "keel_mmu_isolation_wx_safe",
+    init = init_mmu_model,
+    events = mmu_safe_events,
+    invariants = [inv_mmu_wx_all, inv_mmu_no_user_kernel_overlap],
+    witnesses = [witness_both_rings_mapped],
+    max_states = 256
+)
+@verify.model_check(
+    name = "keel_mmu_fault_wx_violation",
+    baseline = keel_mmu_isolation_wx_safe,
+    fault_action = FaultMapWxPage,
+    init = init_mmu_model,
+    events = mmu_fault_events,
+    invariants = [inv_mmu_wx_all, inv_mmu_no_user_kernel_overlap],
+    expect_violation = "inv_mmu_wx_all",
+    max_states = 256
+)
+impl StateMachine for MmuMapModelState {
+    type Event = MmuMapEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev MmuMapEvent) Result[MmuMapModelState, ModelReject] {
+        match ev {
+            MmuMapEvent.MapKernelText => {
+                if !self.ktext_mapped {
+                    let s_pte = kernel.sv39_make_leaf_raw(0x80000 as UInt64, true, false, true, false)
+                    let a_pte = kernel.a64_make_leaf_raw(0x40080 as UInt64, false, true, false)
+                    let iso = kernel.addr_ranges_disjoint(
+                        0x80000000 as UInt64,
+                        0x80008000 as UInt64,
+                        0x80010000 as UInt64,
+                        0x80018000 as UInt64,
+                    )
+                    Ok(MmuMapModelState {
+                            ..self,
+                            ktext_mapped = true,
+                            sv39_pte = s_pte,
+                            a64_pte = a_pte,
+                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
+                            uk_isolated = self.uk_isolated && iso,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MmuMapEvent.MapKernelData => {
+                if !self.kdata_mapped {
+                    let s_pte = kernel.sv39_make_leaf_raw(0x80009 as UInt64, true, true, false, false)
+                    let a_pte = kernel.a64_make_leaf_raw(0x40089 as UInt64, true, false, false)
+                    Ok(MmuMapModelState {
+                            ..self,
+                            kdata_mapped = true,
+                            sv39_pte = s_pte,
+                            a64_pte = a_pte,
+                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MmuMapEvent.MapUserText => {
+                if !self.utext_mapped {
+                    let s_pte = kernel.sv39_make_leaf_raw(0x80010 as UInt64, true, false, true, true)
+                    let a_pte = kernel.a64_make_leaf_raw(0x40090 as UInt64, false, true, true)
+                    let iso = kernel.addr_ranges_disjoint(
+                        0x80000000 as UInt64,
+                        0x8000F000 as UInt64,
+                        0x80010000 as UInt64,
+                        0x80014000 as UInt64,
+                    )
+                    Ok(MmuMapModelState {
+                            ..self,
+                            utext_mapped = true,
+                            sv39_pte = s_pte,
+                            a64_pte = a_pte,
+                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
+                            uk_isolated = self.uk_isolated && iso,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MmuMapEvent.MapUserData => {
+                if !self.udata_mapped {
+                    let s_pte = kernel.sv39_make_leaf_raw(0x80014 as UInt64, true, true, false, true)
+                    let a_pte = kernel.a64_make_leaf_raw(0x40094 as UInt64, true, false, true)
+                    Ok(MmuMapModelState {
+                            ..self,
+                            udata_mapped = true,
+                            sv39_pte = s_pte,
+                            a64_pte = a_pte,
+                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MmuMapEvent.UnmapUser => {
+                if self.utext_mapped || self.udata_mapped {
+                    Ok(MmuMapModelState { ..self, utext_mapped = false, udata_mapped = false })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MmuMapEvent.FaultMapWxPage => {
+                // Negative-control bug: forge a W+X Sv39 leaf PTE (bits 2 and 3 both set!).
+                let base_rw = kernel.sv39_make_leaf_raw(0x80010 as UInt64, true, true, false, true)
+                let bad_wx = base_rw | (8 as UInt64)
+                Ok(MmuMapModelState { ..self, sv39_pte = bad_wx, wx_ok = kernel.sv39_raw_is_wx_safe(bad_wx) })
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 5 (M1): Syscall Capability Gating & User-Pointer Bounds Enforcement
+// ============================================================================
+
+pub record SyscallGateModelState {
+    allowed_calls Int
+    denied_caps Int
+    denied_ptrs Int
+    unauth_exec Bool
+    kernel_ptr_leak Bool
+}
+
+pub enum SyscallGateEvent {
+    ValidConsoleWrite
+    ValidIpcSend
+    UnauthIpcSendReadOnly
+    ForgedKernelConsolePtr
+    FaultBypassCapCheck
+}
+
+pub pure fn init_syscall_gate() SyscallGateModelState {
+    SyscallGateModelState {
+        allowed_calls = 0,
+        denied_caps = 0,
+        denied_ptrs = 0,
+        unauth_exec = false,
+        kernel_ptr_leak = false,
+    }
+}
+
+pub pure fn syscall_safe_events(s SyscallGateModelState) List[SyscallGateEvent] {
+    discard s
+    [
+        SyscallGateEvent.ValidConsoleWrite,
+        SyscallGateEvent.ValidIpcSend,
+        SyscallGateEvent.UnauthIpcSendReadOnly,
+        SyscallGateEvent.ForgedKernelConsolePtr,
+    ]
+}
+
+pub pure fn syscall_fault_events(s SyscallGateModelState) List[SyscallGateEvent] {
+    discard s
+    [
+        SyscallGateEvent.ValidConsoleWrite,
+        SyscallGateEvent.UnauthIpcSendReadOnly,
+        SyscallGateEvent.FaultBypassCapCheck,
+    ]
+}
+
+pub pure fn inv_syscall_no_unauth_exec(s SyscallGateModelState) Bool {
+    !s.unauth_exec
+}
+
+pub pure fn inv_syscall_no_kernel_ptr_leak(s SyscallGateModelState) Bool {
+    !s.kernel_ptr_leak
+}
+
+pub pure fn witness_syscall_allowed_and_denied(s SyscallGateModelState) Bool {
+    s.allowed_calls >= 2 && s.denied_caps >= 1 && s.denied_ptrs >= 1
+}
+
+@verify.model_check(
+    name = "keel_syscall_cap_gate_safe",
+    init = init_syscall_gate,
+    events = syscall_safe_events,
+    invariants = [inv_syscall_no_unauth_exec, inv_syscall_no_kernel_ptr_leak],
+    witnesses = [witness_syscall_allowed_and_denied],
+    max_states = 256
+)
+@verify.model_check(
+    name = "keel_syscall_fault_cap_bypass",
+    baseline = keel_syscall_cap_gate_safe,
+    fault_action = FaultBypassCapCheck,
+    init = init_syscall_gate,
+    events = syscall_fault_events,
+    invariants = [inv_syscall_no_unauth_exec, inv_syscall_no_kernel_ptr_leak],
+    expect_violation = "inv_syscall_no_unauth_exec",
+    max_states = 256
+)
+impl StateMachine for SyscallGateModelState {
+    type Event = SyscallGateEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev SyscallGateEvent) Result[SyscallGateModelState, ModelReject] {
+        match ev {
+            SyscallGateEvent.ValidConsoleWrite => {
+                if self.allowed_calls >= 2 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cap_ok = kernel.syscall_cap_allowed(1 as UInt64, true, kernel.RIGHT_WRITE)
+                    let ptr_ok = kernel.user_buf_in_range(
+                        0x80011000 as UInt64,
+                        45 as UInt64,
+                        0x80011000 as UInt64,
+                        0x80012000 as UInt64,
+                    )
+                    if cap_ok && ptr_ok {
+                        Ok(SyscallGateModelState { ..self, allowed_calls = self.allowed_calls + 1 })
+                    } else {
+                        Ok(SyscallGateModelState { ..self, unauth_exec = true })
+                    }
+                }
+            },
+            SyscallGateEvent.ValidIpcSend => {
+                if self.allowed_calls >= 2 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cap_ok = kernel.syscall_cap_allowed(2 as UInt64, true, kernel.RIGHT_SEND)
+                    if cap_ok {
+                        Ok(SyscallGateModelState { ..self, allowed_calls = self.allowed_calls + 1 })
+                    } else {
+                        Ok(SyscallGateModelState { ..self, unauth_exec = true })
+                    }
+                }
+            },
+            SyscallGateEvent.UnauthIpcSendReadOnly => {
+                if self.denied_caps >= 1 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // User passes READ-only cap to IpcSend -> kernel MUST deny!
+                    let cap_ok = kernel.syscall_cap_allowed(2 as UInt64, true, kernel.RIGHT_READ)
+                    if cap_ok {
+                        Ok(SyscallGateModelState { ..self, unauth_exec = true })
+                    } else {
+                        Ok(SyscallGateModelState { ..self, denied_caps = self.denied_caps + 1 })
+                    }
+                }
+            },
+            SyscallGateEvent.ForgedKernelConsolePtr => {
+                if self.denied_ptrs >= 1 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // User passes kernel text/MMIO pointer -> kernel MUST reject!
+                    let ptr_ok = kernel.user_buf_in_range(
+                        0x00100000 as UInt64,
+                        8 as UInt64,
+                        0x80011000 as UInt64,
+                        0x80012000 as UInt64,
+                    )
+                    if ptr_ok {
+                        Ok(SyscallGateModelState { ..self, kernel_ptr_leak = true })
+                    } else {
+                        Ok(SyscallGateModelState { ..self, denied_ptrs = self.denied_ptrs + 1 })
+                    }
+                }
+            },
+            SyscallGateEvent.FaultBypassCapCheck => {
+                // Negative-control bug: execute IpcSend even though cap lacks RIGHT_SEND.
+                Ok(SyscallGateModelState { ..self, unauth_exec = true })
             },
         }
     }

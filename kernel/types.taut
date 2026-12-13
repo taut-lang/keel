@@ -1,9 +1,9 @@
 // Keel Microkernel — Core Nominal Types, Compact Tag Enums & Static Arena Layout
 // Strictly zero kernel heap (`@mem.no_heap`) across RISC-V 64 and AArch64.
+// Uses native D-60 `@ffi.repr` `.tag()` directly inside `@mem.no_heap` (DEF-63/DEF-64 closed).
 
 import std.ffi
 import std.mem
-import std.verify
 
 // Nominal zero-cost kernel identifiers and address spaces (D-54).
 @distinct
@@ -34,7 +34,8 @@ pub type EndpointId = UInt64
 @derive(Eq, Ord)
 pub type Asid = UInt64
 
-// Compact 1-byte kernel enumerations (D-60).
+// Compact 1-byte kernel enumerations (D-60: auto-synthesized `@mem.no_heap` `.tag()`,
+// with uncalled `from_tag`/`name` derives cleanly pruned under `--lib obj --no-runtime`).
 @ffi.repr(UInt8)
 pub enum CapKind {
     Null = 0,
@@ -48,13 +49,14 @@ pub enum CapKind {
 @ffi.repr(UInt8)
 pub enum SyscallOp {
     Yield = 0,
-    Send = 1,
-    Recv = 2,
-    Reply = 3,
-    CapDerive = 4,
-    CapRevoke = 5,
-    FrameAlloc = 6,
-    FrameFree = 7,
+    ConsoleWrite = 1,
+    IpcSend = 2,
+    IpcRecv = 3,
+    IpcReply = 4,
+    GetTaskId = 5,
+    Exit = 6,
+    CapDerive = 7,
+    CapRevoke = 8,
 }
 
 @ffi.repr(UInt8)
@@ -72,212 +74,15 @@ pub enum KernelErr {
     Ok = 0,
     OutOfMemory = 1,
     InvalidCap = 2,
-    InsufficientRights = 3,
+    PermDenied = 3,
     InvalidSlot = 4,
     DoubleFree = 5,
     WxViolation = 6,
     Unaligned = 7,
     WouldBlock = 8,
     InvalidTask = 9,
-}
-
-// Exhaustive zero-heap tag, decode & static `.rodata` name helpers (override hosted derives;
-// 100% `@mem.no_heap`, zero `Option`/`Text` heap allocation under `--no-runtime`).
-impl CapKind {
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn tag(self) UInt8 {
-        cap_kind_u8(self)
-    }
-
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn from_tag(v UInt8) CapKind {
-        match v {
-            1 => CapKind.Frame,
-            2 => CapKind.Endpoint,
-            3 => CapKind.Task,
-            4 => CapKind.Irq,
-            5 => CapKind.Console,
-            _ => CapKind.Null,
-        }
-    }
-
-    @mem.no_heap
-    pub pure fn name(self) Ptr[UInt8] {
-        match self {
-            CapKind.Null => c"Null",
-            CapKind.Frame => c"Frame",
-            CapKind.Endpoint => c"Endpoint",
-            CapKind.Task => c"Task",
-            CapKind.Irq => c"Irq",
-            CapKind.Console => c"Console",
-        }
-    }
-}
-
-impl SyscallOp {
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn tag(self) UInt8 {
-        match self {
-            SyscallOp.Yield => 0 as UInt8,
-            SyscallOp.Send => 1 as UInt8,
-            SyscallOp.Recv => 2 as UInt8,
-            SyscallOp.Reply => 3 as UInt8,
-            SyscallOp.CapDerive => 4 as UInt8,
-            SyscallOp.CapRevoke => 5 as UInt8,
-            SyscallOp.FrameAlloc => 6 as UInt8,
-            SyscallOp.FrameFree => 7 as UInt8,
-        }
-    }
-
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn from_tag(v UInt8) SyscallOp {
-        match v {
-            1 => SyscallOp.Send,
-            2 => SyscallOp.Recv,
-            3 => SyscallOp.Reply,
-            4 => SyscallOp.CapDerive,
-            5 => SyscallOp.CapRevoke,
-            6 => SyscallOp.FrameAlloc,
-            7 => SyscallOp.FrameFree,
-            _ => SyscallOp.Yield,
-        }
-    }
-
-    @mem.no_heap
-    pub pure fn name(self) Ptr[UInt8] {
-        match self {
-            SyscallOp.Yield => c"Yield",
-            SyscallOp.Send => c"Send",
-            SyscallOp.Recv => c"Recv",
-            SyscallOp.Reply => c"Reply",
-            SyscallOp.CapDerive => c"CapDerive",
-            SyscallOp.CapRevoke => c"CapRevoke",
-            SyscallOp.FrameAlloc => c"FrameAlloc",
-            SyscallOp.FrameFree => c"FrameFree",
-        }
-    }
-}
-
-impl TaskState {
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn tag(self) UInt8 {
-        task_state_u8(self)
-    }
-
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn from_tag(v UInt8) TaskState {
-        match v {
-            1 => TaskState.Ready,
-            2 => TaskState.Running,
-            3 => TaskState.BlockedSend,
-            4 => TaskState.BlockedRecv,
-            5 => TaskState.Dead,
-            _ => TaskState.Free,
-        }
-    }
-
-    @mem.no_heap
-    pub pure fn name(self) Ptr[UInt8] {
-        match self {
-            TaskState.Free => c"Free",
-            TaskState.Ready => c"Ready",
-            TaskState.Running => c"Running",
-            TaskState.BlockedSend => c"BlockedSend",
-            TaskState.BlockedRecv => c"BlockedRecv",
-            TaskState.Dead => c"Dead",
-        }
-    }
-}
-
-impl KernelErr {
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn tag(self) UInt8 {
-        kernel_err_u8(self)
-    }
-
-    @mem.no_heap
-    @verify.checkfree
-    pub pure fn from_tag(v UInt8) KernelErr {
-        match v {
-            0 => KernelErr.Ok,
-            1 => KernelErr.OutOfMemory,
-            2 => KernelErr.InvalidCap,
-            3 => KernelErr.InsufficientRights,
-            4 => KernelErr.InvalidSlot,
-            5 => KernelErr.DoubleFree,
-            6 => KernelErr.WxViolation,
-            7 => KernelErr.Unaligned,
-            8 => KernelErr.WouldBlock,
-            _ => KernelErr.InvalidTask,
-        }
-    }
-
-    @mem.no_heap
-    pub pure fn name(self) Ptr[UInt8] {
-        match self {
-            KernelErr.Ok => c"Ok",
-            KernelErr.OutOfMemory => c"OutOfMemory",
-            KernelErr.InvalidCap => c"InvalidCap",
-            KernelErr.InsufficientRights => c"InsufficientRights",
-            KernelErr.InvalidSlot => c"InvalidSlot",
-            KernelErr.DoubleFree => c"DoubleFree",
-            KernelErr.WxViolation => c"WxViolation",
-            KernelErr.Unaligned => c"Unaligned",
-            KernelErr.WouldBlock => c"WouldBlock",
-            KernelErr.InvalidTask => c"InvalidTask",
-        }
-    }
-}
-
-// Exhaustive zero-heap tag accessors (switch-lowered, `@mem.no_heap` verified).
-@mem.no_heap
-@verify.checkfree
-pub pure fn cap_kind_u8(k CapKind) UInt8 {
-    match k {
-        CapKind.Null => 0 as UInt8,
-        CapKind.Frame => 1 as UInt8,
-        CapKind.Endpoint => 2 as UInt8,
-        CapKind.Task => 3 as UInt8,
-        CapKind.Irq => 4 as UInt8,
-        CapKind.Console => 5 as UInt8,
-    }
-}
-
-@mem.no_heap
-@verify.checkfree
-pub pure fn task_state_u8(s TaskState) UInt8 {
-    match s {
-        TaskState.Free => 0 as UInt8,
-        TaskState.Ready => 1 as UInt8,
-        TaskState.Running => 2 as UInt8,
-        TaskState.BlockedSend => 3 as UInt8,
-        TaskState.BlockedRecv => 4 as UInt8,
-        TaskState.Dead => 5 as UInt8,
-    }
-}
-
-@mem.no_heap
-@verify.checkfree
-pub pure fn kernel_err_u8(e KernelErr) UInt8 {
-    match e {
-        KernelErr.Ok => 0 as UInt8,
-        KernelErr.OutOfMemory => 1 as UInt8,
-        KernelErr.InvalidCap => 2 as UInt8,
-        KernelErr.InsufficientRights => 3 as UInt8,
-        KernelErr.InvalidSlot => 4 as UInt8,
-        KernelErr.DoubleFree => 5 as UInt8,
-        KernelErr.WxViolation => 6 as UInt8,
-        KernelErr.Unaligned => 7 as UInt8,
-        KernelErr.WouldBlock => 8 as UInt8,
-        KernelErr.InvalidTask => 9 as UInt8,
-    }
+    InvalidSyscall = 10,
+    BadUserPtr = 11,
 }
 
 // Capability rights bitmask constants.
@@ -306,7 +111,8 @@ pub const MAX_ENDPOINTS Int = 16
 //   [8..264)   CSpace table: 64 slots x 4 words (meta, obj_id, badge, parent_slot)
 //   [264..392) Task table:   16 tasks x 8 words (state, prio, asid, badge_rx, msg0..msg3)
 //   [392..456) Endpoint tbl: 16 eps   x 4 words (state, waiter_tid, sender_tid, pending_badge)
-//   [456..512) Reserved for future M1 timer/IRQ counters
+//   [456..464) M1 Trap/Syscall telemetry counters (total_syscalls, cap_denials, bad_ptrs, user_exit)
+//   [464..512) Reserved for future M2 timer/IRQ counters
 pub const KMEM_MIN_WORDS Int = 512
 pub const KMEM_MIN_BYTES UInt64 = 4096 as UInt64
 
@@ -325,9 +131,51 @@ pub const TASK_STRIDE Int = 8
 pub const EP_TABLE_OFF Int = 392
 pub const EP_STRIDE Int = 4
 
+pub const STAT_SYSCALL_COUNT Int = 456
+pub const STAT_CAP_DENY_COUNT Int = 457
+pub const STAT_BAD_PTR_COUNT Int = 458
+pub const STAT_LAST_USER_EXIT Int = 459
+
+// Static BootInfo descriptor layout (18 x UInt64 words in `.bss`, populated by `hal.S`).
+pub const BOOT_INFO_WORDS Int = 18
+pub const BOOT_KMEM_BASE Int = 0
+pub const BOOT_KMEM_BYTES Int = 1
+pub const BOOT_PT_BASE Int = 2
+pub const BOOT_KTEXT_START Int = 3
+pub const BOOT_KTEXT_END Int = 4
+pub const BOOT_KRO_START Int = 5
+pub const BOOT_KRO_END Int = 6
+pub const BOOT_KDATA_START Int = 7
+pub const BOOT_KDATA_END Int = 8
+pub const BOOT_UTEXT_START Int = 9
+pub const BOOT_UTEXT_END Int = 10
+pub const BOOT_URO_START Int = 11
+pub const BOOT_URO_END Int = 12
+pub const BOOT_UDATA_START Int = 13
+pub const BOOT_UDATA_END Int = 14
+pub const BOOT_USER_ENTRY Int = 15
+pub const BOOT_USER_SP Int = 16
+pub const BOOT_ACTIVE_TID Int = 17
+
+// Unified cross-architecture TrapFrame prefix (first 10 words of 32-word 256B stack frame).
+pub const TRAP_FRAME_WORDS Int = 10
+pub const TF_OP Int = 0
+pub const TF_A0 Int = 1
+pub const TF_A1 Int = 2
+pub const TF_A2 Int = 3
+pub const TF_A3 Int = 4
+pub const TF_A4 Int = 5
+pub const TF_EPC Int = 6
+pub const TF_CAUSE Int = 7
+pub const TF_TVAL Int = 8
+pub const TF_USP Int = 9
+
+// Trap dispatch return markers between Pure-Taut `keel_trap_dispatch` and `hal.S`.
+pub const TRAP_RET_RESUME UInt64 = 0 as UInt64
+pub const TRAP_RET_EXIT_TAG UInt64 = 0x4000000000000000 as UInt64
+pub const TRAP_RET_FAULT_TAG UInt64 = 0x2000000000000000 as UInt64
+
 // Safe bounded word accessors into the statically reserved `.bss` kernel arena.
-// Uses volatile 64-bit accesses so bare-metal MMU-off AArch64 (Device-nGnRnE)
-// never fuses 8-byte writes into unaligned 16-byte SIMD stores.
 @mem.no_heap
 pub fn kmem_load(kmem MutPtr[UInt64], word_idx Int) UInt64
     requires word_idx >= 0 && word_idx < 512
@@ -348,6 +196,51 @@ pub fn kmem_store(kmem MutPtr[UInt64], word_idx Int, val UInt64)
         let base_addr = kmem as UInt64
         let byte_off = (word_idx as UInt64) * (8 as UInt64)
         let p = wrapping { base_addr + byte_off } as MutPtr[UInt64]
+        p.write_volatile(val)
+    }
+}
+
+// Bounded accessors for `BootInfo` (18 words) and `TrapFrame` prefix (10 words).
+@mem.no_heap
+pub fn boot_info_load(info_addr UInt64, idx Int) UInt64
+    requires idx >= 0 && idx < 18
+{
+    unsafe {
+        let byte_off = (idx as UInt64) * (8 as UInt64)
+        let p = wrapping { info_addr + byte_off } as Ptr[UInt64]
+        p.read_volatile()
+    }
+}
+
+@mem.no_heap
+pub fn boot_info_store(info_addr UInt64, idx Int, val UInt64)
+    requires idx >= 0 && idx < 18
+{
+    unsafe {
+        let byte_off = (idx as UInt64) * (8 as UInt64)
+        let p = wrapping { info_addr + byte_off } as MutPtr[UInt64]
+        p.write_volatile(val)
+    }
+}
+
+@mem.no_heap
+pub fn tf_load(tf_addr UInt64, idx Int) UInt64
+    requires idx >= 0 && idx < 10
+{
+    unsafe {
+        let byte_off = (idx as UInt64) * (8 as UInt64)
+        let p = wrapping { tf_addr + byte_off } as Ptr[UInt64]
+        p.read_volatile()
+    }
+}
+
+@mem.no_heap
+pub fn tf_store(tf_addr UInt64, idx Int, val UInt64)
+    requires idx >= 0 && idx < 10
+{
+    unsafe {
+        let byte_off = (idx as UInt64) * (8 as UInt64)
+        let p = wrapping { tf_addr + byte_off } as MutPtr[UInt64]
         p.write_volatile(val)
     }
 }

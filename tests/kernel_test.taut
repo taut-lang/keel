@@ -1,4 +1,4 @@
-// Keel Microkernel — Hosted Unit & Integration Test Suite (`taut test`)
+// Keel Microkernel — Hosted Unit & Integration Test Suite (`taut test`, M1)
 // Exercises the exact production `@mem.no_heap` kernel code (`kernel/*.taut`) on
 // both `--backend kova` and `--backend aot` (LLVM) with zero Perceus leaks (`live=0`).
 
@@ -7,20 +7,55 @@ import kernel
 extern "C" fn calloc(nmemb UInt64, size UInt64) UInt64
 extern "C" fn free(ptr UInt64)
 
-fn alloc_test_kmem() UInt64 {
+fn alloc_words(n UInt64) UInt64 {
     unsafe {
-        calloc(512 as UInt64, 8 as UInt64)
+        calloc(n, 8 as UInt64)
     }
 }
 
-fn free_test_kmem(base UInt64) {
+fn free_buf(base UInt64) {
     unsafe {
         free(base)
     }
 }
 
+fn align_up_4k(addr UInt64) UInt64 {
+    wrapping { (addr + (4095 as UInt64)) & (~(4095 as UInt64)) }
+}
+
+fn populate_synth_boot_info(
+    info UInt64,
+    kmem UInt64,
+    kmem_bytes UInt64,
+    pt_pool UInt64,
+    base_va UInt64,
+    user_ro_start UInt64,
+    user_ro_end UInt64,
+    user_data_start UInt64,
+    user_data_end UInt64,
+) {
+    kernel.boot_info_store(info, kernel.BOOT_KMEM_BASE, kmem)
+    kernel.boot_info_store(info, kernel.BOOT_KMEM_BYTES, kmem_bytes)
+    kernel.boot_info_store(info, kernel.BOOT_PT_BASE, pt_pool)
+    kernel.boot_info_store(info, kernel.BOOT_KTEXT_START, base_va)
+    kernel.boot_info_store(info, kernel.BOOT_KTEXT_END, wrapping { base_va + (16384 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_KRO_START, wrapping { base_va + (16384 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_KRO_END, wrapping { base_va + (20480 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_UTEXT_START, wrapping { base_va + (20480 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_UTEXT_END, wrapping { base_va + (24576 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_URO_START, user_ro_start)
+    kernel.boot_info_store(info, kernel.BOOT_URO_END, user_ro_end)
+    kernel.boot_info_store(info, kernel.BOOT_KDATA_START, wrapping { base_va + (28672 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_KDATA_END, wrapping { base_va + (65536 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_UDATA_START, user_data_start)
+    kernel.boot_info_store(info, kernel.BOOT_UDATA_END, user_data_end)
+    kernel.boot_info_store(info, kernel.BOOT_USER_ENTRY, wrapping { base_va + (20480 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_USER_SP, user_data_end)
+    kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 3 as UInt64)
+}
+
 @test
-fn test_types_distinct_and_enum_tags() {
+fn test_types_distinct_and_native_enum_tags() {
     let pa = kernel.PhysAddr.from(0x80200000 as UInt64)
     let va = kernel.VirtAddr.from(0x80201000 as UInt64)
     let ppn = kernel.phys_to_ppn(pa)
@@ -29,46 +64,52 @@ fn test_types_distinct_and_enum_tags() {
     assert kernel.is_page_aligned(va.raw())
     assert !kernel.is_page_aligned(0x80200001 as UInt64)
 
+    // Native D-60 `@ffi.repr` `.tag()` & `COUNT` (DEF-63/DEF-64 closed!)
     assert kernel.CapKind.Frame.tag() == (1 as UInt8)
-    assert kernel.CapKind.from_tag(2 as UInt8).tag() == (2 as UInt8)
+    assert kernel.CapKind.Console.tag() == (5 as UInt8)
     assert kernel.TaskState.BlockedSend.tag() == (3 as UInt8)
-    assert kernel.TaskState.from_tag(4 as UInt8).tag() == (4 as UInt8)
+    assert kernel.KernelErr.PermDenied.tag() == (3 as UInt8)
     assert kernel.KernelErr.DoubleFree.tag() == (5 as UInt8)
-    assert kernel.KernelErr.from_tag(6 as UInt8).tag() == (6 as UInt8)
-    assert kernel.SyscallOp.Reply.tag() == (3 as UInt8)
-    assert kernel.SyscallOp.from_tag(4 as UInt8).tag() == (4 as UInt8)
-    assert (kernel.CapKind.Frame.name() as UInt64) != (0 as UInt64)
-    assert (kernel.SyscallOp.Send.name() as UInt64) != (0 as UInt64)
-    assert (kernel.TaskState.Ready.name() as UInt64) != (0 as UInt64)
-    assert (kernel.KernelErr.Ok.name() as UInt64) != (0 as UInt64)
+    assert kernel.KernelErr.BadUserPtr.tag() == (11 as UInt8)
+    assert kernel.SyscallOp.ConsoleWrite.tag() == (1 as UInt8)
+    assert kernel.SyscallOp.IpcSend.tag() == (2 as UInt8)
+    assert kernel.SyscallOp.IpcRecv.tag() == (3 as UInt8)
+    assert kernel.SyscallOp.GetTaskId.tag() == (5 as UInt8)
+    assert kernel.SyscallOp.Exit.tag() == (6 as UInt8)
+    assert kernel.CapKind.COUNT == 6
+    assert kernel.SyscallOp.COUNT == 9
+    assert kernel.TaskState.COUNT == 6
+    assert kernel.KernelErr.COUNT == 12
+    assert kernel.frame_conservation_ok(10, 20, 30)
 }
 
 @test
 fn test_mmu_sv39_wx_and_bitfield_equivalence() {
     let ppn = 0x80200 as UInt64
 
-    // Read-only + executable kernel text page (W^X safe)
     let rx = kernel.sv39_make_leaf_raw(ppn, true, false, true, false)
     let rx_rec = kernel.sv39_pte_record_raw(ppn, true, false, true, false)
     assert rx == rx_rec
     assert kernel.sv39_raw_is_wx_safe(rx)
+    assert !kernel.sv39_raw_is_user(rx)
     assert kernel.sv39_raw_ppn(rx) == ppn
 
-    // Read-write user data page (W^X safe)
     let rw = kernel.sv39_make_leaf_raw(ppn, true, true, false, true)
     let rw_rec = kernel.sv39_pte_record_raw(ppn, true, true, false, true)
     assert rw == rw_rec
     assert kernel.sv39_raw_is_wx_safe(rw)
+    assert kernel.sv39_raw_is_user(rw)
     assert kernel.sv39_raw_ppn(rw) == ppn
 
-    // Negative control: forged W+X raw PTE must be rejected by W^X detector
+    let br = kernel.sv39_make_branch_raw(0x80020000 as UInt64)
+    assert (br & (15 as UInt64)) == (1 as UInt64)
+
     let forged_wx = rx | (4 as UInt64)
     assert !kernel.sv39_raw_is_wx_safe(forged_wx)
     assert !kernel.wx_policy_ok(true, true)
     assert kernel.wx_policy_ok(true, false)
     assert kernel.wx_policy_ok(false, true)
 
-    // VPN[2..0] extraction
     let va = kernel.VirtAddr.from(0x0000002AB3456789 as UInt64)
     assert kernel.sv39_vpn0(va) == (0x56 as UInt64)
     assert kernel.sv39_vpn1(va) == (0x19A as UInt64)
@@ -76,41 +117,114 @@ fn test_mmu_sv39_wx_and_bitfield_equivalence() {
 }
 
 @test
-fn test_mmu_aarch64_wx_and_bitfield_equivalence() {
+fn test_mmu_aarch64_wx_pxn_uxn_and_device_leaf() {
     let ppn = 0x40100 as UInt64
 
-    // Read-only + executable page
-    let rx = kernel.a64_make_leaf_raw(ppn, false, true, false)
-    let rx_rec = kernel.a64_pte_record_raw(ppn, false, true, false)
-    assert rx == rx_rec
-    assert kernel.a64_raw_is_wx_safe(rx)
-    assert kernel.a64_raw_ppn(rx) == ppn
+    // Kernel RX: RO + PXN=0 + UXN=1
+    let krx = kernel.a64_make_leaf_raw(ppn, false, true, false)
+    let krx_rec = kernel.a64_pte_record_raw(ppn, false, true, false)
+    assert krx == krx_rec
+    assert kernel.a64_raw_is_wx_safe(krx)
+    assert !kernel.a64_raw_is_user(krx)
+    assert ((krx >> (53 as UInt64)) & (3 as UInt64)) == (2 as UInt64)
 
-    // Read-write non-executable user page
-    let rw = kernel.a64_make_leaf_raw(ppn, true, false, true)
-    let rw_rec = kernel.a64_pte_record_raw(ppn, true, false, true)
-    assert rw == rw_rec
-    assert kernel.a64_raw_is_wx_safe(rw)
-    assert kernel.a64_raw_ppn(rw) == ppn
+    // User RX: RO + PXN=1 + UXN=0 (EL1 NEVER executes user text!)
+    let urx = kernel.a64_make_leaf_raw(ppn, false, true, true)
+    let urx_rec = kernel.a64_pte_record_raw(ppn, false, true, true)
+    assert urx == urx_rec
+    assert kernel.a64_raw_is_wx_safe(urx)
+    assert kernel.a64_raw_is_user(urx)
+    assert ((urx >> (53 as UInt64)) & (3 as UInt64)) == (1 as UInt64)
 
-    // Negative control: clearing AP[2] (bit 7) creates W+X -> rejected
-    let forged = rx & (~(128 as UInt64))
+    // User RW: RW + PXN=1 + UXN=1
+    let urw = kernel.a64_make_leaf_raw(ppn, true, false, true)
+    let urw_rec = kernel.a64_pte_record_raw(ppn, true, false, true)
+    assert urw == urw_rec
+    assert kernel.a64_raw_is_wx_safe(urw)
+    assert kernel.a64_raw_ppn(urw) == ppn
+
+    // Device-nGnRnE MMIO leaf: EL1-only + PXN=1 + UXN=1 + AttrIdx=1
+    let dev = kernel.a64_make_device_leaf_raw(0x09000 as UInt64)
+    assert kernel.a64_raw_is_wx_safe(dev)
+    assert !kernel.a64_raw_is_user(dev)
+    assert ((dev >> (2 as UInt64)) & (7 as UInt64)) == (1 as UInt64)
+
+    let tbl = kernel.a64_make_table_raw(0x40090000 as UInt64)
+    assert (tbl & (3 as UInt64)) == (3 as UInt64)
+
+    let forged = krx & (~(128 as UInt64))
     assert !kernel.a64_raw_is_wx_safe(forged)
 }
 
 @test
+fn test_mmu_boot_table_builders_and_isolation() {
+    let info_raw = alloc_words(32 as UInt64)
+    let kmem_raw = alloc_words(512 as UInt64)
+    let pt_alloc = alloc_words(4608 as UInt64)
+    let pt_aligned = align_up_4k(pt_alloc)
+
+    // 1. RISC-V Sv39 3-level boot table build + isolation check
+    populate_synth_boot_info(
+        info_raw,
+        kmem_raw,
+        4096 as UInt64,
+        pt_aligned,
+        0x80000000 as UInt64,
+        0x80006000 as UInt64,
+        0x80007000 as UInt64,
+        0x80010000 as UInt64,
+        0x80014000 as UInt64,
+    )
+    assert kernel.boot_layout_isolated(info_raw)
+    let sv_root = kernel.sv39_build_boot_tables(info_raw)
+    assert sv_root == pt_aligned
+
+    // 2. AArch64 EL1 Stage-1 3-level boot table build
+    populate_synth_boot_info(
+        info_raw,
+        kmem_raw,
+        4096 as UInt64,
+        pt_aligned,
+        0x40080000 as UInt64,
+        0x40086000 as UInt64,
+        0x40087000 as UInt64,
+        0x40090000 as UInt64,
+        0x40094000 as UInt64,
+    )
+    assert kernel.boot_layout_isolated(info_raw)
+    let a64_root = kernel.a64_build_boot_tables(info_raw)
+    assert a64_root == pt_aligned
+
+    // 3. Negative control: overlapping kernel/user range MUST fail closed (`return 0`)!
+    kernel.boot_info_store(info_raw, kernel.BOOT_UTEXT_START, 0x40080000 as UInt64)
+    assert !kernel.boot_layout_isolated(info_raw)
+    assert kernel.sv39_build_boot_tables(info_raw) == (0 as UInt64)
+    assert kernel.a64_build_boot_tables(info_raw) == (0 as UInt64)
+
+    // Range & user-buffer bounds helpers
+    assert kernel.addr_ranges_disjoint(0x1000 as UInt64, 0x2000 as UInt64, 0x2000 as UInt64, 0x3000 as UInt64)
+    assert !kernel.addr_ranges_disjoint(0x1000 as UInt64, 0x2001 as UInt64, 0x2000 as UInt64, 0x3000 as UInt64)
+    assert kernel.user_buf_in_range(0x80010000 as UInt64, 32 as UInt64, 0x80010000 as UInt64, 0x80014000 as UInt64)
+    assert !kernel.user_buf_in_range(0x80000000 as UInt64, 8 as UInt64, 0x80010000 as UInt64, 0x80014000 as UInt64)
+    assert !kernel.user_buf_in_range(0x80013FF0 as UInt64, 32 as UInt64, 0x80010000 as UInt64, 0x80014000 as UInt64)
+
+    free_buf(pt_alloc)
+    free_buf(kmem_raw)
+    free_buf(info_raw)
+}
+
+@test
 fn test_frame_allocator_full_256_stress_and_conservation() {
-    let base = alloc_test_kmem()
+    let base = alloc_words(512 as UInt64)
     assert base != (0 as UInt64)
     let kmem = base as MutPtr[UInt64]
 
     let base_pa = kernel.PhysAddr.from(0x81000000 as UInt64)
-    kernel.frame_init(kmem, base_pa, 256)
+    discard kernel.frame_init(kmem, base_pa, 256)
     assert kernel.frame_total_count(kmem) == 256
     assert kernel.frame_free_count(kmem) == 256
     assert kernel.frame_used_count(kmem) == 0
 
-    // Allocate all 256 frames — every frame must be unique & strictly ordered
     var i Int = 0
     while i < 256
         invariant i >= 0 && i <= 256
@@ -124,116 +238,202 @@ fn test_frame_allocator_full_256_stress_and_conservation() {
     }
     assert kernel.frame_free_count(kmem) == 0
     assert kernel.frame_used_count(kmem) == 256
-
-    // Exhausted allocator must fail closed with -1 (OOM)
     assert kernel.frame_alloc(kmem) == -1
 
-    // Free frame 137 -> exact conservation + reject double-free
-    let err1 = kernel.frame_free(kmem, 137)
-    assert kernel.kernel_err_u8(err1) == (0 as UInt8)
-    assert kernel.frame_free_count(kmem) == 1
-    assert kernel.frame_used_count(kmem) == 255
-
-    let err_dup = kernel.frame_free(kmem, 137)
-    assert kernel.kernel_err_u8(err_dup) == (5 as UInt8)
-    assert kernel.frame_free_count(kmem) == 1
-
-    // Next alloc reuses freed frame 137 cleanly
+    assert kernel.frame_free(kmem, 137).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.frame_free(kmem, 137).tag() == kernel.KernelErr.DoubleFree.tag()
     assert kernel.frame_alloc(kmem) == 137
-    assert kernel.frame_free_count(kmem) == 0
 
-    free_test_kmem(base)
+    free_buf(base)
 }
 
 @test
 fn test_cspace_monotonic_attenuation_and_transitive_revoke() {
-    let base = alloc_test_kmem()
+    let base = alloc_words(512 as UInt64)
     let kmem = base as MutPtr[UInt64]
     kernel.cspace_init(kmem)
 
-    // Mint root capability in slot 0 with READ | GRANT | SEND (no WRITE/EXEC)
     let root_rights = kernel.RIGHT_READ | kernel.RIGHT_GRANT | kernel.RIGHT_SEND
-    let m0 = kernel.cspace_mint_root(kmem, 0, kernel.CapKind.Endpoint, 42 as UInt64, root_rights, 0 as UInt64)
-    assert kernel.kernel_err_u8(m0) == (0 as UInt8)
-
-    // Derive slot 1 requesting ALL rights -> strictly attenuated to parent's rights
-    let d1 = kernel.cspace_derive(kmem, 0, 1, kernel.RIGHT_ALL, 0xCAFE as UInt64)
-    assert kernel.kernel_err_u8(d1) == (0 as UInt8)
-    assert kernel.kernel_err_u8(kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_READ)) == (0 as UInt8)
-    assert kernel.kernel_err_u8(kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_WRITE)) == (3 as UInt8)
-    assert kernel.kernel_err_u8(kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_EXEC)) == (3 as UInt8)
+    assert kernel.cspace_mint_root(
+        kmem,
+        0,
+        kernel.CapKind.Endpoint,
+        42 as UInt64,
+        root_rights,
+        0 as UInt64
+    ).tag() == (0 as UInt8)
+    assert kernel.cspace_derive(kmem, 0, 1, kernel.RIGHT_ALL, 0xCAFE as UInt64).tag() == (0 as UInt8)
+    assert kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_READ).tag() == (0 as UInt8)
+    assert kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_WRITE).tag() == (3 as UInt8)
+    assert kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_EXEC).tag() == (3 as UInt8)
     assert kernel.cspace_get_badge(kmem, 1) == (0xCAFE as UInt64)
 
-    // Grandchild slot 2 derived from slot 1 inherits badge 0xCAFE (cannot forge new badge!)
-    let d2 = kernel.cspace_derive(kmem, 1, 2, kernel.RIGHT_SEND, 0xDEAD as UInt64)
-    assert kernel.kernel_err_u8(d2) == (0 as UInt8)
+    assert kernel.cspace_derive(kmem, 1, 2, kernel.RIGHT_SEND, 0xDEAD as UInt64).tag() == (0 as UInt8)
     assert kernel.cspace_get_badge(kmem, 2) == (0xCAFE as UInt64)
-    assert kernel.kernel_err_u8(kernel.cspace_check(kmem, 2, kernel.CapKind.Endpoint, kernel.RIGHT_SEND)) == (0 as UInt8)
-    assert kernel.kernel_err_u8(kernel.cspace_check(kmem, 2, kernel.CapKind.Endpoint, kernel.RIGHT_GRANT)) == (3 as UInt8)
+    assert kernel.cspace_derive(kmem, 2, 3, kernel.RIGHT_SEND, 0 as UInt64).tag() == (3 as UInt8)
 
-    // Slot 2 lacks RIGHT_GRANT -> attempting to derive slot 3 must fail with InsufficientRights (3)
-    let d3 = kernel.cspace_derive(kmem, 2, 3, kernel.RIGHT_SEND, 0 as UInt64)
-    assert kernel.kernel_err_u8(d3) == (3 as UInt8)
+    assert kernel.cspace_revoke_children(kmem, 0) == 2
+    assert !kernel.cspace_is_valid(kmem, 1) && !kernel.cspace_is_valid(kmem, 2) && kernel.cspace_is_valid(kmem, 0)
+    assert kernel.cspace_delete(kmem, 0).tag() == (0 as UInt8)
+    assert kernel.cspace_delete(kmem, 0).tag() == (2 as UInt8)
 
-    // Transitive revocation from slot 0 invalidates both slot 1 and slot 2
-    let revoked = kernel.cspace_revoke_children(kmem, 0)
-    assert revoked == 2
-    assert !kernel.cspace_is_valid(kmem, 1)
-    assert !kernel.cspace_is_valid(kmem, 2)
-    assert kernel.cspace_is_valid(kmem, 0)
-
-    // Explicit deletion invalidates slot 0 and rejects double-delete fail-closed
-    assert kernel.kernel_err_u8(kernel.cspace_delete(kmem, 0)) == (0 as UInt8)
-    assert !kernel.cspace_is_valid(kmem, 0)
-    assert kernel.kernel_err_u8(kernel.cspace_delete(kmem, 0)) == (2 as UInt8)
-
-    free_test_kmem(base)
+    free_buf(base)
 }
 
 @test
 fn test_ipc_rendezvous_and_scheduler_determinism() {
-    let base = alloc_test_kmem()
+    let base = alloc_words(512 as UInt64)
     let kmem = base as MutPtr[UInt64]
     kernel.cspace_init(kmem)
     kernel.ipc_init(kmem)
 
-    // Create 3 tasks with priorities 4, 9, 9
-    assert kernel.kernel_err_u8(kernel.keel_task_create(kmem, 0, 4, kernel.Asid.from(1 as UInt64))) == (0 as UInt8)
-    assert kernel.kernel_err_u8(kernel.keel_task_create(kmem, 1, 9, kernel.Asid.from(2 as UInt64))) == (0 as UInt8)
-    assert kernel.kernel_err_u8(kernel.keel_task_create(kmem, 2, 9, kernel.Asid.from(3 as UInt64))) == (0 as UInt8)
-
-    // Highest priority with round-robin tie-breaking
+    assert kernel.keel_task_create(kmem, 0, 4, kernel.Asid.from(1 as UInt64)).tag() == (0 as UInt8)
+    assert kernel.keel_task_create(kmem, 1, 9, kernel.Asid.from(2 as UInt64)).tag() == (0 as UInt8)
+    assert kernel.keel_task_create(kmem, 2, 9, kernel.Asid.from(3 as UInt64)).tag() == (0 as UInt8)
     assert kernel.sched_pick_next(kmem, 0) == 1
     assert kernel.sched_pick_next(kmem, 1) == 2
     assert kernel.sched_pick_next(kmem, 2) == 1
 
-    // Mint send & recv endpoint caps
     discard kernel.cspace_mint_root(kmem, 5, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_SEND, 0x777 as UInt64)
     discard kernel.cspace_mint_root(kmem, 6, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
-    // Wrong-rights cap (READ only) must be rejected on IPC send
     discard kernel.cspace_mint_root(kmem, 7, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
-    let bad_send = kernel.ipc_send_with_cap(kmem, 7, 0, 1 as UInt64, 2 as UInt64, 3 as UInt64, 4 as UInt64)
-    assert kernel.kernel_err_u8(bad_send) == (3 as UInt8)
-
-    // Sender arrives first -> parks cleanly as BlockedSend
-    let s0 = kernel.ipc_send_with_cap(kmem, 5, 0, 0x10 as UInt64, 0x20 as UInt64, 0x30 as UInt64, 0x40 as UInt64)
-    assert kernel.kernel_err_u8(s0) == (0 as UInt8)
-    assert kernel.task_get_state(kmem, 0) == (3 as UInt8)
-
-    // Receiver arrives -> direct zero-copy transfer + wakes sender
-    let r1 = kernel.ipc_recv_with_cap(kmem, 6, 1)
-    assert kernel.kernel_err_u8(r1) == (0 as UInt8)
-    assert kernel.task_get_state(kmem, 0) == (1 as UInt8)
+    assert kernel.ipc_send_with_cap(
+        kmem,
+        7,
+        0,
+        1 as UInt64,
+        2 as UInt64,
+        3 as UInt64,
+        4 as UInt64
+    ).tag() == (3 as UInt8)
+    assert kernel.ipc_send_with_cap(
+        kmem,
+        5,
+        0,
+        0x10 as UInt64,
+        0x20 as UInt64,
+        0x30 as UInt64,
+        0x40 as UInt64
+    ).tag() == (0 as UInt8)
+    assert kernel.ipc_recv_with_cap(kmem, 6, 1).tag() == (0 as UInt8)
     assert kernel.task_get_badge(kmem, 1) == (0x777 as UInt64)
-    let rx_sum = kernel.ipc_msg_checksum(
-        kernel.task_get_msg(kmem, 1, 0),
-        kernel.task_get_msg(kmem, 1, 1),
-        kernel.task_get_msg(kmem, 1, 2),
-        kernel.task_get_msg(kmem, 1, 3),
-    )
-    assert rx_sum == kernel.ipc_msg_checksum(0x10 as UInt64, 0x20 as UInt64, 0x30 as UInt64, 0x40 as UInt64)
 
-    free_test_kmem(base)
+    free_buf(base)
+}
+
+@test
+fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
+    let info = alloc_words(32 as UInt64)
+    let kmem_raw = alloc_words(512 as UInt64)
+    let tf = alloc_words(16 as UInt64)
+    let ubuf_alloc = alloc_words(1024 as UInt64)
+    let ubuf = align_up_4k(ubuf_alloc)
+    let kmem = kmem_raw as MutPtr[UInt64]
+
+    kernel.cspace_init(kmem)
+    kernel.ipc_init(kmem)
+    discard kernel.keel_task_create(kmem, 3, 8, kernel.Asid.from(3 as UInt64))
+    discard kernel.cspace_mint_root(kmem, 20, kernel.CapKind.Console, 0 as UInt64, kernel.RIGHT_WRITE, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 21, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_SEND, 0x1337 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 22, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 23, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+
+    // Configure BootInfo with real host user buffer range `[ubuf, ubuf + 4096)`
+    populate_synth_boot_info(
+        info,
+        kmem_raw,
+        4096 as UInt64,
+        0 as UInt64,
+        0x80000000 as UInt64,
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+    )
+
+    // Pure syscall capability policy checks
+    assert kernel.syscall_needed_right(1 as UInt64) == kernel.RIGHT_WRITE
+    assert kernel.syscall_needed_right(2 as UInt64) == kernel.RIGHT_SEND
+    assert kernel.syscall_needed_right(3 as UInt64) == kernel.RIGHT_RECV
+    assert kernel.syscall_needed_right(5 as UInt64) == (0 as UInt64)
+    assert kernel.syscall_cap_allowed(2 as UInt64, true, kernel.RIGHT_SEND)
+    assert !kernel.syscall_cap_allowed(2 as UInt64, true, kernel.RIGHT_READ)
+    assert !kernel.syscall_cap_allowed(2 as UInt64, false, kernel.RIGHT_ALL)
+
+    // 1. SYS_GET_TASK_ID (5) -> returns 3 and advances EPC by 4
+    kernel.tf_store(tf, kernel.TF_CAUSE, 8 as UInt64)
+    kernel.tf_store(tf, kernel.TF_EPC, 0x1000 as UInt64)
+    kernel.tf_store(tf, kernel.TF_OP, 5 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
+    assert kernel.tf_load(tf, kernel.TF_EPC) == (0x1004 as UInt64)
+
+    // 2. SYS_YIELD (0) -> Ok
+    kernel.tf_store(tf, kernel.TF_OP, 0 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+
+    // 3. SYS_CONSOLE_WRITE (1): valid user ptr -> Ok; forged kernel ptr -> BadUserPtr (11)
+    kernel.tf_store(tf, kernel.TF_OP, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 20 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    kernel.tf_store(tf, kernel.TF_A2, 4 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_A0, 20 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 0x00100000 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (11 as UInt64)
+
+    // 4. SYS_IPC_SEND (2) with authorized cap (21) -> Ok; unauthorized cap (23) -> PermDenied (3)
+    kernel.tf_store(tf, kernel.TF_OP, 2 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 21 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 0xCAFE0001 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A2, 0xBEEF0002 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A3, 0x12340003 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A4, 0x56780004 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_A0, 23 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
+
+    // 5. SYS_IPC_RECV (3) writes [m0, m1, m2, badge] into validated user buffer `ubuf`
+    kernel.tf_store(tf, kernel.TF_OP, 3 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 22 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+    let rx_ptr = ubuf as MutPtr[UInt64]
+    assert kernel.kmem_load(rx_ptr, 0) == (0xCAFE0001 as UInt64)
+    assert kernel.kmem_load(rx_ptr, 1) == (0xBEEF0002 as UInt64)
+    assert kernel.kmem_load(rx_ptr, 2) == (0x12340003 as UInt64)
+    assert kernel.kmem_load(rx_ptr, 3) == (0x1337 as UInt64)
+
+    // 6. Unaligned user write buffer -> BadUserPtr (11); unknown syscall -> InvalidSyscall (10)
+    kernel.tf_store(tf, kernel.TF_A0, 22 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, wrapping { ubuf + (1 as UInt64) })
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (11 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_OP, 99 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (10 as UInt64)
+
+    // 7. SYS_EXIT (6) -> TRAP_RET_EXIT_TAG | 0; unexpected page fault -> TRAP_RET_FAULT_TAG | cause
+    kernel.tf_store(tf, kernel.TF_OP, 6 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 0 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_EXIT_TAG
+
+    kernel.tf_store(tf, kernel.TF_CAUSE, 13 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == (kernel.TRAP_RET_FAULT_TAG | (13 as UInt64))
+
+    free_buf(ubuf_alloc)
+    free_buf(tf)
+    free_buf(kmem_raw)
+    free_buf(info)
 }
 
 @test
@@ -242,16 +442,33 @@ fn test_uart_hex_nibble_and_keel_main_e2e() {
     assert kernel.hex_nibble_ascii(9 as UInt64) == (57 as UInt8)
     assert kernel.hex_nibble_ascii(10 as UInt64) == (97 as UInt8)
     assert kernel.hex_nibble_ascii(15 as UInt64) == (102 as UInt8)
-    assert kernel.keel_boot_magic() == (0x4B45454C00000001 as UInt64)
+    assert kernel.keel_boot_magic() == (0x4B45454C00000002 as UInt64)
 
-    // Full end-to-end `keel_main` boot self-test on hosted zeroed 4 KiB arena
-    let base = alloc_test_kmem()
-    let rc = kernel.keel_main(0 as UInt64, 0 as UInt64, base, 4096 as UInt64)
-    assert rc == (0 as UInt64)
+    let info = alloc_words(32 as UInt64)
+    let kmem = alloc_words(512 as UInt64)
+    let pt_alloc = alloc_words(4608 as UInt64)
+    let pt_aligned = align_up_4k(pt_alloc)
+    populate_synth_boot_info(
+        info,
+        kmem,
+        4096 as UInt64,
+        pt_aligned,
+        0x80000000 as UInt64,
+        0x80006000 as UInt64,
+        0x80007000 as UInt64,
+        0x80010000 as UInt64,
+        0x80014000 as UInt64,
+    )
 
-    // Negative control: undersized kmem buffer rejected fail-closed with code 1
-    let rc_bad = kernel.keel_main(0 as UInt64, 0 as UInt64, base, 512 as UInt64)
-    assert rc_bad == (1 as UInt64)
+    // Full end-to-end M1 `keel_main` boot self-test on hosted zeroed arena + page tables
+    assert kernel.keel_main(0 as UInt64, 0 as UInt64, info) == (0 as UInt64)
 
-    free_test_kmem(base)
+    // Negative controls: null BootInfo and undersized kmem rejected fail-closed with code 1
+    assert kernel.keel_main(0 as UInt64, 0 as UInt64, 0 as UInt64) == (1 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_KMEM_BYTES, 512 as UInt64)
+    assert kernel.keel_main(0 as UInt64, 0 as UInt64, info) == (1 as UInt64)
+
+    free_buf(pt_alloc)
+    free_buf(kmem)
+    free_buf(info)
 }

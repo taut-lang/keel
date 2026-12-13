@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Keel Microkernel Build & ELF64 0-Undefined-Symbol Gate.
+"""Keel Microkernel Build & ELF64 0-Undefined-Runtime-Symbol Gate (M1).
 
-Builds the Pure-Taut `@mem.no_heap` microkernel (`kernel/boot.taut`) into a
-freestanding ELF64 relocatable object (`--lib obj --no-runtime`), strictly
-audits its ELF64 header and `SHT_SYMTAB` for ZERO undefined runtime symbols,
-assembles the minimal `< 100 LOC` architecture HAL (`arch/<arch>/hal.S`),
-and links the final bootable ELF64 image with `ld.lld`.
+Builds BOTH the Pure-Taut `@mem.no_heap` microkernel (`kernel/boot.taut`) AND
+the Pure-Taut userspace payload (`user/hello_ipc.taut`) into freestanding ELF64
+relocatable objects (`--lib obj --no-runtime`), strictly audits their ELF64
+headers and `SHT_SYMTAB` for ZERO undefined runtime symbols (allowing ONLY
+explicit minimal HAL symbols), verifies ZERO `R_RISCV_HI20` medlow relocations
+(DEF-68 closed!), assembles `arch/<arch>/hal.S`, and links the final bootable
+ELF64 image with `ld.lld` (asserting 0 undefined symbols in final ELF64).
 """
 
 from __future__ import annotations
@@ -20,6 +22,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT / "build"
+
+KERNEL_ALLOWED_HAL_SYMS = {
+    "keel_arch_enable_mmu",
+    "keel_arch_enter_user",
+    "keel_arch_read_user_u8",
+    "keel_arch_write_user_u64",
+}
+
+USER_ALLOWED_HAL_SYMS = {
+    "keel_ecall",
+}
 
 ARCH_SPECS = {
     "riscv64": {
@@ -43,9 +56,11 @@ ARCH_SPECS = {
 }
 
 SHT_SYMTAB = 2
+SHT_RELA = 4
 SHN_UNDEF = 0
 STT_SECTION = 3
 STT_FILE = 4
+R_RISCV_HI20 = 26
 
 
 def find_tool(candidates: list[str], path: str | None = None) -> str:
@@ -61,8 +76,6 @@ def find_tool(candidates: list[str], path: str | None = None) -> str:
 def build_env() -> dict[str, str]:
     env = os.environ.copy()
     existing = env.get("PATH", "")
-    # Preserve existing PATH first (e.g. GitHub Actions $GITHUB_PATH), then append
-    # local user/Homebrew fallback locations (keeping ~/.local/bin ahead of /opt/homebrew/bin).
     extra_paths = [
         str(Path.home() / ".local" / "bin"),
         "/opt/homebrew/opt/llvm/bin",
@@ -145,7 +158,14 @@ def parse_elf64_sections(data: bytes) -> tuple[int, int, list[dict]]:
     return e_type, e_machine, raw_shdrs
 
 
-def audit_freestanding_object(obj_path: Path, expected_machine: int, machine_name: str) -> dict:
+def audit_freestanding_object(
+    obj_path: Path,
+    expected_machine: int,
+    machine_name: str,
+    required_defined: list[str],
+    required_section: str,
+    allowed_undef: set[str],
+) -> dict:
     data = obj_path.read_bytes()
     e_type, e_machine, sections = parse_elf64_sections(data)
     if e_type != 1:
@@ -183,27 +203,57 @@ def audit_freestanding_object(obj_path: Path, expected_machine: int, machine_nam
             else:
                 defined_syms.add(name)
 
-    if undef_syms:
+    forbidden_undef = [s for s in undef_syms if s not in allowed_undef]
+    if forbidden_undef:
         raise RuntimeError(
-            f"FAIL-CLOSED 0-undef gate violated in {obj_path}: undefined symbols = {undef_syms}"
+            f"FAIL-CLOSED 0-undef-runtime gate violated in {obj_path}: forbidden undefined symbols = {forbidden_undef}"
         )
-    if "keel_main" not in defined_syms:
-        raise RuntimeError(f"FAIL-CLOSED: exported entry `keel_main` missing from {obj_path}")
-    if "keel_boot_magic" not in defined_syms:
-        raise RuntimeError(f"FAIL-CLOSED: `@codegen.used` symbol `keel_boot_magic` missing from {obj_path}")
+    for req in required_defined:
+        if req not in defined_syms:
+            raise RuntimeError(f"FAIL-CLOSED: exported symbol `{req}` missing from {obj_path}")
+
+    # DEF-68 permanent guard: RV64 objects MUST have ZERO medlow `R_RISCV_HI20` relocations!
+    if expected_machine == 243:
+        for sec in sections:
+            if sec["type"] == SHT_RELA and sec["entsize"] >= 24:
+                for off in range(sec["offset"], sec["offset"] + sec["size"], sec["entsize"]):
+                    _r_off, r_info, _r_add = struct.unpack_from("<QQq", data, off)
+                    if (r_info & 0xFFFFFFFF) == R_RISCV_HI20:
+                        raise RuntimeError(
+                            f"FAIL-CLOSED DEF-68: {obj_path} emitted medlow R_RISCV_HI20 in `{sec['name']}`!"
+                        )
 
     sec_sizes = {s["name"]: s["size"] for s in sections if s["name"]}
-    text_total = sum(sz for name, sz in sec_sizes.items() if name == ".text" or name.startswith(".text."))
-    if text_total == 0:
-        raise RuntimeError(f"FAIL-CLOSED: executable `.text*` section missing from {obj_path}")
+    if required_section not in sec_sizes or sec_sizes[required_section] == 0:
+        raise RuntimeError(
+            f"FAIL-CLOSED: required section `{required_section}` missing/empty in {obj_path} (have {sorted(sec_sizes)})"
+        )
+    text_total = sum(
+        sz for name, sz in sec_sizes.items() if name == ".text" or name.startswith(".text.") or name == ".user.text"
+    )
 
     return {
         "obj_bytes": len(data),
         "defined_count": len(defined_syms),
-        "undef_count": len(undef_syms),
+        "hal_undef": sorted(undef_syms),
         "text_bytes": text_total,
         "sec_sizes": sec_sizes,
     }
+
+
+def namespace_user_rodata_syms(obj_path: Path) -> None:
+    """Workaround for DEF-73: Kova ELF64 emits `.L_ro_cstr_*` with `STB_GLOBAL` linkage,
+    colliding when linking two freestanding `.o` files (`kernel` + `user`). Rename the
+    same-length 6-byte prefix `.L_ro_` -> `.L_ur_` strictly inside `user-*.o`'s `.strtab`."""
+    data = bytearray(obj_path.read_bytes())
+    _e_type, _e_machine, sections = parse_elf64_sections(bytes(data))
+    for sec in sections:
+        if sec["name"] == ".strtab" and sec["size"] > 0:
+            s0 = sec["offset"]
+            s1 = s0 + sec["size"]
+            chunk = bytes(data[s0:s1]).replace(b"\x00.L_ro_", b"\x00.L_ur_")
+            data[s0:s1] = chunk
+    obj_path.write_bytes(bytes(data))
 
 
 def inspect_elf_sizes(elf_path: Path) -> dict[str, int]:
@@ -211,8 +261,32 @@ def inspect_elf_sizes(elf_path: Path) -> dict[str, int]:
     e_type, _e_machine, sections = parse_elf64_sections(data)
     if e_type != 2:
         raise RuntimeError(f"{elf_path}: expected ET_EXEC (2), got e_type={e_type}")
+    undef_syms: list[str] = []
+    for sec in sections:
+        if sec["type"] != SHT_SYMTAB or sec["entsize"] == 0:
+            continue
+        strtab = sections[sec["link"]]
+        str_bytes = data[strtab["offset"] : strtab["offset"] + strtab["size"]]
+        count = sec["size"] // sec["entsize"]
+        for i in range(1, count):
+            off = sec["offset"] + i * sec["entsize"]
+            st_name, st_info, _st_other, st_shndx, _st_value, _st_size = struct.unpack_from(
+                "<IBBHQQ", data, off
+            )
+            st_type = st_info & 0xF
+            if st_type in (STT_SECTION, STT_FILE):
+                continue
+            if st_shndx == SHN_UNDEF:
+                end = str_bytes.find(b"\x00", st_name)
+                name = str_bytes[st_name : (end if end >= 0 else len(str_bytes))].decode(
+                    "utf-8", errors="replace"
+                )
+                if name:
+                    undef_syms.append(name)
+    if undef_syms:
+        raise RuntimeError(f"FAIL-CLOSED: final ELF64 {elf_path} has undefined symbols: {undef_syms}")
     sizes = {"elf_bytes": len(data)}
-    for name in (".text", ".rodata", ".data", ".bss"):
+    for name in (".text", ".rodata", ".user.text", ".user.rodata", ".data", ".bss", ".user.bss"):
         sizes[name] = sum(s["size"] for s in sections if s["name"] == name)
     return sizes
 
@@ -222,116 +296,139 @@ def build_arch(arch: str, backend: str, opt: str, link_elf: bool, env: dict[str,
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     taut = find_tool(["taut", str(Path.home() / ".local" / "bin" / "taut")], env.get("PATH"))
 
-    obj_path = BUILD_DIR / f"keel-{arch}-{backend}.o"
-    taut_cmd = [
-        taut,
-        "build",
-        "kernel/boot.taut",
-        "--target",
-        spec["taut_target"],
-        "--backend",
-        backend,
-        "--lib",
-        "obj",
-        "--no-runtime",
-        "--opt",
-        opt,
-        "-o",
-        str(obj_path),
-    ]
-    ll_path = BUILD_DIR / f"keel-{arch}-{backend}.ll"
-    # Workaround for Taut RV64 LLVM code-model defect: `taut-llvm` currently
-    # lowers `riscv64-freestanding` with default `medlow` (`R_RISCV_HI20`),
-    # whereas RISC-V kernels load at 0x8000_0000 and require `-mcmodel=medany`.
-    # Capture Taut's exact emitted LLVM IR and re-compile with `-mcmodel=medany`.
-    needs_rv64_medany = arch == "riscv64" and backend == "llvm"
-    if needs_rv64_medany:
-        taut_cmd.extend(["--emit-llvm", str(ll_path)])
-
-    run(taut_cmd, env, f"taut build ({arch}/{backend})")
-
-    audit = audit_freestanding_object(obj_path, spec["e_machine"], spec["e_machine_name"])
+    # 1. Build Pure-Taut microkernel (`kernel/boot.taut`) — ZERO `.ll` medany workaround (DEF-68 closed!)
+    kern_obj = BUILD_DIR / f"keel-{arch}-{backend}.o"
+    run(
+        [
+            taut,
+            "build",
+            "kernel/boot.taut",
+            "--target",
+            spec["taut_target"],
+            "--backend",
+            backend,
+            "--lib",
+            "obj",
+            "--no-runtime",
+            "--opt",
+            opt,
+            "-o",
+            str(kern_obj),
+        ],
+        env,
+        f"taut build kernel ({arch}/{backend})",
+    )
+    k_audit = audit_freestanding_object(
+        kern_obj,
+        spec["e_machine"],
+        spec["e_machine_name"],
+        required_defined=["keel_main", "keel_boot_magic", "keel_trap_dispatch"],
+        required_section=".text.boot",
+        allowed_undef=KERNEL_ALLOWED_HAL_SYMS,
+    )
     print(
-        f"[gate] PASS ELF64 0-undef ({arch}/{backend}): "
-        f"{spec['e_machine_name']}({spec['e_machine']}), "
-        f"{audit['obj_bytes']} B, {audit['defined_count']} defined syms, "
-        f"0 undefined syms, .text*={audit['text_bytes']} B",
+        f"[gate] PASS kernel ELF64 0-undef-rt ({arch}/{backend}): "
+        f"{spec['e_machine_name']}({spec['e_machine']}), {k_audit['obj_bytes']} B, "
+        f"{k_audit['defined_count']} defined, hal_imports={len(k_audit['hal_undef'])}, "
+        f".text.boot={k_audit['sec_sizes']['.text.boot']} B",
         flush=True,
     )
 
-    result = {"arch": arch, "backend": backend, "obj": str(obj_path), "audit": audit}
+    # 2. Build Pure-Taut userspace payload (`user/hello_ipc.taut`)
+    user_obj = BUILD_DIR / f"user-{arch}-{backend}.o"
+    run(
+        [
+            taut,
+            "build",
+            "user/hello_ipc.taut",
+            "--target",
+            spec["taut_target"],
+            "--backend",
+            backend,
+            "--lib",
+            "obj",
+            "--no-runtime",
+            "--opt",
+            opt,
+            "-o",
+            str(user_obj),
+        ],
+        env,
+        f"taut build user ({arch}/{backend})",
+    )
+    u_audit = audit_freestanding_object(
+        user_obj,
+        spec["e_machine"],
+        spec["e_machine_name"],
+        required_defined=["user_main"],
+        required_section=".user.text",
+        allowed_undef=USER_ALLOWED_HAL_SYMS,
+    )
+    namespace_user_rodata_syms(user_obj)
+    print(
+        f"[gate] PASS user   ELF64 0-undef-rt ({arch}/{backend}): "
+        f"{spec['e_machine_name']}({spec['e_machine']}), {u_audit['obj_bytes']} B, "
+        f"{u_audit['defined_count']} defined, hal_imports={u_audit['hal_undef']}, "
+        f".user.text={u_audit['sec_sizes']['.user.text']} B",
+        flush=True,
+    )
+
+    result = {
+        "arch": arch,
+        "backend": backend,
+        "kernel_obj": str(kern_obj),
+        "user_obj": str(user_obj),
+        "kernel_audit": k_audit,
+        "user_audit": u_audit,
+    }
     if not link_elf:
         return result
 
     clang = find_tool(["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "clang"], env.get("PATH"))
     lld = find_tool(["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "ld.lld"], env.get("PATH"))
 
-    link_obj = obj_path
-    if needs_rv64_medany:
-        medany_obj = BUILD_DIR / f"keel-{arch}-{backend}-medany.o"
-        run(
-            [
-                clang,
-                f"--target={spec['clang_target']}",
-                *spec["clang_extra"],
-                "-ffreestanding",
-                "-nostdlib",
-                f"-{opt}",
-                "-Wno-override-module",
-                "-c",
-                str(ll_path),
-                "-o",
-                str(medany_obj),
-            ],
-            env,
-            f"re-lower LLVM IR with -mcmodel=medany ({arch})",
-        )
-        medany_audit = audit_freestanding_object(
-            medany_obj, spec["e_machine"], spec["e_machine_name"]
-        )
-        print(
-            f"[gate] PASS ELF64 0-undef ({arch}/{backend}-medany): "
-            f"{spec['e_machine_name']}({spec['e_machine']}), "
-            f"{medany_audit['obj_bytes']} B, {medany_audit['defined_count']} defined syms, "
-            f"0 undefined syms",
-            flush=True,
-        )
-        link_obj = medany_obj
-
     hal_obj = BUILD_DIR / f"hal-{arch}.o"
-    asm_cmd = [
-        clang,
-        f"--target={spec['clang_target']}",
-        "-ffreestanding",
-        "-nostdlib",
-        *spec["clang_extra"],
-        "-c",
-        str(spec["hal_s"]),
-        "-o",
-        str(hal_obj),
-    ]
-    run(asm_cmd, env, f"assemble hal.S ({arch})")
+    run(
+        [
+            clang,
+            f"--target={spec['clang_target']}",
+            "-ffreestanding",
+            "-nostdlib",
+            *spec["clang_extra"],
+            "-c",
+            str(spec["hal_s"]),
+            "-o",
+            str(hal_obj),
+        ],
+        env,
+        f"assemble hal.S ({arch})",
+    )
 
     suffix = "" if backend == "kova" else f"-{backend}"
     elf_path = BUILD_DIR / f"keel-{arch}{suffix}.elf"
-    ld_cmd = [
-        lld,
-        "-nostdlib",
-        "--gc-sections",
-        "-T",
-        str(spec["linker_ld"]),
-        "-o",
-        str(elf_path),
-        str(hal_obj),
-        str(link_obj),
-    ]
-    run(ld_cmd, env, f"link ELF64 ({arch}/{backend})")
+    run(
+        [
+            lld,
+            "-nostdlib",
+            "--gc-sections",
+            "-T",
+            str(spec["linker_ld"]),
+            "-o",
+            str(elf_path),
+            str(hal_obj),
+            str(kern_obj),
+            str(user_obj),
+        ],
+        env,
+        f"link ELF64 ({arch}/{backend})",
+    )
 
     sizes = inspect_elf_sizes(elf_path)
     print(
         f"[elf]  {elf_path.relative_to(ROOT)}: "
         f".text={sizes['.text']} B, .rodata={sizes['.rodata']} B, "
-        f".data={sizes['.data']} B, .bss={sizes['.bss']} B, total={sizes['elf_bytes']} B",
+        f".user.text={sizes['.user.text']} B, .user.rodata={sizes['.user.rodata']} B, "
+        f".bss={sizes['.bss']} B, .user.bss={sizes['.user.bss']} B, total={sizes['elf_bytes']} B",
         flush=True,
     )
     result["elf"] = str(elf_path)
@@ -340,7 +437,7 @@ def build_arch(arch: str, backend: str, opt: str, link_elf: bool, env: dict[str,
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Keel freestanding microkernel images")
+    parser = argparse.ArgumentParser(description="Build Keel M1 freestanding microkernel & userspace images")
     parser.add_argument(
         "--arch",
         choices=["riscv64", "aarch64", "all"],
@@ -357,7 +454,7 @@ def main() -> int:
     parser.add_argument(
         "--obj-only",
         action="store_true",
-        help="Only compile and verify ELF64 0-undef .o (skip hal.S assembly & ld.lld link)",
+        help="Only compile and verify ELF64 0-undef-runtime .o (skip hal.S assembly & ld.lld link)",
     )
     args = parser.parse_args()
 

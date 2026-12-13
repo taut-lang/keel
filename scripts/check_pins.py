@@ -165,7 +165,7 @@ def main() -> int:
     if not data.get("ok") or not data.get("d53_non_conflating"):
         raise RuntimeError(f"FAIL-CLOSED: unexpected receipt payload: {data}")
     pins_layer = data["layers"]["source_token_pins"]
-    if pins_layer["verified"] != pins_layer["total"] or pins_layer["total"] < 19:
+    if pins_layer["verified"] != pins_layer["total"] or pins_layer["total"] < 28:
         raise RuntimeError(f"FAIL-CLOSED: incomplete pin verification: {pins_layer}")
 
     if args.self_test:

@@ -3,7 +3,7 @@
 
 Boots `build/keel-riscv64*.elf` on `qemu-system-riscv64 -machine virt -bios none`
 and `build/keel-aarch64*.elf` on `qemu-system-aarch64 -machine virt -cpu cortex-a72`,
-captures serial UART output, and strictly verifies clean exit + all 6 boot self-tests.
+captures serial UART output, and strictly verifies clean exit + all 8 M0+M1 kernel & userspace self-tests.
 """
 
 from __future__ import annotations
@@ -26,7 +26,11 @@ REQUIRED_MARKERS = [
     "[KEEL] PASS ipc_pingpong",
     "[KEEL] PASS scheduler",
     "[KEEL] PASS zero_heap",
-    "[KEEL] ALL_PASS tests=6/6",
+    "[KEEL] PASS m1_mmu_live",
+    "[USER] hello from U-mode/EL0 Pure-Taut task!",
+    "[USER] PASS syscalls=5/5 (tid, console, ipc_rt, cap_deny, bad_ptr_deny)",
+    "[KEEL] PASS m1_umode_syscall_ipc",
+    "[KEEL] ALL_PASS tests=8/8",
 ]
 
 FORBIDDEN_MARKERS = [
@@ -128,7 +132,7 @@ def boot_arch(arch: str, backend: str, timeout_s: float) -> None:
         raise RuntimeError(f"QEMU {arch} ({backend}) missing PASS markers: {missing}")
 
     print(
-        f"[qemu] PASS {arch} ({backend}): all 6 kernel self-tests passed cleanly in {elapsed_ms:.0f} ms!",
+        f"[qemu] PASS {arch} ({backend}): all 8 kernel+M1 userspace tests passed cleanly in {elapsed_ms:.0f} ms!",
         flush=True,
     )
 

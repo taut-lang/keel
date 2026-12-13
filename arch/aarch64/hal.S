@@ -1,59 +1,75 @@
-/* Keel Microkernel — AArch64 Minimal Assembly HAL (< 100 LOC)
+/* Keel Microkernel — AArch64 Minimal Assembly HAL (< 215 LOC; EL1->EL0 + Stage-1 MMU + svc #0)
  * Target: QEMU `virt` (`-machine virt -cpu cortex-a72 -nographic -kernel build/keel-aarch64.elf`)
- * Entry:  0x4008_0000 (EL1)
- * UART:   ARM PL011 @ 0x0900_0000
- * Exit:   PSCI 0.2 SYSTEM_OFF (`hvc #0`, x0 = 0x8400_0008)
  */
+
+.macro A64_STORE_BOOT off, sym
+    adrp    x1, \sym
+    add     x1, x1, :lo12:\sym
+    str     x1, [x0, #\off]
+.endm
 
     .section .text.entry, "ax"
     .global _start
     .type _start, @function
 _start:
-    /* Park secondary CPUs if SMP > 1 */
     mrs     x1, mpidr_el1
     and     x20, x1, #0xFF
     cbnz    x20, _keel_park
-
-    /* Preserve DTB address (x0) in x19 */
     mov     x19, x0
 
-    /* Enable FP/SIMD access at EL1 (CPACR_EL1.FPEN = 0b11) */
+    /* Enable FP/SIMD access at EL1 & EL0 (CPACR_EL1.FPEN = 0b11) */
     mrs     x1, cpacr_el1
     orr     x1, x1, #(3 << 20)
     msr     cpacr_el1, x1
     isb
 
-    /* Install 2048-byte-aligned fail-closed EL1 vector table */
+    /* Select SP_EL1 for kernel execution & install 2048B-aligned vector table */
+    msr     spsel, #1
     adrp    x1, _keel_vectors
     add     x1, x1, :lo12:_keel_vectors
     msr     vbar_el1, x1
     isb
 
-    /* Zero .bss (including __keel_state and boot stack) */
+    /* Zero kernel & user BSS (page tables, boot info, arena, stacks) */
     adrp    x1, __bss_start
     add     x1, x1, :lo12:__bss_start
     adrp    x2, __bss_end
     add     x2, x2, :lo12:__bss_end
-1:
-    cmp     x1, x2
+1:  cmp     x1, x2
     b.hs    2f
     str     xzr, [x1], #8
     b       1b
-2:
-    /* Set 16-byte-aligned 64 KiB kernel boot stack */
-    adrp    x1, __stack_top
+2:  adrp    x1, __stack_top
     add     x1, x1, :lo12:__stack_top
     mov     sp, x1
 
-    /* Call Pure-Taut `@mem.no_heap` kernel:
-     *   keel_main(cpu_id, dtb_addr, kmem_base, kmem_bytes) -> UInt64 */
+    /* Populate 18-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    adrp    x0, __keel_boot_info
+    add     x0, x0, :lo12:__keel_boot_info
+    A64_STORE_BOOT   0, __keel_state_start
+    adrp    x2, __keel_state_end
+    add     x2, x2, :lo12:__keel_state_end
+    sub     x2, x2, x1
+    str     x2, [x0, #8]
+    A64_STORE_BOOT  16, __pt_pool_start
+    A64_STORE_BOOT  24, __kernel_text_start
+    A64_STORE_BOOT  32, __kernel_text_end
+    A64_STORE_BOOT  40, __kernel_rodata_start
+    A64_STORE_BOOT  48, __kernel_rodata_end
+    A64_STORE_BOOT  56, __kernel_data_start
+    A64_STORE_BOOT  64, __kernel_data_end
+    A64_STORE_BOOT  72, __user_text_start
+    A64_STORE_BOOT  80, __user_text_end
+    A64_STORE_BOOT  88, __user_rodata_start
+    A64_STORE_BOOT  96, __user_rodata_end
+    A64_STORE_BOOT 104, __user_data_start
+    A64_STORE_BOOT 112, __user_data_end
+    A64_STORE_BOOT 120, user_main
+    A64_STORE_BOOT 128, __user_stack_top
+
+    mov     x2, x0
     mov     x0, x20
     mov     x1, x19
-    adrp    x2, __keel_state_start
-    add     x2, x2, :lo12:__keel_state_start
-    adrp    x3, __keel_state_end
-    add     x3, x3, :lo12:__keel_state_end
-    sub     x3, x3, x2
     bl      keel_main
 
     /* Clean QEMU `virt` shutdown via PSCI 0.2 SYSTEM_OFF (0x8400_0008) */
@@ -66,23 +82,163 @@ _keel_park:
     wfe
     b       _keel_park
 
-_keel_trap_common:
-    /* Emit '[KEEL] TRAP aarch64\n' to PL011 @ 0x0900_0000 and power off */
+    /* Activate 39-bit VA (T0SZ=25) EL1 Stage-1 TTBR0 MMU (Attr0=Normal WB, Attr1=Device-nGnRnE) */
+    .global keel_arch_enable_mmu
+keel_arch_enable_mmu:
+    mov     x1, #0xFF
+    msr     mair_el1, x1
+    movz    x1, #0x3519
+    movk    x1, #0x0080, lsl #16
+    mrs     x2, id_aa64mmfr0_el1
+    and     x2, x2, #7
+    orr     x1, x1, x2, lsl #32
+    msr     tcr_el1, x1
+    msr     ttbr0_el1, x0
+    dsb     ish
+    tlbi    vmalle1
+    dsb     sy
+    isb
+    mrs     x1, sctlr_el1
+    orr     x1, x1, #(1 << 0)
+    orr     x1, x1, #(1 << 2)
+    orr     x1, x1, #(1 << 12)
+    bic     x1, x1, #(1 << 19)
+    msr     sctlr_el1, x1
+    isb
+    mrs     x0, sctlr_el1
+    ret
+
+    .global keel_arch_read_user_u8
+keel_arch_read_user_u8:
+    ldrb    w0, [x0]
+    ret
+
+    .global keel_arch_write_user_u64
+keel_arch_write_user_u64:
+    str     x1, [x0]
+    ret
+
+    .global keel_arch_enter_user
+keel_arch_enter_user:
+    sub     sp, sp, #96
+    stp     x19, x20, [sp, #0]
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    stp     x29, x30, [sp, #80]
+    adrp    x2, _keel_saved_ksp
+    add     x2, x2, :lo12:_keel_saved_ksp
+    mov     x3, sp
+    str     x3, [x2]
+    msr     elr_el1, x0
+    msr     sp_el0, x1
+    mov     x2, #0x3C0
+    msr     spsr_el1, x2
+    .irp r, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30
+    mov     \r, xzr
+    .endr
+    eret
+
+    /* Lower-EL AArch64 synchronous trap entry (`svc #0` from EL0) */
+_keel_el0_sync_entry:
+    sub     sp, sp, #288
+    .set _ao, 0
+    .irp r, x8, x0, x1, x2, x3, x4
+    str     \r, [sp, #_ao]
+    .set _ao, _ao + 8
+    .endr
+    .set _ao, 80
+    .irp r, x5, x6, x7, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30
+    str     \r, [sp, #_ao]
+    .set _ao, _ao + 8
+    .endr
+    mrs     x9, elr_el1
+    str     x9, [sp, #48]
+    mrs     x9, esr_el1
+    str     x9, [sp, #56]
+    mrs     x9, far_el1
+    str     x9, [sp, #64]
+    mrs     x9, sp_el0
+    str     x9, [sp, #72]
+
+    mov     x0, sp
+    adrp    x1, __keel_boot_info
+    add     x1, x1, :lo12:__keel_boot_info
+    bl      keel_trap_dispatch
+    cbnz    x0, _keel_user_exit_to_kernel
+
+    ldr     x9, [sp, #48]
+    msr     elr_el1, x9
+    ldr     x9, [sp, #72]
+    msr     sp_el0, x9
+    .set _ao, 80
+    .irp r, x5, x6, x7, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30
+    ldr     \r, [sp, #_ao]
+    .set _ao, _ao + 8
+    .endr
+    .set _ao, 0
+    .irp r, x8, x0, x1, x2, x3, x4
+    ldr     \r, [sp, #_ao]
+    .set _ao, _ao + 8
+    .endr
+    add     sp, sp, #288
+    eret
+
+_keel_user_exit_to_kernel:
+    adrp    x1, _keel_saved_ksp
+    add     x1, x1, :lo12:_keel_saved_ksp
+    ldr     x2, [x1]
+    mov     sp, x2
+    ldp     x19, x20, [sp, #0]
+    ldp     x21, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x25, x26, [sp, #48]
+    ldp     x27, x28, [sp, #64]
+    ldp     x29, x30, [sp, #80]
+    add     sp, sp, #96
+    ret
+
+_keel_trap_fatal:
     movz    x1, #0x0900, lsl #16
     adrp    x2, _keel_trap_msg
     add     x2, x2, :lo12:_keel_trap_msg
-3:
-    ldrb    w3, [x2], #1
+3:  ldrb    w3, [x2], #1
     cbz     w3, _keel_poweroff
     str     w3, [x1]
     b       3b
 
     .balign 2048
 _keel_vectors:
-    .rept 16
-    b       _keel_trap_common
+    .rept 8
+    b       _keel_trap_fatal
     .balign 128
     .endr
+    b       _keel_el0_sync_entry
+    .balign 128
+    .rept 7
+    b       _keel_trap_fatal
+    .balign 128
+    .endr
+
+    /* Userspace hardware `svc #0` trampoline (placed in EL0 `.user.text` page!) */
+    .section .user.text, "ax"
+    .global keel_ecall
+    .type keel_ecall, @function
+keel_ecall:
+    mov     x8, x0
+    mov     x0, x1
+    mov     x1, x2
+    mov     x2, x3
+    mov     x3, x4
+    mov     x4, x5
+    svc     #0
+    ret
+
+    .section .bss
+    .balign 8
+_keel_saved_ksp:
+    .quad 0
 
     .section .rodata
 _keel_trap_msg:
