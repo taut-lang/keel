@@ -405,6 +405,7 @@ theorem tautPack_shr_hi_lo (tag payload : Int) (s w : Nat)
     exact (taut_bv_getLsbD_ofInt_zero tag w i (by omega) (by omega) (by omega)).symm
 
 def CAP_NO_PARENT : Int := 4294967295
+def CAP_NO_OWNER : Int := 4294967295
 def EP_IDLE : Int := 0
 def EP_RECV_WAIT : Int := 1
 def EP_SEND_WAIT : Int := 2
@@ -447,7 +448,8 @@ def STAT_CAP_DENY_COUNT : Int := 457
 def STAT_BAD_PTR_COUNT : Int := 458
 def STAT_LAST_USER_EXIT : Int := 459
 def STAT_BAD_PATH_COUNT : Int := 460
-def BOOT_INFO_WORDS : Int := 18
+def RAMFS_KPATH_OFF : Int := 464
+def BOOT_INFO_WORDS : Int := 20
 def BOOT_KMEM_BASE : Int := 0
 def BOOT_KMEM_BYTES : Int := 1
 def BOOT_PT_BASE : Int := 2
@@ -466,6 +468,8 @@ def BOOT_UDATA_END : Int := 14
 def BOOT_USER_ENTRY : Int := 15
 def BOOT_USER_SP : Int := 16
 def BOOT_ACTIVE_TID : Int := 17
+def BOOT_KSTACK_GUARD : Int := 18
+def BOOT_USTACK_GUARD : Int := 19
 def TRAP_FRAME_WORDS : Int := 10
 def TF_OP : Int := 0
 def TF_A0 : Int := 1
@@ -478,8 +482,10 @@ def TF_CAUSE : Int := 7
 def TF_TVAL : Int := 8
 def TF_USP : Int := 9
 def TRAP_RET_RESUME : Int := 0
+def TRAP_RET_HALT_TAG : Int := 1152921504606846976
 def TRAP_RET_EXIT_TAG : Int := 4611686018427387904
 def TRAP_RET_FAULT_TAG : Int := 2305843009213693952
+def KEEL_RET_PARK : Int := 1346458187
 def SYSCALL_ERR_TAG : Int := 4294901760
 abbrev PhysAddr := Int
 abbrev VirtAddr := Int
@@ -499,6 +505,7 @@ inductive CapKind where
   | Console
   | Ramfs
   | Power
+  | Introspect
   deriving Inhabited, DecidableEq
 open CapKind
 
@@ -589,10 +596,10 @@ def A64Pte.from_raw (raw : Int) : A64Pte :=
   { valid := (tautBand raw 1), page := (tautBand ((BitVec.ofInt 64 raw) >>> 1).toInt 1), attr_idx := (tautBand ((BitVec.ofInt 64 raw) >>> 2).toInt 7), ns := (tautBand ((BitVec.ofInt 64 raw) >>> 5).toInt 1), ap := (tautBand ((BitVec.ofInt 64 raw) >>> 6).toInt 3), sh := (tautBand ((BitVec.ofInt 64 raw) >>> 8).toInt 3), af := (tautBand ((BitVec.ofInt 64 raw) >>> 10).toInt 1), ng := (tautBand ((BitVec.ofInt 64 raw) >>> 11).toInt 1), oa := (tautBand ((BitVec.ofInt 64 raw) >>> 12).toInt 68719476735), rsv_hi := (tautBand ((BitVec.ofInt 64 raw) >>> 48).toInt 31), pxn := (tautBand ((BitVec.ofInt 64 raw) >>> 53).toInt 1), uxn := (tautBand ((BitVec.ofInt 64 raw) >>> 54).toInt 1), sw := (tautBand ((BitVec.ofInt 64 raw) >>> 55).toInt 511) }
 
 def CapKind_tag (self : CapKind) : Int :=
-  (match self with | CapKind.Null => 0 | CapKind.Frame => 1 | CapKind.Endpoint => 2 | CapKind.Task => 3 | CapKind.Irq => 4 | CapKind.Console => 5 | CapKind.Ramfs => 6 | CapKind.Power => 7)
+  (match self with | CapKind.Null => 0 | CapKind.Frame => 1 | CapKind.Endpoint => 2 | CapKind.Task => 3 | CapKind.Irq => 4 | CapKind.Console => 5 | CapKind.Ramfs => 6 | CapKind.Power => 7 | CapKind.Introspect => 8)
 
--- Taut Obligation: CapKind_tag::ensures_0 [ensures] sha256=2341fedc5603ba85
-theorem taut_obl_CapKind_tag_ensures_0 (self : CapKind) : (let result := (CapKind_tag self); ((result ≥ 0) ∧ (result ≤ 7))) := by
+-- Taut Obligation: CapKind_tag::ensures_0 [ensures] sha256=2013055643239a2c
+theorem taut_obl_CapKind_tag_ensures_0 (self : CapKind) : (let result := (CapKind_tag self); ((result ≥ 0) ∧ (result ≤ 8))) := by
   cases self <;> decide
 
 def SyscallOp_tag (self : SyscallOp) : Int :=
@@ -647,6 +654,22 @@ def cap_meta_kind («meta» : Int) : Int :=
 
 def cap_meta_rights («meta» : Int) : Int :=
   (tautBand (tautShr «meta» 16) 63)
+
+def cap_pack_link (owner_tid : Int) (parent_slot : Int) : Int :=
+  (tautBor (tautShl (tautBand owner_tid 4294967295) 32) (tautBand parent_slot 4294967295))
+
+def cap_link_owner (link : Int) : Int :=
+  (tautBand (tautShr link 32) 4294967295)
+
+def cap_link_parent (link : Int) : Int :=
+  (tautBand link 4294967295)
+
+def cap_owner_matches (slot_owner : Int) (caller_tid : Int) : Bool :=
+  ((decide (slot_owner < 16)) && (slot_owner == caller_tid))
+
+-- Taut Obligation: cap_owner_matches::ensures_0 [ensures] sha256=2bf02d1e4cf01e77
+theorem taut_obl_cap_owner_matches_ensures_0 (slot_owner : Int) (caller_tid : Int) : (let result := (cap_owner_matches slot_owner caller_tid); (result = ((decide (slot_owner < 16)) && (slot_owner == caller_tid)))) := by
+  first | rfl | (dsimp only [cap_owner_matches]; rfl)
 
 def cap_slot_word (slot : Int) (field : Int) : Int :=
   ((CAP_TABLE_OFF + (slot * CAP_STRIDE)) + field)
@@ -896,9 +919,9 @@ theorem taut_obl_ramfs_byte_allowed_ensures_0 (b : Int) : (let result := (ramfs_
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ramfs_path_step_safe (idx : Int) (prev : Int) (cur : Int) : Bool :=
-  ((((ramfs_byte_allowed cur) && ((idx != 0) || (cur == 47))) && (!((prev == 46) && (cur == 46)))) && (!((prev == 47) && (cur == 47))))
+  (((((ramfs_byte_allowed cur) && ((idx != 0) || (cur == 47))) && (!((prev == 46) && (cur == 46)))) && (!((prev == 47) && (cur == 47)))) && (!((prev == 47) && (cur == 46))))
 
--- Taut Obligation: ramfs_path_step_safe::ensures_0 [ensures] sha256=05c2f43be6d7d84d
+-- Taut Obligation: ramfs_path_step_safe::ensures_0 [ensures] sha256=75d49fb5bb7e7d20
 -- [discharged in KeelMetatheory.lean] taut_obl_ramfs_path_step_safe_ensures_0
 def copy_user_bounds_ok (ptr : Int) (len : Int) (max_cap : Int) (u_lo : Int) (u_hi : Int) : Bool :=
   ((decide (len ≤ max_cap)) && (user_buf_in_range ptr len u_lo u_hi))
@@ -947,7 +970,7 @@ def ramfs_entry_body (idx : Int) : Int :=
 -- Imperative/loop obligation `ramfs_list_to_user::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 def syscall_needed_right (op : Int) : Int :=
-  (if (op = 1) then 2 else (if (op = 2) then 16 else (if (op = 3) then 32 else (if (op = 4) then 16 else (if (((op = 7) ∨ (op = 11)) ∨ (op = 12)) then 1 else (if (((op = 13) ∨ (op = 14)) ∨ (op = 15)) then 8 else 0))))))
+  (if (op = 1) then 2 else (if (op = 2) then 16 else (if (op = 3) then 32 else (if (op = 4) then 16 else (if ((((((op = 7) ∨ (op = 8)) ∨ (op = 9)) ∨ (op = 10)) ∨ (op = 11)) ∨ (op = 12)) then 1 else (if (((op = 13) ∨ (op = 14)) ∨ (op = 15)) then 8 else 0))))))
 
 -- Taut Obligation: syscall_needed_right::ensures_0 [ensures] sha256=faa573f88744ad26
 theorem taut_obl_syscall_needed_right_ensures_0 (op : Int) : (let result := (syscall_needed_right op); ((((((result = 0) ∨ (result = 1)) ∨ (result = 2)) ∨ (result = 8)) ∨ (result = 16)) ∨ (result = 32))) := by
@@ -965,11 +988,25 @@ def syscall_halt_allowed (cap_valid : Bool) (cap_kind : Int) (cap_rights : Int) 
 
 -- Taut Obligation: syscall_halt_allowed::ensures_0 [ensures] sha256=072a55717c996301
 -- [discharged in KeelMetatheory.lean] taut_obl_syscall_halt_allowed_ensures_0
+def trap_ret_is_machine_halt (ret : Int) : Bool :=
+  ((((tautBand ret TRAP_RET_HALT_TAG) != 0) && ((tautBand ret TRAP_RET_EXIT_TAG) == 0)) && ((tautBand ret TRAP_RET_FAULT_TAG) == 0))
+
+-- Taut Obligation: trap_ret_is_machine_halt::ensures_0 [ensures] sha256=dc1573be7276f629
+theorem taut_obl_trap_ret_is_machine_halt_ensures_0 (ret : Int) : (let result := (trap_ret_is_machine_halt ret); (result = ((((tautBand ret TRAP_RET_HALT_TAG) != 0) && ((tautBand ret TRAP_RET_EXIT_TAG) == 0)) && ((tautBand ret TRAP_RET_FAULT_TAG) == 0)))) := by
+  first | rfl | (dsimp only [trap_ret_is_machine_halt]; rfl)
+
 def arch_is_user_syscall_cause (cause : Int) : Bool :=
   (cause == 8)
 
 def arch_syscall_pc_step  : Int :=
   4
+
+def arch_is_freestanding  : Bool :=
+  true
+
+-- Imperative/loop obligation `user_writable_buf_ok::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `user_readable_buf_ok::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 def arch_uart_base  : Int :=
   268435456
@@ -984,10 +1021,10 @@ def hex_nibble_ascii (n : Int) : Int :=
   (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
 
 def CapKind_from_tag (v : Int) : (Option CapKind) :=
-  (match v with | 0 => (Option.some CapKind.Null) | 1 => (Option.some CapKind.Frame) | 2 => (Option.some CapKind.Endpoint) | 3 => (Option.some CapKind.Task) | 4 => (Option.some CapKind.Irq) | 5 => (Option.some CapKind.Console) | 6 => (Option.some CapKind.Ramfs) | 7 => (Option.some CapKind.Power) | _ => Option.none)
+  (match v with | 0 => (Option.some CapKind.Null) | 1 => (Option.some CapKind.Frame) | 2 => (Option.some CapKind.Endpoint) | 3 => (Option.some CapKind.Task) | 4 => (Option.some CapKind.Irq) | 5 => (Option.some CapKind.Console) | 6 => (Option.some CapKind.Ramfs) | 7 => (Option.some CapKind.Power) | 8 => (Option.some CapKind.Introspect) | _ => Option.none)
 
 def CapKind_name (self : CapKind) : String :=
-  (match self with | CapKind.Null => "Null" | CapKind.Frame => "Frame" | CapKind.Endpoint => "Endpoint" | CapKind.Task => "Task" | CapKind.Irq => "Irq" | CapKind.Console => "Console" | CapKind.Ramfs => "Ramfs" | CapKind.Power => "Power")
+  (match self with | CapKind.Null => "Null" | CapKind.Frame => "Frame" | CapKind.Endpoint => "Endpoint" | CapKind.Task => "Task" | CapKind.Irq => "Irq" | CapKind.Console => "Console" | CapKind.Ramfs => "Ramfs" | CapKind.Power => "Power" | CapKind.Introspect => "Introspect")
 
 def SyscallOp_from_tag (v : Int) : (Option SyscallOp) :=
   (match v with | 0 => (Option.some SyscallOp.Yield) | 1 => (Option.some SyscallOp.ConsoleWrite) | 2 => (Option.some SyscallOp.IpcSend) | 3 => (Option.some SyscallOp.IpcRecv) | 4 => (Option.some SyscallOp.IpcReply) | 5 => (Option.some SyscallOp.GetTaskId) | 6 => (Option.some SyscallOp.Exit) | 7 => (Option.some SyscallOp.ConsoleRead) | 8 => (Option.some SyscallOp.MemStats) | 9 => (Option.some SyscallOp.PsInfo) | 10 => (Option.some SyscallOp.CapInfo) | 11 => (Option.some SyscallOp.RamfsList) | 12 => (Option.some SyscallOp.RamfsRead) | 13 => (Option.some SyscallOp.Halt) | 14 => (Option.some SyscallOp.CapDerive) | 15 => (Option.some SyscallOp.CapRevoke) | _ => Option.none)

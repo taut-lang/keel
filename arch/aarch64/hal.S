@@ -17,9 +17,9 @@ _start:
     cbnz    x20, _keel_park
     mov     x19, x0
 
-    /* Enable FP/SIMD access at EL1 & EL0 (CPACR_EL1.FPEN = 0b11) */
-    mrs     x1, cpacr_el1
-    orr     x1, x1, #(3 << 20)
+    /* KEEL-07: Enable FP/SIMD at EL1/EL0 (required for AArch64 LLVM NEON ops) while strictly
+     * scrubbing v0..v31/fpcr/fpsr on every ring entry/exit & context-saving them across EL0 traps! */
+    mov     x1, #(3 << 20)
     msr     cpacr_el1, x1
     isb
 
@@ -30,20 +30,28 @@ _start:
     msr     vbar_el1, x1
     isb
 
-    /* Zero kernel & user BSS (page tables, boot info, arena, stacks) */
+    /* Zero kernel BSS and user BSS separately (preserving any initialized `.user.data`) */
     adrp    x1, __bss_start
     add     x1, x1, :lo12:__bss_start
-    adrp    x2, __bss_end
-    add     x2, x2, :lo12:__bss_end
+    adrp    x2, __kbss_end
+    add     x2, x2, :lo12:__kbss_end
 1:  cmp     x1, x2
     b.hs    2f
     str     xzr, [x1], #8
     b       1b
-2:  adrp    x1, __stack_top
+2:  adrp    x1, __ubss_start
+    add     x1, x1, :lo12:__ubss_start
+    adrp    x2, __ubss_end
+    add     x2, x2, :lo12:__ubss_end
+20: cmp     x1, x2
+    b.hs    21f
+    str     xzr, [x1], #8
+    b       20b
+21: adrp    x1, __stack_top
     add     x1, x1, :lo12:__stack_top
     mov     sp, x1
 
-    /* Populate 18-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    /* Populate 20-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
     adrp    x0, __keel_boot_info
     add     x0, x0, :lo12:__keel_boot_info
     A64_STORE_BOOT   0, __keel_state_start
@@ -66,13 +74,21 @@ _start:
     A64_STORE_BOOT 112, __user_data_end
     A64_STORE_BOOT 120, user_main
     A64_STORE_BOOT 128, __user_stack_top
+    A64_STORE_BOOT 144, __kstack_guard_start
+    A64_STORE_BOOT 152, __ustack_guard_start
 
     mov     x2, x0
     mov     x0, x20
     mov     x1, x19
     bl      keel_main
 
-    /* Clean QEMU `virt` shutdown via PSCI 0.2 SYSTEM_OFF (0x8400_0008) */
+    /* KEEL-01: If kernel returned KEEL_RET_PARK (`0x5041524B`), park CPU — NEVER power off! */
+    movz    x1, #0x524B
+    movk    x1, #0x5041, lsl #16
+    cmp     x0, x1
+    b.eq    _keel_park
+
+    /* Clean QEMU `virt` shutdown via PSCI 0.2 SYSTEM_OFF (ONLY on authorized SYS_HALT!) */
 _keel_poweroff:
     movz    x0, #0x0008
     movk    x0, #0x8400, lsl #16
@@ -102,25 +118,27 @@ keel_arch_enable_mmu:
     orr     x1, x1, #(1 << 0)
     orr     x1, x1, #(1 << 2)
     orr     x1, x1, #(1 << 12)
-    bic     x1, x1, #(1 << 19)
+    /* KEEL-07: Enable hardware SCTLR_EL1.WXN (Write-implies-eXecute-Never) */
+    orr     x1, x1, #(1 << 19)
     msr     sctlr_el1, x1
     isb
     mrs     x0, sctlr_el1
     ret
 
+    /* KEEL-07: Unprivileged EL0-permission user memory accessors (`ldtrb`/`sttr`/`sttrb`) */
     .global keel_arch_read_user_u8
 keel_arch_read_user_u8:
-    ldrb    w0, [x0]
+    ldtrb   w0, [x0]
     ret
 
     .global keel_arch_write_user_u64
 keel_arch_write_user_u64:
-    str     x1, [x0]
+    sttr    x1, [x0]
     ret
 
     .global keel_arch_write_user_u8
 keel_arch_write_user_u8:
-    strb    w1, [x0]
+    sttrb   w1, [x0]
     ret
 
     .global keel_arch_enter_user
@@ -141,6 +159,12 @@ keel_arch_enter_user:
     mov     x0, x2
     mov     x2, #0x3C0
     msr     spsr_el1, x2
+    /* KEEL-07: Scrub ALL FP/SIMD registers + fpcr/fpsr before EL0 entry (zero kernel->user leak!) */
+    msr     fpcr, xzr
+    msr     fpsr, xzr
+    .irp v, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31
+    movi    \v\().16b, #0
+    .endr
     .irp r, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30
     mov     \r, xzr
     .endr
@@ -148,7 +172,7 @@ keel_arch_enter_user:
 
     /* Lower-EL AArch64 synchronous trap entry (`svc #0` from EL0) */
 _keel_el0_sync_entry:
-    sub     sp, sp, #288
+    sub     sp, sp, #832
     .set _ao, 0
     .irp r, x8, x0, x1, x2, x3, x4
     str     \r, [sp, #_ao]
@@ -167,6 +191,18 @@ _keel_el0_sync_entry:
     str     x9, [sp, #64]
     mrs     x9, sp_el0
     str     x9, [sp, #72]
+    /* KEEL-07: Save spsr_el1 + full FP/SIMD state (fpcr, fpsr, q0..q31) across trap dispatch */
+    mrs     x9, spsr_el1
+    str     x9, [sp, #288]
+    mrs     x9, fpcr
+    str     x9, [sp, #296]
+    mrs     x9, fpsr
+    str     x9, [sp, #304]
+    .set _qo, 320
+    .irp q, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q16, q17, q18, q19, q20, q21, q22, q23, q24, q25, q26, q27, q28, q29, q30, q31
+    str     \q, [sp, #_qo]
+    .set _qo, _qo + 16
+    .endr
 
     mov     x0, sp
     adrp    x1, __keel_boot_info
@@ -174,6 +210,17 @@ _keel_el0_sync_entry:
     bl      keel_trap_dispatch
     cbnz    x0, _keel_user_exit_to_kernel
 
+    .set _qo, 320
+    .irp q, q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q16, q17, q18, q19, q20, q21, q22, q23, q24, q25, q26, q27, q28, q29, q30, q31
+    ldr     \q, [sp, #_qo]
+    .set _qo, _qo + 16
+    .endr
+    ldr     x9, [sp, #296]
+    msr     fpcr, x9
+    ldr     x9, [sp, #304]
+    msr     fpsr, x9
+    ldr     x9, [sp, #288]
+    msr     spsr_el1, x9
     ldr     x9, [sp, #48]
     msr     elr_el1, x9
     ldr     x9, [sp, #72]
@@ -188,10 +235,16 @@ _keel_el0_sync_entry:
     ldr     \r, [sp, #_ao]
     .set _ao, _ao + 8
     .endr
-    add     sp, sp, #288
+    add     sp, sp, #832
     eret
 
 _keel_user_exit_to_kernel:
+    /* Scrub user FP/SIMD registers before returning to EL1 kernel */
+    msr     fpcr, xzr
+    msr     fpsr, xzr
+    .irp v, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31
+    movi    \v\().16b, #0
+    .endr
     adrp    x1, _keel_saved_ksp
     add     x1, x1, :lo12:_keel_saved_ksp
     ldr     x2, [x1]

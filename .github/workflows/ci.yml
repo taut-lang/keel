@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, 3-Tier Verify, Lean 4 94 Thms, Pins 36/36, ModelCheck 14/14, Live QEMU Shell RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, 3-Tier Verify, Lean 4 104 Thms, Pins 38/38, ModelCheck 16/16, Live QEMU Shell RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -73,12 +73,12 @@ jobs:
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (14/14 Models + Fault Injection)
+      - name: Tier-2 Exhaustive State-Space Model Checking (16/16 Models + Fault Injection)
         run: |
           taut check verify/model_check.taut
           taut modelcheck verify/model_check.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (94/94, 0 sorry) & Native Pins (36/36 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (104/104, 0 sorry) & Native Pins (38/38 + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
           ./build/tools/check_pins --self-test
@@ -88,7 +88,7 @@ jobs:
           ./build/tools/build_kernel --arch all --backend kova
           ./build/tools/build_kernel --arch all --backend llvm
 
-      - name: Live Bare-Metal QEMU Interactive Shell + 5/5 Audit — Zero-LLVM Kova Primary + LLVM Cross-Check (RV64 + A64)
+      - name: Live Bare-Metal QEMU Interactive Shell + 8/8 Audit — Zero-LLVM Kova Primary + LLVM Cross-Check (RV64 + A64)
         run: |
           ./build/tools/boot_qemu --arch all --backend kova
           ./build/tools/boot_qemu --arch all --backend llvm
@@ -143,7 +143,7 @@ jobs:
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
 
-      - name: Tier-1 & Tier-2 Verification (Kernel + Shell, 14/14 ModelCheck)
+      - name: Tier-1 & Tier-2 Verification (Kernel + Shell, 16/16 ModelCheck)
         run: |
           taut fmt --check kernel user tests verify tools
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding

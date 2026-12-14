@@ -63,24 +63,39 @@ SECTIONS
         __keel_state_start = .;
         . += 16384;
         __keel_state_end = .;
-        . = ALIGN(16);
+        . = ALIGN(4096);
+        /* KEEL-07: 4 KiB unmapped kernel stack guard page below __stack_bottom */
+        __kstack_guard_start = .;
+        . += 4096;
+        __kstack_guard_end = .;
         __stack_bottom = .;
         . += 65536;
         __stack_top = .;
         . = ALIGN(4096);
+        __kbss_end = .;
     }
     __kernel_data_end = .;
 
-    /* Userspace writable data + stack (EL0/EL1 RW, PXN=1, UXN=1) */
+    /* Userspace writable data + scratch + unmapped stack guard + stack (EL0/EL1 RW, PXN=1, UXN=1) */
     __user_data_start = .;
+    .user.data : ALIGN(4096) {
+        *user-*.o(.data .data.*)
+    }
     .user.bss (NOLOAD) : ALIGN(4096) {
-        *user-*.o(.data .data.* .bss .bss.*)
-        . = ALIGN(16);
+        __ubss_start = .;
+        __user_scratch_start = .;
+        . += 4096;
+        *user-*.o(.bss .bss.*)
+        . = ALIGN(4096);
+        /* KEEL-07: 4 KiB unmapped user stack guard page below __user_stack_bottom */
+        __ustack_guard_start = .;
+        . += 4096;
+        __ustack_guard_end = .;
         __user_stack_bottom = .;
         . += 16384;
         __user_stack_top = .;
         . = ALIGN(4096);
-        __bss_end = .;
+        __ubss_end = .;
     }
     __user_data_end = .;
 

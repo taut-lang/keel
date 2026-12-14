@@ -46,6 +46,7 @@ pub enum CapKind {
     Console = 5,
     Ramfs = 6,
     Power = 7,
+    Introspect = 8,
 }
 
 @ffi.repr(UInt8)
@@ -147,9 +148,11 @@ pub const STAT_CAP_DENY_COUNT Int = 457
 pub const STAT_BAD_PTR_COUNT Int = 458
 pub const STAT_LAST_USER_EXIT Int = 459
 pub const STAT_BAD_PATH_COUNT Int = 460
+// Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer in `.bss` (KEEL-06 TOCTOU guard).
+pub const RAMFS_KPATH_OFF Int = 464
 
-// Static BootInfo descriptor layout (18 x UInt64 words in `.bss`, populated by `hal.S`).
-pub const BOOT_INFO_WORDS Int = 18
+// Static BootInfo descriptor layout (20 x UInt64 words in `.bss`, populated by `hal.S`).
+pub const BOOT_INFO_WORDS Int = 20
 pub const BOOT_KMEM_BASE Int = 0
 pub const BOOT_KMEM_BYTES Int = 1
 pub const BOOT_PT_BASE Int = 2
@@ -168,6 +171,8 @@ pub const BOOT_UDATA_END Int = 14
 pub const BOOT_USER_ENTRY Int = 15
 pub const BOOT_USER_SP Int = 16
 pub const BOOT_ACTIVE_TID Int = 17
+pub const BOOT_KSTACK_GUARD Int = 18
+pub const BOOT_USTACK_GUARD Int = 19
 
 // Unified cross-architecture TrapFrame prefix (first 10 words of 32-word 256B stack frame).
 pub const TRAP_FRAME_WORDS Int = 10
@@ -183,9 +188,15 @@ pub const TF_TVAL Int = 8
 pub const TF_USP Int = 9
 
 // Trap dispatch return markers between Pure-Taut `keel_trap_dispatch` and `hal.S`.
+// `TRAP_RET_HALT_TAG` is EXCLUSIVELY returned by authorized `SYS_HALT` (`CapKind.Power` + `RIGHT_GRANT`);
+// `TRAP_RET_EXIT_TAG` terminates ONLY the calling task and NEVER triggers machine poweroff!
 pub const TRAP_RET_RESUME UInt64 = 0 as UInt64
+pub const TRAP_RET_HALT_TAG UInt64 = 0x1000000000000000 as UInt64
 pub const TRAP_RET_EXIT_TAG UInt64 = 0x4000000000000000 as UInt64
 pub const TRAP_RET_FAULT_TAG UInt64 = 0x2000000000000000 as UInt64
+
+// Kernel return sentinel signaling `hal.S` to park cleanly in WFI/WFE instead of powering off.
+pub const KEEL_RET_PARK UInt64 = 0x5041524B as UInt64
 
 // Error tag for length-returning syscalls (`ConsoleRead`, `RamfsList`, `RamfsRead`):
 //   ret < SYSCALL_ERR_TAG  -> exact byte count copied into user buffer (`0..=4096`)
@@ -217,10 +228,10 @@ pub fn kmem_store(kmem MutPtr[UInt64], word_idx Int, val UInt64)
     }
 }
 
-// Bounded accessors for `BootInfo` (18 words) and `TrapFrame` prefix (10 words).
+// Bounded accessors for `BootInfo` (20 words) and `TrapFrame` prefix (10 words).
 @mem.no_heap
 pub fn boot_info_load(info_addr UInt64, idx Int) UInt64
-    requires idx >= 0 && idx < 18
+    requires idx >= 0 && idx < 20
 {
     unsafe {
         let byte_off = (idx as UInt64) * (8 as UInt64)
@@ -231,7 +242,7 @@ pub fn boot_info_load(info_addr UInt64, idx Int) UInt64
 
 @mem.no_heap
 pub fn boot_info_store(info_addr UInt64, idx Int, val UInt64)
-    requires idx >= 0 && idx < 18
+    requires idx >= 0 && idx < 20
 {
     unsafe {
         let byte_off = (idx as UInt64) * (8 as UInt64)

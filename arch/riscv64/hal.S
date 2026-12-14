@@ -18,14 +18,20 @@ _start:
     la      t0, _keel_m_trap
     csrw    mtvec, t0
 
-    /* Zero kernel & user BSS (page tables, boot info, arena, stacks) */
+    /* Zero kernel BSS and user BSS separately (preserving any initialized `.user.data`) */
     la      t0, __bss_start
-    la      t1, __bss_end
+    la      t1, __kbss_end
 1:  bgeu    t0, t1, 2f
     sd      zero, 0(t0)
     addi    t0, t0, 8
     j       1b
-2:  la      sp, __stack_top
+2:  la      t0, __ubss_start
+    la      t1, __ubss_end
+20: bgeu    t0, t1, 21f
+    sd      zero, 0(t0)
+    addi    t0, t0, 8
+    j       20b
+21: la      sp, __stack_top
 
     /* PMP0 NAPOT all-RAM so Sv39 MMU enforces 4 KiB W^X + U/K isolation */
     li      t0, -1
@@ -42,11 +48,11 @@ _start:
     csrw    sie, zero
     csrw    satp, zero
 
-    /* Drop M-mode -> S-mode via `mret` (MPP=01, FS=01, MIE=0) */
+    /* Drop M-mode -> S-mode via `mret` (MPP=01, FS=00 FP disabled [KEEL-07], MIE=0) */
     csrr    t0, mstatus
-    li      t1, ~((3 << 11) | (1 << 3))
+    li      t1, ~((3 << 11) | (3 << 13) | (1 << 3))
     and     t0, t0, t1
-    li      t1, (1 << 11) | (1 << 13)
+    li      t1, (1 << 11)
     or      t0, t0, t1
     csrw    mstatus, t0
     la      t0, _keel_smode_entry
@@ -58,7 +64,7 @@ _keel_smode_entry:
     csrw    stvec, t0
     csrw    sscratch, zero
 
-    /* Populate 18-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    /* Populate 20-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
     la      t0, __keel_boot_info
     RV_STORE_BOOT   0, __keel_state_start
     la      t2, __keel_state_end
@@ -79,13 +85,19 @@ _keel_smode_entry:
     RV_STORE_BOOT 112, __user_data_end
     RV_STORE_BOOT 120, user_main
     RV_STORE_BOOT 128, __user_stack_top
+    RV_STORE_BOOT 144, __kstack_guard_start
+    RV_STORE_BOOT 152, __ustack_guard_start
 
     mv      a0, s0
     mv      a1, s1
     mv      a2, t0
     call    keel_main
 
-    /* Power off QEMU `virt` via SiFive finisher @ 0x100000 (identity-mapped RW in Sv39) */
+    /* KEEL-01: If kernel returned KEEL_RET_PARK (`0x5041524B`), park CPU — NEVER power off! */
+    li      t2, 0x5041524B
+    beq     a0, t2, _keel_park
+
+    /* Power off QEMU `virt` via SiFive finisher @ 0x100000 (ONLY on authorized SYS_HALT!) */
     li      t1, 0x100000
     bnez    a0, _keel_fail_exit
     li      t0, 0x5555
@@ -148,7 +160,8 @@ keel_arch_enter_user:
     csrw    sscratch, sp
     csrw    sepc, a0
     csrr    t0, sstatus
-    li      t1, ~((1 << 8) | (1 << 18) | (1 << 5) | (1 << 1))
+    /* KEEL-07: clear SPP (U-mode), SUM, SPIE, SIE, and FS=00 (disable FP in U-mode) */
+    li      t1, ~((1 << 8) | (1 << 18) | (3 << 13) | (1 << 5) | (1 << 1))
     and     t0, t0, t1
     csrw    sstatus, t0
     mv      sp, a1
@@ -162,7 +175,7 @@ keel_arch_enter_user:
 _keel_s_trap_entry:
     csrrw   sp, sscratch, sp
     beqz    sp, _keel_s_fatal
-    addi    sp, sp, -272
+    addi    sp, sp, -288
     .set _to, 0
     .irp r, a7, a0, a1, a2, a3, a4
     sd      \r, _to(sp)
@@ -181,12 +194,20 @@ _keel_s_trap_entry:
     sd      t0, 64(sp)
     csrrw   t0, sscratch, zero
     sd      t0, 72(sp)
+    /* KEEL-07: save sstatus across trap dispatch */
+    csrr    t0, sstatus
+    sd      t0, 280(sp)
 
     mv      a0, sp
     la      a1, __keel_boot_info
     call    keel_trap_dispatch
     bnez    a0, _keel_user_exit_to_kernel
 
+    /* Restore sstatus (keeping SUM=0 and FS=00 enforced for U-mode) */
+    ld      t0, 280(sp)
+    li      t1, ~((1 << 18) | (3 << 13))
+    and     t0, t0, t1
+    csrw    sstatus, t0
     ld      t0, 48(sp)
     csrw    sepc, t0
     ld      t0, 72(sp)
@@ -201,7 +222,7 @@ _keel_s_trap_entry:
     ld      \r, _to(sp)
     .set _to, _to + 8
     .endr
-    addi    sp, sp, 272
+    addi    sp, sp, 288
     csrrw   sp, sscratch, sp
     sret
 

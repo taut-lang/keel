@@ -100,6 +100,15 @@ pub fn keel_task_create(kmem MutPtr[UInt64], tid Int, prio Int, asid Asid) Kerne
 }
 
 @mem.no_heap
+pub fn task_set_state(kmem MutPtr[UInt64], tid Int, state TaskState) KernelErr {
+    if tid < 0 || tid >= 16 {
+        return KernelErr.InvalidTask
+    }
+    kmem_store(kmem, task_word(tid, 0), state.tag() as UInt64)
+    KernelErr.Ok
+}
+
+@mem.no_heap
 pub fn task_set_prio(kmem MutPtr[UInt64], tid Int, prio Int) KernelErr {
     if tid < 0 || tid >= 16 || prio < 0 || prio > 255 {
         return KernelErr.InvalidTask
@@ -200,7 +209,7 @@ pub fn sched_pick_next(kmem MutPtr[UInt64], cur_tid Int) Int {
     best_tid
 }
 
-// Capability-checked zero-copy 4-register synchronous IPC Send.
+// Capability-checked zero-copy 4-register synchronous IPC Send (per-task CSpace scoped).
 @mem.no_heap
 pub fn ipc_send_with_cap(
     kmem MutPtr[UInt64],
@@ -214,7 +223,11 @@ pub fn ipc_send_with_cap(
     if sender_tid < 0 || sender_tid >= 16 {
         return KernelErr.InvalidTask
     }
-    let chk = cspace_check(kmem, cap_slot, CapKind.Endpoint, RIGHT_SEND)
+    let sender_st = task_get_state(kmem, sender_tid)
+    if sender_st == TaskState.Free.tag() || sender_st == TaskState.Dead.tag() {
+        return KernelErr.InvalidTask
+    }
+    let chk = cspace_check(kmem, sender_tid, cap_slot, CapKind.Endpoint, RIGHT_SEND)
     if chk.tag() != KernelErr.Ok.tag() {
         return chk
     }
@@ -253,17 +266,26 @@ pub fn ipc_send_with_cap(
     KernelErr.WouldBlock
 }
 
-// Capability-checked zero-copy 4-register synchronous IPC Receive.
+// Capability-checked zero-copy 4-register synchronous IPC Receive (KEEL-05 hardened):
+//   - Returns `Ok` ONLY when a live message was actually transferred into `recv_tid`!
+//   - On `EP_IDLE`: if `block_on_idle`, parks `recv_tid` in `BlockedRecv` + `EP_RECV_WAIT`
+//     and returns `WouldBlock`; otherwise (`SYS_IPC_RECV` non-blocking) leaves `recv_tid`
+//     runnable and returns `WouldBlock` (never resumes a `BlockedRecv` task with stale regs!).
 @mem.no_heap
 pub fn ipc_recv_with_cap(
     kmem MutPtr[UInt64],
     cap_slot Int,
     recv_tid Int,
+    block_on_idle Bool,
 ) KernelErr {
     if recv_tid < 0 || recv_tid >= 16 {
         return KernelErr.InvalidTask
     }
-    let chk = cspace_check(kmem, cap_slot, CapKind.Endpoint, RIGHT_RECV)
+    let recv_st = task_get_state(kmem, recv_tid)
+    if recv_st == TaskState.Free.tag() || recv_st == TaskState.Dead.tag() {
+        return KernelErr.InvalidTask
+    }
+    let chk = cspace_check(kmem, recv_tid, cap_slot, CapKind.Endpoint, RIGHT_RECV)
     if chk.tag() != KernelErr.Ok.tag() {
         return chk
     }
@@ -293,19 +315,22 @@ pub fn ipc_recv_with_cap(
         kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
         return KernelErr.Ok
     }
-    if ep_st == EP_IDLE {
+    if ep_st == EP_IDLE && block_on_idle {
         kmem_store(kmem, task_word(recv_tid, 0), TaskState.BlockedRecv.tag() as UInt64)
         kmem_store(kmem, ep_word(ep_id, 0), EP_RECV_WAIT)
         kmem_store(kmem, ep_word(ep_id, 1), recv_tid as UInt64)
-        return KernelErr.Ok
     }
     KernelErr.WouldBlock
 }
 
-// Fast reply delivering 4 registers directly to target task and waking it Ready.
+// Capability-gated, state-checked reply (KEEL-05):
+// requires a valid `CapKind.Endpoint` + `RIGHT_SEND` capability owned by `caller_tid` AND
+// strictly verifies `target_tid` is currently `TaskState.BlockedSend` (cannot revive Free/Dead tasks!).
 @mem.no_heap
 pub fn ipc_reply(
     kmem MutPtr[UInt64],
+    caller_tid Int,
+    cap_slot Int,
     target_tid Int,
     badge UInt64,
     m0 UInt64,
@@ -313,8 +338,27 @@ pub fn ipc_reply(
     m2 UInt64,
     m3 UInt64,
 ) KernelErr {
-    if target_tid < 0 || target_tid >= 16 {
+    if caller_tid < 0 || caller_tid >= 16 || target_tid < 0 || target_tid >= 16 {
         return KernelErr.InvalidTask
+    }
+    let chk = cspace_check(kmem, caller_tid, cap_slot, CapKind.Endpoint, RIGHT_SEND)
+    if chk.tag() != KernelErr.Ok.tag() {
+        return chk
+    }
+    if task_get_state(kmem, target_tid) != TaskState.BlockedSend.tag() {
+        return KernelErr.InvalidTask
+    }
+    let ep_raw = cspace_get_object(kmem, cap_slot)
+    if ep_raw < (16 as UInt64) {
+        let ep_id = ep_raw as Int
+        if kmem_load(kmem, ep_word(ep_id, 0)) == EP_SEND_WAIT
+            && kmem_load(kmem, ep_word(ep_id, 2)) == (target_tid as UInt64)
+        {
+            kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
+            kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
+            kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+            kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+        }
     }
     task_store_regs(kmem, target_tid, badge, m0, m1, m2, m3)
     kmem_store(kmem, task_word(target_tid, 0), TaskState.Ready.tag() as UInt64)

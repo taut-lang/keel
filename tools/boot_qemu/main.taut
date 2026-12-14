@@ -28,15 +28,18 @@ pure fn required_markers(arch Text) List[Text] {
         "[KEEL] PASS scheduler",
         "[KEEL] PASS zero_heap",
         "[KEEL] PASS m1_mmu_live",
+        "[KEEL] PASS sys_exit_no_halt (tid=3 Dead via SYS_EXIT, machine UP)",
         "[KSH] Keel M2 interactive shell online in hardware U-mode/EL0 (tid=1, 0 heap)",
         "Keel M2 Shell (ksh) commands:",
         "Zero-Heap Verified Microkernel",
         "Keel M2 Verified Shell",
         "tid=1 ksh [U/EL0] state=Ready prio=8 asid=1",
         "tid=2 ipc-echo [U/EL0] state=Ready prio=5 asid=2",
+        "tid=3 exit-probe [U/EL0] state=Dead prio=4 asid=3",
         "mem: total=256 used=3 free=253 invariant=OK",
         "cap=20 kind=Console rights=0x03",
         "cap=25 kind=Power rights=0x08",
+        "cap=27 kind=Introspect rights=0x01",
         "/etc/motd",
         "/proc/proofs",
         "/proc/cve_shield",
@@ -44,12 +47,15 @@ pure fn required_markers(arch Text) List[Text] {
         "Tier-3 Direct Lean 4",
         "[ksh] cat error: InvalidPath (traversal rejected)",
         "[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337",
-        "[AUDIT] 1/5 PASS cap_escalation -> PermDenied",
-        "[AUDIT] 2/5 PASS kernel_ptr_forgery -> BadUserPtr",
-        "[AUDIT] 3/5 PASS path_traversal -> InvalidPath",
-        "[AUDIT] 4/5 PASS oob_buffer_slice -> BadUserPtr",
-        "[AUDIT] 5/5 PASS unauth_halt -> PermDenied",
-        "[AUDIT] 5/5 hostile probes blocked by formally verified kernel invariants",
+        "[AUDIT] 1/8 PASS cap_escalation -> PermDenied",
+        "[AUDIT] 2/8 PASS kernel_ptr_forgery -> BadUserPtr",
+        "[AUDIT] 3/8 PASS path_traversal -> InvalidPath",
+        "[AUDIT] 4/8 PASS oob_buffer_slice -> BadUserPtr",
+        "[AUDIT] 5/8 PASS unauth_halt -> PermDenied",
+        "[AUDIT] 6/8 PASS unauth_introspect -> PermDenied",
+        "[AUDIT] 7/8 PASS cross_task_cspace -> PermDenied",
+        "[AUDIT] 8/8 PASS sys_exit_no_halt -> TaskDeadOnly",
+        "[AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants",
         "[KSH] halting cleanly via CAP_POWER (SYS_HALT)",
         "[KEEL] PASS m2_umode_shell",
         "[KEEL] ALL_PASS tests=8/8",
@@ -153,7 +159,7 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
         return Err(f"QEMU {arch} ({backend}) exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
     }
 
-    let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL"]
+    let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL", "cap=40"]
     var fi = 0
     while fi < len(forbidden) {
         if res.output.contains(forbidden[fi]) {
@@ -171,7 +177,7 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
         mi = mi + 1
     }
 
-    io.println(f"[qemu] PASS {arch} ({backend}): full M2 kernel + interactive U-mode/EL0 shell + 5/5 audit passed in {elapsed_ms} ms!")
+    io.println(f"[qemu] PASS {arch} ({backend}): full M2 kernel + interactive U-mode/EL0 shell + 8/8 audit passed in {elapsed_ms} ms!")
     Ok(0)
 }
 
