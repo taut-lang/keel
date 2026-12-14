@@ -102,7 +102,7 @@ fn ensure_kernel_image(cwd Text, arch Text, backend Text, elf_path Text, force_b
         return Ok(0)
     }
     let home = env.Env.get("HOME").unwrap_or("")
-    let taut = common.require_tool("taut", ["taut", f"{home}/.local/bin/taut"])?
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
     discard env.Env.set("KEEL_ARCH", arch)
     discard env.Env.set("KEEL_BACKEND", backend)
     let out = common.run_spawn_checked(

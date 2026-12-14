@@ -223,7 +223,7 @@ fn run_audit() Result[Int, Text] {
     let export_dir = f"{cwd}/build/lean4_export"
     let metatheory = f"{cwd}/proofs/lean4/KeelMetatheory.lean"
     let home = env.Env.get("HOME").unwrap_or("")
-    let taut = common.require_tool("taut", ["taut", f"{home}/.local/bin/taut"])?
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
     let lean = common.require_tool("lean", ["lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"])?
 
     discard fs.mkdir_all(export_dir)

@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, 3-Tier Verify, Lean 4 104 Thms, Pins 38/38, ModelCheck 16/16, Live QEMU Shell RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 3-Tier Verify, Lean 4 106 Thms, Pins 38/38, ModelCheck 16/16, Live QEMU Shell RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -33,8 +33,10 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Setup Taut & Kova Toolchain (decoupled cache + nightly fast-path)
-        uses: ./.github/actions/setup-taut-kova
+      - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3b6bcd7ee007671fafa01ce2fe7fb4e50c5da166
+        with:
+          install-lean: 'true'
 
       - name: Install QEMU (RISC-V 64 + AArch64)
         run: |
@@ -42,20 +44,6 @@ jobs:
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
           qemu-system-riscv64 --version | head -n 1
           qemu-system-aarch64 --version | head -n 1
-
-      - name: Restore cached Lean 4 v4.36.0 (`elan`) toolchain
-        uses: actions/cache@v4
-        with:
-          path: ~/.elan
-          key: elan-linux-x86_64-leanprover-lean4-v4.36.0
-
-      - name: Install Lean 4 v4.36.0 (`elan`, cached)
-        run: |
-          if [ ! -x "$HOME/.elan/bin/lean" ]; then
-            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/lean" --version
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova, 0 Python)
         run: |
@@ -78,12 +66,12 @@ jobs:
           taut check verify/model_check.taut
           taut modelcheck verify/model_check.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (104/104, 0 sorry) & Native Pins (38/38 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (106/106, 0 sorry) & Native Pins (38/38 + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
           ./build/tools/check_pins --self-test
 
-      - name: Build Freestanding ELF64 Kernel + Shell Images & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
+      - name: Build Freestanding ELF64 Kernel + Shell Images via Zero-Clang `kova as` & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
         run: |
           ./build/tools/build_kernel --arch all --backend kova
           ./build/tools/build_kernel --arch all --backend llvm
@@ -129,8 +117,8 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Setup Taut & Kova Toolchain (decoupled cache + nightly fast-path)
-        uses: ./.github/actions/setup-taut-kova
+      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3b6bcd7ee007671fafa01ce2fe7fb4e50c5da166
 
       - name: Install QEMU (RISC-V 64 + AArch64)
         run: |
@@ -184,8 +172,8 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Setup Taut & Kova Toolchain (decoupled cache + nightly fast-path)
-        uses: ./.github/actions/setup-taut-kova
+      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3b6bcd7ee007671fafa01ce2fe7fb4e50c5da166
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |
