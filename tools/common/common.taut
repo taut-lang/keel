@@ -1,0 +1,289 @@
+// tools/common/common.taut — Pure-Taut Cross-OS CLI, PATH & Subprocess Utilities (0 Python!)
+// Shared by `tools/{build_kernel,boot_qemu,check_pins,verify_lean4}`.
+
+import std.mem
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+
+@target(os = "macos")
+extern "C" fn _NSGetArgc() Ptr[Int32]
+
+@target(os = "macos")
+extern "C" fn _NSGetArgv() Ptr[UInt8]
+
+@target(os = "unix")
+extern "C" fn system(cmd Ptr[UInt8]) Int32
+
+@target(os = "windows")
+extern "C" fn __p___argc() Ptr[Int32]
+
+@target(os = "windows")
+extern "C" fn __p___argv() Ptr[UInt8]
+
+fn read_host_ptr(addr Int) Int {
+    unsafe { (addr as Ptr[Int]).read() }
+}
+
+fn read_c_argv_table(argc Int, argv_ptr Int) List[Text] {
+    var out List[Text] = []
+    if argc <= 0 || argv_ptr == 0 {
+        return out
+    }
+    var i = 0
+    while i < argc {
+        let s_ptr = read_host_ptr(argv_ptr + i * 8)
+        if s_ptr != 0 {
+            var tb = text.TextBuilder.new()
+            var j = 0
+            while j < 4096 {
+                let b = unsafe { ((s_ptr + j) as Ptr[UInt8]).read() as Int }
+                if b == 0 {
+                    break
+                }
+                tb.push_byte(b)
+                j = j + 1
+            }
+            out.push(tb.finish())
+        }
+        i = i + 1
+    }
+    out
+}
+
+@target(os = "macos")
+pub fn read_argv() List[Text] {
+    let p_argc = unsafe { _NSGetArgc() }
+    let p_argv = unsafe { _NSGetArgv() }
+    if (p_argc as Int) == 0 || (p_argv as Int) == 0 {
+        return []
+    }
+    let argc = unsafe { p_argc.read() as Int }
+    let argv_ptr = read_host_ptr(p_argv as Int)
+    read_c_argv_table(argc, argv_ptr)
+}
+
+@target(os = "linux")
+pub fn read_argv() List[Text] {
+    var out List[Text] = []
+    match fs.File.open("/proc/self/cmdline", "r") {
+        Err(_) => out
+        Ok(f) => {
+            var tb = text.TextBuilder.new()
+            var has_bytes = false
+            while true {
+                let chunk = f.read(4096)
+                let got = chunk.len()
+                if got <= 0 {
+                    break
+                }
+                var k = 0
+                while k < got {
+                    let b = chunk[k] as Int
+                    if b == 0 {
+                        out.push(tb.finish())
+                        tb = text.TextBuilder.new()
+                        has_bytes = false
+                    } else {
+                        tb.push_byte(b)
+                        has_bytes = true
+                    }
+                    k = k + 1
+                }
+            }
+            if has_bytes {
+                out.push(tb.finish())
+            }
+            discard f.close()
+            out
+        }
+    }
+}
+
+@target(os = "windows")
+pub fn read_argv() List[Text] {
+    let p_argc = unsafe { __p___argc() }
+    let p_argv = unsafe { __p___argv() }
+    if (p_argc as Int) == 0 || (p_argv as Int) == 0 {
+        return []
+    }
+    let argc = unsafe { p_argc.read() as Int }
+    let argv_ptr = read_host_ptr(p_argv as Int)
+    read_c_argv_table(argc, argv_ptr)
+}
+
+// Returns CLI arguments excluding argv[0].
+pub fn cli_tail_args() List[Text] {
+    let all = read_argv()
+    var tail List[Text] = []
+    var i = 1
+    while i < len(all) {
+        tail.push(all[i])
+        i = i + 1
+    }
+    tail
+}
+
+// Appends `~/.local/bin`, `~/.elan/bin`, `/opt/homebrew/opt/llvm/bin`, `/opt/homebrew/bin` to PATH
+// and sets `TAUT_STD_DIR` if not already set.
+pub fn setup_tool_env() {
+    let home = env.Env.get("HOME").unwrap_or("")
+    let old_path = env.Env.get("PATH").unwrap_or("")
+    var extra List[Text] = []
+    if len(home) > 0 {
+        extra.push(f"{home}/.local/bin")
+        extra.push(f"{home}/.elan/bin")
+    }
+    extra.push("/opt/homebrew/opt/llvm/bin")
+    extra.push("/opt/homebrew/bin")
+
+    var cur_path = old_path
+    var i = 0
+    while i < len(extra) {
+        let dir = extra[i]
+        if fs.is_dir(dir) && !cur_path.contains(dir) {
+            if len(cur_path) > 0 {
+                cur_path = f"{cur_path}:{dir}"
+            } else {
+                cur_path = dir
+            }
+        }
+        i = i + 1
+    }
+    discard env.Env.set("PATH", cur_path)
+
+    match env.Env.get("TAUT_STD_DIR") {
+        Some(_) => {}
+        None => {
+            if len(home) > 0 {
+                let std_dir = f"{home}/.local/share/taut/std"
+                if fs.is_dir(std_dir) {
+                    discard env.Env.set("TAUT_STD_DIR", std_dir)
+                }
+            }
+        }
+    }
+}
+
+pub fn find_tool(candidates List[Text]) Option[Text] {
+    let path_env = env.Env.get("PATH").unwrap_or("")
+    let dirs = path_env.split(":")
+    var i = 0
+    while i < len(candidates) {
+        let c = candidates[i]
+        if c.starts_with("/") {
+            if fs.is_file(c) {
+                return Some(c)
+            }
+        } else {
+            var j = 0
+            while j < len(dirs) {
+                let d = dirs[j]
+                if len(d) > 0 {
+                    let full = f"{d}/{c}"
+                    if fs.is_file(full) {
+                        return Some(full)
+                    }
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    None
+}
+
+pub fn require_tool(name Text, candidates List[Text]) Result[Text, Text] {
+    match find_tool(candidates) {
+        Some(p) => Ok(p)
+        None => Err(f"required tool `{name}` not found in PATH")
+    }
+}
+
+pub pure fn shell_quote(s Text) Text {
+    let escaped = s.replace_all("'", "'\"'\"'")
+    f"'{escaped}'"
+}
+
+pub fn run_spawn_checked(prog Text, args List[Text], label Text, show_cmd Bool) Result[Text, Text] {
+    if show_cmd {
+        let joined = text.join_text(args, " ")
+        io.println(f"[tool] {label}: {prog} {joined}")
+    }
+    let out = process.Process.spawn_capture(prog, args)
+    if !out.is_ok() {
+        if len(out.stdout) > 0 {
+            io.eprintln(out.stdout)
+        }
+        if len(out.stderr) > 0 {
+            io.eprintln(out.stderr)
+        }
+        return Err(f"{label} failed with exit code {out.exit_code}")
+    }
+    if len(out.stderr) > 0 && len(out.stdout) > 0 {
+        Ok(f"{out.stdout}\n{out.stderr}")
+    } else if len(out.stdout) > 0 {
+        Ok(out.stdout)
+    } else {
+        Ok(out.stderr)
+    }
+}
+
+@target(os = "unix")
+pub fn run_tty_passthrough(cmd Text) Int {
+    let bytes = Bytes.from_text(cmd)
+    let n = bytes.len()
+    let buf = unsafe { mem.alloc(n + 1) }
+    if (buf as Int) == 0 {
+        return 1
+    }
+    var i = 0
+    while i < n {
+        unsafe { (((buf as Int) + i) as MutPtr[UInt8]).write(bytes.get(i)) }
+        i = i + 1
+    }
+    unsafe { (((buf as Int) + n) as MutPtr[UInt8]).write(0 as UInt8) }
+    let rc = unsafe { system(buf as Ptr[UInt8]) as Int }
+    unsafe { mem.free(buf, n + 1) }
+    rc
+}
+
+@target(os = "windows")
+pub fn run_tty_passthrough(cmd Text) Int {
+    let res = process.Process.exec(cmd)
+    io.print(res.output)
+    res.exit_code
+}
+
+pub fn copy_dir_recursive(src Text, dst Text) Result[Int, Text] {
+    discard fs.mkdir_all(dst)
+    let entries = fs.read_dir(src)
+    var copied = 0
+    var i = 0
+    while i < len(entries) {
+        let name = entries[i]
+        if name == "." || name == ".." {
+            i = i + 1
+            continue
+        }
+        let sp = f"{src}/{name}"
+        let dp = f"{dst}/{name}"
+        if fs.is_dir(sp) {
+            let sub = copy_dir_recursive(sp, dp)?
+            copied = copied + sub
+        } else if fs.is_file(sp) {
+            let data = match fs.read_bytes(sp) {
+                Ok(b) => b
+                Err(e) => { return Err(e.message()) }
+            }
+            match fs.write_bytes(dp, data) {
+                Ok(_) => { copied = copied + 1 }
+                Err(e) => { return Err(e.message()) }
+            }
+        }
+        i = i + 1
+    }
+    Ok(copied)
+}

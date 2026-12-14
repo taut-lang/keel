@@ -1,7 +1,7 @@
-// Keel Microkernel — Wave 3 `trait Console` & Architecture-Specific Zero-Heap MMIO UARTs
-//   - RISC-V 64 QEMU `virt`: NS16550A @ 0x1000_0000
-//   - AArch64   QEMU `virt`: ARM PL011 @ 0x0900_0000
-//   - Hosted unit tests:     silent no-op console
+// Keel Microkernel — Wave 3 `trait Console` & Architecture-Specific Zero-Heap MMIO UARTs (M2: Tx + Rx)
+//   - RISC-V 64 QEMU `virt`: NS16550A @ 0x1000_0000 (THR/RBR + LSR bit 5 THRE / bit 0 DR)
+//   - AArch64   QEMU `virt`: ARM PL011 @ 0x0900_0000 (UARTDR + UARTFR bit 5 TXFF / bit 4 RXFE)
+//   - Hosted unit tests:     silent no-op console with non-blocking EOF Rx
 
 import std.mem
 
@@ -54,6 +54,42 @@ pub fn uart_hw_putc(base UInt64, b UInt8) {
     }
 }
 
+// Non-blocking NS16550A Rx poll: returns `-1` if FIFO empty, else `0..=255`.
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn uart_hw_try_getc(base UInt64) Int {
+    unsafe {
+        let rbr = base as Ptr[UInt8]
+        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        let st = lsr.read_volatile()
+        if (st & (0x01 as UInt8)) == (0 as UInt8) {
+            return -1
+        }
+        let b = rbr.read_volatile()
+        atomic_fence(4)
+        b as Int
+    }
+}
+
+// Blocking NS16550A Rx read: polls LSR bit 0 (DR) until a byte arrives.
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+    unsafe {
+        let rbr = base as Ptr[UInt8]
+        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        while true {
+            let st = lsr.read_volatile()
+            if (st & (0x01 as UInt8)) != (0 as UInt8) {
+                let b = rbr.read_volatile()
+                atomic_fence(4)
+                return b
+            }
+        }
+        0 as UInt8
+    }
+}
+
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_uart_base() UInt64 {
@@ -94,6 +130,42 @@ pub fn uart_hw_putc(base UInt64, b UInt8) {
     }
 }
 
+// Non-blocking ARM PL011 Rx poll: checks UARTFR bit 4 (RXFE == 0) before reading UARTDR.
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn uart_hw_try_getc(base UInt64) Int {
+    unsafe {
+        let dr = base as Ptr[UInt32]
+        let fr = wrapping { base + (0x18 as UInt64) } as Ptr[UInt32]
+        let st = fr.read_volatile()
+        if (st & (0x10 as UInt32)) != (0 as UInt32) {
+            return -1
+        }
+        let v = dr.read_volatile() & (0xFF as UInt32)
+        atomic_fence(4)
+        v as Int
+    }
+}
+
+// Blocking ARM PL011 Rx read: polls UARTFR bit 4 (RXFE) until a byte is ready.
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+    unsafe {
+        let dr = base as Ptr[UInt32]
+        let fr = wrapping { base + (0x18 as UInt64) } as Ptr[UInt32]
+        while true {
+            let st = fr.read_volatile()
+            if (st & (0x10 as UInt32)) == (0 as UInt32) {
+                let v = dr.read_volatile() & (0xFF as UInt32)
+                atomic_fence(4)
+                return v as UInt8
+            }
+        }
+        0 as UInt8
+    }
+}
+
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_uart_base() UInt64 {
@@ -119,6 +191,20 @@ pub fn uart_hw_putc(base UInt64, b UInt8) {
     discard b
 }
 
+@target(os = "unix")
+@mem.no_heap
+pub fn uart_hw_try_getc(base UInt64) Int {
+    discard base
+    -1
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+    discard base
+    10 as UInt8
+}
+
 @target(os = "windows")
 @mem.no_heap
 pub pure fn arch_uart_base() UInt64 {
@@ -142,6 +228,20 @@ pub pure fn arch_id_code() UInt64 {
 pub fn uart_hw_putc(base UInt64, b UInt8) {
     discard base
     discard b
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn uart_hw_try_getc(base UInt64) Int {
+    discard base
+    -1
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+    discard base
+    10 as UInt8
 }
 
 impl Console for MmioUart {

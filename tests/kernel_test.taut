@@ -76,10 +76,16 @@ fn test_types_distinct_and_native_enum_tags() {
     assert kernel.SyscallOp.IpcRecv.tag() == (3 as UInt8)
     assert kernel.SyscallOp.GetTaskId.tag() == (5 as UInt8)
     assert kernel.SyscallOp.Exit.tag() == (6 as UInt8)
-    assert kernel.CapKind.COUNT == 6
-    assert kernel.SyscallOp.COUNT == 9
+    assert kernel.CapKind.COUNT == 8
+    assert kernel.SyscallOp.COUNT == 16
     assert kernel.TaskState.COUNT == 6
-    assert kernel.KernelErr.COUNT == 12
+    assert kernel.KernelErr.COUNT == 14
+    assert kernel.CapKind.Ramfs.tag() == (6 as UInt8)
+    assert kernel.CapKind.Power.tag() == (7 as UInt8)
+    assert kernel.SyscallOp.ConsoleRead.tag() == (7 as UInt8)
+    assert kernel.SyscallOp.Halt.tag() == (13 as UInt8)
+    assert kernel.KernelErr.InvalidPath.tag() == (12 as UInt8)
+    assert kernel.KernelErr.NotFound.tag() == (13 as UInt8)
     assert kernel.frame_conservation_ok(10, 20, 30)
 }
 
@@ -468,7 +474,189 @@ fn test_uart_hex_nibble_and_keel_main_e2e() {
     kernel.boot_info_store(info, kernel.BOOT_KMEM_BYTES, 512 as UInt64)
     assert kernel.keel_main(0 as UInt64, 0 as UInt64, info) == (1 as UInt64)
 
+    assert kernel.uart_hw_try_getc(0 as UInt64) == -1
+    assert kernel.uart_hw_getc_blocking(0 as UInt64) == (10 as UInt8)
+
     free_buf(pt_alloc)
     free_buf(kmem)
+    free_buf(info)
+}
+
+@test
+fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
+    let info = alloc_words(32 as UInt64)
+    let kmem_raw = alloc_words(512 as UInt64)
+    let tf = alloc_words(16 as UInt64)
+    let ubuf_alloc = alloc_words(1024 as UInt64)
+    let ubuf = align_up_4k(ubuf_alloc)
+    let kmem = kmem_raw as MutPtr[UInt64]
+
+    // Pure RamFS & shell bounds unit checks
+    assert kernel.ramfs_path_len_ok(9 as UInt64)
+    assert !kernel.ramfs_path_len_ok(1 as UInt64)
+    assert !kernel.ramfs_path_len_ok(65 as UInt64)
+    assert kernel.ramfs_byte_allowed(47 as UInt8)
+    assert !kernel.ramfs_byte_allowed(0 as UInt8)
+    assert !kernel.ramfs_byte_allowed(92 as UInt8)
+    assert kernel.ramfs_path_step_safe(0 as UInt64, 0 as UInt8, 47 as UInt8)
+    assert !kernel.ramfs_path_step_safe(0 as UInt64, 0 as UInt8, 101 as UInt8)
+    assert !kernel.ramfs_path_step_safe(5 as UInt64, 46 as UInt8, 46 as UInt8)
+    assert !kernel.ramfs_path_step_safe(2 as UInt64, 47 as UInt8, 47 as UInt8)
+    assert kernel.shell_clamp_line_len(500 as UInt64) == (128 as UInt64)
+    assert kernel.shell_clamp_line_len(12 as UInt64) == (12 as UInt64)
+    assert kernel.shell_slice_in_bounds(4 as UInt64, 8 as UInt64, 12 as UInt64)
+    assert !kernel.shell_slice_in_bounds(10 as UInt64, 8 as UInt64, 12 as UInt64)
+    assert kernel.copy_user_bounds_ok(ubuf, 32 as UInt64, 512 as UInt64, ubuf, wrapping { ubuf + (4096 as UInt64) })
+    assert !kernel.copy_user_bounds_ok(ubuf, 1024 as UInt64, 512 as UInt64, ubuf, wrapping { ubuf + (4096 as UInt64) })
+    assert kernel.ramfs_entry_name_len(0) == (9 as UInt64)
+    assert kernel.ramfs_entry_name_len(1) == (12 as UInt64)
+    assert kernel.ramfs_entry_name_len(2) == (12 as UInt64)
+    assert kernel.ramfs_entry_name_len(3) == (16 as UInt64)
+    discard kernel.ramfs_entry_name(3)
+    discard kernel.ramfs_entry_body(3)
+    assert kernel.syscall_halt_allowed(true, 7 as UInt8, kernel.RIGHT_GRANT)
+    assert !kernel.syscall_halt_allowed(true, 7 as UInt8, kernel.RIGHT_READ)
+    assert !kernel.syscall_halt_allowed(true, 2 as UInt8, kernel.RIGHT_GRANT)
+    assert kernel.syscall_needed_right(7 as UInt64) == kernel.RIGHT_READ
+    assert kernel.syscall_needed_right(11 as UInt64) == kernel.RIGHT_READ
+    assert kernel.syscall_needed_right(12 as UInt64) == kernel.RIGHT_READ
+    assert kernel.syscall_needed_right(13 as UInt64) == kernel.RIGHT_GRANT
+
+    // Live kernel arena setup
+    discard kernel.frame_init(kmem, kernel.PhysAddr.from(0x80200000 as UInt64), 256)
+    discard kernel.frame_alloc(kmem)
+    discard kernel.frame_alloc(kmem)
+    discard kernel.frame_alloc(kmem)
+    kernel.cspace_init(kmem)
+    kernel.ipc_init(kmem)
+    discard kernel.keel_task_create(kmem, 1, 8, kernel.Asid.from(1 as UInt64))
+    discard kernel.keel_task_create(kmem, 2, 5, kernel.Asid.from(2 as UInt64))
+    assert kernel.task_get_prio(kmem, 1) == (8 as UInt64)
+    assert kernel.task_get_asid(kmem, 2) == (2 as UInt64)
+
+    discard kernel.cspace_mint_root(
+        kmem,
+        20,
+        kernel.CapKind.Console,
+        0 as UInt64,
+        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+        0 as UInt64
+    )
+    discard kernel.cspace_mint_root(kmem, 24, kernel.CapKind.Ramfs, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 25, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_GRANT, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 26, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    assert kernel.cspace_get_kind(kmem, 24) == kernel.CapKind.Ramfs.tag()
+    assert kernel.cspace_get_kind(kmem, 25) == kernel.CapKind.Power.tag()
+
+    populate_synth_boot_info(
+        info,
+        kmem_raw,
+        4096 as UInt64,
+        0 as UInt64,
+        0x80000000 as UInt64,
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+    )
+    kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_CAUSE, 8 as UInt64)
+    kernel.tf_store(tf, kernel.TF_EPC, 0x2000 as UInt64)
+
+    // 1. SYS_CONSOLE_READ (7): hosted returns 0 bytes cleanly; bad ptr rejected
+    kernel.tf_store(tf, kernel.TF_OP, 7 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 20 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    kernel.tf_store(tf, kernel.TF_A2, 64 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+
+    // 2. SYS_MEM_STATS (8): verifies total=256, used=3, free=253
+    kernel.tf_store(tf, kernel.TF_OP, 8 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+    let out64 = ubuf as MutPtr[UInt64]
+    assert kernel.kmem_load(out64, 0) == (256 as UInt64)
+    assert kernel.kmem_load(out64, 1) == (3 as UInt64)
+    assert kernel.kmem_load(out64, 2) == (253 as UInt64)
+
+    // 3. SYS_PS_INFO (9) & SYS_CAP_INFO (10)
+    kernel.tf_store(tf, kernel.TF_OP, 9 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+    assert kernel.kmem_load(out64, 1) == (8 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_OP, 10 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 25 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+    assert kernel.kmem_load(out64, 0) == (1 as UInt64)
+    assert kernel.kmem_load(out64, 1) == (7 as UInt64)
+    assert kernel.kmem_load(out64, 2) == kernel.RIGHT_GRANT
+
+    // 4. SYS_RAMFS_LIST (11)
+    kernel.tf_store(tf, kernel.TF_OP, 11 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    kernel.tf_store(tf, kernel.TF_A2, 512 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) > (30 as UInt64)
+    assert kernel.tf_load(tf, kernel.TF_A0) < kernel.SYSCALL_ERR_TAG
+
+    // 5. SYS_RAMFS_READ (12): valid `/etc/motd` vs CWE-22 `/etc/../k` vs NotFound `/etc/nope`
+    let path_buf = wrapping { ubuf + (1024 as UInt64) }
+    // Write "/etc/motd" into path_buf (9 bytes)
+    kernel.arch_write_user_u8(wrapping { path_buf + (0 as UInt64) }, 47 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (1 as UInt64) }, 101 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (2 as UInt64) }, 116 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (3 as UInt64) }, 99 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (4 as UInt64) }, 47 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (5 as UInt64) }, 109 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (6 as UInt64) }, 111 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (7 as UInt64) }, 116 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (8 as UInt64) }, 100 as UInt8)
+    kernel.tf_store(tf, kernel.TF_OP, 12 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, path_buf)
+    kernel.tf_store(tf, kernel.TF_A2, 9 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A3, ubuf)
+    kernel.tf_store(tf, kernel.TF_A4, 512 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) > (50 as UInt64)
+    assert kernel.tf_load(tf, kernel.TF_A0) < kernel.SYSCALL_ERR_TAG
+
+    // Mutate "/etc/motd" -> "/etc/..td" (contains `..` traversal -> MUST return InvalidPath = 12!)
+    kernel.arch_write_user_u8(wrapping { path_buf + (5 as UInt64) }, 46 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (6 as UInt64) }, 46 as UInt8)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (kernel.SYSCALL_ERR_TAG | (12 as UInt64))
+
+    // Mutate -> "/etc/xotd" (valid path, missing file -> NotFound = 13!)
+    kernel.arch_write_user_u8(wrapping { path_buf + (5 as UInt64) }, 120 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (6 as UInt64) }, 111 as UInt8)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (kernel.SYSCALL_ERR_TAG | (13 as UInt64))
+
+    // 6. SYS_HALT (13): unprivileged Power cap (slot 26, RIGHT_READ only) -> PermDenied (3);
+    //    authorized Power cap (slot 25, RIGHT_GRANT) -> TRAP_RET_EXIT_TAG | 0!
+    kernel.tf_store(tf, kernel.TF_OP, 13 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 26 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 1 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_A0, 25 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 0 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_EXIT_TAG
+
+    free_buf(ubuf_alloc)
+    free_buf(tf)
+    free_buf(kmem_raw)
     free_buf(info)
 }

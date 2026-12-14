@@ -1,0 +1,180 @@
+// tools/check_pins/main.taut — Pure-Taut Native `@verify.pin` Verifier & Tamper Self-Test (0 Python!)
+// Wraps `taut verify-proofs --pins verify/pins.txt --report-json build/pin_receipt.json`,
+// validates the strict D-53 non-conflating JSON receipt, and with `--self-test` verifies:
+//   1. Comment & whitespace edits stay hash-invariant (PASS);
+//   2. A 1-token semantic tamper is rejected fail-closed (NON-ZERO exit)!
+
+import std.encoding.json
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import tools.common
+
+fn run_verify(taut Text, pins_path Text, root_dir Text, receipt_out Text) process.CommandOutput {
+    process.Process.spawn_capture(
+        taut,
+        ["verify-proofs", "--pins", pins_path, "--root", root_dir, "--report-json", receipt_out],
+    )
+}
+
+fn validate_receipt(receipt_path Text, min_pins Int) Result[Int, Text] {
+    let raw = match fs.read(receipt_path) {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let doc = match json.parse(raw) {
+        Ok(v) => v
+        Err(_) => { return Err(f"FAIL-CLOSED: invalid JSON in {receipt_path}") }
+    }
+    let ok = match doc.get("ok") {
+        Some(v) => v.as_bool().unwrap_or(false)
+        None => false
+    }
+    let d53 = match doc.get("d53_non_conflating") {
+        Some(v) => v.as_bool().unwrap_or(false)
+        None => false
+    }
+    if !ok || !d53 {
+        return Err(f"FAIL-CLOSED: receipt ok={ok} d53_non_conflating={d53}")
+    }
+    let layers = match doc.get("layers") {
+        Some(v) => v
+        None => { return Err("FAIL-CLOSED: missing `layers` in pin receipt") }
+    }
+    let pins_layer = match layers.get("source_token_pins") {
+        Some(v) => v
+        None => { return Err("FAIL-CLOSED: missing `source_token_pins` in pin receipt") }
+    }
+    let verified = pins_layer.get_int("verified").unwrap_or(-1)
+    let total = pins_layer.get_int("total").unwrap_or(-1)
+    if verified != total || total < min_pins {
+        return Err(f"FAIL-CLOSED: incomplete pin verification ({verified}/{total}, need >= {min_pins})")
+    }
+    Ok(verified)
+}
+
+fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
+    let tmp = f"{cwd}/build/pin_selftest_tmp"
+    discard fs.remove_dir_all(tmp)
+    discard fs.mkdir_all(tmp)
+    discard common.copy_dir_recursive(f"{cwd}/kernel", f"{tmp}/kernel")?
+    discard common.copy_dir_recursive(f"{cwd}/proofs", f"{tmp}/proofs")?
+    discard common.copy_dir_recursive(f"{cwd}/verify", f"{tmp}/verify")?
+
+    let cap_file = f"{tmp}/kernel/cap.taut"
+    let orig = match fs.read(cap_file) {
+        Ok(s) => s
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    let needle = "(parent & requested) & (63 as UInt64)"
+    let commented = orig.replace_first(needle, "(parent & requested) & (63 as UInt64)  // whitespace + comment invariance test")
+    if commented == orig {
+        discard fs.remove_dir_all(tmp)
+        return Err("self-test setup failed: cap_attenuate_rights pattern not found")
+    }
+    match fs.write(cap_file, commented) {
+        Ok(_) => {}
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    let r1 = run_verify(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r1.json")
+    if !r1.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err(f"self-test FAILED: comment edit unexpectedly broke pin:\n{r1.stdout}\n{r1.stderr}")
+    }
+
+    let tampered = orig.replace_first(needle, "(parent | requested) & (63 as UInt64)")
+    if tampered == orig {
+        discard fs.remove_dir_all(tmp)
+        return Err("self-test setup failed: tamper pattern not found")
+    }
+    match fs.write(cap_file, tampered) {
+        Ok(_) => {}
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    let r2 = run_verify(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r2.json")
+    discard fs.remove_dir_all(tmp)
+    if r2.is_ok() {
+        return Err("self-test FAILED: 1-token semantic tamper was NOT rejected!")
+    }
+
+    io.println("[pins]  self-test PASS: comment/whitespace invariance verified + 1-token tamper rejected fail-closed!")
+    Ok(0)
+}
+
+fn run_main() Result[Int, Text] {
+    let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
+    let self_test = parsed.has_flag("self-test")
+    let min_pins = match parsed.get_int_opt("min-pins", 35) {
+        Ok(v) => v
+        Err(_) => 35
+    }
+
+    let cwd = env.Env.cwd()
+    let build_dir = f"{cwd}/build"
+    let export_dir = f"{build_dir}/lean4_export"
+    discard fs.mkdir_all(build_dir)
+
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_tool("taut", ["taut", f"{home}/.local/bin/taut"])?
+
+    match common.find_tool(["lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"]) {
+        Some(_) => {
+            let olean = f"{export_dir}/TautSpecDefs.olean"
+            if !fs.is_file(olean) {
+                let vl_bin = f"{build_dir}/tools/verify_lean4"
+                if fs.is_file(vl_bin) {
+                    discard common.run_spawn_checked(vl_bin, [], "verify_lean4 (prepare TautSpecDefs.olean)", false)?
+                } else {
+                    discard common.run_spawn_checked(
+                        taut,
+                        ["run", "tools/verify_lean4/main.taut"],
+                        "taut run tools/verify_lean4",
+                        false
+                    )?
+                }
+            }
+            discard env.Env.set("LEAN_PATH", export_dir)
+        }
+        None => {}
+    }
+
+    let receipt = f"{build_dir}/pin_receipt.json"
+    let res = run_verify(taut, f"{cwd}/verify/pins.txt", cwd, receipt)
+    if len(res.stdout.trim()) > 0 {
+        io.println(res.stdout.trim())
+    }
+    if !res.is_ok() {
+        if len(res.stderr.trim()) > 0 {
+            io.eprintln(res.stderr.trim())
+        }
+        return Err(f"taut verify-proofs failed with exit code {res.exit_code}")
+    }
+    discard validate_receipt(receipt, min_pins)?
+    if self_test {
+        discard run_self_test(taut, cwd)?
+    }
+    Ok(0)
+}
+
+pub fn main() Int {
+    common.setup_tool_env()
+    match run_main() {
+        Ok(_) => 0
+        Err(msg) => {
+            io.eprintln(f"ERROR: {msg}")
+            1
+        }
+    }
+}

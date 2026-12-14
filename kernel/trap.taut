@@ -1,6 +1,7 @@
-// Keel Microkernel — Hardware Trap Dispatch, Syscall Capability Gating & Arch HAL Hooks
+// Keel Microkernel — Hardware Trap Dispatch, Syscall Capability Gating & Arch HAL Hooks (M2)
 // Handles live hardware U-mode `ecall` (RISC-V 64) and EL0 `svc #0` (AArch64) traps
-// with strict capability verification, user-pointer bounds checking, and zero heap.
+// with strict capability verification, user-pointer bounds checking, RamFS path validation,
+// and zero kernel heap allocations (`@mem.no_heap`).
 
 import std.ffi
 import std.mem
@@ -11,14 +12,14 @@ import std.verify
 // ============================================================================
 
 // Returns the mandatory capability right mask required to invoke `op`.
-// Pure metadata/exit syscalls (`Yield`, `GetTaskId`, `Exit`) require 0 (no cap);
-// every resource syscall strictly requires a non-zero capability right!
+// Pure metadata/exit/introspection syscalls require 0 (introspection still enforces user_buf_in_range);
+// every resource-mutating/reading syscall strictly requires a non-zero capability right!
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_needed_right_sound")
 pub pure fn syscall_needed_right(op UInt64) UInt64
-    ensures result == (0 as UInt64) || result == (2 as UInt64) || result == (8 as UInt64) || result == (16 as UInt64)
-    || result == (32 as UInt64)
+    ensures result == (0 as UInt64) || result == (1 as UInt64) || result == (2 as UInt64)
+    || result == (8 as UInt64) || result == (16 as UInt64) || result == (32 as UInt64)
 {
     if op == (1 as UInt64) {
         // SyscallOp.ConsoleWrite -> RIGHT_WRITE (2)
@@ -32,8 +33,11 @@ pub pure fn syscall_needed_right(op UInt64) UInt64
     } else if op == (4 as UInt64) {
         // SyscallOp.IpcReply -> RIGHT_SEND (16)
         16 as UInt64
-    } else if op == (7 as UInt64) || op == (8 as UInt64) {
-        // SyscallOp.CapDerive / CapRevoke -> RIGHT_GRANT (8)
+    } else if op == (7 as UInt64) || op == (11 as UInt64) || op == (12 as UInt64) {
+        // SyscallOp.ConsoleRead / RamfsList / RamfsRead -> RIGHT_READ (1)
+        1 as UInt64
+    } else if op == (13 as UInt64) || op == (14 as UInt64) || op == (15 as UInt64) {
+        // SyscallOp.Halt / CapDerive / CapRevoke -> RIGHT_GRANT (8)
         8 as UInt64
     } else {
         0 as UInt64
@@ -55,6 +59,17 @@ pub pure fn syscall_cap_allowed(op UInt64, cap_valid Bool, cap_rights UInt64) Bo
     }
 }
 
+// Strict capability gate for `SYS_HALT (13)`: requires a valid `CapKind.Power` (7)
+// capability holding `RIGHT_GRANT` (8) — zero ambient shutdown authority!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_halt_gate_sound")
+pub pure fn syscall_halt_allowed(cap_valid Bool, cap_kind UInt8, cap_rights UInt64) Bool
+    ensures !result || (cap_valid && cap_kind == (7 as UInt8) && ((cap_rights & (8 as UInt64)) == (8 as UInt64)))
+{
+    cap_valid && cap_kind == (7 as UInt8) && cap_has_rights(cap_rights, RIGHT_GRANT)
+}
+
 // ============================================================================
 // Architecture-Specific Trap Cause / PC Advance / Bare-Metal HAL Primitives
 // ============================================================================
@@ -63,7 +78,7 @@ pub pure fn syscall_cap_allowed(op UInt64, cap_valid Bool, cap_rights UInt64) Bo
 extern "C" fn keel_arch_enable_mmu(root_pt_pa UInt64) UInt64
 
 @target(os = "freestanding")
-extern "C" fn keel_arch_enter_user(user_entry UInt64, user_sp UInt64) UInt64
+extern "C" fn keel_arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) UInt64
 
 @target(os = "freestanding")
 extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
@@ -71,17 +86,18 @@ extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
 @target(os = "freestanding")
 extern "C" fn keel_arch_write_user_u64(addr UInt64, val UInt64)
 
+@target(os = "freestanding")
+extern "C" fn keel_arch_write_user_u8(addr UInt64, val UInt64)
+
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
-    // RISC-V Priv Spec: scause == 8 (Environment call from U-mode)
     cause == (8 as UInt64)
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step() UInt64 {
-    // RISC-V `sepc` points AT `ecall` (4-byte instruction); advance by 4 before `sret`.
     4 as UInt64
 }
 
@@ -93,7 +109,6 @@ pub fn arch_build_and_enable_mmu(info_addr UInt64) UInt64 {
         return 0 as UInt64
     }
     let satp = unsafe { keel_arch_enable_mmu(root) }
-    // Verify Sv39 MODE (bits [63:60] == 8) is active in hardware `satp`!
     if ((satp >> (60 as UInt64)) & (15 as UInt64)) != (8 as UInt64) {
         return 0 as UInt64
     }
@@ -103,14 +118,12 @@ pub fn arch_build_and_enable_mmu(info_addr UInt64) UInt64 {
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
-    // ARMv8-A ESR_EL1.EC (bits [31:26]) == 0x15 (SVC instruction in AArch64 EL0)
     ((cause >> (26 as UInt64)) & (63 as UInt64)) == (0x15 as UInt64)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step() UInt64 {
-    // ARMv8-A `ELR_EL1` already points to the instruction AFTER `svc #0`.
     0 as UInt64
 }
 
@@ -122,7 +135,6 @@ pub fn arch_build_and_enable_mmu(info_addr UInt64) UInt64 {
         return 0 as UInt64
     }
     let sctlr = unsafe { keel_arch_enable_mmu(root) }
-    // Verify SCTLR_EL1.M (bit 0 == 1) is active in hardware!
     if (sctlr & (1 as UInt64)) != (1 as UInt64) {
         return 0 as UInt64
     }
@@ -131,8 +143,8 @@ pub fn arch_build_and_enable_mmu(info_addr UInt64) UInt64 {
 
 @target(os = "freestanding")
 @mem.no_heap
-pub fn arch_enter_user(user_entry UInt64, user_sp UInt64) UInt64 {
-    unsafe { keel_arch_enter_user(user_entry, user_sp) }
+pub fn arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) UInt64 {
+    unsafe { keel_arch_enter_user(user_entry, user_sp, user_scratch) }
 }
 
 @target(os = "freestanding")
@@ -148,8 +160,13 @@ pub fn arch_write_user_u64(addr UInt64, val UInt64) {
     unsafe { keel_arch_write_user_u64(addr, val) }
 }
 
-// Hosted unit-test target implementations (`unix` & `windows`) so `taut test`
-// exercises `keel_trap_dispatch`, page-table builders, and `keel_main` natively.
+@target(os = "freestanding")
+@mem.no_heap
+pub fn arch_write_user_u8(addr UInt64, val UInt8) {
+    unsafe { keel_arch_write_user_u8(addr, val as UInt64) }
+}
+
+// Hosted unit-test target implementations (`unix` & `windows`)
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
@@ -175,9 +192,10 @@ pub fn arch_build_and_enable_mmu(info_addr UInt64) UInt64 {
 
 @target(os = "unix")
 @mem.no_heap
-pub fn arch_enter_user(user_entry UInt64, user_sp UInt64) UInt64 {
+pub fn arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) UInt64 {
     discard user_entry
     discard user_sp
+    discard user_scratch
     TRAP_RET_EXIT_TAG
 }
 
@@ -195,6 +213,15 @@ pub fn arch_read_user_u8(addr UInt64) UInt8 {
 pub fn arch_write_user_u64(addr UInt64, val UInt64) {
     unsafe {
         let p = addr as MutPtr[UInt64]
+        p.write_volatile(val)
+    }
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_write_user_u8(addr UInt64, val UInt8) {
+    unsafe {
+        let p = addr as MutPtr[UInt8]
         p.write_volatile(val)
     }
 }
@@ -224,9 +251,10 @@ pub fn arch_build_and_enable_mmu(info_addr UInt64) UInt64 {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn arch_enter_user(user_entry UInt64, user_sp UInt64) UInt64 {
+pub fn arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) UInt64 {
     discard user_entry
     discard user_sp
+    discard user_scratch
     TRAP_RET_EXIT_TAG
 }
 
@@ -244,12 +272,21 @@ pub fn arch_read_user_u8(addr UInt64) UInt8 {
 pub fn arch_write_user_u64(addr UInt64, val UInt64) {
     unsafe {
         let p = addr as MutPtr[UInt64]
+        p.write_volatile(val)
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_write_user_u8(addr UInt64, val UInt8) {
+    unsafe {
+        let p = addr as MutPtr[UInt8]
         p.write_volatile(val)
     }
 }
 
 // ============================================================================
-// Pure-Taut Hardware Trap & Syscall Dispatcher (`keel_trap_dispatch`)
+// Pure-Taut Hardware Trap & Syscall Dispatcher (`keel_trap_dispatch`, M2)
 // ============================================================================
 
 @mem.no_heap
@@ -260,11 +297,159 @@ fn stat_inc(kmem MutPtr[UInt64], slot Int)
     kmem_store(kmem, slot, wrapping { cur + (1 as UInt64) })
 }
 
+@mem.no_heap
+fn syscall_err_code(err KernelErr) UInt64 {
+    SYSCALL_ERR_TAG | (err.tag() as UInt64)
+}
+
+@mem.no_heap
+fn handle_console_read(
+    kmem MutPtr[UInt64],
+    tf_addr UInt64,
+    info_addr UInt64,
+    cap_slot UInt64,
+    out_ptr UInt64,
+    max_len UInt64,
+) UInt64 {
+    if cap_slot >= (64 as UInt64) {
+        stat_inc(kmem, STAT_CAP_DENY_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.InvalidSlot))
+        return TRAP_RET_RESUME
+    }
+    let chk = cspace_check(kmem, cap_slot as Int, CapKind.Console, RIGHT_READ)
+    if chk.tag() != KernelErr.Ok.tag() {
+        stat_inc(kmem, STAT_CAP_DENY_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(chk))
+        return TRAP_RET_RESUME
+    }
+    let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
+    let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
+    if !copy_user_bounds_ok(out_ptr, max_len, 128 as UInt64, ud0, ud1) {
+        stat_inc(kmem, STAT_BAD_PTR_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.BadUserPtr))
+        return TRAP_RET_RESUME
+    }
+    let uart_base = arch_uart_base()
+    let con = MmioUart.from(uart_base)
+    var n UInt64 = 0 as UInt64
+    var steps Int = 0
+    while n < max_len && steps < 512
+        invariant n <= max_len && steps >= 0 && steps <= 512
+        decreases 512 - steps
+    {
+        let ch = uart_hw_getc_blocking(uart_base)
+        steps = steps + 1
+        if ch == (10 as UInt8) || ch == (13 as UInt8) {
+            con.put_byte(10 as UInt8)
+            break
+        }
+        if ch == (8 as UInt8) || ch == (127 as UInt8) {
+            if n > (0 as UInt64) {
+                n = n - (1 as UInt64)
+            }
+            continue
+        }
+        if ch >= (32 as UInt8) && ch <= (126 as UInt8) {
+            con.put_byte(ch)
+            arch_write_user_u8(wrapping { out_ptr + n }, ch)
+            n = n + (1 as UInt64)
+        }
+    }
+    tf_store(tf_addr, TF_A0, n)
+    TRAP_RET_RESUME
+}
+
+@mem.no_heap
+fn handle_ramfs_list(
+    kmem MutPtr[UInt64],
+    tf_addr UInt64,
+    info_addr UInt64,
+    cap_slot UInt64,
+    out_ptr UInt64,
+    max_len UInt64,
+) UInt64 {
+    if cap_slot >= (64 as UInt64) {
+        stat_inc(kmem, STAT_CAP_DENY_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.InvalidSlot))
+        return TRAP_RET_RESUME
+    }
+    let chk = cspace_check(kmem, cap_slot as Int, CapKind.Ramfs, RIGHT_READ)
+    if chk.tag() != KernelErr.Ok.tag() {
+        stat_inc(kmem, STAT_CAP_DENY_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(chk))
+        return TRAP_RET_RESUME
+    }
+    let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
+    let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
+    if !copy_user_bounds_ok(out_ptr, max_len, 512 as UInt64, ud0, ud1) {
+        stat_inc(kmem, STAT_BAD_PTR_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.BadUserPtr))
+        return TRAP_RET_RESUME
+    }
+    let written = ramfs_list_to_user(out_ptr, max_len)
+    tf_store(tf_addr, TF_A0, written)
+    TRAP_RET_RESUME
+}
+
+@mem.no_heap
+fn handle_ramfs_read(
+    kmem MutPtr[UInt64],
+    tf_addr UInt64,
+    info_addr UInt64,
+    cap_slot UInt64,
+    path_ptr UInt64,
+    path_len UInt64,
+    out_ptr UInt64,
+    max_len UInt64,
+) UInt64 {
+    if cap_slot >= (64 as UInt64) {
+        stat_inc(kmem, STAT_CAP_DENY_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.InvalidSlot))
+        return TRAP_RET_RESUME
+    }
+    let chk = cspace_check(kmem, cap_slot as Int, CapKind.Ramfs, RIGHT_READ)
+    if chk.tag() != KernelErr.Ok.tag() {
+        stat_inc(kmem, STAT_CAP_DENY_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(chk))
+        return TRAP_RET_RESUME
+    }
+    let uro0 = boot_info_load(info_addr, BOOT_URO_START)
+    let uro1 = boot_info_load(info_addr, BOOT_URO_END)
+    let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
+    let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
+    if !copy_user_bounds_ok(out_ptr, max_len, 512 as UInt64, ud0, ud1) {
+        stat_inc(kmem, STAT_BAD_PTR_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.BadUserPtr))
+        return TRAP_RET_RESUME
+    }
+    if !ramfs_path_len_ok(path_len) {
+        stat_inc(kmem, STAT_BAD_PATH_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.InvalidPath))
+        return TRAP_RET_RESUME
+    }
+    let path_in_user = copy_user_bounds_ok(path_ptr, path_len, 64 as UInt64, uro0, uro1)
+        || copy_user_bounds_ok(path_ptr, path_len, 64 as UInt64, ud0, ud1)
+    if !path_in_user {
+        stat_inc(kmem, STAT_BAD_PTR_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.BadUserPtr))
+        return TRAP_RET_RESUME
+    }
+    let entry_idx = ramfs_validate_and_lookup_user(path_ptr, path_len)
+    if entry_idx == -2 {
+        stat_inc(kmem, STAT_BAD_PATH_COUNT)
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.InvalidPath))
+        return TRAP_RET_RESUME
+    }
+    if entry_idx < 0 {
+        tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.NotFound))
+        return TRAP_RET_RESUME
+    }
+    let written = ramfs_copy_entry_to_user(entry_idx, out_ptr, max_len)
+    tf_store(tf_addr, TF_A0, written)
+    TRAP_RET_RESUME
+}
+
 // Invoked directly from `arch/{riscv64,aarch64}/hal.S` on every U-mode `ecall` / EL0 `svc #0`.
-// Returns:
-//   - `TRAP_RET_RESUME` (0): resume user task via `sret` / `eret` with updated `TrapFrame`.
-//   - `TRAP_RET_EXIT_TAG | code`: user invoked `SYS_EXIT(code)` -> unwind to `keel_main`.
-//   - `TRAP_RET_FAULT_TAG | cause`: unexpected fault -> fail closed to `keel_main`.
 @ffi.export
 @codegen.used
 @mem.no_heap
@@ -277,7 +462,6 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         return TRAP_RET_FAULT_TAG | (cause & (0xFFFFFFFF as UInt64))
     }
 
-    // Advance user PC past trap instruction (4 on RV64 `ecall`, 0 on AArch64 `svc #0`).
     let epc = tf_load(tf_addr, TF_EPC)
     tf_store(tf_addr, TF_EPC, wrapping { epc + arch_syscall_pc_step() })
 
@@ -297,25 +481,44 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
     let tid_raw = boot_info_load(info_addr, BOOT_ACTIVE_TID)
     let active_tid = if tid_raw < (16 as UInt64) { tid_raw as Int } else { 0 }
 
-    // 1. SYS_EXIT(code): unwind cleanly back to `keel_main`.
+    // 1. SYS_EXIT(code)
     if op == (SyscallOp.Exit.tag() as UInt64) {
         kmem_store(kmem, STAT_LAST_USER_EXIT, a0)
         return TRAP_RET_EXIT_TAG | (a0 & (0xFFFF as UInt64))
     }
 
-    // 2. SYS_GET_TASK_ID(): return active user TaskId in `a0`.
+    // 2. SYS_HALT(power_cap_slot, code): strictly requires `CapKind.Power` + `RIGHT_GRANT`!
+    if op == (SyscallOp.Halt.tag() as UInt64) {
+        if a0 >= (64 as UInt64) {
+            stat_inc(kmem, STAT_CAP_DENY_COUNT)
+            tf_store(tf_addr, TF_A0, KernelErr.InvalidSlot.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        let valid = cspace_is_valid(kmem, a0 as Int)
+        let kind = cspace_get_kind(kmem, a0 as Int)
+        let rights = cspace_get_rights(kmem, a0 as Int)
+        if !syscall_halt_allowed(valid, kind, rights) {
+            stat_inc(kmem, STAT_CAP_DENY_COUNT)
+            tf_store(tf_addr, TF_A0, KernelErr.PermDenied.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        kmem_store(kmem, STAT_LAST_USER_EXIT, a1)
+        return TRAP_RET_EXIT_TAG | (a1 & (0xFFFF as UInt64))
+    }
+
+    // 3. SYS_GET_TASK_ID()
     if op == (SyscallOp.GetTaskId.tag() as UInt64) {
         tf_store(tf_addr, TF_A0, active_tid as UInt64)
         return TRAP_RET_RESUME
     }
 
-    // 3. SYS_YIELD(): no-op cooperative yield in M1 single-task demo.
+    // 4. SYS_YIELD()
     if op == (SyscallOp.Yield.tag() as UInt64) {
         tf_store(tf_addr, TF_A0, KernelErr.Ok.tag() as UInt64)
         return TRAP_RET_RESUME
     }
 
-    // 4. SYS_CONSOLE_WRITE(cap_slot, user_ptr, len): cap-checked + user-bounds-checked UART write!
+    // 5. SYS_CONSOLE_WRITE(cap_slot, user_ptr, len)
     if op == (SyscallOp.ConsoleWrite.tag() as UInt64) {
         if a0 >= (64 as UInt64) {
             stat_inc(kmem, STAT_CAP_DENY_COUNT)
@@ -332,17 +535,18 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         let uro1 = boot_info_load(info_addr, BOOT_URO_END)
         let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
         let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
-        let in_user = user_buf_in_range(a1, a2, uro0, uro1) || user_buf_in_range(a1, a2, ud0, ud1)
-        if a2 > (256 as UInt64) || !in_user {
+        let in_user = copy_user_bounds_ok(a1, a2, 512 as UInt64, uro0, uro1)
+            || copy_user_bounds_ok(a1, a2, 512 as UInt64, ud0, ud1)
+        if !in_user {
             stat_inc(kmem, STAT_BAD_PTR_COUNT)
             tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
             return TRAP_RET_RESUME
         }
         let con = MmioUart.from(arch_uart_base())
         var i UInt64 = 0 as UInt64
-        while i < a2 && i < (256 as UInt64)
-            invariant i <= (256 as UInt64)
-            decreases 256 - (i as Int)
+        while i < a2 && i < (512 as UInt64)
+            invariant i <= (512 as UInt64)
+            decreases 512 - (i as Int)
         {
             let b = arch_read_user_u8(wrapping { a1 + i })
             con.put_byte(b)
@@ -352,7 +556,82 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         return TRAP_RET_RESUME
     }
 
-    // 5. SYS_IPC_SEND(cap_slot, m0, m1, m2, m3): cap-checked zero-copy 4-register IPC Send!
+    // 6. SYS_CONSOLE_READ(cap_slot, user_buf, max_len)
+    if op == (SyscallOp.ConsoleRead.tag() as UInt64) {
+        return handle_console_read(kmem, tf_addr, info_addr, a0, a1, a2)
+    }
+
+    // 7. SYS_MEM_STATS(out_buf_3_u64): writes `[total, used, free]`
+    if op == (SyscallOp.MemStats.tag() as UInt64) {
+        let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
+        let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
+        if (a0 & (7 as UInt64)) != (0 as UInt64) || !copy_user_bounds_ok(a0, 24 as UInt64, 24 as UInt64, ud0, ud1) {
+            stat_inc(kmem, STAT_BAD_PTR_COUNT)
+            tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        arch_write_user_u64(a0, kmem_load(kmem, FRAME_OFF_TOTAL))
+        arch_write_user_u64(wrapping { a0 + (8 as UInt64) }, kmem_load(kmem, FRAME_OFF_USED))
+        arch_write_user_u64(wrapping { a0 + (16 as UInt64) }, kmem_load(kmem, FRAME_OFF_FREE))
+        tf_store(tf_addr, TF_A0, KernelErr.Ok.tag() as UInt64)
+        return TRAP_RET_RESUME
+    }
+
+    // 8. SYS_PS_INFO(tid, out_buf_3_u64): writes `[state, prio, asid]`
+    if op == (SyscallOp.PsInfo.tag() as UInt64) {
+        if a0 >= (16 as UInt64) {
+            tf_store(tf_addr, TF_A0, KernelErr.InvalidTask.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
+        let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
+        if (a1 & (7 as UInt64)) != (0 as UInt64) || !copy_user_bounds_ok(a1, 24 as UInt64, 24 as UInt64, ud0, ud1) {
+            stat_inc(kmem, STAT_BAD_PTR_COUNT)
+            tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        let tid = a0 as Int
+        arch_write_user_u64(a1, task_get_state(kmem, tid) as UInt64)
+        arch_write_user_u64(wrapping { a1 + (8 as UInt64) }, task_get_prio(kmem, tid))
+        arch_write_user_u64(wrapping { a1 + (16 as UInt64) }, task_get_asid(kmem, tid))
+        tf_store(tf_addr, TF_A0, KernelErr.Ok.tag() as UInt64)
+        return TRAP_RET_RESUME
+    }
+
+    // 9. SYS_CAP_INFO(slot, out_buf_4_u64): writes `[valid, kind, rights, badge]`
+    if op == (SyscallOp.CapInfo.tag() as UInt64) {
+        if a0 >= (64 as UInt64) {
+            tf_store(tf_addr, TF_A0, KernelErr.InvalidSlot.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
+        let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
+        if (a1 & (7 as UInt64)) != (0 as UInt64) || !copy_user_bounds_ok(a1, 32 as UInt64, 32 as UInt64, ud0, ud1) {
+            stat_inc(kmem, STAT_BAD_PTR_COUNT)
+            tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
+            return TRAP_RET_RESUME
+        }
+        let slot = a0 as Int
+        let valid_u = if cspace_is_valid(kmem, slot) { 1 as UInt64 } else { 0 as UInt64 }
+        arch_write_user_u64(a1, valid_u)
+        arch_write_user_u64(wrapping { a1 + (8 as UInt64) }, cspace_get_kind(kmem, slot) as UInt64)
+        arch_write_user_u64(wrapping { a1 + (16 as UInt64) }, cspace_get_rights(kmem, slot))
+        arch_write_user_u64(wrapping { a1 + (24 as UInt64) }, cspace_get_badge(kmem, slot))
+        tf_store(tf_addr, TF_A0, KernelErr.Ok.tag() as UInt64)
+        return TRAP_RET_RESUME
+    }
+
+    // 10. SYS_RAMFS_LIST(cap_slot, out_buf, max_len)
+    if op == (SyscallOp.RamfsList.tag() as UInt64) {
+        return handle_ramfs_list(kmem, tf_addr, info_addr, a0, a1, a2)
+    }
+
+    // 11. SYS_RAMFS_READ(cap_slot, path_ptr, path_len, out_buf, max_len)
+    if op == (SyscallOp.RamfsRead.tag() as UInt64) {
+        return handle_ramfs_read(kmem, tf_addr, info_addr, a0, a1, a2, a3, a4)
+    }
+
+    // 12. SYS_IPC_SEND(cap_slot, m0, m1, m2, m3)
     if op == (SyscallOp.IpcSend.tag() as UInt64) {
         if a0 >= (64 as UInt64) {
             stat_inc(kmem, STAT_CAP_DENY_COUNT)
@@ -367,7 +646,7 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         return TRAP_RET_RESUME
     }
 
-    // 6. SYS_IPC_RECV(cap_slot, out_buf_ptr): cap-checked IPC Recv + validated user stack writeback!
+    // 13. SYS_IPC_RECV(cap_slot, out_buf_ptr)
     if op == (SyscallOp.IpcRecv.tag() as UInt64) {
         if a0 >= (64 as UInt64) {
             stat_inc(kmem, STAT_CAP_DENY_COUNT)
@@ -377,7 +656,7 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         let ud0 = boot_info_load(info_addr, BOOT_UDATA_START)
         let ud1 = boot_info_load(info_addr, BOOT_UDATA_END)
         let aligned = (a1 & (7 as UInt64)) == (0 as UInt64)
-        if !aligned || !user_buf_in_range(a1, 32 as UInt64, ud0, ud1) {
+        if !aligned || !copy_user_bounds_ok(a1, 32 as UInt64, 32 as UInt64, ud0, ud1) {
             stat_inc(kmem, STAT_BAD_PTR_COUNT)
             tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
             return TRAP_RET_RESUME
@@ -398,7 +677,6 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         return TRAP_RET_RESUME
     }
 
-    // Fail closed on unrecognized syscall opcode.
     tf_store(tf_addr, TF_A0, KernelErr.InvalidSyscall.tag() as UInt64)
     TRAP_RET_RESUME
 }

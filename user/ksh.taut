@@ -1,0 +1,630 @@
+// Keel Microkernel — Interactive U-Mode / EL0 Pure-Taut Shell (`ksh`, M2)
+// Executes in REAL unprivileged hardware U-mode (RISC-V 64 Sv39) and EL0 (AArch64 Stage-1)
+// under strict 4 KiB W^X + PXN/UXN page isolation with ZERO heap allocations (`@mem.no_heap`).
+//
+// Commands: help, uname, echo <text>, ps, mem, caps, ls, cat <path>, ipc, audit, halt/exit.
+
+import std.ffi
+import std.mem
+import std.verify
+
+// Hardware syscall trampoline living in `.user.text` (executes real `ecall` / `svc #0`).
+extern "C" fn keel_ecall(
+    op UInt64,
+    a0 UInt64,
+    a1 UInt64,
+    a2 UInt64,
+    a3 UInt64,
+    a4 UInt64,
+) UInt64
+
+// Syscall opcode constants matching `kernel/types.taut`.
+const SYS_CONSOLE_WRITE UInt64 = 1 as UInt64
+const SYS_IPC_SEND UInt64 = 2 as UInt64
+const SYS_IPC_RECV UInt64 = 3 as UInt64
+const SYS_GET_TASK_ID UInt64 = 5 as UInt64
+const SYS_EXIT UInt64 = 6 as UInt64
+const SYS_CONSOLE_READ UInt64 = 7 as UInt64
+const SYS_MEM_STATS UInt64 = 8 as UInt64
+const SYS_PS_INFO UInt64 = 9 as UInt64
+const SYS_CAP_INFO UInt64 = 10 as UInt64
+const SYS_RAMFS_LIST UInt64 = 11 as UInt64
+const SYS_RAMFS_READ UInt64 = 12 as UInt64
+const SYS_HALT UInt64 = 13 as UInt64
+
+// KernelErr tags & length-returning syscall error tag.
+const ERR_OK UInt64 = 0 as UInt64
+const ERR_PERM_DENIED UInt64 = 3 as UInt64
+const ERR_BAD_USER_PTR UInt64 = 11 as UInt64
+const ERR_INVALID_PATH UInt64 = 12 as UInt64
+const ERR_NOT_FOUND UInt64 = 13 as UInt64
+const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000 as UInt64
+
+// Least-privilege capability slots minted for `ksh` (tid=1):
+//   20 = Console (RIGHT_READ | RIGHT_WRITE)
+//   21 = Endpoint 1 (RIGHT_SEND, badge=0x1337)
+//   22 = Endpoint 1 (RIGHT_RECV)
+//   23 = Endpoint 1 (RIGHT_READ only — negative control for `audit` #1)
+//   24 = Ramfs (RIGHT_READ)
+//   25 = Power (RIGHT_GRANT — authorized `SYS_HALT`)
+//   26 = Power (RIGHT_READ only — negative control for `audit` #5)
+const CAP_CONSOLE UInt64 = 20 as UInt64
+const CAP_EP_SEND UInt64 = 21 as UInt64
+const CAP_EP_RECV UInt64 = 22 as UInt64
+const CAP_EP_READONLY UInt64 = 23 as UInt64
+const CAP_RAMFS UInt64 = 24 as UInt64
+const CAP_POWER UInt64 = 25 as UInt64
+const CAP_POWER_READONLY UInt64 = 26 as UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pure fn ksh_uname_cstr() Ptr[UInt8] {
+    c"Keel OS M2 (riscv64 Sv39 U-mode) Zero-Heap Verified Microkernel\n"
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pure fn ksh_uname_cstr() Ptr[UInt8] {
+    c"Keel OS M2 (aarch64 EL1-Stage1 EL0) Zero-Heap Verified Microkernel\n"
+}
+
+@target(os = "unix")
+@mem.no_heap
+pure fn ksh_uname_cstr() Ptr[UInt8] {
+    c"Keel OS M2 (host-unix) Zero-Heap Verified Microkernel\n"
+}
+
+@target(os = "windows")
+@mem.no_heap
+pure fn ksh_uname_cstr() Ptr[UInt8] {
+    c"Keel OS M2 (host-windows) Zero-Heap Verified Microkernel\n"
+}
+
+// ============================================================================
+// Pure Formally Verified Line-Parser Bounds Helpers (Zero-OOB in 128B Stack Buf)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn ksh_clamp_line(raw_len UInt64) UInt64
+    ensures result <= (128 as UInt64) && result <= raw_len
+{
+    if raw_len > (128 as UInt64) {
+        128 as UInt64
+    } else {
+        raw_len
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn ksh_hex_nibble(n UInt64) UInt8 {
+    let d = n & (15 as UInt64)
+    if d < (10 as UInt64) {
+        ((48 as UInt64) + d) as UInt8
+    } else {
+        ((87 as UInt64) + d) as UInt8
+    }
+}
+
+@mem.no_heap
+fn ksh_cstr_len(s Ptr[UInt8]) UInt64
+    ensures result <= (512 as UInt64)
+{
+    var i UInt64 = 0 as UInt64
+    let base = s as UInt64
+    while i < (512 as UInt64)
+        invariant i <= (512 as UInt64)
+        decreases 512 - (i as Int)
+    {
+        var ch UInt8 = 0 as UInt8
+        unsafe {
+            let p = wrapping { base + i } as Ptr[UInt8]
+            ch = p.read()
+        }
+        if ch == (0 as UInt8) {
+            break
+        }
+        i = i + (1 as UInt64)
+    }
+    i
+}
+
+@mem.no_heap
+fn sys_write_bytes(addr UInt64, len UInt64) UInt64 {
+    if len == (0 as UInt64) {
+        return ERR_OK
+    }
+    unsafe {
+        keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, addr, len, 0 as UInt64, 0 as UInt64)
+    }
+}
+
+@mem.no_heap
+fn ksh_puts(s Ptr[UInt8]) {
+    let n = ksh_cstr_len(s)
+    if n > (0 as UInt64) {
+        discard sys_write_bytes(s as UInt64, n)
+    }
+}
+
+@mem.no_heap
+fn ksh_put_dec(val UInt64) {
+    var rev [UInt8; 24] = [0 as UInt8; 24]
+    var out [UInt8; 24] = [0 as UInt8; 24]
+    var v = val
+    var n Int = 0
+    if v == (0 as UInt64) {
+        out[0] = 48 as UInt8
+        let addr = unsafe { MutPtr.of(out) as UInt64 }
+        discard sys_write_bytes(addr, 1 as UInt64)
+        return
+    }
+    while v > (0 as UInt64) && n < 20
+        invariant n >= 0 && n <= 20
+        decreases 20 - n
+    {
+        let digit = (v % (10 as UInt64)) as UInt8
+        rev[n] = wrapping { (48 as UInt8) + digit }
+        v = v / (10 as UInt64)
+        n = n + 1
+    }
+    var i Int = 0
+    while i < n
+        invariant i >= 0 && i <= n && n <= 20
+        decreases n - i
+    {
+        let src_idx = n - 1 - i
+        out[i] = rev[src_idx]
+        i = i + 1
+    }
+    let addr = unsafe { MutPtr.of(out) as UInt64 }
+    discard sys_write_bytes(addr, n as UInt64)
+}
+
+@mem.no_heap
+fn ksh_put_hex_byte(val UInt64) {
+    var buf [UInt8; 4] = [48 as UInt8, 120 as UInt8, 48 as UInt8, 48 as UInt8]
+    buf[2] = ksh_hex_nibble((val >> (4 as UInt64)) & (15 as UInt64))
+    buf[3] = ksh_hex_nibble(val & (15 as UInt64))
+    let addr = unsafe { MutPtr.of(buf) as UInt64 }
+    discard sys_write_bytes(addr, 4 as UInt64)
+}
+
+@mem.no_heap
+fn ksh_put_hex16(val UInt64) {
+    var buf [UInt8; 6] = [48 as UInt8, 120 as UInt8, 48 as UInt8, 48 as UInt8, 48 as UInt8, 48 as UInt8]
+    buf[2] = ksh_hex_nibble((val >> (12 as UInt64)) & (15 as UInt64))
+    buf[3] = ksh_hex_nibble((val >> (8 as UInt64)) & (15 as UInt64))
+    buf[4] = ksh_hex_nibble((val >> (4 as UInt64)) & (15 as UInt64))
+    buf[5] = ksh_hex_nibble(val & (15 as UInt64))
+    let addr = unsafe { MutPtr.of(buf) as UInt64 }
+    discard sys_write_bytes(addr, 6 as UInt64)
+}
+
+@mem.no_heap
+fn buf_read_u8(base UInt64, off UInt64) UInt8 {
+    unsafe {
+        let p = wrapping { base + off } as Ptr[UInt8]
+        p.read()
+    }
+}
+
+@mem.no_heap
+fn cmd_eq(buf_addr UInt64, start UInt64, cmd_len UInt64, lit Ptr[UInt8]) Bool
+    requires cmd_len <= (128 as UInt64)
+{
+    let lit_len = ksh_cstr_len(lit)
+    if cmd_len != lit_len {
+        return false
+    }
+    let lit_base = lit as UInt64
+    var i UInt64 = 0 as UInt64
+    while i < cmd_len && i < (128 as UInt64)
+        invariant i <= (128 as UInt64)
+        decreases 128 - (i as Int)
+    {
+        let a = buf_read_u8(buf_addr, wrapping { start + i })
+        let b = buf_read_u8(lit_base, i)
+        if a != b {
+            return false
+        }
+        i = i + (1 as UInt64)
+    }
+    true
+}
+
+// ============================================================================
+// Shell Built-In Command Implementations (All Hardware Syscalls, 0 Heap!)
+// ============================================================================
+
+@mem.no_heap
+fn cmd_help() {
+    ksh_puts(c"Keel M2 Shell (ksh) commands:\n")
+    ksh_puts(c"  help         - show this command list\n")
+    ksh_puts(c"  uname        - print kernel & hardware ring info\n")
+    ksh_puts(c"  echo <text>  - echo text via SYS_CONSOLE_WRITE\n")
+    ksh_puts(c"  ps           - list live kernel tasks (SYS_PS_INFO)\n")
+    ksh_puts(c"  mem          - show frame allocator stats & conservation\n")
+    ksh_puts(c"  caps         - inspect task capability table (CSpace)\n")
+    ksh_puts(c"  ls           - list verified read-only RamFS files\n")
+    ksh_puts(c"  cat <path>   - read RamFS file (CWE-22 traversal guarded)\n")
+    ksh_puts(c"  ipc          - run 4-register zero-copy IPC ping-pong\n")
+    ksh_puts(c"  audit        - run 5 live hostile probes against kernel\n")
+    ksh_puts(c"  halt | exit  - power off cleanly via CAP_POWER\n")
+}
+
+@mem.no_heap
+fn cmd_ps() {
+    var info [UInt64; 4] = [0 as UInt64; 4]
+    let info_addr = unsafe { MutPtr.of(info) as UInt64 }
+    var tid UInt64 = 0 as UInt64
+    while tid < (16 as UInt64)
+        invariant tid <= (16 as UInt64)
+        decreases 16 - (tid as Int)
+    {
+        let rc = unsafe {
+            keel_ecall(SYS_PS_INFO, tid, info_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+        }
+        if rc == ERR_OK && info[0] != (0 as UInt64) {
+            ksh_puts(c"tid=")
+            ksh_put_dec(tid)
+            if tid == (1 as UInt64) {
+                ksh_puts(c" ksh [U/EL0]")
+            } else if tid == (2 as UInt64) {
+                ksh_puts(c" ipc-echo [U/EL0]")
+            } else {
+                ksh_puts(c" task [U/EL0]")
+            }
+            ksh_puts(c" state=")
+            if info[0] == (1 as UInt64) {
+                ksh_puts(c"Ready")
+            } else if info[0] == (2 as UInt64) {
+                ksh_puts(c"Running")
+            } else {
+                ksh_put_dec(info[0])
+            }
+            ksh_puts(c" prio=")
+            ksh_put_dec(info[1])
+            ksh_puts(c" asid=")
+            ksh_put_dec(info[2])
+            ksh_puts(c"\n")
+        }
+        tid = tid + (1 as UInt64)
+    }
+}
+
+@mem.no_heap
+fn cmd_mem() {
+    var stats [UInt64; 4] = [0 as UInt64; 4]
+    let stats_addr = unsafe { MutPtr.of(stats) as UInt64 }
+    let rc = unsafe {
+        keel_ecall(SYS_MEM_STATS, stats_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if rc != ERR_OK {
+        ksh_puts(c"[ksh] mem error\n")
+        return
+    }
+    let total = stats[0]
+    let used = stats[1]
+    let free = stats[2]
+    ksh_puts(c"mem: total=")
+    ksh_put_dec(total)
+    ksh_puts(c" used=")
+    ksh_put_dec(used)
+    ksh_puts(c" free=")
+    ksh_put_dec(free)
+    if wrapping { used + free } == total {
+        ksh_puts(c" invariant=OK\n")
+    } else {
+        ksh_puts(c" invariant=FAIL\n")
+    }
+}
+
+@mem.no_heap
+fn print_cap_kind(kind UInt64) {
+    if kind == (1 as UInt64) {
+        ksh_puts(c"Frame")
+    } else if kind == (2 as UInt64) {
+        ksh_puts(c"Endpoint")
+    } else if kind == (3 as UInt64) {
+        ksh_puts(c"Task")
+    } else if kind == (4 as UInt64) {
+        ksh_puts(c"Irq")
+    } else if kind == (5 as UInt64) {
+        ksh_puts(c"Console")
+    } else if kind == (6 as UInt64) {
+        ksh_puts(c"Ramfs")
+    } else if kind == (7 as UInt64) {
+        ksh_puts(c"Power")
+    } else {
+        ksh_puts(c"Null")
+    }
+}
+
+@mem.no_heap
+fn cmd_caps() {
+    var info [UInt64; 4] = [0 as UInt64; 4]
+    let info_addr = unsafe { MutPtr.of(info) as UInt64 }
+    var slot UInt64 = 0 as UInt64
+    while slot < (64 as UInt64)
+        invariant slot <= (64 as UInt64)
+        decreases 64 - (slot as Int)
+    {
+        let rc = unsafe {
+            keel_ecall(SYS_CAP_INFO, slot, info_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+        }
+        if rc == ERR_OK && info[0] == (1 as UInt64) {
+            ksh_puts(c"cap=")
+            ksh_put_dec(slot)
+            ksh_puts(c" kind=")
+            print_cap_kind(info[1])
+            ksh_puts(c" rights=")
+            ksh_put_hex_byte(info[2])
+            if info[3] != (0 as UInt64) {
+                ksh_puts(c" badge=")
+                ksh_put_hex16(info[3])
+            }
+            ksh_puts(c"\n")
+        }
+        slot = slot + (1 as UInt64)
+    }
+}
+
+@mem.no_heap
+fn cmd_ls(io_buf_addr UInt64) {
+    let res = unsafe {
+        keel_ecall(SYS_RAMFS_LIST, CAP_RAMFS, io_buf_addr, 512 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if res >= SYSCALL_ERR_TAG {
+        ksh_puts(c"[ksh] ls error\n")
+        return
+    }
+    discard sys_write_bytes(io_buf_addr, res)
+}
+
+@mem.no_heap
+fn cmd_cat(path_addr UInt64, path_len UInt64, io_buf_addr UInt64) {
+    if path_len == (0 as UInt64) {
+        ksh_puts(c"usage: cat <path>\n")
+        return
+    }
+    let res = unsafe {
+        keel_ecall(SYS_RAMFS_READ, CAP_RAMFS, path_addr, path_len, io_buf_addr, 512 as UInt64)
+    }
+    if res >= SYSCALL_ERR_TAG {
+        let err = res & (0xFFFF as UInt64)
+        if err == ERR_INVALID_PATH {
+            ksh_puts(c"[ksh] cat error: InvalidPath (traversal rejected)\n")
+        } else if err == ERR_NOT_FOUND {
+            ksh_puts(c"[ksh] cat error: NotFound\n")
+        } else {
+            ksh_puts(c"[ksh] cat error: code=")
+            ksh_put_dec(err)
+            ksh_puts(c"\n")
+        }
+        return
+    }
+    discard sys_write_bytes(io_buf_addr, res)
+}
+
+@mem.no_heap
+fn cmd_ipc() {
+    let m0 = 0xCAFE0001 as UInt64
+    let m1 = 0xBEEF0002 as UInt64
+    let m2 = 0x12340003 as UInt64
+    let m3 = 0x56780004 as UInt64
+    let s_rc = unsafe { keel_ecall(SYS_IPC_SEND, CAP_EP_SEND, m0, m1, m2, m3) }
+    if s_rc != ERR_OK {
+        ksh_puts(c"[IPC] FAIL send\n")
+        return
+    }
+    var rx [UInt64; 4] = [0 as UInt64; 4]
+    let rx_addr = unsafe { MutPtr.of(rx) as UInt64 }
+    let r_rc = unsafe { keel_ecall(SYS_IPC_RECV, CAP_EP_RECV, rx_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64) }
+    if r_rc == ERR_OK && rx[0] == m0 && rx[1] == m1 && rx[2] == m2 && rx[3] == (0x1337 as UInt64) {
+        ksh_puts(c"[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337\n")
+    } else {
+        ksh_puts(c"[IPC] FAIL recv mismatch\n")
+    }
+}
+
+// Live Formal-Verification Security Proof Demo: executes 5 real hostile probes
+// from unprivileged U-mode/EL0 against the live kernel without crashing the OS!
+@mem.no_heap
+fn cmd_audit(line_addr UInt64, buf_addr UInt64) {
+    var passed Int = 0
+
+    // Probe 1: Capability privilege escalation (SYS_IPC_SEND on READ-only cap slot 23)
+    let p1 = unsafe {
+        keel_ecall(SYS_IPC_SEND, CAP_EP_READONLY, 1 as UInt64, 2 as UInt64, 3 as UInt64, 4 as UInt64)
+    }
+    if p1 == ERR_PERM_DENIED {
+        ksh_puts(c"[AUDIT] 1/5 PASS cap_escalation -> PermDenied\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 1/5 FAIL cap_escalation\n")
+    }
+
+    // Probe 2: Kernel/MMIO address forgery in SYS_CONSOLE_WRITE (0x0010_0000)
+    let p2 = unsafe {
+        keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, 0x00100000 as UInt64, 8 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if p2 == ERR_BAD_USER_PTR {
+        ksh_puts(c"[AUDIT] 2/5 PASS kernel_ptr_forgery -> BadUserPtr\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 2/5 FAIL kernel_ptr_forgery\n")
+    }
+
+    // Probe 3: RamFS CWE-22 path traversal (`/etc/../kernel`)
+    let bad_path = c"/etc/../kernel"
+    let p3 = unsafe {
+        keel_ecall(SYS_RAMFS_READ, CAP_RAMFS, bad_path as UInt64, 14 as UInt64, buf_addr, 512 as UInt64)
+    }
+    if p3 == (SYSCALL_ERR_TAG | ERR_INVALID_PATH) {
+        ksh_puts(c"[AUDIT] 3/5 PASS path_traversal -> InvalidPath\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 3/5 FAIL path_traversal\n")
+    }
+
+    // Probe 4: Oversized / OOB user buffer slice (len = 0x100000 overflows user region)
+    let p4 = unsafe {
+        keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, line_addr, 0x100000 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if p4 == ERR_BAD_USER_PTR {
+        ksh_puts(c"[AUDIT] 4/5 PASS oob_buffer_slice -> BadUserPtr\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 4/5 FAIL oob_buffer_slice\n")
+    }
+
+    // Probe 5: Unauthorized hardware SYS_HALT via unprivileged Power slot 26 (missing RIGHT_GRANT)
+    let p5 = unsafe {
+        keel_ecall(SYS_HALT, CAP_POWER_READONLY, 1 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if p5 == ERR_PERM_DENIED {
+        ksh_puts(c"[AUDIT] 5/5 PASS unauth_halt -> PermDenied\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 5/5 FAIL unauth_halt\n")
+    }
+
+    if passed == 5 {
+        ksh_puts(c"[AUDIT] 5/5 hostile probes blocked by formally verified kernel invariants\n")
+    } else {
+        ksh_puts(c"[AUDIT] FAIL incomplete probe rejection\n")
+    }
+}
+
+// ============================================================================
+// Interactive Shell Entrypoint (`user_main` in U=1 / EL0 `.user.text`)
+// ============================================================================
+
+@ffi.export
+@codegen.link_section(".user.text")
+@codegen.used
+@mem.no_heap
+pub fn user_main(user_scratch UInt64) UInt64 {
+    let tid = unsafe {
+        keel_ecall(SYS_GET_TASK_ID, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if tid != (1 as UInt64) || user_scratch == (0 as UInt64) {
+        return unsafe { keel_ecall(SYS_EXIT, 1 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64) }
+    }
+
+    ksh_puts(c"[KSH] Keel M2 interactive shell online in hardware U-mode/EL0 (tid=1, 0 heap)\n")
+
+    // Static zeroed `.user.bss` I/O arena (`[0..128)` line buffer, `[128..640)` RamFS I/O buffer).
+    let line_addr = user_scratch
+    let io_buf_addr = wrapping { user_scratch + (128 as UInt64) }
+    var cmds Int = 0
+
+    while cmds < 1024
+        invariant cmds >= 0 && cmds <= 1024
+        decreases 1024 - cmds
+    {
+        ksh_puts(c"keel> ")
+        let raw_len = unsafe {
+            keel_ecall(SYS_CONSOLE_READ, CAP_CONSOLE, line_addr, 128 as UInt64, 0 as UInt64, 0 as UInt64)
+        }
+        if raw_len >= SYSCALL_ERR_TAG {
+            return unsafe { keel_ecall(SYS_EXIT, 2 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64) }
+        }
+        let n = ksh_clamp_line(raw_len)
+        cmds = cmds + 1
+
+        // Skip leading spaces
+        var start UInt64 = 0 as UInt64
+        while start < n && start < (128 as UInt64)
+            invariant start <= n && start <= (128 as UInt64)
+            decreases 128 - (start as Int)
+        {
+            if buf_read_u8(line_addr, start) != (32 as UInt8) {
+                break
+            }
+            start = start + (1 as UInt64)
+        }
+        if start >= n {
+            continue
+        }
+
+        // Trim trailing spaces
+        var end = n
+        while end > start
+            invariant end >= start && end <= (128 as UInt64)
+            decreases end as Int
+        {
+            if buf_read_u8(line_addr, wrapping { end - (1 as UInt64) }) != (32 as UInt8) {
+                break
+            }
+            end = end - (1 as UInt64)
+        }
+
+        // Find end of command token
+        var tok_end = start
+        while tok_end < end && tok_end < (128 as UInt64)
+            invariant tok_end >= start && tok_end <= end && tok_end <= (128 as UInt64)
+            decreases 128 - (tok_end as Int)
+        {
+            if buf_read_u8(line_addr, tok_end) == (32 as UInt8) {
+                break
+            }
+            tok_end = tok_end + (1 as UInt64)
+        }
+        let cmd_len = tok_end - start
+
+        // Locate start of argument (after spaces)
+        var arg_start = tok_end
+        while arg_start < end && arg_start < (128 as UInt64)
+            invariant arg_start >= tok_end && arg_start <= end && arg_start <= (128 as UInt64)
+            decreases 128 - (arg_start as Int)
+        {
+            if buf_read_u8(line_addr, arg_start) != (32 as UInt8) {
+                break
+            }
+            arg_start = arg_start + (1 as UInt64)
+        }
+        let arg_len = end - arg_start
+        let arg_addr = wrapping { line_addr + arg_start }
+
+        if cmd_eq(line_addr, start, cmd_len, c"help") {
+            cmd_help()
+        } else if cmd_eq(line_addr, start, cmd_len, c"uname") {
+            ksh_puts(ksh_uname_cstr())
+        } else if cmd_eq(line_addr, start, cmd_len, c"echo") {
+            if arg_len > (0 as UInt64) {
+                discard sys_write_bytes(arg_addr, arg_len)
+            }
+            ksh_puts(c"\n")
+        } else if cmd_eq(line_addr, start, cmd_len, c"ps") {
+            cmd_ps()
+        } else if cmd_eq(line_addr, start, cmd_len, c"mem") {
+            cmd_mem()
+        } else if cmd_eq(line_addr, start, cmd_len, c"caps") {
+            cmd_caps()
+        } else if cmd_eq(line_addr, start, cmd_len, c"ls") {
+            cmd_ls(io_buf_addr)
+        } else if cmd_eq(line_addr, start, cmd_len, c"cat") {
+            cmd_cat(arg_addr, arg_len, io_buf_addr)
+        } else if cmd_eq(line_addr, start, cmd_len, c"ipc") {
+            cmd_ipc()
+        } else if cmd_eq(line_addr, start, cmd_len, c"audit") {
+            cmd_audit(line_addr, io_buf_addr)
+        } else if cmd_eq(line_addr, start, cmd_len, c"halt") || cmd_eq(line_addr, start, cmd_len, c"exit") {
+            ksh_puts(c"[KSH] halting cleanly via CAP_POWER (SYS_HALT)\n")
+            return unsafe {
+                keel_ecall(SYS_HALT, CAP_POWER, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+            }
+        } else {
+            ksh_puts(c"[ksh] unknown command: ")
+            discard sys_write_bytes(wrapping { line_addr + start }, cmd_len)
+            ksh_puts(c"\n")
+        }
+    }
+
+    unsafe {
+        keel_ecall(SYS_HALT, CAP_POWER, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+}

@@ -8,20 +8,30 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (3-Tier Verify, Lean 4 v4.36.0 67 Thms, Pins 28/28, ModelCheck 10/10, Live QEMU RV64+A64 Kova+LLVM, 4-Layer Coverage)
+    name: Linux x86_64 (0 Python, 3-Tier Verify, Lean 4 94 Thms, Pins 36/36, ModelCheck 14/14, Live QEMU Shell RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
+      - name: Enforce Zero-Python Policy (`0 .py` files in repo)
+        run: |
+          PY_FILES=$(find . -name '*.py' -not -path './.git/*')
+          if [ -n "$PY_FILES" ]; then
+            echo "FAIL-CLOSED: Python files forbidden in keel:"
+            echo "$PY_FILES"
+            exit 1
+          fi
+          echo "PASS: 0 .py files in keel (100% Pure-Taut tooling!)"
+
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-
+            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (decoupled cache + nightly fast-path)
         uses: ./.github/actions/setup-taut-kova
@@ -47,35 +57,43 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/lean" --version
 
-      - name: Check Formatting & Tier-1 Formal Verification (`--strict-overflow`, Kernel + User, RV64 + A64)
+      - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova, 0 Python)
         run: |
-          taut fmt --check kernel user tests verify
+          mkdir -p build/tools
+          taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
+          taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
+          taut build tools/verify_lean4/main.taut --opt O2 -o build/tools/verify_lean4
+          taut build tools/check_pins/main.taut --opt O2 -o build/tools/check_pins
+
+      - name: Check Formatting & Tier-1 Formal Verification (`--strict-overflow`, Kernel + Shell, RV64 + A64)
+        run: |
+          taut fmt --check kernel user tests verify tools
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding
           taut check kernel/boot.taut --strict-overflow --target aarch64-freestanding
-          taut check user/hello_ipc.taut --strict-overflow --target riscv64-freestanding
-          taut check user/hello_ipc.taut --strict-overflow --target aarch64-freestanding
+          taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
+          taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (10/10 Models + Fault Injection)
+      - name: Tier-2 Exhaustive State-Space Model Checking (14/14 Models + Fault Injection)
         run: |
           taut check verify/model_check.taut
           taut modelcheck verify/model_check.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Proof Audit (67/67, 0 sorry) & Native Pins (28/28 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (94/94, 0 sorry) & Native Pins (36/36 + Tamper Self-Test)
         run: |
-          python3 scripts/verify_lean4.py
-          python3 scripts/check_pins.py --self-test
+          ./build/tools/verify_lean4
+          ./build/tools/check_pins --self-test
 
-      - name: Build Freestanding ELF64 Kernel + User Images & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
+      - name: Build Freestanding ELF64 Kernel + Shell Images & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
         run: |
-          python3 scripts/build_kernel.py --arch all --backend kova
-          python3 scripts/build_kernel.py --arch all --backend llvm
+          ./build/tools/build_kernel --arch all --backend kova
+          ./build/tools/build_kernel --arch all --backend llvm
 
-      - name: Live Bare-Metal QEMU Boot — Zero-LLVM Kova Primary + LLVM Cross-Check (RV64 Sv39/U-mode + AArch64 Stage-1/EL0)
+      - name: Live Bare-Metal QEMU Interactive Shell + 5/5 Audit — Zero-LLVM Kova Primary + LLVM Cross-Check (RV64 + A64)
         run: |
-          python3 scripts/boot_qemu.py --arch all --backend kova
-          python3 scripts/boot_qemu.py --arch all --backend llvm
+          ./build/tools/boot_qemu --arch all --backend kova
+          ./build/tools/boot_qemu --arch all --backend llvm
 
-      - name: Hosted Kernel Unit & Integration Tests (Kova + LLVM AOT, 9/9 allocs=0 live=0)
+      - name: Hosted Kernel Unit & Integration Tests (Kova + LLVM AOT, 10/10 allocs=0 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -92,20 +110,24 @@ jobs:
           cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   linux-arm64:
-    name: Linux AArch64 (Tier 1+2 Verify, ELF64 0-Undef Gate, Live QEMU RV64+A64 Kova+LLVM, Unit Tests)
+    name: Linux AArch64 (0 Python, Tier 1+2 Verify, ELF64 0-Undef Gate, Live QEMU Shell RV64+A64 Kova+LLVM, Unit Tests)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
+      - name: Enforce Zero-Python Policy (`0 .py` files)
+        run: |
+          test -z "$(find . -name '*.py' -not -path './.git/*')"
+
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-
+            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (decoupled cache + nightly fast-path)
         uses: ./.github/actions/setup-taut-kova
@@ -115,60 +137,75 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
 
-      - name: Tier-1 & Tier-2 Verification (Kernel + User, 10/10 ModelCheck)
+      - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |
-          taut fmt --check kernel user tests verify
+          mkdir -p build/tools
+          taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
+          taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
+
+      - name: Tier-1 & Tier-2 Verification (Kernel + Shell, 14/14 ModelCheck)
+        run: |
+          taut fmt --check kernel user tests verify tools
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding
           taut check kernel/boot.taut --strict-overflow --target aarch64-freestanding
-          taut check user/hello_ipc.taut --strict-overflow --target riscv64-freestanding
-          taut check user/hello_ipc.taut --strict-overflow --target aarch64-freestanding
+          taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
+          taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
           taut modelcheck verify/model_check.taut
 
-      - name: Build Freestanding ELF64 & Live QEMU Boot (Zero-LLVM Kova + LLVM, RV64 + A64)
+      - name: Build Freestanding ELF64 & Live QEMU Interactive Shell Boot (Zero-LLVM Kova + LLVM, RV64 + A64)
         run: |
-          python3 scripts/build_kernel.py --arch all --backend kova
-          python3 scripts/build_kernel.py --arch all --backend llvm
-          python3 scripts/boot_qemu.py --arch all --backend kova
-          python3 scripts/boot_qemu.py --arch all --backend llvm
+          ./build/tools/build_kernel --arch all --backend kova
+          ./build/tools/build_kernel --arch all --backend llvm
+          ./build/tools/boot_qemu --arch all --backend kova
+          ./build/tools/boot_qemu --arch all --backend llvm
 
-      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 9/9)
+      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 10/10)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 9/9 live=0)
+    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 10/10 live=0)
     runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
+      - name: Enforce Zero-Python Policy (`0 .py` files)
+        run: |
+          test -z "$(find . -name '*.py' -not -path './.git/*')"
+
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v2-${{ runner.os }}-${{ runner.arch }}-
+            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (decoupled cache + nightly fast-path)
         uses: ./.github/actions/setup-taut-kova
 
+      - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
+        run: |
+          mkdir -p build/tools
+          taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
+
       - name: Formatting, Tier-1 & Tier-2 Verification
         run: |
-          taut fmt --check kernel user tests verify
+          taut fmt --check kernel user tests verify tools
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding
           taut check kernel/boot.taut --strict-overflow --target aarch64-freestanding
-          taut check user/hello_ipc.taut --strict-overflow --target riscv64-freestanding
-          taut check user/hello_ipc.taut --strict-overflow --target aarch64-freestanding
+          taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
+          taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
           taut modelcheck verify/model_check.taut
 
-      - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol Gate (Kernel + User, RV64 + A64)
+      - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol Gate (Kernel + Shell, RV64 + A64)
         run: |
-          python3 scripts/build_kernel.py --arch all --backend kova --obj-only
+          ./build/tools/build_kernel --arch all --backend kova --obj-only
 
-      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 9/9 allocs=0 live=0)
+      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 10/10 allocs=0 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot

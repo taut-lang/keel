@@ -1,0 +1,527 @@
+// tools/build_kernel/main.taut — Pure-Taut Keel M2 Build & ELF64 0-Undef-Runtime Gate (0 Python!)
+// Builds BOTH Pure-Taut microkernel (`kernel/boot.taut`) AND interactive U-mode/EL0 shell (`user/ksh.taut`),
+// parses ELF64 `SHT_SYMTAB` + `SHT_RELA` natively in Pure Taut (`0` forbidden undefined symbols, `0 R_RISCV_HI20`),
+// namespaces `STB_GLOBAL` `.L_ro_` symbols inside `user-*.o` (DEF-73 workaround, auto-skipped when `STB_LOCAL`),
+// assembles `arch/<arch>/hal.S`, links with `ld.lld`, and enforces `0` undefined symbols on the final ELF64 image!
+
+import std.collections
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.text
+import tools.common
+
+const SHT_SYMTAB Int = 2
+const SHT_RELA Int = 4
+const SHN_UNDEF Int = 0
+const STT_SECTION Int = 3
+const STT_FILE Int = 4
+const STB_GLOBAL Int = 1
+const R_RISCV_HI20 Int = 26
+
+record ElfSection {
+    name    Text
+    sh_type Int
+    offset  Int
+    size    Int
+    link    Int
+    entsize Int
+}
+
+record ElfParsed {
+    e_type    Int
+    e_machine Int
+    sections  List[ElfSection]
+}
+
+record ObjAudit {
+    obj_bytes     Int
+    defined_count Int
+    hal_undef     List[Text]
+    req_sec_bytes Int
+}
+
+pure fn read_cstr_from_bytes(data Bytes, start Int, limit Int) Text {
+    var tb = text.TextBuilder.new()
+    var i = start
+    while i < limit && i < data.len() {
+        let b = data.get(i) as Int
+        if b == 0 {
+            break
+        }
+        tb.push_byte(b)
+        i = i + 1
+    }
+    tb.finish()
+}
+
+fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
+    let n = data.len()
+    if n < 64 {
+        return Err("ELF binary truncated (< 64 bytes)")
+    }
+    if data.get(0) != (0x7F as UInt8)
+        || data.get(1) != (69 as UInt8)
+        || data.get(2) != (76 as UInt8)
+        || data.get(3) != (70 as UInt8)
+    {
+        return Err("not an ELF binary (bad magic)")
+    }
+    let ei_class = data.get(4) as Int
+    let ei_data = data.get(5) as Int
+    if ei_class != 2 || ei_data != 1 {
+        return Err(f"expected ELF64 little-endian (2, 1), got ({ei_class}, {ei_data})")
+    }
+    let e_type = data.read_u16_le(16) as Int
+    let e_machine = data.read_u16_le(18) as Int
+    let e_shoff = data.read_u64_le(40) as Int
+    let e_shentsize = data.read_u16_le(58) as Int
+    let e_shnum = data.read_u16_le(60) as Int
+    let e_shstrndx = data.read_u16_le(62) as Int
+    if e_shoff <= 0 || e_shnum <= 0 || e_shentsize < 64 {
+        return Err("ELF binary has no valid section header table")
+    }
+    if e_shstrndx < 0 || e_shstrndx >= e_shnum {
+        return Err("ELF e_shstrndx out of bounds")
+    }
+
+    var raw_name_offs List[Int] = []
+    var sections List[ElfSection] = []
+    var idx = 0
+    while idx < e_shnum {
+        let off = e_shoff + idx * e_shentsize
+        if off + 64 > n {
+            return Err("ELF section header table out of bounds")
+        }
+        let sh_name = data.read_u32_le(off) as Int
+        let sh_type = data.read_u32_le(off + 4) as Int
+        let sh_offset = data.read_u64_le(off + 24) as Int
+        let sh_size = data.read_u64_le(off + 32) as Int
+        let sh_link = data.read_u32_le(off + 40) as Int
+        let sh_entsize = data.read_u64_le(off + 56) as Int
+        raw_name_offs.push(sh_name)
+        sections.push(ElfSection {
+                name = "",
+                sh_type = sh_type,
+                offset = sh_offset,
+                size = sh_size,
+                link = sh_link,
+                entsize = sh_entsize,
+        })
+        idx = idx + 1
+    }
+
+    let shstr = sections[e_shstrndx]
+    let shstr_end = shstr.offset + shstr.size
+    var named List[ElfSection] = []
+    var k = 0
+    while k < len(sections) {
+        let s = sections[k]
+        let nm = read_cstr_from_bytes(data, shstr.offset + raw_name_offs[k], shstr_end)
+        named.push(ElfSection {
+                name = nm,
+                sh_type = s.sh_type,
+                offset = s.offset,
+                size = s.size,
+                link = s.link,
+                entsize = s.entsize,
+        })
+        k = k + 1
+    }
+
+    Ok(ElfParsed {
+            e_type = e_type,
+            e_machine = e_machine,
+            sections = named,
+    })
+}
+
+pure fn list_contains_text(xs List[Text], needle Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == needle {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn audit_freestanding_object(
+    obj_path Text,
+    expected_machine Int,
+    machine_name Text,
+    required_defined List[Text],
+    required_section Text,
+    allowed_undef List[Text],
+) Result[ObjAudit, Text] {
+    let data = match fs.read_bytes(obj_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = parse_elf64(data)?
+    if parsed.e_type != 1 {
+        return Err(f"{obj_path}: expected ET_REL (1), got e_type={parsed.e_type}")
+    }
+    if parsed.e_machine != expected_machine {
+        return Err(f"{obj_path}: expected {machine_name} ({expected_machine}), got e_machine={parsed.e_machine}")
+    }
+
+    var defined_syms List[Text] = []
+    var undef_syms List[Text] = []
+    var forbidden_undef List[Text] = []
+    var req_sec_bytes = 0
+
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if sec.name == required_section {
+            req_sec_bytes = req_sec_bytes + sec.size
+        }
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link >= 0 && sec.link < len(parsed.sections) {
+            let strtab = parsed.sections[sec.link]
+            let str_end = strtab.offset + strtab.size
+            let count = sec.size / sec.entsize
+            var sym_i = 1
+            while sym_i < count {
+                let off = sec.offset + sym_i * sec.entsize
+                if off + 24 > data.len() {
+                    break
+                }
+                let st_name = data.read_u32_le(off) as Int
+                let st_info = data.get(off + 4) as Int
+                let st_shndx = data.read_u16_le(off + 6) as Int
+                let st_type = st_info & 15
+                if st_type != STT_SECTION && st_type != STT_FILE {
+                    let sym_name = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                    if len(sym_name) > 0 {
+                        if st_shndx == SHN_UNDEF {
+                            undef_syms.push(sym_name)
+                            if !list_contains_text(allowed_undef, sym_name) {
+                                forbidden_undef.push(sym_name)
+                            }
+                        } else {
+                            defined_syms.push(sym_name)
+                        }
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        if expected_machine == 243 && sec.sh_type == SHT_RELA && sec.entsize >= 24 {
+            let count = sec.size / sec.entsize
+            var ri = 0
+            while ri < count {
+                let roff = sec.offset + ri * sec.entsize
+                if roff + 24 > data.len() {
+                    break
+                }
+                let r_info = data.read_u64_le(roff + 8)
+                let r_type = (r_info & (0xFFFFFFFF as UInt64)) as Int
+                if r_type == R_RISCV_HI20 {
+                    return Err(f"FAIL-CLOSED DEF-68: {obj_path} emitted medlow R_RISCV_HI20 in `{sec.name}`")
+                }
+                ri = ri + 1
+            }
+        }
+        si = si + 1
+    }
+
+    if len(forbidden_undef) > 0 {
+        let joined = text.join_text(forbidden_undef, ", ")
+        return Err(f"FAIL-CLOSED 0-undef-runtime gate violated in {obj_path}: forbidden undefined symbols = [{joined}]")
+    }
+    var rdi = 0
+    while rdi < len(required_defined) {
+        let req = required_defined[rdi]
+        if !list_contains_text(defined_syms, req) {
+            return Err(f"FAIL-CLOSED: exported symbol `{req}` missing from {obj_path}")
+        }
+        rdi = rdi + 1
+    }
+    if req_sec_bytes <= 0 {
+        return Err(f"FAIL-CLOSED: required section `{required_section}` missing/empty in {obj_path}")
+    }
+
+    Ok(ObjAudit {
+            obj_bytes = data.len(),
+            defined_count = len(defined_syms),
+            hal_undef = undef_syms,
+            req_sec_bytes = req_sec_bytes,
+    })
+}
+
+// DEF-73 workaround: if `user-*.o` contains any `STB_GLOBAL` `.L_ro_*` symbols (Kova ELF64 emitter),
+// rename the same-length 6-byte prefix `.L_ro_` -> `.L_ur_` inside `.strtab`. Auto-skips if already `STB_LOCAL`!
+fn namespace_user_rodata_syms(obj_path Text) Result[Int, Text] {
+    var data = match fs.read_bytes(obj_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = parse_elf64(data)?
+    var has_global_lro = false
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link >= 0 && sec.link < len(parsed.sections) {
+            let strtab = parsed.sections[sec.link]
+            let str_end = strtab.offset + strtab.size
+            let count = sec.size / sec.entsize
+            var sym_i = 1
+            while sym_i < count {
+                let off = sec.offset + sym_i * sec.entsize
+                if off + 24 > data.len() {
+                    break
+                }
+                let st_name = data.read_u32_le(off) as Int
+                let st_info = data.get(off + 4) as Int
+                let st_bind = (st_info >> 4) & 15
+                if st_bind == STB_GLOBAL {
+                    let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                    if nm.starts_with(".L_ro_") {
+                        has_global_lro = true
+                        break
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        si = si + 1
+    }
+    if !has_global_lro {
+        return Ok(0)
+    }
+
+    var patched = 0
+    var ti = 0
+    while ti < len(parsed.sections) {
+        let sec = parsed.sections[ti]
+        if sec.name == ".strtab" && sec.size >= 7 {
+            var pos = sec.offset
+            let end_pos = sec.offset + sec.size - 6
+            while pos < end_pos && pos + 6 < data.len() {
+                if data.get(pos) == (0 as UInt8)
+                    && data.get(pos + 1) == (46 as UInt8)
+                    && data.get(pos + 2) == (76 as UInt8)
+                    && data.get(pos + 3) == (95 as UInt8)
+                    && data.get(pos + 4) == (114 as UInt8)
+                    && data.get(pos + 5) == (111 as UInt8)
+                    && data.get(pos + 6) == (95 as UInt8)
+                {
+                    // `.L_ro_` -> `.L_ur_` (u=117, r=114)
+                    data.set(pos + 4, 117 as UInt8)
+                    data.set(pos + 5, 114 as UInt8)
+                    patched = patched + 1
+                }
+                pos = pos + 1
+            }
+        }
+        ti = ti + 1
+    }
+    if patched > 0 {
+        match fs.write_bytes(obj_path, data) {
+            Ok(_) => {}
+            Err(e) => { return Err(e.message()) }
+        }
+    }
+    Ok(patched)
+}
+
+fn audit_final_elf(elf_path Text) Result[Text, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = parse_elf64(data)?
+    if parsed.e_type != 2 {
+        return Err(f"{elf_path}: expected ET_EXEC (2), got e_type={parsed.e_type}")
+    }
+    var undef List[Text] = []
+    var text_sz = 0
+    var ro_sz = 0
+    var utext_sz = 0
+    var uro_sz = 0
+    var bss_sz = 0
+    var ubss_sz = 0
+
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if sec.name == ".text" { text_sz = text_sz + sec.size }
+        if sec.name == ".rodata" { ro_sz = ro_sz + sec.size }
+        if sec.name == ".user.text" { utext_sz = utext_sz + sec.size }
+        if sec.name == ".user.rodata" { uro_sz = uro_sz + sec.size }
+        if sec.name == ".bss" { bss_sz = bss_sz + sec.size }
+        if sec.name == ".user.bss" { ubss_sz = ubss_sz + sec.size }
+
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link >= 0 && sec.link < len(parsed.sections) {
+            let strtab = parsed.sections[sec.link]
+            let str_end = strtab.offset + strtab.size
+            let count = sec.size / sec.entsize
+            var sym_i = 1
+            while sym_i < count {
+                let off = sec.offset + sym_i * sec.entsize
+                if off + 24 > data.len() {
+                    break
+                }
+                let st_name = data.read_u32_le(off) as Int
+                let st_info = data.get(off + 4) as Int
+                let st_shndx = data.read_u16_le(off + 6) as Int
+                let st_type = st_info & 15
+                if st_type != STT_SECTION && st_type != STT_FILE && st_shndx == SHN_UNDEF {
+                    let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                    if len(nm) > 0 {
+                        undef.push(nm)
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        si = si + 1
+    }
+    if len(undef) > 0 {
+        let joined = text.join_text(undef, ", ")
+        return Err(f"FAIL-CLOSED: final ELF64 {elf_path} has undefined symbols: [{joined}]")
+    }
+    Ok(f".text={text_sz} B, .rodata={ro_sz} B, .user.text={utext_sz} B, .user.rodata={uro_sz} B, .bss={bss_sz} B, .user.bss={ubss_sz} B, total={data.len()} B (0 undef)")
+}
+
+fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let build_dir = f"{cwd}/build"
+    discard fs.mkdir_all(build_dir)
+
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_tool("taut", ["taut", f"{home}/.local/bin/taut"])?
+
+    let is_rv64 = arch == "riscv64"
+    let taut_target = if is_rv64 { "riscv64-freestanding" } else { "aarch64-freestanding" }
+    let clang_target = if is_rv64 { "riscv64-unknown-none-elf" } else { "aarch64-unknown-none-elf" }
+    let e_machine = if is_rv64 { 243 } else { 183 }
+    let e_machine_name = if is_rv64 { "EM_RISCV" } else { "EM_AARCH64" }
+    let hal_s = f"{cwd}/arch/{arch}/hal.S"
+    let linker_ld = f"{cwd}/arch/{arch}/linker.ld"
+
+    // 1. Build Pure-Taut microkernel (`kernel/boot.taut`)
+    let kern_obj = f"{build_dir}/keel-{arch}-{backend}.o"
+    let k_out = common.run_spawn_checked(
+        taut,
+        ["build", "kernel/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", kern_obj],
+        f"taut build kernel ({arch}/{backend})",
+        true,
+    )?
+    if len(k_out.trim()) > 0 {
+        io.println(k_out.trim())
+    }
+    let k_audit = audit_freestanding_object(
+        kern_obj,
+        e_machine,
+        e_machine_name,
+        ["keel_main", "keel_boot_magic", "keel_trap_dispatch"],
+        ".text.boot",
+        [
+            "keel_arch_enable_mmu",
+            "keel_arch_enter_user",
+            "keel_arch_read_user_u8",
+            "keel_arch_write_user_u64",
+            "keel_arch_write_user_u8",
+        ],
+    )?
+    io.println(f"[gate] PASS kernel ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {k_audit.obj_bytes} B, {k_audit.defined_count} defined, hal_imports={len(k_audit.hal_undef)}, .text.boot={k_audit.req_sec_bytes} B")
+
+    // 2. Build Pure-Taut interactive userspace shell (`user/ksh.taut`)
+    let user_obj = f"{build_dir}/user-{arch}-{backend}.o"
+    let u_out = common.run_spawn_checked(
+        taut,
+        ["build", "user/ksh.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", user_obj],
+        f"taut build user ({arch}/{backend})",
+        true,
+    )?
+    if len(u_out.trim()) > 0 {
+        io.println(u_out.trim())
+    }
+    let u_audit = audit_freestanding_object(
+        user_obj,
+        e_machine,
+        e_machine_name,
+        ["user_main"],
+        ".user.text",
+        ["keel_ecall"],
+    )?
+    let patched = namespace_user_rodata_syms(user_obj)?
+    io.println(f"[gate] PASS user   ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {u_audit.obj_bytes} B, {u_audit.defined_count} defined, .user.text={u_audit.req_sec_bytes} B (rodata_ns={patched})")
+
+    if obj_only {
+        return Ok(0)
+    }
+
+    let clang = common.require_tool("clang", ["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "clang"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "ld.lld"])?
+
+    let hal_obj = f"{build_dir}/hal-{arch}.o"
+    var hal_args List[Text] = [f"--target={clang_target}", "-ffreestanding", "-nostdlib"]
+    if is_rv64 {
+        hal_args.push("-march=rv64gc")
+        hal_args.push("-mabi=lp64d")
+        hal_args.push("-mcmodel=medany")
+    } else {
+        hal_args.push("-mcpu=cortex-a72")
+    }
+    hal_args.push("-c")
+    hal_args.push(hal_s)
+    hal_args.push("-o")
+    hal_args.push(hal_obj)
+    discard common.run_spawn_checked(clang, hal_args, f"assemble hal.S ({arch})", true)?
+
+    let suffix = if backend == "kova" { "" } else { f"-{backend}" }
+    let elf_path = f"{build_dir}/keel-{arch}{suffix}.elf"
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", elf_path, hal_obj, kern_obj, user_obj],
+        f"link ELF64 ({arch}/{backend})",
+        true,
+    )?
+    let summary = audit_final_elf(elf_path)?
+    io.println(f"[elf]  build/keel-{arch}{suffix}.elf: {summary}")
+    Ok(0)
+}
+
+pub fn main() Int {
+    common.setup_tool_env()
+    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "opt"])
+    let arch = parsed.get_opt_or("arch", "all")
+    let backend = parsed.get_opt_or("backend", "kova")
+    let opt = parsed.get_opt_or("opt", "O2")
+    let obj_only = parsed.has_flag("obj-only")
+
+    if arch != "riscv64" && arch != "aarch64" && arch != "all" {
+        io.eprintln(f"ERROR: invalid --arch `{arch}` (expected riscv64|aarch64|all)")
+        return 1
+    }
+    if backend != "kova" && backend != "llvm" {
+        io.eprintln(f"ERROR: invalid --backend `{backend}` (expected kova|llvm)")
+        return 1
+    }
+
+    var arches List[Text] = []
+    if arch == "all" {
+        arches.push("riscv64")
+        arches.push("aarch64")
+    } else {
+        arches.push(arch)
+    }
+
+    var i = 0
+    while i < len(arches) {
+        match build_arch(arches[i], backend, opt, obj_only) {
+            Ok(_) => {}
+            Err(msg) => {
+                io.eprintln(f"ERROR: {msg}")
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    0
+}
