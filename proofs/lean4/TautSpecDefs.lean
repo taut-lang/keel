@@ -824,7 +824,7 @@ theorem taut_obl_user_buf_in_range_ensures_0 (ptr : Int) (len : Int) (lo : Int) 
   first | rfl | (dsimp only [user_buf_in_range]; rfl)
 
 def phys_to_ppn (pa : Int) : Int :=
-  (tautShr pa 12)
+  (tautUshr pa 12)
 
 def ppn_to_phys (ppn : Int) : Int :=
   (tautShl ppn 12)
