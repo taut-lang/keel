@@ -632,6 +632,18 @@ def KernelErr_tag (self : KernelErr) : Int :=
 theorem taut_obl_KernelErr_tag_ensures_0 (self : KernelErr) : (let result := (KernelErr_tag self); ((result ≥ 0) ∧ (result ≤ 13))) := by
   cases self <;> decide
 
+def trap_ret_is_machine_halt (ret : Int) : Bool :=
+  ((((tautBand ret TRAP_RET_HALT_TAG) != 0) && ((tautBand ret TRAP_RET_EXIT_TAG) == 0)) && ((tautBand ret TRAP_RET_FAULT_TAG) == 0))
+
+-- Taut Obligation: trap_ret_is_machine_halt::ensures_0 [ensures] sha256=dc1573be7276f629
+theorem taut_obl_trap_ret_is_machine_halt_ensures_0 (ret : Int) : (let result := (trap_ret_is_machine_halt ret); (result = ((((tautBand ret TRAP_RET_HALT_TAG) != 0) && ((tautBand ret TRAP_RET_EXIT_TAG) == 0)) && ((tautBand ret TRAP_RET_FAULT_TAG) == 0)))) := by
+  first | rfl | (dsimp only [trap_ret_is_machine_halt]; rfl)
+
+def classify_user_exit_action (ret : Int) : Int :=
+  (if (¬ (trap_ret_is_machine_halt ret)) then KEEL_RET_PARK else (let exit_code := (tautBand ret 65535); (if (exit_code ≠ 0) then (tautWrapAdd 80 exit_code) else 0)))
+
+-- Taut Obligation: classify_user_exit_action::ensures_0 [ensures] sha256=99e93c44450d4a5e
+-- [discharged in KeelMetatheory.lean] taut_obl_classify_user_exit_action_ensures_0
 def keel_boot_magic_value  : Int :=
   5423817518957461506
 
@@ -773,6 +785,15 @@ def ep_word (ep_id : Int) (field : Int) : Int :=
 theorem taut_obl_ep_word_ensures_0 (ep_id : Int) (field : Int) (h_req_0 : ((((ep_id ≥ 0) ∧ (ep_id < 16)) ∧ (field ≥ 0)) ∧ (field < 4))) : (let result := (ep_word ep_id field); ((result ≥ 392) ∧ (result < 456))) := by
   dsimp only [ep_word, EP_STRIDE, EP_TABLE_OFF]
   repeat (first | omega | (have _hmul : 0 ≤ ep_id * EP_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+def ipc_reply_endpoint_matches (target_state : Int) (ep_state : Int) (ep_sender_tid : Int) (target_tid : Int) : Bool :=
+  (((target_state == 3) && (ep_state == EP_SEND_WAIT)) && (ep_sender_tid == target_tid))
+
+-- Taut Obligation: ipc_reply_endpoint_matches::ensures_0 [ensures] sha256=e8bb9fff6e9682eb
+theorem taut_obl_ipc_reply_endpoint_matches_ensures_0 (target_state : Int) (ep_state : Int) (ep_sender_tid : Int) (target_tid : Int) (h_req_0 : ((target_tid ≥ 0) ∧ (target_tid < 16))) : (let result := (ipc_reply_endpoint_matches target_state ep_state ep_sender_tid target_tid); ((¬ result) ∨ (((target_state = 3) ∧ (ep_state = EP_SEND_WAIT)) ∧ (ep_sender_tid = target_tid)))) := by
+  dsimp only [ipc_reply_endpoint_matches, EP_SEND_WAIT]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def wx_policy_ok (writable : Bool) (executable : Bool) : Bool :=
   (!(writable && executable))
@@ -1005,13 +1026,6 @@ def syscall_halt_allowed (cap_valid : Bool) (cap_kind : Int) (cap_rights : Int) 
 
 -- Taut Obligation: syscall_halt_allowed::ensures_0 [ensures] sha256=072a55717c996301
 -- [discharged in KeelMetatheory.lean] taut_obl_syscall_halt_allowed_ensures_0
-def trap_ret_is_machine_halt (ret : Int) : Bool :=
-  ((((tautBand ret TRAP_RET_HALT_TAG) != 0) && ((tautBand ret TRAP_RET_EXIT_TAG) == 0)) && ((tautBand ret TRAP_RET_FAULT_TAG) == 0))
-
--- Taut Obligation: trap_ret_is_machine_halt::ensures_0 [ensures] sha256=dc1573be7276f629
-theorem taut_obl_trap_ret_is_machine_halt_ensures_0 (ret : Int) : (let result := (trap_ret_is_machine_halt ret); (result = ((((tautBand ret TRAP_RET_HALT_TAG) != 0) && ((tautBand ret TRAP_RET_EXIT_TAG) == 0)) && ((tautBand ret TRAP_RET_FAULT_TAG) == 0)))) := by
-  first | rfl | (dsimp only [trap_ret_is_machine_halt]; rfl)
-
 def arch_is_user_syscall_cause (cause : Int) : Bool :=
   (cause == 8)
 

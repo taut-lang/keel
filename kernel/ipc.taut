@@ -323,9 +323,31 @@ pub fn ipc_recv_with_cap(
     KernelErr.WouldBlock
 }
 
-// Capability-gated, state-checked reply (KEEL-05):
+// KEEL-05: Strict endpoint-binding check for `ipc_reply` — a reply via `cap_slot` may ONLY
+// wake `target_tid` when `target_tid` is `TaskState.BlockedSend` on that EXACT endpoint!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_reply_ep_match_sound")
+pub pure fn ipc_reply_endpoint_matches(
+    target_state UInt8,
+    ep_state UInt64,
+    ep_sender_tid UInt64,
+    target_tid Int,
+) Bool
+    requires target_tid >= 0 && target_tid < 16
+    ensures !result
+    || (target_state == (3 as UInt8)
+    && ep_state == EP_SEND_WAIT
+    && ep_sender_tid == (target_tid as UInt64))
+{
+    target_state == (3 as UInt8)
+        && ep_state == EP_SEND_WAIT
+        && ep_sender_tid == (target_tid as UInt64)
+}
+
+// Capability-gated, endpoint-bound, state-checked reply (KEEL-05):
 // requires a valid `CapKind.Endpoint` + `RIGHT_SEND` capability owned by `caller_tid` AND
-// strictly verifies `target_tid` is currently `TaskState.BlockedSend` (cannot revive Free/Dead tasks!).
+// strictly verifies `target_tid` is `TaskState.BlockedSend` on that EXACT endpoint!
 @mem.no_heap
 pub fn ipc_reply(
     kmem MutPtr[UInt64],
@@ -345,21 +367,21 @@ pub fn ipc_reply(
     if chk.tag() != KernelErr.Ok.tag() {
         return chk
     }
-    if task_get_state(kmem, target_tid) != TaskState.BlockedSend.tag() {
+    let ep_raw = cspace_get_object(kmem, cap_slot)
+    if ep_raw >= (16 as UInt64) {
+        return KernelErr.InvalidSlot
+    }
+    let ep_id = ep_raw as Int
+    let target_st = task_get_state(kmem, target_tid)
+    let ep_st = kmem_load(kmem, ep_word(ep_id, 0))
+    let ep_sender = kmem_load(kmem, ep_word(ep_id, 2))
+    if !ipc_reply_endpoint_matches(target_st, ep_st, ep_sender, target_tid) {
         return KernelErr.InvalidTask
     }
-    let ep_raw = cspace_get_object(kmem, cap_slot)
-    if ep_raw < (16 as UInt64) {
-        let ep_id = ep_raw as Int
-        if kmem_load(kmem, ep_word(ep_id, 0)) == EP_SEND_WAIT
-            && kmem_load(kmem, ep_word(ep_id, 2)) == (target_tid as UInt64)
-        {
-            kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
-            kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
-            kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
-            kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
-        }
-    }
+    kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
+    kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
+    kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+    kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
     task_store_regs(kmem, target_tid, badge, m0, m1, m2, m3)
     kmem_store(kmem, task_word(target_tid, 0), TaskState.Ready.tag() as UInt64)
     KernelErr.Ok
