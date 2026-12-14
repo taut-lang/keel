@@ -1,4 +1,4 @@
-/* Keel Microkernel — AArch64 Minimal Assembly HAL (< 215 LOC; EL1->EL0 + Stage-1 MMU + svc #0)
+/* Keel Microkernel — AArch64 Minimal Assembly HAL (250 LOC; EL1->EL0 + Stage-1 MMU + svc #0)
  * Target: QEMU `virt` (`-machine virt -cpu cortex-a72 -nographic -kernel build/keel-aarch64.elf`)
  */
 
@@ -118,6 +118,11 @@ keel_arch_write_user_u64:
     str     x1, [x0]
     ret
 
+    .global keel_arch_write_user_u8
+keel_arch_write_user_u8:
+    strb    w1, [x0]
+    ret
+
     .global keel_arch_enter_user
 keel_arch_enter_user:
     sub     sp, sp, #96
@@ -127,15 +132,16 @@ keel_arch_enter_user:
     stp     x25, x26, [sp, #48]
     stp     x27, x28, [sp, #64]
     stp     x29, x30, [sp, #80]
-    adrp    x2, _keel_saved_ksp
-    add     x2, x2, :lo12:_keel_saved_ksp
+    adrp    x4, _keel_saved_ksp
+    add     x4, x4, :lo12:_keel_saved_ksp
     mov     x3, sp
-    str     x3, [x2]
+    str     x3, [x4]
     msr     elr_el1, x0
     msr     sp_el0, x1
+    mov     x0, x2
     mov     x2, #0x3C0
     msr     spsr_el1, x2
-    .irp r, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30
+    .irp r, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30
     mov     \r, xzr
     .endr
     eret

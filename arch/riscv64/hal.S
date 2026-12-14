@@ -1,4 +1,4 @@
-/* Keel Microkernel — RISC-V 64 Minimal Assembly HAL (< 215 LOC; M->S->U + Sv39 + ecall)
+/* Keel Microkernel — RISC-V 64 Minimal Assembly HAL (255 LOC; M->S->U + Sv39 + ecall)
  * Target: QEMU `virt` (`-machine virt -bios none -nographic -kernel build/keel-riscv64.elf`)
  */
 
@@ -127,6 +127,14 @@ keel_arch_write_user_u64:
     csrc    sstatus, t0
     ret
 
+    .global keel_arch_write_user_u8
+keel_arch_write_user_u8:
+    li      t0, (1 << 18)
+    csrs    sstatus, t0
+    sb      a1, 0(a0)
+    csrc    sstatus, t0
+    ret
+
     .global keel_arch_enter_user
 keel_arch_enter_user:
     addi    sp, sp, -112
@@ -144,7 +152,8 @@ keel_arch_enter_user:
     and     t0, t0, t1
     csrw    sstatus, t0
     mv      sp, a1
-    .irp r, ra, a0, a1, a2, a3, a4, a5, a6, a7, t0, t1, t2, t3, t4, t5, t6, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
+    mv      a0, a2
+    .irp r, ra, a1, a2, a3, a4, a5, a6, a7, t0, t1, t2, t3, t4, t5, t6, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
     li      \r, 0
     .endr
     sret

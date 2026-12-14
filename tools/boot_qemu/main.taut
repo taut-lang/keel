@@ -1,0 +1,224 @@
+// tools/boot_qemu/main.taut — Pure-Taut Live QEMU Boot & Interactive Shell Harness (0 Python!)
+// Supports:
+//   - Automated scripted UART stdin session (`help`, `uname`, `echo`, `ps`, `mem`, `caps`,
+//     `ls`, `cat /etc/motd`, `cat /proc/proofs`, `cat /etc/../kernel`, `ipc`, `audit`, `halt`)
+//     with portable timeout protection and strict marker verification.
+//   - `--interactive`: live TTY pass-through so humans can type commands directly at `keel> `!
+
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import std.time
+import tools.common
+
+pure fn qemu_shell_script() Text {
+    "help\nuname\necho Keel M2 Verified Shell\nps\nmem\ncaps\nls\ncat /etc/motd\ncat /proc/proofs\ncat /etc/../kernel\nipc\naudit\nhalt\n"
+}
+
+pure fn required_markers(arch Text) List[Text] {
+    var m List[Text] = [
+        f"[KEEL] BOOT arch={arch}",
+        "[KEEL] PASS mmu_wx",
+        "[KEEL] PASS frame_alloc",
+        "[KEEL] PASS cspace_mono",
+        "[KEEL] PASS ipc_pingpong",
+        "[KEEL] PASS scheduler",
+        "[KEEL] PASS zero_heap",
+        "[KEEL] PASS m1_mmu_live",
+        "[KSH] Keel M2 interactive shell online in hardware U-mode/EL0 (tid=1, 0 heap)",
+        "Keel M2 Shell (ksh) commands:",
+        "Zero-Heap Verified Microkernel",
+        "Keel M2 Verified Shell",
+        "tid=1 ksh [U/EL0] state=Ready prio=8 asid=1",
+        "tid=2 ipc-echo [U/EL0] state=Ready prio=5 asid=2",
+        "mem: total=256 used=3 free=253 invariant=OK",
+        "cap=20 kind=Console rights=0x03",
+        "cap=25 kind=Power rights=0x08",
+        "/etc/motd",
+        "/proc/proofs",
+        "/proc/cve_shield",
+        "Welcome to Keel M2",
+        "Tier-3 Direct Lean 4",
+        "[ksh] cat error: InvalidPath (traversal rejected)",
+        "[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337",
+        "[AUDIT] 1/5 PASS cap_escalation -> PermDenied",
+        "[AUDIT] 2/5 PASS kernel_ptr_forgery -> BadUserPtr",
+        "[AUDIT] 3/5 PASS path_traversal -> InvalidPath",
+        "[AUDIT] 4/5 PASS oob_buffer_slice -> BadUserPtr",
+        "[AUDIT] 5/5 PASS unauth_halt -> PermDenied",
+        "[AUDIT] 5/5 hostile probes blocked by formally verified kernel invariants",
+        "[KSH] halting cleanly via CAP_POWER (SYS_HALT)",
+        "[KEEL] PASS m2_umode_shell",
+        "[KEEL] ALL_PASS tests=8/8",
+    ]
+    if arch == "riscv64" {
+        m.push("Keel OS M2 (riscv64 Sv39 U-mode)")
+    } else {
+        m.push("Keel OS M2 (aarch64 EL1-Stage1 EL0)")
+    }
+    m
+}
+
+fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text] {
+    if arch == "riscv64" {
+        let bin = common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
+        let qbin = common.shell_quote(bin)
+        let qelf = common.shell_quote(elf_path)
+        Ok(f"{qbin} -machine virt -bios none -nographic -serial mon:stdio -m 128M -kernel {qelf}")
+    } else if arch == "aarch64" {
+        let bin = common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
+        let qbin = common.shell_quote(bin)
+        let qelf = common.shell_quote(elf_path)
+        Ok(f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}")
+    } else {
+        Err(f"unsupported arch: {arch}")
+    }
+}
+
+fn ensure_kernel_image(cwd Text, arch Text, backend Text, elf_path Text, force_build Bool) Result[Int, Text] {
+    if !force_build && fs.is_file(elf_path) {
+        return Ok(0)
+    }
+    let bk_bin = f"{cwd}/build/tools/build_kernel"
+    if fs.is_file(bk_bin) {
+        let out = common.run_spawn_checked(
+            bk_bin,
+            ["--arch", arch, "--backend", backend],
+            f"auto-build kernel ({arch}/{backend})",
+            false,
+        )?
+        if len(out.trim()) > 0 {
+            io.println(out.trim())
+        }
+        return Ok(0)
+    }
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_tool("taut", ["taut", f"{home}/.local/bin/taut"])?
+    discard env.Env.set("KEEL_ARCH", arch)
+    discard env.Env.set("KEEL_BACKEND", backend)
+    let out = common.run_spawn_checked(
+        taut,
+        ["run", "tools/build_kernel/main.taut"],
+        f"auto-build kernel via taut run ({arch}/{backend})",
+        true,
+    )?
+    if len(out.trim()) > 0 {
+        io.println(out.trim())
+    }
+    if !fs.is_file(elf_path) {
+        return Err(f"auto-build succeeded but expected image `{elf_path}` was not created")
+    }
+    Ok(0)
+}
+
+fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let suffix = if backend == "kova" { "" } else { f"-{backend}" }
+    let elf_path = f"{cwd}/build/keel-{arch}{suffix}.elf"
+    discard ensure_kernel_image(cwd, arch, backend, elf_path, force_build)?
+    let base_cmd = qemu_cmdline(arch, elf_path)?
+
+    if interactive {
+        io.println(f"[qemu] interactive TTY boot ({arch}/{backend}) — type `help`, `audit`, `halt` (Ctrl-A X to quit):")
+        let rc = common.run_tty_passthrough(base_cmd)
+        if rc != 0 {
+            return Err(f"interactive QEMU {arch} ({backend}) exited with code {rc}")
+        }
+        return Ok(0)
+    }
+
+    discard fs.mkdir_all(f"{cwd}/build")
+    let stdin_file = f"{cwd}/build/qemu_stdin_{arch}_{backend}.txt"
+    match fs.write(stdin_file, qemu_shell_script()) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+
+    // Portable POSIX watchdog timeout (redirects watchdog FDs to /dev/null so stdout EOF is instant!).
+    let q_in = common.shell_quote(stdin_file)
+    let cmd = f"sh -c \"{base_cmd} < {q_in} 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
+    io.println(f"[qemu] booting {arch} ({backend}) with scripted M2 interactive shell session...")
+    let t0 = time.Instant.now()
+    let res = process.Process.exec(cmd)
+    let elapsed_ms = t0.elapsed_ms()
+
+    io.println(f"--- UART output ({arch}/{backend}, {elapsed_ms} ms, exit={res.exit_code}) ---")
+    io.println(res.output.trim_end())
+    io.println("--- end UART ---")
+
+    if res.exit_code != 0 {
+        return Err(f"QEMU {arch} ({backend}) exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
+    }
+
+    let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL"]
+    var fi = 0
+    while fi < len(forbidden) {
+        if res.output.contains(forbidden[fi]) {
+            return Err(f"QEMU {arch} ({backend}) emitted forbidden marker `{forbidden[fi]}`")
+        }
+        fi = fi + 1
+    }
+
+    let markers = required_markers(arch)
+    var mi = 0
+    while mi < len(markers) {
+        if !res.output.contains(markers[mi]) {
+            return Err(f"QEMU {arch} ({backend}) missing required marker: `{markers[mi]}`")
+        }
+        mi = mi + 1
+    }
+
+    io.println(f"[qemu] PASS {arch} ({backend}): full M2 kernel + interactive U-mode/EL0 shell + 5/5 audit passed in {elapsed_ms} ms!")
+    Ok(0)
+}
+
+pub fn main() Int {
+    common.setup_tool_env()
+    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout"])
+    let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
+    let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
+    let arch = parsed.get_opt_or("arch", default_arch)
+    let backend = parsed.get_opt_or("backend", default_backend)
+    let interactive = parsed.has_flag("interactive") || env.Env.get("KEEL_INTERACTIVE").unwrap_or("0") == "1"
+    let force_build = parsed.has_flag("build") || env.Env.get("KEEL_BUILD").unwrap_or("0") == "1"
+    let default_timeout = match env.Env.get("KEEL_TIMEOUT") {
+        Some(v) => match v.parse_int() {
+            Ok(n) => if n > 0 { n } else { 15 }
+            Err(_) => 15
+        }
+        None => 15
+    }
+    let timeout_s = match parsed.get_int_opt("timeout", default_timeout) {
+        Ok(v) => if v > 0 { v } else { default_timeout }
+        Err(_) => default_timeout
+    }
+
+    if interactive && arch == "all" {
+        io.eprintln("ERROR: --interactive requires --arch riscv64 or --arch aarch64")
+        return 1
+    }
+
+    var arches List[Text] = []
+    if arch == "all" {
+        arches.push("riscv64")
+        arches.push("aarch64")
+    } else {
+        arches.push(arch)
+    }
+
+    var i = 0
+    while i < len(arches) {
+        match boot_arch(arches[i], backend, timeout_s, interactive, force_build) {
+            Ok(_) => {}
+            Err(msg) => {
+                io.eprintln(f"ERROR: {msg}")
+                return 1
+            }
+        }
+        i = i + 1
+    }
+    0
+}

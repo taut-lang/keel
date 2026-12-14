@@ -1,4 +1,4 @@
-// Keel Microkernel — Core Nominal Types, Compact Tag Enums & Static Arena Layout
+// Keel Microkernel — Core Nominal Types, Compact Tag Enums & Static Arena Layout (M2)
 // Strictly zero kernel heap (`@mem.no_heap`) across RISC-V 64 and AArch64.
 // Uses native D-60 `@ffi.repr` `.tag()` directly inside `@mem.no_heap` (DEF-63/DEF-64 closed).
 
@@ -44,6 +44,8 @@ pub enum CapKind {
     Task = 3,
     Irq = 4,
     Console = 5,
+    Ramfs = 6,
+    Power = 7,
 }
 
 @ffi.repr(UInt8)
@@ -55,8 +57,15 @@ pub enum SyscallOp {
     IpcReply = 4,
     GetTaskId = 5,
     Exit = 6,
-    CapDerive = 7,
-    CapRevoke = 8,
+    ConsoleRead = 7,
+    MemStats = 8,
+    PsInfo = 9,
+    CapInfo = 10,
+    RamfsList = 11,
+    RamfsRead = 12,
+    Halt = 13,
+    CapDerive = 14,
+    CapRevoke = 15,
 }
 
 @ffi.repr(UInt8)
@@ -83,9 +92,11 @@ pub enum KernelErr {
     InvalidTask = 9,
     InvalidSyscall = 10,
     BadUserPtr = 11,
+    InvalidPath = 12,
+    NotFound = 13,
 }
 
-// Capability rights bitmask constants.
+// Capability rights bitmask constants (6-bit authority space `0..=63`).
 pub const RIGHT_NONE UInt64 = 0 as UInt64
 pub const RIGHT_READ UInt64 = 1 as UInt64
 pub const RIGHT_WRITE UInt64 = 2 as UInt64
@@ -111,8 +122,8 @@ pub const MAX_ENDPOINTS Int = 16
 //   [8..264)   CSpace table: 64 slots x 4 words (meta, obj_id, badge, parent_slot)
 //   [264..392) Task table:   16 tasks x 8 words (state, prio, asid, badge_rx, msg0..msg3)
 //   [392..456) Endpoint tbl: 16 eps   x 4 words (state, waiter_tid, sender_tid, pending_badge)
-//   [456..464) M1 Trap/Syscall telemetry counters (total_syscalls, cap_denials, bad_ptrs, user_exit)
-//   [464..512) Reserved for future M2 timer/IRQ counters
+//   [456..464) M1/M2 Trap/Syscall telemetry counters (syscalls, cap_denies, bad_ptrs, exit, bad_paths)
+//   [464..512) Reserved for future M3 timer/IRQ counters
 pub const KMEM_MIN_WORDS Int = 512
 pub const KMEM_MIN_BYTES UInt64 = 4096 as UInt64
 
@@ -135,6 +146,7 @@ pub const STAT_SYSCALL_COUNT Int = 456
 pub const STAT_CAP_DENY_COUNT Int = 457
 pub const STAT_BAD_PTR_COUNT Int = 458
 pub const STAT_LAST_USER_EXIT Int = 459
+pub const STAT_BAD_PATH_COUNT Int = 460
 
 // Static BootInfo descriptor layout (18 x UInt64 words in `.bss`, populated by `hal.S`).
 pub const BOOT_INFO_WORDS Int = 18
@@ -174,6 +186,11 @@ pub const TF_USP Int = 9
 pub const TRAP_RET_RESUME UInt64 = 0 as UInt64
 pub const TRAP_RET_EXIT_TAG UInt64 = 0x4000000000000000 as UInt64
 pub const TRAP_RET_FAULT_TAG UInt64 = 0x2000000000000000 as UInt64
+
+// Error tag for length-returning syscalls (`ConsoleRead`, `RamfsList`, `RamfsRead`):
+//   ret < SYSCALL_ERR_TAG  -> exact byte count copied into user buffer (`0..=4096`)
+//   ret >= SYSCALL_ERR_TAG -> `(ret & 0xFFFF)` is the exact `KernelErr` tag!
+pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000 as UInt64
 
 // Safe bounded word accessors into the statically reserved `.bss` kernel arena.
 @mem.no_heap

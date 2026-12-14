@@ -815,7 +815,7 @@ theorem keel_a64_record_raw_wx (ppn : Int) (writable executable user : Bool)
 -- Pinned to `kernel/trap.taut::syscall_needed_right`
 theorem keel_syscall_needed_right_sound (op : Int) :
     let result := syscall_needed_right op
-    ((((result = 0 ∨ result = 2) ∨ result = 8) ∨ result = 16) ∨ result = 32) :=
+    (((((result = 0 ∨ result = 1) ∨ result = 2) ∨ result = 8) ∨ result = 16) ∨ result = 32) :=
   taut_obl_syscall_needed_right_ensures_0 op
 
 -- Pinned to `kernel/trap.taut::syscall_cap_allowed`
@@ -833,9 +833,171 @@ theorem keel_syscall_cap_gate_sound (op : Int) (cap_valid : Bool) (cap_rights : 
       · right; right; exact ⟨rfl, heq⟩
       · left; simp [heq]
 
--- Compositional M1 Metatheorem: Zero Ambient Authority — invalid cap ALWAYS denied for resource syscalls!
+-- Compositional M1+M2 Metatheorem: Zero Ambient Authority — invalid cap ALWAYS denied for ALL 10 resource syscalls!
 theorem keel_syscall_resource_requires_valid_cap (op cap_rights : Int)
-    (hres : op = 1 ∨ op = 2 ∨ op = 3 ∨ op = 4 ∨ op = 7 ∨ op = 8) :
+    (hres : op = 1 ∨ op = 2 ∨ op = 3 ∨ op = 4 ∨ op = 7 ∨ op = 11 ∨ op = 12 ∨ op = 13 ∨ op = 14 ∨ op = 15) :
     syscall_cap_allowed op false cap_rights = false := by
-  rcases hres with rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases hres with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     dsimp only [syscall_cap_allowed, syscall_needed_right] <;> simp
+
+-- ============================================================================
+-- M2 Theorems: Verified RamFS Path Safety (CWE-22), User-Copy Bounds,
+--              Zero-OOB Shell Parser & Power-Cap `SYS_HALT` Gating
+-- ============================================================================
+
+-- Pinned to `kernel/ramfs.taut::ramfs_path_len_ok`
+theorem keel_ramfs_path_len_bounds (n : Int) :
+    ramfs_path_len_ok n = true → 2 ≤ n ∧ n ≤ 64 := by
+  intro h
+  dsimp only [ramfs_path_len_ok] at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h
+
+theorem keel_ramfs_path_len_rejects_bad (n : Int) (hbad : n < 2 ∨ n > 64) :
+    ramfs_path_len_ok n = false := by
+  dsimp only [ramfs_path_len_ok]
+  rcases hbad with hlt | hgt
+  · simp [show ¬ (2 ≤ n) by omega]
+  · simp [show ¬ (n ≤ 64) by omega]
+
+-- Pinned to `kernel/ramfs.taut::ramfs_byte_allowed`
+theorem keel_ramfs_byte_allowed_no_ctrl (b : Int) :
+    ramfs_byte_allowed b = true → b ≠ 0 ∧ b ≠ 92 ∧ 45 ≤ b ∧ b ≤ 122 := by
+  intro h
+  dsimp only [ramfs_byte_allowed] at h
+  simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+  omega
+
+theorem keel_ramfs_byte_rejects_nul_and_backslash :
+    ramfs_byte_allowed 0 = false ∧ ramfs_byte_allowed 92 = false := by
+  constructor <;> decide
+
+-- Pinned to `kernel/ramfs.taut::ramfs_path_step_safe` (CWE-22 `..` rejection!)
+theorem keel_ramfs_step_rejects_dotdot (idx : Int) :
+    ramfs_path_step_safe idx 46 46 = false := by
+  dsimp only [ramfs_path_step_safe, ramfs_byte_allowed]
+  simp
+
+theorem keel_ramfs_step_rejects_double_slash (idx : Int) :
+    ramfs_path_step_safe idx 47 47 = false := by
+  dsimp only [ramfs_path_step_safe, ramfs_byte_allowed]
+  simp
+
+theorem keel_ramfs_step_requires_leading_slash (prev cur : Int) (hne : cur ≠ 47) :
+    ramfs_path_step_safe 0 prev cur = false := by
+  dsimp only [ramfs_path_step_safe]
+  simp [hne]
+
+-- Inductive CWE-22 Metatheorem over arbitrary-length byte sequences:
+-- any path where every byte satisfies `ramfs_path_step_safe` starts with `/` and has ZERO `..` anywhere!
+def pathStepsSafe : Int → Int → List Int → Prop
+  | _, _, [] => True
+  | idx, prev, b :: rest =>
+      ramfs_path_step_safe idx prev b = true ∧ pathStepsSafe (idx + 1) b rest
+
+def hasDotDot : List Int → Prop
+  | [] => False
+  | [_] => False
+  | a :: b :: rest => (a = 46 ∧ b = 46) ∨ hasDotDot (b :: rest)
+
+theorem keel_ramfs_no_dotdot_in_safe_path :
+    ∀ (idx prev : Int) (bs : List Int), pathStepsSafe idx prev bs → ¬ hasDotDot bs
+  | _, _, [], _ => fun h => h
+  | _, _, [_], _ => fun h => h
+  | idx, prev, a :: b :: rest, ⟨hstep_a, hstep_b, hrest⟩ => by
+      intro hdd
+      rcases hdd with ⟨rfl, rfl⟩ | htail
+      · have hrej := keel_ramfs_step_rejects_dotdot (idx + 1)
+        rw [hrej] at hstep_b
+        exact Bool.noConfusion hstep_b
+      · exact keel_ramfs_no_dotdot_in_safe_path (idx + 1) a (b :: rest) ⟨hstep_b, hrest⟩ htail
+
+theorem keel_ramfs_safe_path_starts_with_slash (b : Int) (rest : List Int)
+    (hsafe : pathStepsSafe 0 0 (b :: rest)) : b = 47 := by
+  rcases hsafe with ⟨h0, _⟩
+  by_cases h : b = 47
+  · exact h
+  · have hrej := keel_ramfs_step_requires_leading_slash 0 b h
+    rw [hrej] at h0
+    exact Bool.noConfusion h0
+
+-- Pinned to `kernel/ramfs.taut::ramfs_entry_name_len`
+theorem keel_ramfs_entry_name_len_bounds (idx : Int) (hlo : 0 ≤ idx) (hhi : idx < 4) :
+    9 ≤ ramfs_entry_name_len idx ∧ ramfs_entry_name_len idx ≤ 16 := by
+  have hcases : idx = 0 ∨ idx = 1 ∨ idx = 2 ∨ idx = 3 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl <;> dsimp only [ramfs_entry_name_len] <;> omega
+
+-- Pinned to `kernel/ramfs.taut::copy_user_bounds_ok`
+theorem keel_copy_user_bounds_sound (ptr len max_cap u0 u1 : Int) :
+    copy_user_bounds_ok ptr len max_cap u0 u1 = true →
+    len ≤ max_cap ∧ u0 ≤ ptr ∧ ptr + len ≤ u1 := by
+  intro h
+  dsimp only [copy_user_bounds_ok, user_buf_in_range] at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  omega
+
+theorem keel_copy_user_bounds_rejects_oversized (ptr len max_cap u0 u1 : Int) (hgt : max_cap < len) :
+    copy_user_bounds_ok ptr len max_cap u0 u1 = false := by
+  dsimp only [copy_user_bounds_ok]
+  simp [show ¬ (len ≤ max_cap) by omega]
+
+theorem keel_copy_user_bounds_disjoint_from_kernel (k0 k1 u0 u1 ptr len max_cap : Int)
+    (hdisj : addr_ranges_disjoint k0 k1 u0 u1 = true)
+    (hok : copy_user_bounds_ok ptr len max_cap u0 u1 = true)
+    (hlen : 0 < len) :
+    ptr + len ≤ k0 ∨ k1 ≤ ptr := by
+  dsimp only [copy_user_bounds_ok] at hok
+  simp only [Bool.and_eq_true] at hok
+  exact keel_user_buf_disjoint_from_kernel k0 k1 u0 u1 ptr len hdisj hok.2 hlen
+
+-- Pinned to `kernel/ramfs.taut::shell_clamp_line_len`
+theorem keel_shell_clamp_line_len_safe (raw_len : Int) :
+    shell_clamp_line_len raw_len ≤ 128 ∧ shell_clamp_line_len raw_len ≤ raw_len := by
+  dsimp only [shell_clamp_line_len]
+  split <;> omega
+
+theorem keel_shell_clamp_idempotent (raw_len : Int) :
+    shell_clamp_line_len (shell_clamp_line_len raw_len) = shell_clamp_line_len raw_len := by
+  dsimp only [shell_clamp_line_len]
+  by_cases h : raw_len > 128 <;> simp [h]
+
+-- Pinned to `kernel/ramfs.taut::shell_slice_in_bounds`
+theorem keel_shell_slice_in_bounds (start slice_len line_len : Int) :
+    shell_slice_in_bounds start slice_len line_len = true →
+    line_len ≤ 128 ∧ start + slice_len ≤ line_len ∧ start + slice_len ≤ 128 := by
+  intro h
+  dsimp only [shell_slice_in_bounds] at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  omega
+
+theorem keel_shell_slice_rejects_oob (start slice_len line_len : Int)
+    (hoob : line_len < start + slice_len) :
+    shell_slice_in_bounds start slice_len line_len = false := by
+  dsimp only [shell_slice_in_bounds]
+  simp [show ¬ (start + slice_len ≤ line_len) by omega]
+
+-- Pinned to `kernel/trap.taut::syscall_halt_allowed` (Power capability gate for `SYS_HALT`)
+theorem keel_syscall_halt_gate_sound (cap_valid : Bool) (cap_kind cap_rights : Int) :
+    syscall_halt_allowed cap_valid cap_kind cap_rights = true ↔
+    (cap_valid = true ∧ cap_kind = 7 ∧ tautBand cap_rights 8 = 8) := by
+  dsimp only [syscall_halt_allowed, cap_has_rights, RIGHT_GRANT]
+  simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+theorem keel_syscall_halt_rejects_wrong_kind (cap_valid : Bool) (cap_kind cap_rights : Int)
+    (hne : cap_kind ≠ 7) :
+    syscall_halt_allowed cap_valid cap_kind cap_rights = false := by
+  dsimp only [syscall_halt_allowed]
+  simp [hne]
+
+theorem keel_syscall_halt_rejects_readonly_power :
+    syscall_halt_allowed true 7 1 = false := by
+  decide
+
+theorem keel_syscall_halt_allows_power_grant :
+    syscall_halt_allowed true 7 8 = true := by
+  decide
+
+theorem keel_syscall_ramfs_and_console_read_require_read :
+    syscall_needed_right 7 = 1 ∧ syscall_needed_right 11 = 1 ∧ syscall_needed_right 12 = 1 ∧
+    syscall_cap_allowed 12 true 0 = false ∧ syscall_cap_allowed 7 false 63 = false := by
+  decide

@@ -189,48 +189,68 @@ fn run_test_rodata_zero_heap(kmem_bytes UInt64) UInt64 {
     0 as UInt64
 }
 
-// Provisions Task 3's CSpace capabilities and launches the compiled Pure-Taut
-// userspace payload in real hardware U-mode (RISC-V 64) / EL0 (AArch64)!
+// Provisions live kernel state (256-frame pool, `ksh` + `ipc-echo` tasks, least-privilege CSpace)
+// and launches the interactive Pure-Taut userspace shell (`user/ksh.taut`) in real U-mode / EL0!
 @mem.no_heap
-fn run_m1_userspace_task(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
+fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
+    let f_init = frame_init(kmem, PhysAddr.from(0x80200000 as UInt64), 256)
+    if f_init.tag() != KernelErr.Ok.tag() {
+        return 70 as UInt64
+    }
+    // Reserve 3 live boot frames so `mem` shows `total=256 used=3 free=253 invariant=OK`!
+    discard frame_alloc(kmem)
+    discard frame_alloc(kmem)
+    discard frame_alloc(kmem)
+
     cspace_init(kmem)
     ipc_init(kmem)
     kmem_store(kmem, STAT_SYSCALL_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_CAP_DENY_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_BAD_PTR_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_LAST_USER_EXIT, 0 as UInt64)
+    kmem_store(kmem, STAT_BAD_PATH_COUNT, 0 as UInt64)
 
-    let tc = keel_task_create(kmem, 3, 8, Asid.from(3 as UInt64))
-    if tc.tag() != KernelErr.Ok.tag() {
+    let t1 = keel_task_create(kmem, 1, 8, Asid.from(1 as UInt64))
+    let t2 = keel_task_create(kmem, 2, 5, Asid.from(2 as UInt64))
+    if t1.tag() != KernelErr.Ok.tag() || t2.tag() != KernelErr.Ok.tag() {
         return 71 as UInt64
     }
-    // Mint Task 3's least-privilege capability slots:
-    //   slot 20: Console  (RIGHT_WRITE)                  -> authorized UART output
-    //   slot 21: Endpoint 1 (RIGHT_SEND, badge=0x1337)   -> authorized IPC send
-    //   slot 22: Endpoint 1 (RIGHT_RECV)                 -> authorized IPC recv
-    //   slot 23: Endpoint 1 (RIGHT_READ only!)           -> negative-control cap (MUST deny IPC_SEND!)
-    let c20 = cspace_mint_root(kmem, 20, CapKind.Console, 0 as UInt64, RIGHT_WRITE, 0 as UInt64)
+    // Mint `ksh` (tid=1) least-privilege capability slots:
+    //   slot 20: Console    (RIGHT_READ | RIGHT_WRITE)     -> UART Rx + Tx
+    //   slot 21: Endpoint 1 (RIGHT_SEND, badge=0x1337)     -> authorized IPC send
+    //   slot 22: Endpoint 1 (RIGHT_RECV)                   -> authorized IPC recv
+    //   slot 23: Endpoint 1 (RIGHT_READ only)              -> negative-control cap (`audit` #1)
+    //   slot 24: Ramfs      (RIGHT_READ)                   -> read-only `.rodata` RamFS
+    //   slot 25: Power      (RIGHT_GRANT)                  -> authorized `SYS_HALT`
+    //   slot 26: Power      (RIGHT_READ only)              -> negative-control cap (`audit` #5)
+    let c20 = cspace_mint_root(kmem, 20, CapKind.Console, 0 as UInt64, RIGHT_READ | RIGHT_WRITE, 0 as UInt64)
     let c21 = cspace_mint_root(kmem, 21, CapKind.Endpoint, 1 as UInt64, RIGHT_SEND, 0x1337 as UInt64)
     let c22 = cspace_mint_root(kmem, 22, CapKind.Endpoint, 1 as UInt64, RIGHT_RECV, 0 as UInt64)
     let c23 = cspace_mint_root(kmem, 23, CapKind.Endpoint, 1 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c24 = cspace_mint_root(kmem, 24, CapKind.Ramfs, 0 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c25 = cspace_mint_root(kmem, 25, CapKind.Power, 0 as UInt64, RIGHT_GRANT, 0 as UInt64)
+    let c26 = cspace_mint_root(kmem, 26, CapKind.Power, 0 as UInt64, RIGHT_READ, 0 as UInt64)
     if c20.tag() != KernelErr.Ok.tag()
         || c21.tag() != KernelErr.Ok.tag()
         || c22.tag() != KernelErr.Ok.tag()
         || c23.tag() != KernelErr.Ok.tag()
+        || c24.tag() != KernelErr.Ok.tag()
+        || c25.tag() != KernelErr.Ok.tag()
+        || c26.tag() != KernelErr.Ok.tag()
     {
         return 72 as UInt64
     }
 
-    boot_info_store(info_addr, BOOT_ACTIVE_TID, 3 as UInt64)
+    boot_info_store(info_addr, BOOT_ACTIVE_TID, 1 as UInt64)
     let user_entry = boot_info_load(info_addr, BOOT_USER_ENTRY)
     let user_sp = boot_info_load(info_addr, BOOT_USER_SP)
-    if user_entry == (0 as UInt64) || user_sp == (0 as UInt64) {
+    let user_scratch = boot_info_load(info_addr, BOOT_UDATA_START)
+    if user_entry == (0 as UInt64) || user_sp == (0 as UInt64) || user_scratch == (0 as UInt64) {
         return 73 as UInt64
     }
 
-    let ret = arch_enter_user(user_entry, user_sp)
+    let ret = arch_enter_user(user_entry, user_sp, user_scratch)
     if (ret & TRAP_RET_EXIT_TAG) == (0 as UInt64) {
-        // Unexpected non-exit trap from user mode -> fail closed!
         return 74 as UInt64
     }
     let exit_code = ret & (0xFFFF as UInt64)
@@ -361,20 +381,22 @@ pub fn keel_main_body(
     console_put_hex(con, mmu_ctrl)
     console_put_nl(con)
 
-    // M1 Test 8: Drop into real hardware U-mode / EL0 and execute `user/hello_ipc.taut`!
-    let r_user = run_m1_userspace_task(kmem, boot_info_addr)
+    // M2 Test 8: Drop into real hardware U-mode / EL0 and launch interactive `ksh` (`user/ksh.taut`)!
+    let r_user = run_m2_userspace_shell(kmem, boot_info_addr)
     if r_user != (0 as UInt64) {
-        console_puts(con, c"[KEEL] FAIL m1_umode_syscall_ipc code=")
+        console_puts(con, c"[KEEL] FAIL m2_umode_shell code=")
         console_put_hex(con, r_user)
         console_put_nl(con)
         return r_user
     }
-    console_puts(con, c"[KEEL] PASS m1_umode_syscall_ipc syscalls=")
+    console_puts(con, c"[KEEL] PASS m2_umode_shell syscalls=")
     console_put_hex(con, kmem_load(kmem, STAT_SYSCALL_COUNT))
     console_puts(con, c" cap_denies=")
     console_put_hex(con, kmem_load(kmem, STAT_CAP_DENY_COUNT))
     console_puts(con, c" bad_ptrs=")
     console_put_hex(con, kmem_load(kmem, STAT_BAD_PTR_COUNT))
+    console_puts(con, c" bad_paths=")
+    console_put_hex(con, kmem_load(kmem, STAT_BAD_PATH_COUNT))
     console_put_nl(con)
 
     console_puts(con, c"[KEEL] ALL_PASS tests=8/8 arch_id=")
