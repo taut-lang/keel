@@ -53,6 +53,39 @@ pub pure fn cap_meta_rights(meta UInt64) UInt64 {
 }
 
 pub const CAP_NO_PARENT UInt64 = 0xFFFFFFFF as UInt64
+pub const CAP_NO_OWNER UInt64 = 0xFFFFFFFF as UInt64
+
+// Packs `(owner_tid, parent_slot)` into CSpace slot word 3:
+//   [31:0]  parent_slot (`0..63` or `CAP_NO_PARENT`)
+//   [63:32] owner_tid   (`0..15` or `CAP_NO_OWNER`)
+@mem.no_heap
+@verify.checkfree
+pub pure fn cap_pack_link(owner_tid UInt64, parent_slot UInt64) UInt64 {
+    ((owner_tid & (0xFFFFFFFF as UInt64)) << (32 as UInt64)) | (parent_slot & (0xFFFFFFFF as UInt64))
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn cap_link_owner(link UInt64) UInt64 {
+    (link >> (32 as UInt64)) & (0xFFFFFFFF as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn cap_link_parent(link UInt64) UInt64 {
+    link & (0xFFFFFFFF as UInt64)
+}
+
+// Per-task CSpace isolation predicate (KEEL-02): every capability lookup, derivation,
+// or revocation strictly requires `slot_owner == caller_tid` within `[0, MAX_TASKS)`.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_owner_scoped_sound")
+pub pure fn cap_owner_matches(slot_owner UInt64, caller_tid UInt64) Bool
+    ensures result == (slot_owner < (16 as UInt64) && slot_owner == caller_tid)
+{
+    slot_owner < (16 as UInt64) && slot_owner == caller_tid
+}
 
 @mem.no_heap
 pure fn cap_slot_word(slot Int, field Int) Int
@@ -72,9 +105,21 @@ pub fn cspace_init(kmem MutPtr[UInt64]) {
         kmem_store(kmem, cap_slot_word(s, 0), 0 as UInt64)
         kmem_store(kmem, cap_slot_word(s, 1), 0 as UInt64)
         kmem_store(kmem, cap_slot_word(s, 2), 0 as UInt64)
-        kmem_store(kmem, cap_slot_word(s, 3), CAP_NO_PARENT)
+        kmem_store(kmem, cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
         s = s + 1
     }
+}
+
+@mem.no_heap
+pub fn cspace_get_owner(kmem MutPtr[UInt64], slot Int) UInt64 {
+    if slot < 0 || slot >= 64 {
+        return CAP_NO_OWNER
+    }
+    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
+    if !cap_meta_valid(meta) {
+        return CAP_NO_OWNER
+    }
+    cap_link_owner(kmem_load(kmem, cap_slot_word(slot, 3)))
 }
 
 @mem.no_heap
@@ -128,12 +173,16 @@ pub fn cspace_get_badge(kmem MutPtr[UInt64], slot Int) UInt64 {
 @mem.no_heap
 pub fn cspace_mint_root(
     kmem MutPtr[UInt64],
+    owner_tid Int,
     slot Int,
     kind CapKind,
     obj_id UInt64,
     rights UInt64,
     badge UInt64,
 ) KernelErr {
+    if owner_tid < 0 || owner_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
     if slot < 0 || slot >= 64 {
         return KernelErr.InvalidSlot
     }
@@ -145,25 +194,33 @@ pub fn cspace_mint_root(
     kmem_store(kmem, cap_slot_word(slot, 0), meta)
     kmem_store(kmem, cap_slot_word(slot, 1), obj_id)
     kmem_store(kmem, cap_slot_word(slot, 2), badge)
-    kmem_store(kmem, cap_slot_word(slot, 3), CAP_NO_PARENT)
+    kmem_store(kmem, cap_slot_word(slot, 3), cap_pack_link(owner_tid as UInt64, CAP_NO_PARENT))
     KernelErr.Ok
 }
 
-// Derives a strictly attenuated child capability from `src_slot` into empty `dst_slot`.
+// Derives a strictly attenuated child capability from `src_slot` (owned by `caller_tid`) into empty `dst_slot`.
 @mem.no_heap
 pub fn cspace_derive(
     kmem MutPtr[UInt64],
+    caller_tid Int,
     src_slot Int,
     dst_slot Int,
     requested_rights UInt64,
     badge UInt64,
 ) KernelErr {
+    if caller_tid < 0 || caller_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
     if src_slot < 0 || src_slot >= 64 || dst_slot < 0 || dst_slot >= 64 || src_slot == dst_slot {
         return KernelErr.InvalidSlot
     }
     let src_meta = kmem_load(kmem, cap_slot_word(src_slot, 0))
     if !cap_meta_valid(src_meta) {
         return KernelErr.InvalidCap
+    }
+    let src_owner = cap_link_owner(kmem_load(kmem, cap_slot_word(src_slot, 3)))
+    if !cap_owner_matches(src_owner, caller_tid as UInt64) {
+        return KernelErr.PermDenied
     }
     let src_rights = cap_meta_rights(src_meta)
     if !cap_has_rights(src_rights, RIGHT_GRANT) {
@@ -181,24 +238,32 @@ pub fn cspace_derive(
     kmem_store(kmem, cap_slot_word(dst_slot, 0), cap_pack_meta(true, src_kind, child_rights))
     kmem_store(kmem, cap_slot_word(dst_slot, 1), src_obj)
     kmem_store(kmem, cap_slot_word(dst_slot, 2), eff_badge)
-    kmem_store(kmem, cap_slot_word(dst_slot, 3), src_slot as UInt64)
+    kmem_store(kmem, cap_slot_word(dst_slot, 3), cap_pack_link(caller_tid as UInt64, src_slot as UInt64))
     KernelErr.Ok
 }
 
-// Validates that `slot` holds a live capability of `expected_kind` with all `needed_rights`.
+// Validates that `slot` holds a live capability owned by `caller_tid` of `expected_kind` with all `needed_rights`.
 @mem.no_heap
 pub fn cspace_check(
     kmem MutPtr[UInt64],
+    caller_tid Int,
     slot Int,
     expected_kind CapKind,
     needed_rights UInt64,
 ) KernelErr {
+    if caller_tid < 0 || caller_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
     if slot < 0 || slot >= 64 {
         return KernelErr.InvalidSlot
     }
     let meta = kmem_load(kmem, cap_slot_word(slot, 0))
     if !cap_meta_valid(meta) {
         return KernelErr.InvalidCap
+    }
+    let owner = cap_link_owner(kmem_load(kmem, cap_slot_word(slot, 3)))
+    if !cap_owner_matches(owner, caller_tid as UInt64) {
+        return KernelErr.PermDenied
     }
     if cap_meta_kind(meta) != expected_kind.tag() {
         return KernelErr.InvalidCap
@@ -209,11 +274,19 @@ pub fn cspace_check(
     KernelErr.Ok
 }
 
-// Revokes all direct and transitive children derived from `parent_slot` (preserving `parent_slot`).
+// Revokes all direct and transitive children derived from `parent_slot` (scoped to `caller_tid`, preserving `parent_slot`).
 // Bounded non-recursive fixed-point sweep (zero stack recursion, zero heap).
 @mem.no_heap
-pub fn cspace_revoke_children(kmem MutPtr[UInt64], parent_slot Int) Int {
-    if parent_slot < 0 || parent_slot >= 64 {
+pub fn cspace_revoke_children(kmem MutPtr[UInt64], caller_tid Int, parent_slot Int) Int {
+    if caller_tid < 0 || caller_tid >= 16 || parent_slot < 0 || parent_slot >= 64 {
+        return 0
+    }
+    let root_meta = kmem_load(kmem, cap_slot_word(parent_slot, 0))
+    if !cap_meta_valid(root_meta) {
+        return 0
+    }
+    let root_owner = cap_link_owner(kmem_load(kmem, cap_slot_word(parent_slot, 3)))
+    if !cap_owner_matches(root_owner, caller_tid as UInt64) {
         return 0
     }
     var revoked Int = 0
@@ -230,7 +303,7 @@ pub fn cspace_revoke_children(kmem MutPtr[UInt64], parent_slot Int) Int {
         {
             let meta = kmem_load(kmem, cap_slot_word(s, 0))
             if cap_meta_valid(meta) {
-                let p = kmem_load(kmem, cap_slot_word(s, 3))
+                let p = cap_link_parent(kmem_load(kmem, cap_slot_word(s, 3)))
                 var should_revoke Bool = false
                 if p == (parent_slot as UInt64) {
                     should_revoke = true
@@ -245,7 +318,7 @@ pub fn cspace_revoke_children(kmem MutPtr[UInt64], parent_slot Int) Int {
                     kmem_store(kmem, cap_slot_word(s, 0), 0 as UInt64)
                     kmem_store(kmem, cap_slot_word(s, 1), 0 as UInt64)
                     kmem_store(kmem, cap_slot_word(s, 2), 0 as UInt64)
-                    kmem_store(kmem, cap_slot_word(s, 3), CAP_NO_PARENT)
+                    kmem_store(kmem, cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
                     revoked = wrapping { revoked + 1 }
                     changed = true
                 }
@@ -261,7 +334,10 @@ pub fn cspace_revoke_children(kmem MutPtr[UInt64], parent_slot Int) Int {
 }
 
 @mem.no_heap
-pub fn cspace_delete(kmem MutPtr[UInt64], slot Int) KernelErr {
+pub fn cspace_delete(kmem MutPtr[UInt64], caller_tid Int, slot Int) KernelErr {
+    if caller_tid < 0 || caller_tid >= 16 {
+        return KernelErr.InvalidTask
+    }
     if slot < 0 || slot >= 64 {
         return KernelErr.InvalidSlot
     }
@@ -269,10 +345,14 @@ pub fn cspace_delete(kmem MutPtr[UInt64], slot Int) KernelErr {
     if !cap_meta_valid(meta) {
         return KernelErr.InvalidCap
     }
-    discard cspace_revoke_children(kmem, slot)
+    let owner = cap_link_owner(kmem_load(kmem, cap_slot_word(slot, 3)))
+    if !cap_owner_matches(owner, caller_tid as UInt64) {
+        return KernelErr.PermDenied
+    }
+    discard cspace_revoke_children(kmem, caller_tid, slot)
     kmem_store(kmem, cap_slot_word(slot, 0), 0 as UInt64)
     kmem_store(kmem, cap_slot_word(slot, 1), 0 as UInt64)
     kmem_store(kmem, cap_slot_word(slot, 2), 0 as UInt64)
-    kmem_store(kmem, cap_slot_word(slot, 3), CAP_NO_PARENT)
+    kmem_store(kmem, cap_slot_word(slot, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
     KernelErr.Ok
 }

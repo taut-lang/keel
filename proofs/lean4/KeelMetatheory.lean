@@ -233,6 +233,19 @@ theorem keel_cap_derive_chain_monotonic (root : Int) (reqs : List Int) :
              Bool.true_and]
   cases (BitVec.ofInt 64 root).getLsbD i <;> rfl
 
+-- Pinned to `kernel/cap.taut::cap_owner_matches` (KEEL-02: Per-task CSpace isolation!)
+theorem keel_cap_owner_scoped_sound (slot_owner caller_tid : Int) :
+    cap_owner_matches slot_owner caller_tid = true ↔
+    (slot_owner < 16 ∧ slot_owner = caller_tid) := by
+  dsimp only [cap_owner_matches]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+
+theorem keel_cap_owner_rejects_cross_task (slot_owner caller_tid : Int)
+    (hne : slot_owner ≠ caller_tid) :
+    cap_owner_matches slot_owner caller_tid = false := by
+  dsimp only [cap_owner_matches]
+  simp [hne]
+
 -- ============================================================================
 -- 2. Physical Frame Allocator Direct-Production & Inductive Proofs (`kernel/frame.taut`)
 -- ============================================================================
@@ -833,12 +846,18 @@ theorem keel_syscall_cap_gate_sound (op : Int) (cap_valid : Bool) (cap_rights : 
       · right; right; exact ⟨rfl, heq⟩
       · left; simp [heq]
 
--- Compositional M1+M2 Metatheorem: Zero Ambient Authority — invalid cap ALWAYS denied for ALL 10 resource syscalls!
+-- Compositional M1+M2 Metatheorem: Zero Ambient Authority — invalid cap ALWAYS denied for ALL 13 resource & introspection syscalls!
 theorem keel_syscall_resource_requires_valid_cap (op cap_rights : Int)
-    (hres : op = 1 ∨ op = 2 ∨ op = 3 ∨ op = 4 ∨ op = 7 ∨ op = 11 ∨ op = 12 ∨ op = 13 ∨ op = 14 ∨ op = 15) :
+    (hres : op = 1 ∨ op = 2 ∨ op = 3 ∨ op = 4 ∨ op = 7 ∨ op = 8 ∨ op = 9 ∨ op = 10 ∨ op = 11 ∨ op = 12 ∨ op = 13 ∨ op = 14 ∨ op = 15) :
     syscall_cap_allowed op false cap_rights = false := by
-  rcases hres with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+  rcases hres with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     dsimp only [syscall_cap_allowed, syscall_needed_right] <;> simp
+
+theorem keel_syscall_introspect_requires_read :
+    syscall_needed_right 8 = 1 ∧ syscall_needed_right 9 = 1 ∧ syscall_needed_right 10 = 1 ∧
+    syscall_cap_allowed 8 true 0 = false ∧ syscall_cap_allowed 9 false 63 = false ∧
+    syscall_cap_allowed 10 true 2 = false := by
+  decide
 
 -- ============================================================================
 -- M2 Theorems: Verified RamFS Path Safety (CWE-22), User-Copy Bounds,
@@ -883,6 +902,11 @@ theorem keel_ramfs_step_rejects_double_slash (idx : Int) :
   dsimp only [ramfs_path_step_safe, ramfs_byte_allowed]
   simp
 
+theorem keel_ramfs_step_rejects_slash_dot (idx : Int) :
+    ramfs_path_step_safe idx 47 46 = false := by
+  dsimp only [ramfs_path_step_safe, ramfs_byte_allowed]
+  simp
+
 theorem keel_ramfs_step_requires_leading_slash (prev cur : Int) (hne : cur ≠ 47) :
     ramfs_path_step_safe 0 prev cur = false := by
   dsimp only [ramfs_path_step_safe]
@@ -920,6 +944,23 @@ theorem keel_ramfs_safe_path_starts_with_slash (b : Int) (rest : List Int)
   · have hrej := keel_ramfs_step_requires_leading_slash 0 b h
     rw [hrej] at h0
     exact Bool.noConfusion h0
+
+def hasSlashDot : List Int → Prop
+  | [] => False
+  | [_] => False
+  | a :: b :: rest => (a = 47 ∧ b = 46) ∨ hasSlashDot (b :: rest)
+
+theorem keel_ramfs_no_slash_dot_in_safe_path :
+    ∀ (idx prev : Int) (bs : List Int), pathStepsSafe idx prev bs → ¬ hasSlashDot bs
+  | _, _, [], _ => fun h => h
+  | _, _, [_], _ => fun h => h
+  | idx, prev, a :: b :: rest, ⟨hstep_a, hstep_b, hrest⟩ => by
+      intro hsd
+      rcases hsd with ⟨rfl, rfl⟩ | htail
+      · have hrej := keel_ramfs_step_rejects_slash_dot (idx + 1)
+        rw [hrej] at hstep_b
+        exact Bool.noConfusion hstep_b
+      · exact keel_ramfs_no_slash_dot_in_safe_path (idx + 1) a (b :: rest) ⟨hstep_b, hrest⟩ htail
 
 -- Pinned to `kernel/ramfs.taut::ramfs_entry_name_len`
 theorem keel_ramfs_entry_name_len_bounds (idx : Int) (hlo : 0 ≤ idx) (hhi : idx < 4) :
@@ -1001,3 +1042,60 @@ theorem keel_syscall_ramfs_and_console_read_require_read :
     syscall_needed_right 7 = 1 ∧ syscall_needed_right 11 = 1 ∧ syscall_needed_right 12 = 1 ∧
     syscall_cap_allowed 12 true 0 = false ∧ syscall_cap_allowed 7 false 63 = false := by
   decide
+
+-- Pinned to `kernel/trap.taut::trap_ret_is_machine_halt` (KEEL-01: SYS_EXIT vs SYS_HALT exclusivity!)
+theorem keel_trap_ret_is_machine_halt_exclusive (ret : Int) :
+    trap_ret_is_machine_halt ret = true ↔
+    (tautBand ret TRAP_RET_HALT_TAG ≠ 0 ∧
+     tautBand ret TRAP_RET_EXIT_TAG = 0 ∧
+     tautBand ret TRAP_RET_FAULT_TAG = 0) := by
+  dsimp only [trap_ret_is_machine_halt]
+  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc]
+
+theorem keel_sys_exit_never_machine_halt (code : Int) :
+    trap_ret_is_machine_halt (tautBor TRAP_RET_EXIT_TAG (tautBand code 65535)) = false := by
+  dsimp only [trap_ret_is_machine_halt, TRAP_RET_EXIT_TAG]
+  have hne : tautBand (tautBor 4611686018427387904 (tautBand code 65535)) 4611686018427387904 ≠ 0 := by
+    intro hzero
+    rw [tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band] at hzero
+    have hb := congrArg (fun bv => bv.getLsbD 62) hzero
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero] at hb
+    have h62 : (BitVec.ofInt 64 4611686018427387904).getLsbD 62 = true := by decide
+    rw [h62] at hb
+    simp at hb
+  simp [hne]
+
+theorem keel_authorized_halt_tag_is_machine_halt (code : Int) :
+    trap_ret_is_machine_halt (tautBor TRAP_RET_HALT_TAG (tautBand code 65535)) = true := by
+  rw [keel_trap_ret_is_machine_halt_exclusive]
+  dsimp only [TRAP_RET_HALT_TAG, TRAP_RET_EXIT_TAG, TRAP_RET_FAULT_TAG]
+  refine ⟨?_, ?_, ?_⟩
+  · intro hzero
+    rw [tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band] at hzero
+    have hb := congrArg (fun bv => bv.getLsbD 60) hzero
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero] at hb
+    have h60 : (BitVec.ofInt 64 1152921504606846976).getLsbD 60 = true := by decide
+    rw [h60] at hb
+    simp at hb
+  · rw [tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero]
+    by_cases h62 : i = 62
+    · subst h62
+      cases (BitVec.ofInt 64 code).getLsbD 62 <;> decide
+    · have hm : (BitVec.ofInt 64 4611686018427387904).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 62 i (by omega)
+        have hne : ¬ (62 = i) := fun h => h62 h.symm
+        simpa [hne] using this
+      rw [hm, Bool.and_false]
+  · rw [tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero]
+    by_cases h61 : i = 61
+    · subst h61
+      cases (BitVec.ofInt 64 code).getLsbD 61 <;> decide
+    · have hm : (BitVec.ofInt 64 2305843009213693952).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 61 i (by omega)
+        have hne : ¬ (61 = i) := fun h => h61 h.symm
+        simpa [hne] using this
+      rw [hm, Bool.and_false]

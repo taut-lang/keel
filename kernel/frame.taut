@@ -158,7 +158,7 @@ pub fn frame_alloc(kmem MutPtr[UInt64]) Int {
     let total = frame_total_count(kmem)
     let free_n = frame_free_count(kmem)
     let used_n = frame_used_count(kmem)
-    if total <= 0 || free_n <= 0 || used_n < 0 || free_n + used_n != total {
+    if total <= 0 || free_n <= 0 || used_n < 0 || !frame_conservation_ok(free_n, used_n, total) {
         return -1
     }
     var idx Int = 0
@@ -190,7 +190,7 @@ pub fn frame_free(kmem MutPtr[UInt64], idx Int) KernelErr {
     if total <= 0 || idx < 0 || idx >= total {
         return KernelErr.InvalidSlot
     }
-    if free_n < 0 || used_n <= 0 || free_n + used_n != total {
+    if free_n < 0 || used_n <= 0 || !frame_conservation_ok(free_n, used_n, total) {
         return KernelErr.DoubleFree
     }
     let w = frame_word_idx(idx)

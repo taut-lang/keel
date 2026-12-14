@@ -52,6 +52,8 @@ fn populate_synth_boot_info(
     kernel.boot_info_store(info, kernel.BOOT_USER_ENTRY, wrapping { base_va + (20480 as UInt64) })
     kernel.boot_info_store(info, kernel.BOOT_USER_SP, user_data_end)
     kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 3 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_KSTACK_GUARD, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USTACK_GUARD, 0 as UInt64)
 }
 
 @test
@@ -76,7 +78,8 @@ fn test_types_distinct_and_native_enum_tags() {
     assert kernel.SyscallOp.IpcRecv.tag() == (3 as UInt8)
     assert kernel.SyscallOp.GetTaskId.tag() == (5 as UInt8)
     assert kernel.SyscallOp.Exit.tag() == (6 as UInt8)
-    assert kernel.CapKind.COUNT == 8
+    assert kernel.CapKind.COUNT == 9
+    assert kernel.CapKind.Introspect.tag() == (8 as UInt8)
     assert kernel.SyscallOp.COUNT == 16
     assert kernel.TaskState.COUNT == 6
     assert kernel.KernelErr.COUNT == 14
@@ -262,26 +265,33 @@ fn test_cspace_monotonic_attenuation_and_transitive_revoke() {
     let root_rights = kernel.RIGHT_READ | kernel.RIGHT_GRANT | kernel.RIGHT_SEND
     assert kernel.cspace_mint_root(
         kmem,
+        1,
         0,
         kernel.CapKind.Endpoint,
         42 as UInt64,
         root_rights,
         0 as UInt64
     ).tag() == (0 as UInt8)
-    assert kernel.cspace_derive(kmem, 0, 1, kernel.RIGHT_ALL, 0xCAFE as UInt64).tag() == (0 as UInt8)
-    assert kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_READ).tag() == (0 as UInt8)
-    assert kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_WRITE).tag() == (3 as UInt8)
-    assert kernel.cspace_check(kmem, 1, kernel.CapKind.Endpoint, kernel.RIGHT_EXEC).tag() == (3 as UInt8)
+    assert kernel.cspace_get_owner(kmem, 0) == (1 as UInt64)
+    assert kernel.cspace_derive(kmem, 1, 0, 1, kernel.RIGHT_ALL, 0xCAFE as UInt64).tag() == (0 as UInt8)
+    assert kernel.cspace_check(kmem, 1, 1, kernel.CapKind.Endpoint, kernel.RIGHT_READ).tag() == (0 as UInt8)
+    // KEEL-02: cross-task capability theft (tid=2 accessing tid=1's slot 1) MUST return PermDenied (3)!
+    assert kernel.cspace_check(kmem, 2, 1, kernel.CapKind.Endpoint, kernel.RIGHT_READ).tag() == (3 as UInt8)
+    assert kernel.cspace_derive(kmem, 2, 0, 5, kernel.RIGHT_READ, 0 as UInt64).tag() == (3 as UInt8)
+    assert kernel.cspace_delete(kmem, 2, 1).tag() == (3 as UInt8)
+    assert kernel.cspace_revoke_children(kmem, 2, 0) == 0
+    assert kernel.cspace_check(kmem, 1, 1, kernel.CapKind.Endpoint, kernel.RIGHT_WRITE).tag() == (3 as UInt8)
+    assert kernel.cspace_check(kmem, 1, 1, kernel.CapKind.Endpoint, kernel.RIGHT_EXEC).tag() == (3 as UInt8)
     assert kernel.cspace_get_badge(kmem, 1) == (0xCAFE as UInt64)
 
-    assert kernel.cspace_derive(kmem, 1, 2, kernel.RIGHT_SEND, 0xDEAD as UInt64).tag() == (0 as UInt8)
+    assert kernel.cspace_derive(kmem, 1, 1, 2, kernel.RIGHT_SEND, 0xDEAD as UInt64).tag() == (0 as UInt8)
     assert kernel.cspace_get_badge(kmem, 2) == (0xCAFE as UInt64)
-    assert kernel.cspace_derive(kmem, 2, 3, kernel.RIGHT_SEND, 0 as UInt64).tag() == (3 as UInt8)
+    assert kernel.cspace_derive(kmem, 1, 2, 3, kernel.RIGHT_SEND, 0 as UInt64).tag() == (3 as UInt8)
 
-    assert kernel.cspace_revoke_children(kmem, 0) == 2
+    assert kernel.cspace_revoke_children(kmem, 1, 0) == 2
     assert !kernel.cspace_is_valid(kmem, 1) && !kernel.cspace_is_valid(kmem, 2) && kernel.cspace_is_valid(kmem, 0)
-    assert kernel.cspace_delete(kmem, 0).tag() == (0 as UInt8)
-    assert kernel.cspace_delete(kmem, 0).tag() == (2 as UInt8)
+    assert kernel.cspace_delete(kmem, 1, 0).tag() == (0 as UInt8)
+    assert kernel.cspace_delete(kmem, 1, 0).tag() == (2 as UInt8)
 
     free_buf(base)
 }
@@ -300,9 +310,26 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
     assert kernel.sched_pick_next(kmem, 1) == 2
     assert kernel.sched_pick_next(kmem, 2) == 1
 
-    discard kernel.cspace_mint_root(kmem, 5, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_SEND, 0x777 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 6, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 7, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(
+        kmem,
+        0,
+        5,
+        kernel.CapKind.Endpoint,
+        2 as UInt64,
+        kernel.RIGHT_SEND,
+        0x777 as UInt64
+    )
+    discard kernel.cspace_mint_root(kmem, 1, 6, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 0, 7, kernel.CapKind.Endpoint, 2 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(
+        kmem,
+        1,
+        8,
+        kernel.CapKind.Endpoint,
+        2 as UInt64,
+        kernel.RIGHT_SEND,
+        0x888 as UInt64
+    )
     assert kernel.ipc_send_with_cap(
         kmem,
         7,
@@ -312,6 +339,9 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         3 as UInt64,
         4 as UInt64
     ).tag() == (3 as UInt8)
+    // KEEL-05: non-blocking recv on idle EP returns WouldBlock (8) without parking task 1!
+    assert kernel.ipc_recv_with_cap(kmem, 6, 1, false).tag() == kernel.KernelErr.WouldBlock.tag()
+    assert kernel.task_get_state(kmem, 1) == kernel.TaskState.Ready.tag()
     assert kernel.ipc_send_with_cap(
         kmem,
         5,
@@ -321,8 +351,56 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         0x30 as UInt64,
         0x40 as UInt64
     ).tag() == (0 as UInt8)
-    assert kernel.ipc_recv_with_cap(kmem, 6, 1).tag() == (0 as UInt8)
+    assert kernel.ipc_recv_with_cap(kmem, 6, 1, false).tag() == (0 as UInt8)
     assert kernel.task_get_badge(kmem, 1) == (0x777 as UInt64)
+    assert kernel.task_get_msg(kmem, 1, 3) == (0x40 as UInt64)
+    // KEEL-05: ipc_reply rejects Ready target (task 0 is Ready after rendezvous) and foreign cap!
+    assert kernel.ipc_reply(
+        kmem,
+        1,
+        8,
+        0,
+        0x99 as UInt64,
+        1 as UInt64,
+        2 as UInt64,
+        3 as UInt64,
+        4 as UInt64
+    ).tag() == kernel.KernelErr.InvalidTask.tag()
+    assert kernel.ipc_reply(
+        kmem,
+        1,
+        5,
+        0,
+        0x99 as UInt64,
+        1 as UInt64,
+        2 as UInt64,
+        3 as UInt64,
+        4 as UInt64
+    ).tag() == kernel.KernelErr.PermDenied.tag()
+    // Park task 0 in BlockedSend on EP 2, then authorized ipc_reply from task 1 succeeds!
+    assert kernel.ipc_send_with_cap(
+        kmem,
+        5,
+        0,
+        1 as UInt64,
+        2 as UInt64,
+        3 as UInt64,
+        4 as UInt64
+    ).tag() == (0 as UInt8)
+    assert kernel.task_get_state(kmem, 0) == kernel.TaskState.BlockedSend.tag()
+    assert kernel.ipc_reply(
+        kmem,
+        1,
+        8,
+        0,
+        0x99 as UInt64,
+        0xAA as UInt64,
+        0xBB as UInt64,
+        0xCC as UInt64,
+        0xDD as UInt64
+    ).tag() == (0 as UInt8)
+    assert kernel.task_get_state(kmem, 0) == kernel.TaskState.Ready.tag()
+    assert kernel.task_get_msg(kmem, 0, 3) == (0xDD as UInt64)
 
     free_buf(base)
 }
@@ -339,10 +417,18 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     kernel.cspace_init(kmem)
     kernel.ipc_init(kmem)
     discard kernel.keel_task_create(kmem, 3, 8, kernel.Asid.from(3 as UInt64))
-    discard kernel.cspace_mint_root(kmem, 20, kernel.CapKind.Console, 0 as UInt64, kernel.RIGHT_WRITE, 0 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 21, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_SEND, 0x1337 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 22, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 23, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 3, 20, kernel.CapKind.Console, 0 as UInt64, kernel.RIGHT_WRITE, 0 as UInt64)
+    discard kernel.cspace_mint_root(
+        kmem,
+        3,
+        21,
+        kernel.CapKind.Endpoint,
+        1 as UInt64,
+        kernel.RIGHT_SEND,
+        0x1337 as UInt64
+    )
+    discard kernel.cspace_mint_root(kmem, 3, 22, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 3, 23, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
 
     // Configure BootInfo with real host user buffer range `[ubuf, ubuf + 4096)`
     populate_synth_boot_info(
@@ -406,7 +492,7 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
 
-    // 5. SYS_IPC_RECV (3) writes [m0, m1, m2, badge] into validated user buffer `ubuf`
+    // 5. SYS_IPC_RECV (3) writes all 5 words [m0, m1, m2, m3, badge] (40B) into validated user buffer `ubuf`
     kernel.tf_store(tf, kernel.TF_OP, 3 as UInt64)
     kernel.tf_store(tf, kernel.TF_A0, 22 as UInt64)
     kernel.tf_store(tf, kernel.TF_A1, ubuf)
@@ -416,7 +502,15 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     assert kernel.kmem_load(rx_ptr, 0) == (0xCAFE0001 as UInt64)
     assert kernel.kmem_load(rx_ptr, 1) == (0xBEEF0002 as UInt64)
     assert kernel.kmem_load(rx_ptr, 2) == (0x12340003 as UInt64)
-    assert kernel.kmem_load(rx_ptr, 3) == (0x1337 as UInt64)
+    assert kernel.kmem_load(rx_ptr, 3) == (0x56780004 as UInt64)
+    assert kernel.kmem_load(rx_ptr, 4) == (0x1337 as UInt64)
+
+    // KEEL-05: Second SYS_IPC_RECV on now-idle EP MUST return WouldBlock (8) without parking tid=3!
+    kernel.tf_store(tf, kernel.TF_A0, 22 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (kernel.KernelErr.WouldBlock.tag() as UInt64)
+    assert kernel.task_get_state(kmem, 3) == kernel.TaskState.Ready.tag()
 
     // 6. Unaligned user write buffer -> BadUserPtr (11); unknown syscall -> InvalidSyscall (10)
     kernel.tf_store(tf, kernel.TF_A0, 22 as UInt64)
@@ -428,10 +522,14 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (10 as UInt64)
 
-    // 7. SYS_EXIT (6) -> TRAP_RET_EXIT_TAG | 0; unexpected page fault -> TRAP_RET_FAULT_TAG | cause
+    // 7. SYS_EXIT (6) -> TRAP_RET_EXIT_TAG | 0 (marks tid=3 Dead, NEVER triggers machine halt!);
+    //    unexpected page fault -> TRAP_RET_FAULT_TAG | cause
     kernel.tf_store(tf, kernel.TF_OP, 6 as UInt64)
     kernel.tf_store(tf, kernel.TF_A0, 0 as UInt64)
-    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_EXIT_TAG
+    let exit_ret = kernel.keel_trap_dispatch(tf, info)
+    assert exit_ret == kernel.TRAP_RET_EXIT_TAG
+    assert !kernel.trap_ret_is_machine_halt(exit_ret)
+    assert kernel.task_get_state(kmem, 3) == kernel.TaskState.Dead.tag()
 
     kernel.tf_store(tf, kernel.TF_CAUSE, 13 as UInt64)
     assert kernel.keel_trap_dispatch(tf, info) == (kernel.TRAP_RET_FAULT_TAG | (13 as UInt64))
@@ -501,6 +599,7 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert kernel.ramfs_path_step_safe(0 as UInt64, 0 as UInt8, 47 as UInt8)
     assert !kernel.ramfs_path_step_safe(0 as UInt64, 0 as UInt8, 101 as UInt8)
     assert !kernel.ramfs_path_step_safe(5 as UInt64, 46 as UInt8, 46 as UInt8)
+    assert !kernel.ramfs_path_step_safe(5 as UInt64, 47 as UInt8, 46 as UInt8)
     assert !kernel.ramfs_path_step_safe(2 as UInt64, 47 as UInt8, 47 as UInt8)
     assert kernel.shell_clamp_line_len(500 as UInt64) == (128 as UInt64)
     assert kernel.shell_clamp_line_len(12 as UInt64) == (12 as UInt64)
@@ -518,9 +617,16 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert !kernel.syscall_halt_allowed(true, 7 as UInt8, kernel.RIGHT_READ)
     assert !kernel.syscall_halt_allowed(true, 2 as UInt8, kernel.RIGHT_GRANT)
     assert kernel.syscall_needed_right(7 as UInt64) == kernel.RIGHT_READ
+    assert kernel.syscall_needed_right(8 as UInt64) == kernel.RIGHT_READ
+    assert kernel.syscall_needed_right(9 as UInt64) == kernel.RIGHT_READ
+    assert kernel.syscall_needed_right(10 as UInt64) == kernel.RIGHT_READ
     assert kernel.syscall_needed_right(11 as UInt64) == kernel.RIGHT_READ
     assert kernel.syscall_needed_right(12 as UInt64) == kernel.RIGHT_READ
     assert kernel.syscall_needed_right(13 as UInt64) == kernel.RIGHT_GRANT
+    assert kernel.cap_owner_matches(1 as UInt64, 1 as UInt64)
+    assert !kernel.cap_owner_matches(2 as UInt64, 1 as UInt64)
+    assert kernel.trap_ret_is_machine_halt(kernel.TRAP_RET_HALT_TAG)
+    assert !kernel.trap_ret_is_machine_halt(kernel.TRAP_RET_EXIT_TAG)
 
     // Live kernel arena setup
     discard kernel.frame_init(kmem, kernel.PhysAddr.from(0x80200000 as UInt64), 256)
@@ -536,17 +642,21 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
 
     discard kernel.cspace_mint_root(
         kmem,
+        1,
         20,
         kernel.CapKind.Console,
         0 as UInt64,
         kernel.RIGHT_READ | kernel.RIGHT_WRITE,
         0 as UInt64
     )
-    discard kernel.cspace_mint_root(kmem, 24, kernel.CapKind.Ramfs, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 25, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_GRANT, 0 as UInt64)
-    discard kernel.cspace_mint_root(kmem, 26, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 1, 24, kernel.CapKind.Ramfs, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 1, 25, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_GRANT, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 1, 26, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 1, 27, kernel.CapKind.Introspect, 0 as UInt64, kernel.RIGHT_READ, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 2, 40, kernel.CapKind.Power, 0 as UInt64, kernel.RIGHT_GRANT, 0 as UInt64)
     assert kernel.cspace_get_kind(kmem, 24) == kernel.CapKind.Ramfs.tag()
     assert kernel.cspace_get_kind(kmem, 25) == kernel.CapKind.Power.tag()
+    assert kernel.cspace_get_kind(kmem, 27) == kernel.CapKind.Introspect.tag()
 
     populate_synth_boot_info(
         info,
@@ -571,9 +681,15 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
 
-    // 2. SYS_MEM_STATS (8): verifies total=256, used=3, free=253
+    // 2. SYS_MEM_STATS (8): requires CapKind.Introspect (slot 27); unauthorized slot 24 -> PermDenied (3)!
     kernel.tf_store(tf, kernel.TF_OP, 8 as UInt64)
-    kernel.tf_store(tf, kernel.TF_A0, ubuf)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_A0, 27 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
     let out64 = ubuf as MutPtr[UInt64]
@@ -581,22 +697,38 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert kernel.kmem_load(out64, 1) == (3 as UInt64)
     assert kernel.kmem_load(out64, 2) == (253 as UInt64)
 
-    // 3. SYS_PS_INFO (9) & SYS_CAP_INFO (10)
+    // 3. SYS_PS_INFO (9) & SYS_CAP_INFO (10): cap-gated + cross-task CSpace hiding!
     kernel.tf_store(tf, kernel.TF_OP, 9 as UInt64)
-    kernel.tf_store(tf, kernel.TF_A0, 1 as UInt64)
-    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A2, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
+
+    kernel.tf_store(tf, kernel.TF_A0, 27 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A2, ubuf)
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
     assert kernel.kmem_load(out64, 1) == (8 as UInt64)
 
     kernel.tf_store(tf, kernel.TF_OP, 10 as UInt64)
-    kernel.tf_store(tf, kernel.TF_A0, 25 as UInt64)
-    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    kernel.tf_store(tf, kernel.TF_A0, 27 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 25 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A2, ubuf)
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
     assert kernel.kmem_load(out64, 0) == (1 as UInt64)
     assert kernel.kmem_load(out64, 1) == (7 as UInt64)
     assert kernel.kmem_load(out64, 2) == kernel.RIGHT_GRANT
+
+    // Foreign slot 40 (owned by tid=2) MUST be hidden (valid=0) when inspected by tid=1!
+    kernel.tf_store(tf, kernel.TF_A0, 27 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 40 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A2, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (0 as UInt64)
+    assert kernel.kmem_load(out64, 0) == (0 as UInt64)
 
     // 4. SYS_RAMFS_LIST (11)
     kernel.tf_store(tf, kernel.TF_OP, 11 as UInt64)
@@ -636,6 +768,13 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (kernel.SYSCALL_ERR_TAG | (12 as UInt64))
 
+    // KEEL-06: Mutate -> "/etc/.otd" (contains `/.` single-dot segment -> MUST return InvalidPath = 12!)
+    kernel.arch_write_user_u8(wrapping { path_buf + (5 as UInt64) }, 46 as UInt8)
+    kernel.arch_write_user_u8(wrapping { path_buf + (6 as UInt64) }, 111 as UInt8)
+    kernel.tf_store(tf, kernel.TF_A0, 24 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (kernel.SYSCALL_ERR_TAG | (12 as UInt64))
+
     // Mutate -> "/etc/xotd" (valid path, missing file -> NotFound = 13!)
     kernel.arch_write_user_u8(wrapping { path_buf + (5 as UInt64) }, 120 as UInt8)
     kernel.arch_write_user_u8(wrapping { path_buf + (6 as UInt64) }, 111 as UInt8)
@@ -643,17 +782,34 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (kernel.SYSCALL_ERR_TAG | (13 as UInt64))
 
+    // KEEL-07: User buffer overlapping BOOT_USTACK_GUARD MUST be rejected with BadUserPtr (11)!
+    kernel.boot_info_store(info, kernel.BOOT_USTACK_GUARD, ubuf)
+    kernel.tf_store(tf, kernel.TF_OP, 8 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 27 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, ubuf)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (11 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USTACK_GUARD, 0 as UInt64)
+
     // 6. SYS_HALT (13): unprivileged Power cap (slot 26, RIGHT_READ only) -> PermDenied (3);
-    //    authorized Power cap (slot 25, RIGHT_GRANT) -> TRAP_RET_EXIT_TAG | 0!
+    //    foreign Power cap (slot 40, owned by tid=2) -> PermDenied (3);
+    //    authorized Power cap (slot 25, RIGHT_GRANT owned by tid=1) -> TRAP_RET_HALT_TAG | 0!
     kernel.tf_store(tf, kernel.TF_OP, 13 as UInt64)
     kernel.tf_store(tf, kernel.TF_A0, 26 as UInt64)
     kernel.tf_store(tf, kernel.TF_A1, 1 as UInt64)
     assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
     assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
 
+    kernel.tf_store(tf, kernel.TF_A0, 40 as UInt64)
+    kernel.tf_store(tf, kernel.TF_A1, 0 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_A0) == (3 as UInt64)
+
     kernel.tf_store(tf, kernel.TF_A0, 25 as UInt64)
     kernel.tf_store(tf, kernel.TF_A1, 0 as UInt64)
-    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_EXIT_TAG
+    let halt_ret = kernel.keel_trap_dispatch(tf, info)
+    assert halt_ret == kernel.TRAP_RET_HALT_TAG
+    assert kernel.trap_ret_is_machine_halt(halt_ret)
 
     free_buf(ubuf_alloc)
     free_buf(tf)

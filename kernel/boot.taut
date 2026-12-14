@@ -94,12 +94,17 @@ fn run_test_frame_alloc(kmem MutPtr[UInt64]) UInt64 {
 fn run_test_cspace_mono(kmem MutPtr[UInt64]) UInt64 {
     cspace_init(kmem)
     let root_rights = RIGHT_SEND | RIGHT_RECV | RIGHT_GRANT
-    let e0 = cspace_mint_root(kmem, 0, CapKind.Endpoint, 3 as UInt64, root_rights, 0 as UInt64)
+    let e0 = cspace_mint_root(kmem, 1, 0, CapKind.Endpoint, 3 as UInt64, root_rights, 0 as UInt64)
     if e0.tag() != KernelErr.Ok.tag() {
         return 31 as UInt64
     }
+    // Cross-task theft probe (KEEL-02): tid=2 MUST be rejected from using tid=1's slot 0!
+    let cross_deny = cspace_check(kmem, 2, 0, CapKind.Endpoint, RIGHT_SEND)
+    if cross_deny.tag() != KernelErr.PermDenied.tag() {
+        return 38 as UInt64
+    }
     let req_rights = RIGHT_SEND | RIGHT_EXEC | RIGHT_GRANT
-    let e1 = cspace_derive(kmem, 0, 1, req_rights, 0xCAFE as UInt64)
+    let e1 = cspace_derive(kmem, 1, 0, 1, req_rights, 0xCAFE as UInt64)
     if e1.tag() != KernelErr.Ok.tag() {
         return 32 as UInt64
     }
@@ -107,18 +112,18 @@ fn run_test_cspace_mono(kmem MutPtr[UInt64]) UInt64 {
     if (r1 & (~root_rights)) != (0 as UInt64) || r1 != (RIGHT_SEND | RIGHT_GRANT) {
         return 33 as UInt64
     }
-    let e2 = cspace_derive(kmem, 1, 2, RIGHT_SEND, 0xBEEF as UInt64)
+    let e2 = cspace_derive(kmem, 1, 1, 2, RIGHT_SEND, 0xBEEF as UInt64)
     if e2.tag() != KernelErr.Ok.tag() {
         return 34 as UInt64
     }
     if cspace_get_badge(kmem, 2) != (0xCAFE as UInt64) {
         return 35 as UInt64
     }
-    let deny = cspace_check(kmem, 2, CapKind.Endpoint, RIGHT_RECV)
+    let deny = cspace_check(kmem, 1, 2, CapKind.Endpoint, RIGHT_RECV)
     if deny.tag() != KernelErr.PermDenied.tag() {
         return 36 as UInt64
     }
-    let n_rev = cspace_revoke_children(kmem, 0)
+    let n_rev = cspace_revoke_children(kmem, 1, 0)
     if n_rev != 2 || !cspace_is_valid(kmem, 0) || cspace_is_valid(kmem, 1) || cspace_is_valid(kmem, 2) {
         return 37 as UInt64
     }
@@ -137,13 +142,15 @@ fn run_test_ipc_and_sched(kmem MutPtr[UInt64]) UInt64 {
     if sched_pick_next(kmem, 0) != 2 {
         return 42 as UInt64
     }
-    let mc1 = cspace_mint_root(kmem, 10, CapKind.Endpoint, 0 as UInt64, RIGHT_SEND, 0x42 as UInt64)
-    let mc2 = cspace_mint_root(kmem, 11, CapKind.Endpoint, 0 as UInt64, RIGHT_RECV, 0 as UInt64)
-    if mc1.tag() != KernelErr.Ok.tag() || mc2.tag() != KernelErr.Ok.tag() {
+    let mc1 = cspace_mint_root(kmem, 1, 10, CapKind.Endpoint, 0 as UInt64, RIGHT_SEND, 0x42 as UInt64)
+    let mc2 = cspace_mint_root(kmem, 2, 11, CapKind.Endpoint, 0 as UInt64, RIGHT_RECV, 0 as UInt64)
+    let mc3 = cspace_mint_root(kmem, 2, 12, CapKind.Endpoint, 0 as UInt64, RIGHT_SEND, 0x99 as UInt64)
+    if mc1.tag() != KernelErr.Ok.tag() || mc2.tag() != KernelErr.Ok.tag() || mc3.tag() != KernelErr.Ok.tag() {
         return 43 as UInt64
     }
-    let r_wait = ipc_recv_with_cap(kmem, 11, 2)
-    if r_wait.tag() != KernelErr.Ok.tag() || task_get_state(kmem, 2) != TaskState.BlockedRecv.tag() {
+    // KEEL-05: blocking recv on idle EP parks tid=2 in BlockedRecv and returns WouldBlock (never Ok!).
+    let r_wait = ipc_recv_with_cap(kmem, 11, 2, true)
+    if r_wait.tag() != KernelErr.WouldBlock.tag() || task_get_state(kmem, 2) != TaskState.BlockedRecv.tag() {
         return 44 as UInt64
     }
     if sched_pick_next(kmem, 2) != 1 {
@@ -165,9 +172,19 @@ fn run_test_ipc_and_sched(kmem MutPtr[UInt64]) UInt64 {
     {
         return 47 as UInt64
     }
+    // KEEL-05: ipc_reply rejects Ready target (must be BlockedSend!), then succeeds once tid=1 parks BlockedSend!
     let csum = ipc_msg_checksum(m0, m1, m2, m3)
-    let rep = ipc_reply(kmem, 1, 0x99 as UInt64, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
-    if rep.tag() != KernelErr.Ok.tag() || task_get_msg(kmem, 1, 0) != csum {
+    let bad_rep = ipc_reply(kmem, 2, 12, 1, 0x99 as UInt64, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    if bad_rep.tag() != KernelErr.InvalidTask.tag() {
+        return 48 as UInt64
+    }
+    let s_park = ipc_send_with_cap(kmem, 10, 1, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    if s_park.tag() != KernelErr.Ok.tag() || task_get_state(kmem, 1) != TaskState.BlockedSend.tag() {
+        return 48 as UInt64
+    }
+    let rep = ipc_reply(kmem, 2, 12, 1, 0x99 as UInt64, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    if rep.tag() != KernelErr.Ok.tag() || task_get_msg(kmem, 1, 0) != csum
+        || task_get_state(kmem, 1) != TaskState.Ready.tag() {
         return 48 as UInt64
     }
     discard task_set_prio(kmem, 2, 5)
@@ -212,24 +229,31 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
 
     let t1 = keel_task_create(kmem, 1, 8, Asid.from(1 as UInt64))
     let t2 = keel_task_create(kmem, 2, 5, Asid.from(2 as UInt64))
-    if t1.tag() != KernelErr.Ok.tag() || t2.tag() != KernelErr.Ok.tag() {
+    let t3 = keel_task_create(kmem, 3, 4, Asid.from(3 as UInt64))
+    if t1.tag() != KernelErr.Ok.tag() || t2.tag() != KernelErr.Ok.tag() || t3.tag() != KernelErr.Ok.tag() {
         return 71 as UInt64
     }
-    // Mint `ksh` (tid=1) least-privilege capability slots:
-    //   slot 20: Console    (RIGHT_READ | RIGHT_WRITE)     -> UART Rx + Tx
-    //   slot 21: Endpoint 1 (RIGHT_SEND, badge=0x1337)     -> authorized IPC send
-    //   slot 22: Endpoint 1 (RIGHT_RECV)                   -> authorized IPC recv
-    //   slot 23: Endpoint 1 (RIGHT_READ only)              -> negative-control cap (`audit` #1)
-    //   slot 24: Ramfs      (RIGHT_READ)                   -> read-only `.rodata` RamFS
-    //   slot 25: Power      (RIGHT_GRANT)                  -> authorized `SYS_HALT`
-    //   slot 26: Power      (RIGHT_READ only)              -> negative-control cap (`audit` #5)
-    let c20 = cspace_mint_root(kmem, 20, CapKind.Console, 0 as UInt64, RIGHT_READ | RIGHT_WRITE, 0 as UInt64)
-    let c21 = cspace_mint_root(kmem, 21, CapKind.Endpoint, 1 as UInt64, RIGHT_SEND, 0x1337 as UInt64)
-    let c22 = cspace_mint_root(kmem, 22, CapKind.Endpoint, 1 as UInt64, RIGHT_RECV, 0 as UInt64)
-    let c23 = cspace_mint_root(kmem, 23, CapKind.Endpoint, 1 as UInt64, RIGHT_READ, 0 as UInt64)
-    let c24 = cspace_mint_root(kmem, 24, CapKind.Ramfs, 0 as UInt64, RIGHT_READ, 0 as UInt64)
-    let c25 = cspace_mint_root(kmem, 25, CapKind.Power, 0 as UInt64, RIGHT_GRANT, 0 as UInt64)
-    let c26 = cspace_mint_root(kmem, 26, CapKind.Power, 0 as UInt64, RIGHT_READ, 0 as UInt64)
+    // Mint per-task scoped least-privilege capability slots (KEEL-02):
+    //   `ksh` (tid=1):
+    //     slot 20: Console    (RIGHT_READ | RIGHT_WRITE) -> UART Rx + Tx
+    //     slot 21: Endpoint 1 (RIGHT_SEND, badge=0x1337) -> authorized IPC send
+    //     slot 22: Endpoint 1 (RIGHT_RECV)               -> authorized IPC recv
+    //     slot 23: Endpoint 1 (RIGHT_READ only)          -> negative-control cap (`audit` #1)
+    //     slot 24: Ramfs      (RIGHT_READ)               -> read-only `.rodata` RamFS
+    //     slot 25: Power      (RIGHT_GRANT)              -> authorized `SYS_HALT`
+    //     slot 26: Power      (RIGHT_READ only)          -> negative-control cap (`audit` #5)
+    //     slot 27: Introspect (RIGHT_READ)               -> authorized `ps`/`mem`/`caps`
+    //   `ipc-echo` (tid=2):
+    //     slot 40: Endpoint 2 (RIGHT_SEND | RIGHT_RECV)  -> foreign slot for cross-task isolation probe!
+    let c20 = cspace_mint_root(kmem, 1, 20, CapKind.Console, 0 as UInt64, RIGHT_READ | RIGHT_WRITE, 0 as UInt64)
+    let c21 = cspace_mint_root(kmem, 1, 21, CapKind.Endpoint, 1 as UInt64, RIGHT_SEND, 0x1337 as UInt64)
+    let c22 = cspace_mint_root(kmem, 1, 22, CapKind.Endpoint, 1 as UInt64, RIGHT_RECV, 0 as UInt64)
+    let c23 = cspace_mint_root(kmem, 1, 23, CapKind.Endpoint, 1 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c24 = cspace_mint_root(kmem, 1, 24, CapKind.Ramfs, 0 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c25 = cspace_mint_root(kmem, 1, 25, CapKind.Power, 0 as UInt64, RIGHT_GRANT, 0 as UInt64)
+    let c26 = cspace_mint_root(kmem, 1, 26, CapKind.Power, 0 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c27 = cspace_mint_root(kmem, 1, 27, CapKind.Introspect, 0 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c40 = cspace_mint_root(kmem, 2, 40, CapKind.Endpoint, 2 as UInt64, RIGHT_SEND | RIGHT_RECV, 0x2222 as UInt64)
     if c20.tag() != KernelErr.Ok.tag()
         || c21.tag() != KernelErr.Ok.tag()
         || c22.tag() != KernelErr.Ok.tag()
@@ -237,11 +261,12 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
         || c24.tag() != KernelErr.Ok.tag()
         || c25.tag() != KernelErr.Ok.tag()
         || c26.tag() != KernelErr.Ok.tag()
+        || c27.tag() != KernelErr.Ok.tag()
+        || c40.tag() != KernelErr.Ok.tag()
     {
         return 72 as UInt64
     }
 
-    boot_info_store(info_addr, BOOT_ACTIVE_TID, 1 as UInt64)
     let user_entry = boot_info_load(info_addr, BOOT_USER_ENTRY)
     let user_sp = boot_info_load(info_addr, BOOT_USER_SP)
     let user_scratch = boot_info_load(info_addr, BOOT_UDATA_START)
@@ -249,8 +274,29 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
         return 73 as UInt64
     }
 
+    // KEEL-01 live U-mode/EL0 negative probe: launch unprivileged `exit-probe` (tid=3, 0 caps)
+    // which invokes `SYS_EXIT(42)`; MUST mark only tid=3 Dead and MUST NOT trigger machine halt!
+    if arch_is_freestanding() {
+        boot_info_store(info_addr, BOOT_ACTIVE_TID, 3 as UInt64)
+        let r_exit = arch_enter_user(user_entry, user_sp, user_scratch)
+        if trap_ret_is_machine_halt(r_exit)
+            || (r_exit & TRAP_RET_EXIT_TAG) == (0 as UInt64)
+            || (r_exit & (0xFFFF as UInt64)) != (42 as UInt64)
+            || task_get_state(kmem, 3) != TaskState.Dead.tag()
+        {
+            return 75 as UInt64
+        }
+        let con = MmioUart.from(arch_uart_base())
+        console_puts(con, c"[KEEL] PASS sys_exit_no_halt (tid=3 Dead via SYS_EXIT, machine UP)")
+        console_put_nl(con)
+    }
+
+    boot_info_store(info_addr, BOOT_ACTIVE_TID, 1 as UInt64)
     let ret = arch_enter_user(user_entry, user_sp, user_scratch)
-    if (ret & TRAP_RET_EXIT_TAG) == (0 as UInt64) {
+    if !trap_ret_is_machine_halt(ret) {
+        if (ret & TRAP_RET_EXIT_TAG) != (0 as UInt64) {
+            return KEEL_RET_PARK
+        }
         return 74 as UInt64
     }
     let exit_code = ret & (0xFFFF as UInt64)
@@ -383,6 +429,11 @@ pub fn keel_main_body(
 
     // M2 Test 8: Drop into real hardware U-mode / EL0 and launch interactive `ksh` (`user/ksh.taut`)!
     let r_user = run_m2_userspace_shell(kmem, boot_info_addr)
+    if r_user == KEEL_RET_PARK {
+        console_puts(con, c"[KEEL] INFO shell exited via SYS_EXIT (no CAP_POWER halt); parking CPU")
+        console_put_nl(con)
+        return KEEL_RET_PARK
+    }
     if r_user != (0 as UInt64) {
         console_puts(con, c"[KEEL] FAIL m2_umode_shell code=")
         console_put_hex(con, r_user)

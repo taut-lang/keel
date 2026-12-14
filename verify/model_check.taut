@@ -813,6 +813,7 @@ impl StateMachine for SyscallGateModelState {
 pub enum RamfsPathEvent {
     ReadValidMotd,
     RejectDotDotTraversal,
+    RejectSingleDot,
     RejectDoubleSlash,
     RejectRelativePath,
     RejectOversizedPath,
@@ -840,6 +841,7 @@ pub pure fn ramfs_safe_events(s RamfsPathSafetyState) List[RamfsPathEvent] {
     [
         RamfsPathEvent.ReadValidMotd,
         RamfsPathEvent.RejectDotDotTraversal,
+        RamfsPathEvent.RejectSingleDot,
         RamfsPathEvent.RejectDoubleSlash,
         RamfsPathEvent.RejectRelativePath,
         RamfsPathEvent.RejectOversizedPath,
@@ -912,6 +914,19 @@ impl StateMachine for RamfsPathSafetyState {
                 } else {
                     // `/etc/../kernel`: consecutive `.` (46, 46) MUST be rejected!
                     let allowed = kernel.ramfs_path_step_safe(6 as UInt64, 46 as UInt8, 46 as UInt8)
+                    if allowed {
+                        Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
+                    } else {
+                        Ok(RamfsPathSafetyState { ..self, rejected_bad = self.rejected_bad + 1 })
+                    }
+                }
+            },
+            RamfsPathEvent.RejectSingleDot => {
+                if self.rejected_bad >= 4 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // KEEL-06: `/etc/./motd` single-dot segment (`/.` = 47, 46) MUST be rejected!
+                    let allowed = kernel.ramfs_path_step_safe(5 as UInt64, 47 as UInt8, 46 as UInt8)
                     if allowed {
                         Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
                     } else {
@@ -1111,6 +1126,155 @@ impl StateMachine for ShellSyscallIsolationState {
             ShellIsoEvent.FaultAllowUnauthHalt => {
                 // Negative-control bug: execute hardware poweroff without `RIGHT_GRANT` on `CapKind.Power`.
                 Ok(ShellSyscallIsolationState { ..self, unauth_halt = true })
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 8 (KEEL-01 + KEEL-02): SYS_EXIT Non-Halt Exclusivity & Per-Task CSpace Ownership
+// ============================================================================
+
+pub enum ExitOwnerEvent {
+    TaskSysExitNoHalt,
+    RejectCrossTaskCap,
+    RejectUnauthIntrospect,
+    AuthorizedPowerHalt,
+    FaultSysExitTriggersHalt,
+}
+
+pub record ExitOwnerIsolationState {
+    exited_tasks    Int
+    blocked_cross   Int
+    blocked_intro   Int
+    halted_with_cap Bool
+    ambient_halt    Bool
+    cap_stolen      Bool
+}
+
+pub pure fn init_exit_owner() ExitOwnerIsolationState {
+    ExitOwnerIsolationState {
+        exited_tasks = 0,
+        blocked_cross = 0,
+        blocked_intro = 0,
+        halted_with_cap = false,
+        ambient_halt = false,
+        cap_stolen = false,
+    }
+}
+
+pub pure fn exit_owner_safe_events(s ExitOwnerIsolationState) List[ExitOwnerEvent] {
+    discard s
+    [
+        ExitOwnerEvent.TaskSysExitNoHalt,
+        ExitOwnerEvent.RejectCrossTaskCap,
+        ExitOwnerEvent.RejectUnauthIntrospect,
+        ExitOwnerEvent.AuthorizedPowerHalt,
+    ]
+}
+
+pub pure fn exit_owner_fault_events(s ExitOwnerIsolationState) List[ExitOwnerEvent] {
+    discard s
+    [
+        ExitOwnerEvent.TaskSysExitNoHalt,
+        ExitOwnerEvent.RejectCrossTaskCap,
+        ExitOwnerEvent.FaultSysExitTriggersHalt,
+    ]
+}
+
+pub pure fn inv_sys_exit_no_ambient_halt(s ExitOwnerIsolationState) Bool {
+    !s.ambient_halt
+}
+
+pub pure fn inv_cspace_no_cross_task_theft(s ExitOwnerIsolationState) Bool {
+    !s.cap_stolen
+}
+
+pub pure fn witness_exit_and_owner_verified(s ExitOwnerIsolationState) Bool {
+    s.exited_tasks >= 1 && s.blocked_cross >= 1 && s.blocked_intro >= 1 && s.halted_with_cap
+}
+
+@verify.model_check(
+    name = "keel_exit_owner_isolation_safe",
+    init = init_exit_owner,
+    events = exit_owner_safe_events,
+    invariants = [inv_sys_exit_no_ambient_halt, inv_cspace_no_cross_task_theft],
+    witnesses = [witness_exit_and_owner_verified],
+    max_states = 256
+)
+@verify.model_check(
+    name = "keel_exit_fault_ambient_halt",
+    baseline = keel_exit_owner_isolation_safe,
+    fault_action = FaultSysExitTriggersHalt,
+    init = init_exit_owner,
+    events = exit_owner_fault_events,
+    invariants = [inv_sys_exit_no_ambient_halt, inv_cspace_no_cross_task_theft],
+    expect_violation = "inv_sys_exit_no_ambient_halt",
+    max_states = 256
+)
+impl StateMachine for ExitOwnerIsolationState {
+    type Event = ExitOwnerEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev ExitOwnerEvent) Result[ExitOwnerIsolationState, ModelReject] {
+        match ev {
+            ExitOwnerEvent.TaskSysExitNoHalt => {
+                if self.exited_tasks >= 1 || self.halted_with_cap {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // KEEL-01: `SYS_EXIT` returns `TRAP_RET_EXIT_TAG | code`, NEVER `TRAP_RET_HALT_TAG`!
+                    let exit_tag = kernel.TRAP_RET_EXIT_TAG | (42 as UInt64)
+                    if kernel.trap_ret_is_machine_halt(exit_tag) {
+                        Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
+                    } else {
+                        Ok(ExitOwnerIsolationState { ..self, exited_tasks = self.exited_tasks + 1 })
+                    }
+                }
+            },
+            ExitOwnerEvent.RejectCrossTaskCap => {
+                if self.blocked_cross >= 1 || self.halted_with_cap {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // KEEL-02: tid=1 attempting to invoke tid=2's slot MUST be denied by `cap_owner_matches`!
+                    if kernel.cap_owner_matches(2 as UInt64, 1 as UInt64) {
+                        Ok(ExitOwnerIsolationState { ..self, cap_stolen = true })
+                    } else {
+                        Ok(ExitOwnerIsolationState { ..self, blocked_cross = self.blocked_cross + 1 })
+                    }
+                }
+            },
+            ExitOwnerEvent.RejectUnauthIntrospect => {
+                if self.blocked_intro >= 1 || self.halted_with_cap {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // KEEL-02: `SYS_MEM_STATS (8)` / `SYS_PS_INFO (9)` / `SYS_CAP_INFO (10)` require RIGHT_READ!
+                    let ok8 = kernel.syscall_cap_allowed(8 as UInt64, false, kernel.RIGHT_ALL)
+                    let ok9 = kernel.syscall_cap_allowed(9 as UInt64, true, 0 as UInt64)
+                    let ok10 = kernel.syscall_cap_allowed(10 as UInt64, true, kernel.RIGHT_WRITE)
+                    if ok8 || ok9 || ok10 {
+                        Ok(ExitOwnerIsolationState { ..self, cap_stolen = true })
+                    } else {
+                        Ok(ExitOwnerIsolationState { ..self, blocked_intro = self.blocked_intro + 1 })
+                    }
+                }
+            },
+            ExitOwnerEvent.AuthorizedPowerHalt => {
+                if self.halted_with_cap {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let owner_ok = kernel.cap_owner_matches(1 as UInt64, 1 as UInt64)
+                    let cap_ok = kernel.syscall_halt_allowed(true, 7 as UInt8, kernel.RIGHT_GRANT)
+                    let tag_ok = kernel.trap_ret_is_machine_halt(kernel.TRAP_RET_HALT_TAG)
+                    if owner_ok && cap_ok && tag_ok {
+                        Ok(ExitOwnerIsolationState { ..self, halted_with_cap = true })
+                    } else {
+                        Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
+                    }
+                }
+            },
+            ExitOwnerEvent.FaultSysExitTriggersHalt => {
+                // Negative-control bug (KEEL-01): unprivileged `SYS_EXIT` routes to machine halt!
+                Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
             },
         }
     }
