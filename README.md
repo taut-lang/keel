@@ -171,12 +171,29 @@ Per Taut `D-53`, Keel reports each verification tier and trust boundary independ
 
 ---
 
-## Quickstart (Zero Python — Pure Taut Only!)
+## Quickstart (One-Command Boot — Zero Python!)
 
 Prerequisites: `taut`, `kova`, `clang` + `ld.lld`, `qemu-system-riscv64` / `qemu-system-aarch64`, and (for Tier 3) `lean` (`v4.36.0`).
 
+### One-Command Build + Live QEMU Boot (From a Fresh Checkout)
+`tools/boot_qemu/main.taut` automatically builds missing ELF64 kernel + shell images on first run (pass `KEEL_BUILD=1` or `--build` to force a rebuild):
+
 ```bash
-# 1. Build all 4 Pure-Taut tools (Zero-LLVM Kova, 0 Python!)
+# Auto-build & boot BOTH RISC-V 64 (Sv39 U-mode) + AArch64 (EL1-Stage1 EL0) via Zero-LLVM Kova
+# Runs all 8 boot self-tests + 13 interactive `ksh` commands + 5/5 live exploit-rejection `audit`!
+taut run tools/boot_qemu/main.taut
+
+# Single architecture (RISC-V 64 or AArch64):
+KEEL_ARCH=riscv64 taut run tools/boot_qemu/main.taut
+
+# Live interactive TTY shell — type `help`, `ls`, `cat /proc/proofs`, `audit`, `halt` at `keel> `:
+KEEL_ARCH=riscv64 KEEL_INTERACTIVE=1 taut run tools/boot_qemu/main.taut
+KEEL_ARCH=aarch64 KEEL_INTERACTIVE=1 taut run tools/boot_qemu/main.taut
+```
+
+### Full 3-Tier Formal Verification & Prebuilt Native Tools
+```bash
+# 1. Compile all 4 Pure-Taut CLI tools (Zero-LLVM Kova, 0 Python)
 mkdir -p build/tools \
   && taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel \
   && taut build tools/boot_qemu/main.taut    --opt O2 -o build/tools/boot_qemu \
@@ -190,10 +207,8 @@ taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding \
   && ./build/tools/verify_lean4 \
   && ./build/tools/check_pins --self-test
 
-# 3. Build ELF64 kernel + shell (0-undef gate) & boot live on QEMU (scripted OR --interactive!)
-./build/tools/build_kernel --arch all --backend kova \
-  && ./build/tools/boot_qemu --arch all --backend kova
-# Or type commands live at `keel> `:
+# 3. Direct CLI flags on prebuilt binaries (including `--build` and `--interactive`):
+./build/tools/boot_qemu --arch riscv64 --backend kova --build
 ./build/tools/boot_qemu --arch riscv64 --backend kova --interactive
 ```
 
@@ -202,8 +217,7 @@ taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding \
 ## Roadmap
 - **M0 (Done)**: Zero-heap capability microkernel core (MMU Sv39/AArch64 W^X, 256-frame bitmap allocator, 64-slot CSpace, 4-register IPC + priority/RR scheduler, MMIO UART `trait Console`), live QEMU boot, `43/43` Lean 4, `6/6` modelcheck, `19/19` pins.
 - **M1 (Done)**: Zero-LLVM Kova primary on BOTH RISC-V 64 & AArch64, live 3-level Sv39 & EL1 Stage-1 4 KiB W^X/PXN/UXN MMU activation, real `M->S->U` & `EL1->EL0` ring drop, real `ecall`/`svc #0` syscalls, `67/67` Lean 4, `10/10` modelcheck, `28/28` pins.
-- **M2 (Current)**: **0 Python files** (100% Pure-Taut tooling under `tools/`), UART Rx (NS16550A + PL011), verified `.rodata` RamFS with Lean 4 CWE-22 path-traversal proofs, interactive U-mode/EL0 shell (`user/ksh.taut`) with 11 commands + live 5-probe `audit` exploit-rejection demo, `94/94` Lean 4 theorems, `14/14` modelcheck, `36/36` pins, `docs/WHY_FORMAL_OS.md`.
-- **M3 (Next)**: Hardware timer preemption (`CLINT` / ARM Generic Timer IRQ), multi-process address-space context switch (ASID-tagged `satp` / `TTBR0_EL1`), multi-task userspace client/server IPC ping-pong, and verified ELF64 userloader.
+- **M2 (Frozen Security-Evaluation Baseline)**: **0 Python files** (100% Pure-Taut tooling under `tools/`), one-command `taut run` auto-build + QEMU boot, UART Rx (NS16550A + PL011), verified `.rodata` RamFS with Lean 4 CWE-22 path-traversal proofs, interactive U-mode/EL0 shell (`user/ksh.taut`) with 11 commands + live 5-probe `audit` exploit-rejection demo, `94/94` Lean 4 theorems, `14/14` modelcheck, `36/36` pins, `docs/WHY_FORMAL_OS.md`. **Feature scope is intentionally frozen at M2** to serve as a minimal, auditable formally verified microkernel baseline without OS feature bloat.
 
 ## License
 Apache-2.0 — see [LICENSE](LICENSE).

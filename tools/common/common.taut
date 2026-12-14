@@ -114,11 +114,27 @@ pub fn read_argv() List[Text] {
     read_c_argv_table(argc, argv_ptr)
 }
 
-// Returns CLI arguments excluding argv[0].
+// Returns CLI arguments excluding argv[0]. If invoked in-process via `taut run <file> -- <args...>`,
+// strips the outer `taut run ... --` prefix so tools parse flags identically across JIT, AOT, and Kova!
 pub fn cli_tail_args() List[Text] {
     let all = read_argv()
+    var start = 1
+    if len(all) >= 3 && (all[1] == "run" || all[1] == "test") {
+        var k = 2
+        while k < len(all) {
+            if all[k] == "--" {
+                start = k + 1
+                break
+            }
+            k = k + 1
+        }
+        if start == 1 {
+            // `taut run <file.taut>` with no `-- <args>` -> zero program arguments
+            return []
+        }
+    }
     var tail List[Text] = []
-    var i = 1
+    var i = start
     while i < len(all) {
         tail.push(all[i])
         i = i + 1

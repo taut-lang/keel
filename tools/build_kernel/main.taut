@@ -490,10 +490,13 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
 pub fn main() Int {
     common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "opt"])
-    let arch = parsed.get_opt_or("arch", "all")
-    let backend = parsed.get_opt_or("backend", "kova")
-    let opt = parsed.get_opt_or("opt", "O2")
-    let obj_only = parsed.has_flag("obj-only")
+    let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
+    let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
+    let default_opt = env.Env.get("KEEL_OPT").unwrap_or("O2")
+    let arch = parsed.get_opt_or("arch", default_arch)
+    let backend = parsed.get_opt_or("backend", default_backend)
+    let opt = parsed.get_opt_or("opt", default_opt)
+    let obj_only = parsed.has_flag("obj-only") || env.Env.get("KEEL_OBJ_ONLY").unwrap_or("0") == "1"
 
     if arch != "riscv64" && arch != "aarch64" && arch != "all" {
         io.eprintln(f"ERROR: invalid --arch `{arch}` (expected riscv64|aarch64|all)")
