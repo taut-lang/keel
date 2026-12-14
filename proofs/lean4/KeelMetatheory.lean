@@ -141,12 +141,11 @@ theorem keel_cap_pack_unpack_kind (valid : Bool) (kind rights : Int) :
     cap_meta_kind (cap_pack_meta valid kind rights) = tautBand kind 255 := by
   dsimp only [cap_meta_kind, cap_pack_meta]
   apply taut_bv_band_eq_band
-  rw [taut_bv_ofInt_shr, taut_bv_ofInt_bor, taut_bv_ofInt_bor, taut_bv_ofInt_shl,
+  rw [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_bor, taut_bv_ofInt_shl,
       taut_bv_ofInt_shl, taut_bv_ofInt_band]
   apply BitVec.eq_of_getLsbD_eq; intro i hi
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
-             BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
-             decide_false, Bool.not_false, Bool.true_and]
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
   have hmask : (BitVec.ofInt 64 255).getLsbD i = decide (i < 8) :=
     taut_bv_mask_getLsbD 8 i (by omega)
   by_cases hi8 : i < 8
@@ -159,9 +158,9 @@ theorem keel_cap_pack_unpack_kind (valid : Bool) (kind rights : Int) :
     have hge8 : ¬ ((8 : Int).toNat + i < (8 : Int).toNat) := by omega
     have hsub : (8 : Int).toNat + i - (8 : Int).toNat = i := by omega
     have h8i : (8 : Int).toNat + i = 8 + i := by omega
-    simp only [hlt64, ite_true, hlt16, hge8, hsub, hmask, hi8, decide_true, decide_false,
+    simp only [hlt64, hlt16, hge8, hsub, hmask, hi8, decide_true, decide_false,
                Bool.not_false, Bool.not_true, Bool.false_and, Bool.true_and,
-               Bool.and_true, Bool.or_false]
+               Bool.and_true, Bool.and_false, Bool.or_false]
     rw [h8i, hv_zero, Bool.false_or]
   · simp only [hmask, hi8, decide_false, Bool.and_false]
 
@@ -169,12 +168,11 @@ theorem keel_cap_pack_unpack_rights (valid : Bool) (kind rights : Int) :
     cap_meta_rights (cap_pack_meta valid kind rights) = tautBand rights 63 := by
   dsimp only [cap_meta_rights, cap_pack_meta]
   apply taut_bv_band_eq_band
-  rw [taut_bv_ofInt_shr, taut_bv_ofInt_bor, taut_bv_ofInt_bor, taut_bv_ofInt_shl,
+  rw [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_bor, taut_bv_ofInt_shl,
       taut_bv_ofInt_shl, taut_bv_ofInt_band, taut_bv_ofInt_band]
   apply BitVec.eq_of_getLsbD_eq; intro i hi
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
-             BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
-             decide_false, Bool.not_false, Bool.true_and]
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
   have hmask : (BitVec.ofInt 64 63).getLsbD i = decide (i < 6) :=
     taut_bv_mask_getLsbD 6 i (by omega)
   by_cases hi6 : i < 6
@@ -191,7 +189,7 @@ theorem keel_cap_pack_unpack_rights (valid : Bool) (kind rights : Int) :
     have hsub8 : (16 : Int).toNat + i - (8 : Int).toNat = 8 + i := by omega
     have hsub16 : (16 : Int).toNat + i - (16 : Int).toNat = i := by omega
     have h16i : (16 : Int).toNat + i = 16 + i := by omega
-    simp only [hlt64, ite_true, hge8, hge16, hsub8, hsub16, hmask, hi6, decide_true, decide_false,
+    simp only [hlt64, hge8, hge16, hsub8, hsub16, hmask, hi6, decide_true, decide_false,
                Bool.not_false, Bool.true_and, Bool.and_true]
     rw [h16i, hv_zero, hk_zero, Bool.and_false, Bool.false_or, Bool.false_or]
   · simp only [hmask, hi6, decide_false, Bool.and_false]
@@ -362,17 +360,17 @@ theorem keel_page_aligned_sound (addr : Int) :
 -- Pinned to `kernel/mmu.taut::sv39_vpn0_raw`
 theorem keel_sv39_vpn0_bounds (va : Int) :
     sv39_vpn0_raw va ≤ 511 :=
-  (tautBand_nonneg_mask_le (tautShr va 12) 511 (by omega)).2
+  (tautBand_nonneg_mask_le (tautUshr va 12) 511 (by omega)).2
 
 -- Pinned to `kernel/mmu.taut::sv39_vpn1_raw`
 theorem keel_sv39_vpn1_bounds (va : Int) :
     sv39_vpn1_raw va ≤ 511 :=
-  (tautBand_nonneg_mask_le (tautShr va 21) 511 (by omega)).2
+  (tautBand_nonneg_mask_le (tautUshr va 21) 511 (by omega)).2
 
 -- Pinned to `kernel/mmu.taut::sv39_vpn2_raw`
 theorem keel_sv39_vpn2_bounds (va : Int) :
     sv39_vpn2_raw va ≤ 511 :=
-  (tautBand_nonneg_mask_le (tautShr va 30) 511 (by omega)).2
+  (tautBand_nonneg_mask_le (tautUshr va 30) 511 (by omega)).2
 
 -- Discharges `taut_obl_sv39_vpn{0,1,2}_ensures_0`
 theorem keel_sv39_vpn0_wrapper_bounds (va : Int) : sv39_vpn0 va ≤ 511 :=
@@ -460,14 +458,13 @@ theorem keel_sv39_make_leaf_ppn_roundtrip (ppn : Int) (r w x u : Bool) :
     sv39_raw_ppn (sv39_make_leaf_raw ppn r w x u) = tautBand ppn 17592186044415 := by
   dsimp only [sv39_raw_ppn, sv39_make_leaf_raw]
   apply taut_bv_band_eq_band
-  rw [taut_bv_ofInt_shr]
+  rw [taut_bv_ofInt_ushr]
   repeat rw [taut_bv_ofInt_bor]
   repeat rw [taut_bv_ofInt_shl]
   rw [taut_bv_ofInt_band]
   apply BitVec.eq_of_getLsbD_eq; intro i hi
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
-             BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
-             decide_false, Bool.not_false, Bool.true_and]
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
   have hmask : (BitVec.ofInt 64 17592186044415).getLsbD i = decide (i < 44) :=
     taut_bv_mask_getLsbD 44 i (by omega)
   by_cases hi44 : i < 44
@@ -497,7 +494,7 @@ theorem keel_sv39_make_leaf_ppn_roundtrip (ppn : Int) (r w x u : Bool) :
       · exact bv_ofInt_zero_getLsbD (3 + i)
       · exact taut_bv_getLsbD_ofInt_zero 1 1 (3 + i) (by omega) (by omega) (by omega)
     have h10 : (10 : Int).toNat + i = 10 + i := by omega
-    simp only [hlt64, ite_true, hmask, hi44, decide_true, decide_false,
+    simp only [hlt64, hmask, hi44, decide_true, decide_false,
                show ¬ ((10 : Int).toNat + i < (1 : Int).toNat) by omega,
                show ¬ ((10 : Int).toNat + i < (2 : Int).toNat) by omega,
                show ¬ ((10 : Int).toNat + i < (3 : Int).toNat) by omega,
@@ -539,18 +536,17 @@ private theorem a64_leaf_bit7 (ppn : Int) (writable executable user : Bool) :
     rw [hm, hrhs, Bool.and_false]
 
 private theorem a64_leaf_nx_bits (ppn : Int) (writable executable user : Bool) :
-    tautBand (tautShr (a64_make_leaf_raw ppn writable executable user) 53) 3 =
+    tautBand (tautUshr (a64_make_leaf_raw ppn writable executable user) 53) 3 =
     (if !executable then 3 else if user then 1 else 2) := by
   dsimp only [a64_make_leaf_raw]
   apply tautBand_eq_of_bv _ _ _ (by cases executable <;> cases user <;> omega)
-  rw [taut_bv_ofInt_shr]
+  rw [taut_bv_ofInt_ushr]
   repeat rw [taut_bv_ofInt_bor]
   repeat rw [taut_bv_ofInt_shl]
   rw [taut_bv_ofInt_band]
   apply BitVec.eq_of_getLsbD_eq; intro i hi
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
-             BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
-             decide_false, Bool.not_false, Bool.true_and]
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
   have hmask : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) :=
     taut_bv_mask_getLsbD 2 i (by omega)
   by_cases hi2 : i < 2
@@ -570,7 +566,7 @@ private theorem a64_leaf_nx_bits (ppn : Int) (writable executable user : Bool) :
 theorem keel_a64_make_leaf_wx (ppn : Int) (writable executable user : Bool)
     (hwx : ¬ (writable ∧ executable)) :
     tautBand (a64_make_leaf_raw ppn writable executable user) 128 ≠ 0 ∨
-    tautBand (tautShr (a64_make_leaf_raw ppn writable executable user) 53) 3 = 3 := by
+    tautBand (tautUshr (a64_make_leaf_raw ppn writable executable user) 53) 3 = 3 := by
   rw [a64_leaf_bit7, a64_leaf_nx_bits]
   cases writable <;> cases executable
   · left; decide
@@ -580,11 +576,11 @@ theorem keel_a64_make_leaf_wx (ppn : Int) (writable executable user : Bool)
 
 -- Compositional M1 Metatheorem: EVERY AArch64 user page enforces PXN=1 (EL1 NEVER executes EL0 code!)
 theorem keel_a64_user_page_pxn_enforced (ppn : Int) (writable executable : Bool) :
-    tautBand (tautShr (a64_make_leaf_raw ppn writable executable true) 53) 1 = 1 := by
+    tautBand (tautUshr (a64_make_leaf_raw ppn writable executable true) 53) 1 = 1 := by
   have h := a64_leaf_nx_bits ppn writable executable true
-  have hbv : BitVec.ofInt 64 (tautShr (a64_make_leaf_raw ppn writable executable true) 53) &&&
+  have hbv : BitVec.ofInt 64 (tautUshr (a64_make_leaf_raw ppn writable executable true) 53) &&&
       BitVec.ofInt 64 1 = BitVec.ofInt 64 1 := by
-    have h3 : BitVec.ofInt 64 (tautBand (tautShr (a64_make_leaf_raw ppn writable executable true) 53) 3) &&&
+    have h3 : BitVec.ofInt 64 (tautBand (tautUshr (a64_make_leaf_raw ppn writable executable true) 53) 3) &&&
         BitVec.ofInt 64 1 = BitVec.ofInt 64 1 := by
       rw [h]; cases executable <;> decide
     rw [taut_bv_ofInt_band] at h3
@@ -594,11 +590,11 @@ theorem keel_a64_user_page_pxn_enforced (ppn : Int) (writable executable : Bool)
 
 -- Compositional M1 Metatheorem: EVERY AArch64 kernel page enforces UXN=1 (EL0 NEVER executes EL1 code!)
 theorem keel_a64_kernel_page_uxn_enforced (ppn : Int) (writable executable : Bool) :
-    tautBand (tautShr (a64_make_leaf_raw ppn writable executable false) 53) 2 = 2 := by
+    tautBand (tautUshr (a64_make_leaf_raw ppn writable executable false) 53) 2 = 2 := by
   have h := a64_leaf_nx_bits ppn writable executable false
-  have hbv : BitVec.ofInt 64 (tautShr (a64_make_leaf_raw ppn writable executable false) 53) &&&
+  have hbv : BitVec.ofInt 64 (tautUshr (a64_make_leaf_raw ppn writable executable false) 53) &&&
       BitVec.ofInt 64 2 = BitVec.ofInt 64 2 := by
-    have h3 : BitVec.ofInt 64 (tautBand (tautShr (a64_make_leaf_raw ppn writable executable false) 53) 3) &&&
+    have h3 : BitVec.ofInt 64 (tautBand (tautUshr (a64_make_leaf_raw ppn writable executable false) 53) 3) &&&
         BitVec.ofInt 64 2 = BitVec.ofInt 64 2 := by
       rw [h]; cases executable <;> decide
     rw [taut_bv_ofInt_band] at h3
@@ -609,7 +605,7 @@ theorem keel_a64_kernel_page_uxn_enforced (ppn : Int) (writable executable : Boo
 -- Pinned to `kernel/mmu.taut::a64_raw_is_wx_safe`
 theorem keel_a64_raw_wx_check (raw : Int) :
     a64_raw_is_wx_safe raw =
-    (((tautBand raw 128) != 0) || ((tautBand (tautShr raw 53) 3) == 3)) :=
+    (((tautBand raw 128) != 0) || ((tautBand (tautUshr raw 53) 3) == 3)) :=
   rfl
 
 -- Compositional Metatheorem: Every AArch64 leaf constructed under W^X passes `a64_raw_is_wx_safe`
@@ -626,14 +622,13 @@ theorem keel_a64_make_leaf_ppn_roundtrip (ppn : Int) (writable executable user :
     a64_raw_ppn (a64_make_leaf_raw ppn writable executable user) = tautBand ppn 68719476735 := by
   dsimp only [a64_raw_ppn, a64_make_leaf_raw]
   apply taut_bv_band_eq_band
-  rw [taut_bv_ofInt_shr]
+  rw [taut_bv_ofInt_ushr]
   repeat rw [taut_bv_ofInt_bor]
   repeat rw [taut_bv_ofInt_shl]
   rw [taut_bv_ofInt_band]
   apply BitVec.eq_of_getLsbD_eq; intro i hi
-  simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
-             BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
-             decide_false, Bool.not_false, Bool.true_and]
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
   have hmask : (BitVec.ofInt 64 68719476735).getLsbD i = decide (i < 36) :=
     taut_bv_mask_getLsbD 36 i (by omega)
   by_cases hi36 : i < 36
@@ -652,7 +647,7 @@ theorem keel_a64_make_leaf_ppn_roundtrip (ppn : Int) (writable executable user :
       · exact bv_ofInt_zero_getLsbD (1 + i)
       · exact taut_bv_getLsbD_ofInt_zero 1 1 (1 + i) (by omega) (by omega) (by omega)
     have h12 : (12 : Int).toNat + i = 12 + i := by omega
-    simp only [hlt64, ite_true, hmask, hi36, decide_true, decide_false,
+    simp only [hlt64, hmask, hi36, decide_true, decide_false,
                show ¬ ((12 : Int).toNat + i < (6 : Int).toNat) by omega,
                show ¬ ((12 : Int).toNat + i < (8 : Int).toNat) by omega,
                show ¬ ((12 : Int).toNat + i < (10 : Int).toNat) by omega,
@@ -735,19 +730,18 @@ theorem keel_a64_table_desc_valid (next_table_pa : Int) :
 
 -- Pinned to `kernel/mmu.taut::a64_make_device_leaf_raw` (EL1-only, PXN=1 & UXN=1)
 theorem keel_a64_device_leaf_nx (ppn : Int) :
-    tautBand (tautShr (a64_make_device_leaf_raw ppn) 53) 3 = 3 ∧
+    tautBand (tautUshr (a64_make_device_leaf_raw ppn) 53) 3 = 3 ∧
     tautBand (a64_make_device_leaf_raw ppn) 64 = 0 := by
   constructor
   · dsimp only [a64_make_device_leaf_raw]
     apply tautBand_eq_of_bv _ _ _ (by omega)
-    rw [taut_bv_ofInt_shr]
+    rw [taut_bv_ofInt_ushr]
     repeat rw [taut_bv_ofInt_bor]
     repeat rw [taut_bv_ofInt_shl]
     rw [taut_bv_ofInt_band]
     apply BitVec.eq_of_getLsbD_eq; intro i hi
-    simp only [BitVec.getLsbD_and, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_or,
-               BitVec.getLsbD_shiftLeft, show ¬ (64 ≤ i) by omega,
-               decide_false, Bool.not_false, Bool.true_and]
+    simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+               BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
     have hmask : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) :=
       taut_bv_mask_getLsbD 2 i (by omega)
     by_cases hi2 : i < 2
@@ -821,7 +815,7 @@ theorem keel_a64_record_raw_eq_leaf (ppn : Int) (writable executable user : Bool
 theorem keel_a64_record_raw_wx (ppn : Int) (writable executable user : Bool)
     (hwx : ¬ (writable ∧ executable)) :
     tautBand (a64_pte_record_raw ppn writable executable user) 128 ≠ 0 ∨
-    tautBand (tautShr (a64_pte_record_raw ppn writable executable user) 53) 3 = 3 := by
+    tautBand (tautUshr (a64_pte_record_raw ppn writable executable user) 53) 3 = 3 := by
   rw [keel_a64_record_raw_eq_leaf]
   exact keel_a64_make_leaf_wx ppn writable executable user hwx
 

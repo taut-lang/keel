@@ -2,116 +2,18 @@
 // Shared by `tools/{build_kernel,boot_qemu,check_pins,verify_lean4}`.
 
 import std.mem
+import std.os.args
 import std.os.env
 import std.os.fs
 import std.os.io
 import std.os.process
 import std.text
 
-@target(os = "macos")
-extern "C" fn _NSGetArgc() Ptr[Int32]
-
-@target(os = "macos")
-extern "C" fn _NSGetArgv() Ptr[UInt8]
-
 @target(os = "unix")
 extern "C" fn system(cmd Ptr[UInt8]) Int32
 
-@target(os = "windows")
-extern "C" fn __p___argc() Ptr[Int32]
-
-@target(os = "windows")
-extern "C" fn __p___argv() Ptr[UInt8]
-
-fn read_host_ptr(addr Int) Int {
-    unsafe { (addr as Ptr[Int]).read() }
-}
-
-fn read_c_argv_table(argc Int, argv_ptr Int) List[Text] {
-    var out List[Text] = []
-    if argc <= 0 || argv_ptr == 0 {
-        return out
-    }
-    var i = 0
-    while i < argc {
-        let s_ptr = read_host_ptr(argv_ptr + i * 8)
-        if s_ptr != 0 {
-            var tb = text.TextBuilder.new()
-            var j = 0
-            while j < 4096 {
-                let b = unsafe { ((s_ptr + j) as Ptr[UInt8]).read() as Int }
-                if b == 0 {
-                    break
-                }
-                tb.push_byte(b)
-                j = j + 1
-            }
-            out.push(tb.finish())
-        }
-        i = i + 1
-    }
-    out
-}
-
-@target(os = "macos")
 pub fn read_argv() List[Text] {
-    let p_argc = unsafe { _NSGetArgc() }
-    let p_argv = unsafe { _NSGetArgv() }
-    if (p_argc as Int) == 0 || (p_argv as Int) == 0 {
-        return []
-    }
-    let argc = unsafe { p_argc.read() as Int }
-    let argv_ptr = read_host_ptr(p_argv as Int)
-    read_c_argv_table(argc, argv_ptr)
-}
-
-@target(os = "linux")
-pub fn read_argv() List[Text] {
-    var out List[Text] = []
-    match fs.File.open("/proc/self/cmdline", "r") {
-        Err(_) => out
-        Ok(f) => {
-            var tb = text.TextBuilder.new()
-            var has_bytes = false
-            while true {
-                let chunk = f.read(4096)
-                let got = chunk.len()
-                if got <= 0 {
-                    break
-                }
-                var k = 0
-                while k < got {
-                    let b = chunk[k] as Int
-                    if b == 0 {
-                        out.push(tb.finish())
-                        tb = text.TextBuilder.new()
-                        has_bytes = false
-                    } else {
-                        tb.push_byte(b)
-                        has_bytes = true
-                    }
-                    k = k + 1
-                }
-            }
-            if has_bytes {
-                out.push(tb.finish())
-            }
-            discard f.close()
-            out
-        }
-    }
-}
-
-@target(os = "windows")
-pub fn read_argv() List[Text] {
-    let p_argc = unsafe { __p___argc() }
-    let p_argv = unsafe { __p___argv() }
-    if (p_argc as Int) == 0 || (p_argv as Int) == 0 {
-        return []
-    }
-    let argc = unsafe { p_argc.read() as Int }
-    let argv_ptr = read_host_ptr(p_argv as Int)
-    read_c_argv_table(argc, argv_ptr)
+    args.argv()
 }
 
 // Returns CLI arguments excluding argv[0]. If invoked in-process via `taut run <file> -- <args...>`,
@@ -216,6 +118,18 @@ pub fn require_tool(name Text, candidates List[Text]) Result[Text, Text] {
         Some(p) => Ok(p)
         None => Err(f"required tool `{name}` not found in PATH")
     }
+}
+
+pub fn require_env_or_tool(env_var Text, name Text, candidates List[Text]) Result[Text, Text] {
+    match env.Env.get(env_var) {
+        Some(v) => {
+            if len(v) > 0 && fs.is_file(v) {
+                return Ok(v)
+            }
+        }
+        None => {}
+    }
+    require_tool(name, candidates)
 }
 
 pub pure fn shell_quote(s Text) Text {

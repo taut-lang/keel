@@ -127,7 +127,7 @@ fn run_main() Result[Int, Text] {
     discard fs.mkdir_all(build_dir)
 
     let home = env.Env.get("HOME").unwrap_or("")
-    let taut = common.require_tool("taut", ["taut", f"{home}/.local/bin/taut"])?
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
 
     match common.find_tool(["lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"]) {
         Some(_) => {

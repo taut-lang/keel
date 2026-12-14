@@ -28,10 +28,10 @@ A classic criticism of formal OS proofs is **"model drift"** — proving theorem
 Keel closes this gap with **three interlocking compiler-enforced mechanisms**:
 
 1. **Direct Production Export (`--export-lean4`)**: `tools/verify_lean4/main.taut` invokes `taut check kernel/boot.taut --export-lean4` on every CI run to generate `TautSpecDefs.olean` directly from the exact `.taut` files compiled into `keel-{riscv64,aarch64}.elf`. `proofs/lean4/KeelMetatheory.lean` imports `TautSpecDefs` directly — **zero duplicated model definitions**.
-2. **Canonical Lexer-Token SHA-256 Pins (`36/36`, `D-58`)**: Every pinned kernel function carries `@verify.pin("proofs/lean4/KeelMetatheory.lean#<theorem>")` hashed over its canonical token stream in `verify/pins.txt`. `tools/check_pins/main.taut --self-test` verifies on every CI run that:
+2. **Canonical Lexer-Token SHA-256 Pins (`38/38`, `D-58`)**: Every pinned kernel function carries `@verify.pin("proofs/lean4/KeelMetatheory.lean#<theorem>")` hashed over its canonical token stream in `verify/pins.txt`. `tools/check_pins/main.taut --self-test` verifies on every CI run that:
    - comments/formatting changes remain hash-invariant, while
    - flipping **even a single operator token** (`&` -> `|`) immediately fails CI closed!
-3. **Fault-Injected Negative Controls (`7` safety + `7` fault models = `14/14`)**: Every Tier-2 `@verify.model_check` safety proof is paired with an explicit `expect_violation` fault-injected twin (`FaultEscalateC1`, `FaultDoubleFree0`, `FaultLostWakeup`, `FaultMapWxPage`, `FaultBypassCapCheck`, `FaultAllowDotDot`, `FaultAllowUnauthHalt`) proving that the model invariants are non-vacuous and actually catch real bugs!
+3. **Fault-Injected Negative Controls (`8` safety + `8` fault models = `16/16`)**: Every Tier-2 `@verify.model_check` safety proof is paired with an explicit `expect_violation` fault-injected twin (`FaultEscalateC1`, `FaultDoubleFree0`, `FaultLostWakeup`, `FaultMapWxPage`, `FaultBypassCapCheck`, `FaultAllowDotDot`, `FaultAllowUnauthHalt`, `FaultCrossTaskCapAccess`) proving that the model invariants are non-vacuous and actually catch real bugs!
 
 ---
 
@@ -50,7 +50,7 @@ Building Keel end-to-end with strict formal verification, 0-undefined-symbol ELF
 | **`DEF-69`** | `kova` ELF64 | Custom `.text.boot` section call relocation bug | **Closed** (`kova#24`) |
 | **`DEF-70`** | `kova` RV64 | `.rodata` paired `R_RISCV_PCREL_LO12_I` relocation bug | **Closed** (`kova#24`) |
 | **`DEF-71`** | `taut-prove` Lean 4 | `: N` bitfield `.raw()` misclassified as `@distinct` `.raw()` in `--export-lean4` | **Closed** (`taut#254`) |
-| **`DEF-73`** | `kova` ELF64 | `.L_ro_cstr_*` emitted as `STB_GLOBAL` instead of `STB_LOCAL` (multi-object link clash) | **Tracked**; auto-namespaced in `tools/build_kernel` |
+| **`DEF-73`** | `kova` ELF64 | `.L_ro_cstr_*` emitted as `STB_GLOBAL` instead of `STB_LOCAL` (multi-object link clash) | **Closed** (`kova` `STB_LOCAL`; `.strtab` workaround deleted from `tools/build_kernel`) |
 | **`DEF-74`** | `taut-llvm` Darwin | `@codegen.link_section(".text.boot")` emitted raw ELF section syntax on Mach-O host | **Tracked**; gated under `@target(os = "freestanding")` |
 | **`DEF-75`** | `taut-kova` split test | Multi-unit `taut test --backend kova` code `-3` on cross-module auto-derived `.from_tag`/`.name` | **Tracked** |
 | **`DEF-76`** | `taut-llvm` freestanding | `--no-runtime` missing `"no-builtins"` LLVM attr (`-O2` LoopIdiomRecognize synthesized `memset` on `[0u8; 512]`) | **Tracked**; caught fail-closed by `tools/build_kernel` 0-undef gate! |
@@ -61,10 +61,10 @@ Building Keel end-to-end with strict formal verification, 0-undefined-symbol ELF
 ## 4. Honest Trust Boundary (`D-53` Transparency)
 
 Formal verification is only credible when its **Trusted Computing Base (TCB)** is explicit and minimized:
-- **Verified Pure-Taut Core**: `kernel/*.taut` (100% `@mem.no_heap`), `user/ksh.taut` (100% `@mem.no_heap`), verified across Tier 1 (`L0Fast` + `L1-Z3`, `0 Unknown`), Tier 2 (`14/14` exhaustive BFS), and Tier 3 (`94/94` Lean 4 `v4.36.0` theorems, `0 sorryAx`, allowlisted axioms `{propext, Classical.choice, Quot.sound}` only).
+- **Verified Pure-Taut Core**: `kernel/*.taut` (100% `@mem.no_heap`), `user/ksh.taut` (100% `@mem.no_heap`), verified across Tier 1 (`L0Fast` + `L1-Z3`, `0 Unknown`), Tier 2 (`16/16` exhaustive BFS), and Tier 3 (`106/106` Lean 4 `v4.36.0` theorems, `0 sorryAx`, allowlisted axioms `{propext, Classical.choice, Quot.sound}` only).
 - **Explicit TCB (Unverified by Lean 4, Audited by Gate/Hardware)**:
-  1. Minimal assembly HAL (`arch/riscv64/hal.S`: **257 LOC**; `arch/aarch64/hal.S`: **251 LOC**) for boot BSS zeroing, M->S PMP/`medeleg`, `satp`/`TTBR0_EL1` CSR writes, 32-register trap save/restore, `sret`/`eret`, and `keel_ecall`.
-  2. Linker scripts (`arch/{riscv64,aarch64}/linker.ld`: 92 LOC each) enforcing 4 KiB page separation between kernel and user sections.
-  3. Compilers (`taut`, `kova`, `clang`/`ld.lld`), QEMU hardware emulation, and the Lean 4 kernel checker.
+  1. Minimal assembly HAL (`arch/riscv64/hal.S`: **278 LOC**; `arch/aarch64/hal.S`: **304 LOC**, assembled natively via Zero-LLVM `kova as` with zero `clang`!) for boot BSS zeroing, M->S PMP/`medeleg`, `satp`/`TTBR0_EL1` CSR writes, 32-register trap save/restore, `sret`/`eret`, and `keel_ecall`.
+  2. Linker scripts (`arch/{riscv64,aarch64}/linker.ld`: 107 LOC each) enforcing 4 KiB page separation between kernel and user sections.
+  3. Compilers & linkers (`taut`, `kova` + `kova as`, `ld.lld`), QEMU hardware emulation, and the Lean 4 kernel checker.
 
 Every layer's metrics are reported independently per Taut **`D-53`** — we never sum heterogeneous proof layers into an inflated headline number.

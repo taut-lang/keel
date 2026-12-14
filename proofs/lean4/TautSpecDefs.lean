@@ -44,6 +44,7 @@ def tautBor  (a b : Int) : Int := (BitVec.ofInt 64 a ||| BitVec.ofInt 64 b).toIn
 def tautBxor (a b : Int) : Int := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toInt
 def tautShl  (a b : Int) : Int := (BitVec.ofInt 64 a <<< b.toNat).toInt
 def tautShr  (a b : Int) : Int := ((BitVec.ofInt 64 a).sshiftRight b.toNat).toInt
+def tautUshr (a b : Int) : Int := ((BitVec.ofInt 64 a).ushiftRight b.toNat).toInt
 
 theorem taut_bv_ofInt_bor (a b : Int) :
     BitVec.ofInt 64 (tautBor a b) = BitVec.ofInt 64 a ||| BitVec.ofInt 64 b := BitVec.ofInt_toInt
@@ -55,6 +56,8 @@ theorem taut_bv_ofInt_shl (a b : Int) :
     BitVec.ofInt 64 (tautShl a b) = BitVec.ofInt 64 a <<< b.toNat := BitVec.ofInt_toInt
 theorem taut_bv_ofInt_shr (a b : Int) :
     BitVec.ofInt 64 (tautShr a b) = (BitVec.ofInt 64 a).sshiftRight b.toNat := BitVec.ofInt_toInt
+theorem taut_bv_ofInt_ushr (a b : Int) :
+    BitVec.ofInt 64 (tautUshr a b) = (BitVec.ofInt 64 a).ushiftRight b.toNat := BitVec.ofInt_toInt
 theorem taut_bv_and_idem (a m : BitVec 64) :
     (a &&& m) &&& m = a &&& m := by
   rw [BitVec.and_assoc, BitVec.and_self]
@@ -88,6 +91,12 @@ theorem taut_bv_shr_eq_int (a s b : Int)
     (h : (BitVec.ofInt 64 a).sshiftRight s.toNat = BitVec.ofInt 64 b) :
     tautShr a s = b := by
   dsimp only [tautShr]; rw [h]; exact taut_ofInt_toInt_nonneg b hb
+
+theorem taut_bv_ushr_eq_int (a s b : Int)
+    (hb : 0 ≤ b ∧ b < ((2^63 : Nat) : Int))
+    (h : (BitVec.ofInt 64 a).ushiftRight s.toNat = BitVec.ofInt 64 b) :
+    tautUshr a s = b := by
+  dsimp only [tautUshr]; rw [h]; exact taut_ofInt_toInt_nonneg b hb
 
 theorem taut_bv_extract_or (a b m : BitVec 64) (s : Nat) :
     ((a ||| b).sshiftRight s) &&& m = ((a.sshiftRight s) &&& m) ||| ((b.sshiftRight s) &&& m) := by
@@ -650,16 +659,16 @@ def cap_meta_valid («meta» : Int) : Bool :=
   ((tautBand «meta» 1) != 0)
 
 def cap_meta_kind («meta» : Int) : Int :=
-  (tautBand (tautShr «meta» 8) 255)
+  (tautBand (tautUshr «meta» 8) 255)
 
 def cap_meta_rights («meta» : Int) : Int :=
-  (tautBand (tautShr «meta» 16) 63)
+  (tautBand (tautUshr «meta» 16) 63)
 
 def cap_pack_link (owner_tid : Int) (parent_slot : Int) : Int :=
   (tautBor (tautShl (tautBand owner_tid 4294967295) 32) (tautBand parent_slot 4294967295))
 
 def cap_link_owner (link : Int) : Int :=
-  (tautBand (tautShr link 32) 4294967295)
+  (tautBand (tautUshr link 32) 4294967295)
 
 def cap_link_parent (link : Int) : Int :=
   (tautBand link 4294967295)
@@ -685,7 +694,7 @@ def frame_word_idx (idx : Int) : Int :=
 -- Taut Obligation: frame_word_idx::ensures_0 [ensures] sha256=478ed9b1c71e0d6a
 theorem taut_obl_frame_word_idx_ensures_0 (idx : Int) (h_req_0 : ((idx ≥ 0) ∧ (idx < 256))) : (let result := (frame_word_idx idx); ((result ≥ 0) ∧ (result < 4))) := by
   dsimp only [frame_word_idx]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def frame_bit_pos (idx : Int) : Int :=
@@ -694,7 +703,7 @@ def frame_bit_pos (idx : Int) : Int :=
 -- Taut Obligation: frame_bit_pos::ensures_0 [ensures] sha256=d27a254bb4361529
 theorem taut_obl_frame_bit_pos_ensures_0 (idx : Int) (h_req_0 : ((idx ≥ 0) ∧ (idx < 256))) : (let result := (frame_bit_pos idx); ((result ≥ 0) ∧ (result < 64))) := by
   dsimp only [frame_bit_pos]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def frame_conservation_ok (free_n : Int) (used_n : Int) (total_n : Int) : Bool :=
@@ -710,7 +719,7 @@ def frame_alloc_next_free (free_n : Int) (used_n : Int) (total_n : Int) : Int :=
 -- Taut Obligation: frame_alloc_next_free::ensures_0 [ensures] sha256=116f9e2584aeb499
 theorem taut_obl_frame_alloc_next_free_ensures_0 (free_n : Int) (used_n : Int) (total_n : Int) (h_req_0 : ((total_n > 0) ∧ (total_n ≤ 256))) (h_req_1 : (((free_n > 0) ∧ (used_n ≥ 0)) ∧ ((free_n + used_n) = total_n))) : (let result := (frame_alloc_next_free free_n used_n total_n); ((result ≥ 0) ∧ ((result + (used_n + 1)) = total_n))) := by
   dsimp only [frame_alloc_next_free]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def frame_free_next_free (free_n : Int) (used_n : Int) (total_n : Int) : Int :=
@@ -719,7 +728,7 @@ def frame_free_next_free (free_n : Int) (used_n : Int) (total_n : Int) : Int :=
 -- Taut Obligation: frame_free_next_free::ensures_0 [ensures] sha256=48caec859667b385
 theorem taut_obl_frame_free_next_free_ensures_0 (free_n : Int) (used_n : Int) (total_n : Int) (h_req_0 : ((total_n > 0) ∧ (total_n ≤ 256))) (h_req_1 : ((((free_n ≥ 0) ∧ (free_n < 256)) ∧ (used_n > 0)) ∧ ((free_n + used_n) = total_n))) : (let result := (frame_free_next_free free_n used_n total_n); ((result ≤ total_n) ∧ ((result + (used_n - 1)) = total_n))) := by
   dsimp only [frame_free_next_free]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def frame_bit_is_set (word : Int) (bit : Int) : Bool :=
@@ -743,7 +752,7 @@ def sched_advance_rr (cur : Int) (count : Int) : Int :=
 -- Taut Obligation: sched_advance_rr::ensures_0 [ensures] sha256=dbca1f8716d920b5
 theorem taut_obl_sched_advance_rr_ensures_0 (cur : Int) (count : Int) (h_req_0 : ((((count > 0) ∧ (count ≤ 16)) ∧ (cur ≥ 0)) ∧ (cur < count))) : (let result := (sched_advance_rr cur count); ((result ≥ 0) ∧ (result < count))) := by
   dsimp only [sched_advance_rr]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ipc_msg_checksum (m0 : Int) (m1 : Int) (m2 : Int) (m3 : Int) : Int :=
@@ -800,17 +809,17 @@ def ppn_to_phys (ppn : Int) : Int :=
   (tautShl ppn 12)
 
 def sv39_vpn0_raw (va : Int) : Int :=
-  (tautBand (tautShr va 12) 511)
+  (tautBand (tautUshr va 12) 511)
 
 -- Taut Obligation: sv39_vpn0_raw::ensures_0 [ensures] sha256=e6e2eea0ee3d9ed5
 -- [discharged in KeelMetatheory.lean] taut_obl_sv39_vpn0_raw_ensures_0
 def sv39_vpn1_raw (va : Int) : Int :=
-  (tautBand (tautShr va 21) 511)
+  (tautBand (tautUshr va 21) 511)
 
 -- Taut Obligation: sv39_vpn1_raw::ensures_0 [ensures] sha256=70133712822a6131
 -- [discharged in KeelMetatheory.lean] taut_obl_sv39_vpn1_raw_ensures_0
 def sv39_vpn2_raw (va : Int) : Int :=
-  (tautBand (tautShr va 30) 511)
+  (tautBand (tautUshr va 30) 511)
 
 -- Taut Obligation: sv39_vpn2_raw::ensures_0 [ensures] sha256=979047b0aaffaaf1
 -- [discharged in KeelMetatheory.lean] taut_obl_sv39_vpn2_raw_ensures_0
@@ -830,7 +839,7 @@ def sv39_vpn2 (va : Int) : Int :=
 -- Taut Obligation: sv39_vpn2::ensures_0 [ensures] sha256=629f3d9293c31a7b
 -- [discharged in KeelMetatheory.lean] taut_obl_sv39_vpn2_ensures_0
 def sv39_make_branch_raw (next_table_pa : Int) : Int :=
-  (let ppn := (tautBand (tautShr next_table_pa 12) 17592186044415); (tautBor 1 (tautShl ppn 10)))
+  (let ppn := (tautBand (tautUshr next_table_pa 12) 17592186044415); (tautBor 1 (tautShl ppn 10)))
 
 -- Taut Obligation: sv39_make_branch_raw::ensures_0 [ensures] sha256=92ff79f45c8d28a9
 theorem taut_obl_sv39_make_branch_raw_ensures_0 (next_table_pa : Int) : (let result := (sv39_make_branch_raw next_table_pa); ((tautBand result 15) = 1)) := by
@@ -859,10 +868,10 @@ def sv39_raw_is_user (raw : Int) : Bool :=
   ((tautBand raw 16) != 0)
 
 def sv39_raw_ppn (raw : Int) : Int :=
-  (tautBand (tautShr raw 10) 17592186044415)
+  (tautBand (tautUshr raw 10) 17592186044415)
 
 def a64_make_table_raw (next_table_pa : Int) : Int :=
-  (let oa := (tautBand (tautShr next_table_pa 12) 68719476735); (tautBor 3 (tautShl oa 12)))
+  (let oa := (tautBand (tautUshr next_table_pa 12) 68719476735); (tautBor 3 (tautShl oa 12)))
 
 -- Taut Obligation: a64_make_table_raw::ensures_0 [ensures] sha256=0ac06eeac4782cac
 theorem taut_obl_a64_make_table_raw_ensures_0 (next_table_pa : Int) : (let result := (a64_make_table_raw next_table_pa); ((tautBand result 3) = 3)) := by
@@ -890,15 +899,15 @@ def a64_pte_record_raw (ppn : Int) (writable : Bool) (executable : Bool) (user :
 -- Taut Obligation: a64_pte_record_raw::ensures_0 [ensures] sha256=5ca4cef4ac975c19
 -- [discharged in KeelMetatheory.lean] taut_obl_a64_pte_record_raw_ensures_0
 def a64_raw_is_wx_safe (raw : Int) : Bool :=
-  (let is_ro := ((tautBand raw 128) != 0); let is_nx := ((tautBand (tautShr raw 53) 3) == 3); (is_ro || is_nx))
+  (let is_ro := ((tautBand raw 128) != 0); let is_nx := ((tautBand (tautUshr raw 53) 3) == 3); (is_ro || is_nx))
 
--- Taut Obligation: a64_raw_is_wx_safe::ensures_0 [ensures] sha256=0ff5f5b914564598
+-- Taut Obligation: a64_raw_is_wx_safe::ensures_0 [ensures] sha256=211684820ec08175
 -- [discharged in KeelMetatheory.lean] taut_obl_a64_raw_is_wx_safe_ensures_0
 def a64_raw_is_user (raw : Int) : Bool :=
   ((tautBand raw 64) != 0)
 
 def a64_raw_ppn (raw : Int) : Int :=
-  (tautBand (tautShr raw 12) 68719476735)
+  (tautBand (tautUshr raw 12) 68719476735)
 
 def ramfs_path_len_ok (path_len : Int) : Bool :=
   ((decide (path_len ≥ 2)) && (decide (path_len ≤ 64)))
@@ -906,7 +915,7 @@ def ramfs_path_len_ok (path_len : Int) : Bool :=
 -- Taut Obligation: ramfs_path_len_ok::ensures_0 [ensures] sha256=1edfdadab26d08a3
 theorem taut_obl_ramfs_path_len_ok_ensures_0 (path_len : Int) : (let result := (ramfs_path_len_ok path_len); ((¬ result) ∨ ((path_len ≥ 2) ∧ (path_len ≤ 64)))) := by
   dsimp only [ramfs_path_len_ok]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ramfs_byte_allowed (b : Int) : Bool :=
@@ -915,26 +924,34 @@ def ramfs_byte_allowed (b : Int) : Bool :=
 -- Taut Obligation: ramfs_byte_allowed::ensures_0 [ensures] sha256=582ab9856578d00f
 theorem taut_obl_ramfs_byte_allowed_ensures_0 (b : Int) : (let result := (ramfs_byte_allowed b); ((¬ result) ∨ ((((b ≠ 0) ∧ (b ≠ 92)) ∧ (b ≥ 45)) ∧ (b ≤ 122)))) := by
   dsimp only [ramfs_byte_allowed]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ramfs_path_step_safe (idx : Int) (prev : Int) (cur : Int) : Bool :=
   (((((ramfs_byte_allowed cur) && ((idx != 0) || (cur == 47))) && (!((prev == 46) && (cur == 46)))) && (!((prev == 47) && (cur == 47)))) && (!((prev == 47) && (cur == 46))))
 
 -- Taut Obligation: ramfs_path_step_safe::ensures_0 [ensures] sha256=75d49fb5bb7e7d20
--- [discharged in KeelMetatheory.lean] taut_obl_ramfs_path_step_safe_ensures_0
+theorem taut_obl_ramfs_path_step_safe_ensures_0 (idx : Int) (prev : Int) (cur : Int) : (let result := (ramfs_path_step_safe idx prev cur); ((¬ result) ∨ (((((ramfs_byte_allowed cur) ∧ ((idx ≠ 0) ∨ (cur = 47))) ∧ (¬ ((prev = 46) ∧ (cur = 46)))) ∧ (¬ ((prev = 47) ∧ (cur = 47)))) ∧ (¬ ((prev = 47) ∧ (cur = 46)))))) := by
+  dsimp only [ramfs_path_step_safe, ramfs_byte_allowed]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
 def copy_user_bounds_ok (ptr : Int) (len : Int) (max_cap : Int) (u_lo : Int) (u_hi : Int) : Bool :=
   ((decide (len ≤ max_cap)) && (user_buf_in_range ptr len u_lo u_hi))
 
 -- Taut Obligation: copy_user_bounds_ok::ensures_0 [ensures] sha256=e1d469a04d89ffb0
--- [discharged in KeelMetatheory.lean] taut_obl_copy_user_bounds_ok_ensures_0
+theorem taut_obl_copy_user_bounds_ok_ensures_0 (ptr : Int) (len : Int) (max_cap : Int) (u_lo : Int) (u_hi : Int) : (let result := (copy_user_bounds_ok ptr len max_cap u_lo u_hi); ((¬ result) ∨ ((len ≤ max_cap) ∧ (user_buf_in_range ptr len u_lo u_hi)))) := by
+  dsimp only [copy_user_bounds_ok, user_buf_in_range]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
 def shell_clamp_line_len (raw_len : Int) : Int :=
   (if (raw_len > 128) then 128 else raw_len)
 
 -- Taut Obligation: shell_clamp_line_len::ensures_0 [ensures] sha256=d27ea70d033553b8
 theorem taut_obl_shell_clamp_line_len_ensures_0 (raw_len : Int) : (let result := (shell_clamp_line_len raw_len); ((result ≤ 128) ∧ (result ≤ raw_len))) := by
   dsimp only [shell_clamp_line_len]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def shell_slice_in_bounds (start : Int) (slice_len : Int) (line_len : Int) : Bool :=
@@ -943,7 +960,7 @@ def shell_slice_in_bounds (start : Int) (slice_len : Int) (line_len : Int) : Boo
 -- Taut Obligation: shell_slice_in_bounds::ensures_0 [ensures] sha256=f5858c874c42b364
 theorem taut_obl_shell_slice_in_bounds_ensures_0 (start : Int) (slice_len : Int) (line_len : Int) : (let result := (shell_slice_in_bounds start slice_len line_len); ((¬ result) ∨ ((((line_len ≤ 128) ∧ (start ≤ line_len)) ∧ (slice_len ≤ line_len)) ∧ ((start + slice_len) ≤ line_len)))) := by
   dsimp only [shell_slice_in_bounds]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ramfs_entry_name (idx : Int) : Int :=
@@ -955,7 +972,7 @@ def ramfs_entry_name_len (idx : Int) : Int :=
 -- Taut Obligation: ramfs_entry_name_len::ensures_0 [ensures] sha256=1ea228213ee0af7f
 theorem taut_obl_ramfs_entry_name_len_ensures_0 (idx : Int) (h_req_0 : ((idx ≥ 0) ∧ (idx < 4))) : (let result := (ramfs_entry_name_len idx); ((result ≥ 9) ∧ (result ≤ 16))) := by
   dsimp only [ramfs_entry_name_len]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ramfs_entry_body (idx : Int) : Int :=
@@ -975,7 +992,7 @@ def syscall_needed_right (op : Int) : Int :=
 -- Taut Obligation: syscall_needed_right::ensures_0 [ensures] sha256=faa573f88744ad26
 theorem taut_obl_syscall_needed_right_ensures_0 (op : Int) : (let result := (syscall_needed_right op); ((((((result = 0) ∨ (result = 1)) ∨ (result = 2)) ∨ (result = 8)) ∨ (result = 16)) ∨ (result = 32))) := by
   dsimp only [syscall_needed_right]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq, beq_iff_eq, bne_iff_ne, and_true, true_and] at *
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def syscall_cap_allowed (op : Int) (cap_valid : Bool) (cap_rights : Int) : Bool :=
