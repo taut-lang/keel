@@ -377,7 +377,16 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         3 as UInt64,
         4 as UInt64
     ).tag() == kernel.KernelErr.PermDenied.tag()
-    // Park task 0 in BlockedSend on EP 2, then authorized ipc_reply from task 1 succeeds!
+    // Park task 0 in BlockedSend on EP 2, reject unrelated EP 3 reply (KEEL-05), then authorized EP 2 reply succeeds!
+    discard kernel.cspace_mint_root(
+        kmem,
+        1,
+        9,
+        kernel.CapKind.Endpoint,
+        3 as UInt64,
+        kernel.RIGHT_SEND,
+        0x999 as UInt64
+    )
     assert kernel.ipc_send_with_cap(
         kmem,
         5,
@@ -388,6 +397,20 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         4 as UInt64
     ).tag() == (0 as UInt8)
     assert kernel.task_get_state(kmem, 0) == kernel.TaskState.BlockedSend.tag()
+    // KEEL-05: replying with a valid RIGHT_SEND cap to UNRELATED EP 3 MUST fail closed!
+    assert kernel.ipc_reply(
+        kmem,
+        1,
+        9,
+        0,
+        0x77 as UInt64,
+        0x11 as UInt64,
+        0x22 as UInt64,
+        0x33 as UInt64,
+        0x44 as UInt64
+    ).tag() == kernel.KernelErr.InvalidTask.tag()
+    assert kernel.task_get_state(kmem, 0) == kernel.TaskState.BlockedSend.tag()
+    assert kernel.task_get_msg(kmem, 0, 3) == (4 as UInt64)
     assert kernel.ipc_reply(
         kmem,
         1,
@@ -810,6 +833,14 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     let halt_ret = kernel.keel_trap_dispatch(tf, info)
     assert halt_ret == kernel.TRAP_RET_HALT_TAG
     assert kernel.trap_ret_is_machine_halt(halt_ret)
+    // KEEL-01 (DEF-132): classify_user_exit_action parks on BOTH SYS_EXIT and U-mode/EL0 FAULT (never poweroff!).
+    assert kernel.classify_user_exit_action(kernel.TRAP_RET_FAULT_TAG | (13 as UInt64)) == kernel.KEEL_RET_PARK
+    assert kernel.classify_user_exit_action(kernel.TRAP_RET_EXIT_TAG | (42 as UInt64)) == kernel.KEEL_RET_PARK
+    assert kernel.classify_user_exit_action(kernel.TRAP_RET_HALT_TAG | kernel.TRAP_RET_FAULT_TAG)
+    == kernel.KEEL_RET_PARK
+    assert kernel.classify_user_exit_action(0 as UInt64) == kernel.KEEL_RET_PARK
+    assert kernel.classify_user_exit_action(halt_ret) == (0 as UInt64)
+    assert kernel.classify_user_exit_action(kernel.TRAP_RET_HALT_TAG | (5 as UInt64)) == (85 as UInt64)
 
     free_buf(ubuf_alloc)
     free_buf(tf)

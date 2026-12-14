@@ -4,6 +4,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 @mem.no_heap
 fn run_test_mmu_wx() UInt64 {
@@ -206,6 +207,28 @@ fn run_test_rodata_zero_heap(kmem_bytes UInt64) UInt64 {
     0 as UInt64
 }
 
+// KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
+// ONLY an exclusive authorized `TRAP_RET_HALT_TAG` (`trap_ret_is_machine_halt(ret)`) may
+// trigger machine poweroff (`0` or `80 + exit_code`); `TRAP_RET_EXIT_TAG` (`SYS_EXIT`),
+// `TRAP_RET_FAULT_TAG` (U-mode/EL0 fault), and any non-halt return MUST return `KEEL_RET_PARK`.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_user_exit_action_no_unauth_halt")
+pub pure fn classify_user_exit_action(ret UInt64) UInt64
+    ensures trap_ret_is_machine_halt(ret) || result == KEEL_RET_PARK
+{
+    if !trap_ret_is_machine_halt(ret) {
+        KEEL_RET_PARK
+    } else {
+        let exit_code = ret & (0xFFFF as UInt64)
+        if exit_code != (0 as UInt64) {
+            wrapping { (80 as UInt64) + exit_code }
+        } else {
+            0 as UInt64
+        }
+    }
+}
+
 // Provisions live kernel state (256-frame pool, `ksh` + `ipc-echo` tasks, least-privilege CSpace)
 // and launches the interactive Pure-Taut userspace shell (`user/ksh.taut`) in real U-mode / EL0!
 @mem.no_heap
@@ -293,17 +316,7 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
 
     boot_info_store(info_addr, BOOT_ACTIVE_TID, 1 as UInt64)
     let ret = arch_enter_user(user_entry, user_sp, user_scratch)
-    if !trap_ret_is_machine_halt(ret) {
-        if (ret & TRAP_RET_EXIT_TAG) != (0 as UInt64) {
-            return KEEL_RET_PARK
-        }
-        return 74 as UInt64
-    }
-    let exit_code = ret & (0xFFFF as UInt64)
-    if exit_code != (0 as UInt64) {
-        return wrapping { (80 as UInt64) + exit_code }
-    }
-    0 as UInt64
+    classify_user_exit_action(ret)
 }
 
 // Core kernel boot magic value & entry logic shared by freestanding and hosted targets.
@@ -430,7 +443,7 @@ pub fn keel_main_body(
     // M2 Test 8: Drop into real hardware U-mode / EL0 and launch interactive `ksh` (`user/ksh.taut`)!
     let r_user = run_m2_userspace_shell(kmem, boot_info_addr)
     if r_user == KEEL_RET_PARK {
-        console_puts(con, c"[KEEL] INFO shell exited via SYS_EXIT (no CAP_POWER halt); parking CPU")
+        console_puts(con, c"[KEEL] INFO user task terminated without CAP_POWER halt; parking CPU")
         console_put_nl(con)
         return KEEL_RET_PARK
     }

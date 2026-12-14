@@ -1093,3 +1093,57 @@ theorem keel_authorized_halt_tag_is_machine_halt (code : Int) :
         have hne : ¬ (61 = i) := fun h => h61 h.symm
         simpa [hne] using this
       rw [hm, Bool.and_false]
+
+-- Pinned to `kernel/boot.taut::classify_user_exit_action` (KEEL-01 / DEF-132: non-halt ALWAYS parks!)
+theorem keel_user_exit_action_no_unauth_halt (ret : Int) :
+    trap_ret_is_machine_halt ret = true ∨ classify_user_exit_action ret = KEEL_RET_PARK := by
+  by_cases h : trap_ret_is_machine_halt ret = true
+  · exact Or.inl h
+  · right
+    dsimp only [classify_user_exit_action]
+    simp [h]
+
+theorem keel_user_fault_never_machine_halt (code : Int) :
+    trap_ret_is_machine_halt (tautBor TRAP_RET_FAULT_TAG (tautBand code 65535)) = false := by
+  dsimp only [trap_ret_is_machine_halt, TRAP_RET_FAULT_TAG]
+  have hne : tautBand (tautBor 2305843009213693952 (tautBand code 65535)) 2305843009213693952 ≠ 0 := by
+    intro hzero
+    rw [tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band] at hzero
+    have hb := congrArg (fun bv => bv.getLsbD 61) hzero
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero] at hb
+    have h61 : (BitVec.ofInt 64 2305843009213693952).getLsbD 61 = true := by decide
+    rw [h61] at hb
+    simp at hb
+  simp [hne]
+
+theorem keel_user_fault_always_parks (code : Int) :
+    classify_user_exit_action (tautBor TRAP_RET_FAULT_TAG (tautBand code 65535)) = KEEL_RET_PARK := by
+  have h := keel_user_exit_action_no_unauth_halt (tautBor TRAP_RET_FAULT_TAG (tautBand code 65535))
+  rw [keel_user_fault_never_machine_halt code] at h
+  simpa using h
+
+theorem keel_sys_exit_always_parks (code : Int) :
+    classify_user_exit_action (tautBor TRAP_RET_EXIT_TAG (tautBand code 65535)) = KEEL_RET_PARK := by
+  have h := keel_user_exit_action_no_unauth_halt (tautBor TRAP_RET_EXIT_TAG (tautBand code 65535))
+  rw [keel_sys_exit_never_machine_halt code] at h
+  simpa using h
+
+-- Pinned to `kernel/ipc.taut::ipc_reply_endpoint_matches` (KEEL-05: reply strictly bound to matching endpoint!)
+theorem keel_ipc_reply_ep_match_sound (target_state ep_state ep_sender_tid target_tid : Int) :
+    ipc_reply_endpoint_matches target_state ep_state ep_sender_tid target_tid = true ↔
+    (target_state = 3 ∧ ep_state = EP_SEND_WAIT ∧ ep_sender_tid = target_tid) := by
+  dsimp only [ipc_reply_endpoint_matches]
+  simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+theorem keel_ipc_reply_rejects_unrelated_ep
+    (target_state ep_state ep_sender_tid target_tid : Int)
+    (hne : ep_state ≠ EP_SEND_WAIT ∨ ep_sender_tid ≠ target_tid) :
+    ipc_reply_endpoint_matches target_state ep_state ep_sender_tid target_tid = false := by
+  cases h : ipc_reply_endpoint_matches target_state ep_state ep_sender_tid target_tid with
+  | false => rfl
+  | true =>
+    rw [keel_ipc_reply_ep_match_sound] at h
+    rcases h with ⟨_, hep, htid⟩
+    rcases hne with h1 | h2
+    · exact absurd hep h1
+    · exact absurd htid h2
