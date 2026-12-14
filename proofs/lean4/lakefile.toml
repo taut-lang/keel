@@ -1,0 +1,10 @@
+name = "keel_proofs"
+defaultTargets = ["TautSpecDefs", "KeelMetatheory"]
+
+[[lean_lib]]
+name = "TautSpecDefs"
+srcDir = "."
+
+[[lean_lib]]
+name = "KeelMetatheory"
+srcDir = "."
