@@ -246,6 +246,33 @@ fn run_audit() Result[Int, Text] {
         Err(e) => { return Err(e.message()) }
     }
 
+    // 0. Zero-drift gate: committed `proofs/lean4/TautSpecDefs.lean` must match live export verbatim
+    let committed_defs = f"{cwd}/proofs/lean4/TautSpecDefs.lean"
+    let committed_src = match fs.read(committed_defs) {
+        Ok(s) => s
+        Err(e) => {
+            return Err(
+                f"FAIL-CLOSED: missing `{committed_defs}` ({e.message()}); regenerate via `./build/tools/verify_lean4` and copy `build/lean4_export/TautSpecDefs.lean`"
+            )
+        }
+    }
+    if committed_src != stripped.clean_src {
+        return Err(
+            f"FAIL-CLOSED: `{committed_defs}` drifted from live `kernel/boot.taut` export; sync via `cp build/lean4_export/TautSpecDefs.lean proofs/lean4/TautSpecDefs.lean`"
+        )
+    }
+
+    // 0b. Refresh/verify Lake IDE workspace (`proofs/lean4/.lake/`) when `lake` is available
+    var lake_status = "skipped (lake not in PATH)"
+    match common.find_tool(["lake", f"{home}/.elan/bin/lake", "/opt/homebrew/bin/lake"]) {
+        Some(lake) => {
+            let lake_dir = f"{cwd}/proofs/lean4"
+            discard common.run_spawn_checked(lake, ["-d", lake_dir, "build"], "lake build proofs/lean4", false)?
+            lake_status = "verified (`lake -d proofs/lean4 build` OK)"
+        }
+        None => {}
+    }
+
     let meta_src = match fs.read(metatheory) {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
@@ -320,6 +347,8 @@ fn run_audit() Result[Int, Text] {
     io.println("        Direct production defs exported from: kernel/boot.taut -> TautSpecDefs.olean")
     io.println(f"        Direct auto-discharged obligations:   {len(stripped.auto_proved)} (bitvector obligations discharged in KeelMetatheory: {stripped.stripped_stubs})")
     io.println(f"        KeelMetatheory theorems proved:       {len(meta_thms)}")
+    io.println(f"        Committed TautSpecDefs drift check:   PASS (exact match with kernel/boot.taut)")
+    io.println(f"        Lake IDE/LSP workspace:               {lake_status}")
     io.println(f"        Axiom audit:                          {total}/{total} CLEAN (0 sorryAx, 0 custom axioms)")
     Ok(0)
 }
