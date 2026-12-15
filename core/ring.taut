@@ -13,7 +13,8 @@ import std.verify
 pub const RING_POS_MAX UInt64 = 0xFFFFFFFF as UInt64
 pub const RING_POS_MOD UInt64 = 0x100000000 as UInt64
 pub const RING_COUNT_OVERFLOW UInt64 = 17 as UInt64
-pub const RING_CLAIM_NONE UInt64 = 0x100000000 as UInt64
+pub const RING_CURSOR_MAX UInt64 = 0x7FFFFFFFFFFFFFE0 as UInt64
+pub const RING_CLAIM_NONE UInt64 = 0x7FFFFFFFFFFFFFFF as UInt64
 
 // ============================================================================
 // Pure Formally Verified `SharedRing` Wrap-Safe Arithmetic (`@verify.checkfree` + Lean 4)
@@ -172,6 +173,41 @@ pure fn ring_payload1_word(ring_off Int, slot Int) Int
     ring_off + 20 + slot
 }
 
+// Monotonic 64-bit `(gen32 << 32) | pos32` cursor decomposition & ABA-free advancement helpers.
+@mem.no_heap
+pub pure fn ring_pos32(cursor UInt64) UInt64 {
+    cursor & RING_POS_MAX
+}
+
+@mem.no_heap
+pub pure fn ring_gen32(cursor UInt64) UInt64 {
+    cursor >> (32 as UInt64)
+}
+
+@mem.no_heap
+pure fn ring_cursor_next(cursor UInt64) UInt64
+    requires cursor <= (0x7FFFFFFFFFFFFFE0 as UInt64)
+{
+    discard ring_next_pos(cursor & RING_POS_MAX)
+    cursor + (1 as UInt64)
+}
+
+@mem.no_heap
+pure fn ring_ht_ordered(head UInt64, tail UInt64) Bool {
+    head <= tail
+        && tail <= RING_CURSOR_MAX
+        && tail <= (head + (16 as UInt64))
+}
+
+@mem.no_heap
+pure fn ring_cursors_ordered(head UInt64, tail UInt64, claim UInt64) Bool {
+    head <= tail
+        && tail <= claim
+        && claim <= RING_CURSOR_MAX
+        && tail <= (head + (16 as UInt64))
+        && claim <= (head + (16 as UInt64))
+}
+
 @mem.no_heap
 pub fn ring_init(kmem MutPtr[UInt64], ring_off Int) KernelErr {
     if !ring_base_ok(ring_off) {
@@ -193,11 +229,11 @@ pub fn ring_init(kmem MutPtr[UInt64], ring_off Int) KernelErr {
     KernelErr.Ok
 }
 
-// Seeds ring head/tail/claim_tail to an arbitrary synchronized base in `[0, RING_POS_MAX]`
-// (used by wraparound self-tests right across `0xFFFFFFFC -> 0x0000000C`!).
+// Seeds ring head/tail/claim_tail to an arbitrary synchronized monotonic base in `[0, RING_CURSOR_MAX]`
+// (used by wraparound self-tests right across `0xFFFFFFFF -> 0x100000000`!).
 @mem.no_heap
 pub fn ring_init_at(kmem MutPtr[UInt64], ring_off Int, start_pos RingIdx) KernelErr {
-    if !ring_base_ok(ring_off) || start_pos.raw() > RING_POS_MAX {
+    if !ring_base_ok(ring_off) || start_pos.raw() > RING_CURSOR_MAX {
         return KernelErr.InvalidSlot
     }
     let err = ring_init(kmem, ring_off)
@@ -247,12 +283,16 @@ pub fn ring_len(kmem MutPtr[UInt64], ring_off Int) UInt64 {
     }
     let h = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
     let t = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
-    ring_count_raw(h, t)
+    if !ring_ht_ordered(h, t) {
+        return RING_COUNT_OVERFLOW
+    }
+    ring_count_raw(ring_pos32(h), ring_pos32(t))
 }
 
-// Phase 1 (MPSC Atomic Reservation): atomically reserves an exclusive slot index in `[0..=RING_POS_MAX]`
-// via AcqRel/Acquire CAS on `claim_tail` after Acquire-loading `head` (paired with consumer's Release
-// update of `head` in `ring_pop_advance`). Returns `RING_CLAIM_NONE` if full, invalid, or contended.
+// Phase 1 (ABA-Free 64-Bit MPSC Atomic Reservation): atomically reserves an exclusive monotonic
+// 64-bit `(gen32 << 32) | pos32` ticket in `[0..=RING_CURSOR_MAX]` via AcqRel/Acquire CAS on
+// `claim_tail` after Acquire-loading `head` (paired with consumer's Release update of `head`).
+// Returns `RING_CLAIM_NONE` if full, out-of-order, or contended.
 @mem.no_heap
 pub fn ring_mpsc_try_claim(kmem MutPtr[UInt64], ring_off Int) UInt64 {
     if !ring_base_ok(ring_off) {
@@ -266,13 +306,19 @@ pub fn ring_mpsc_try_claim(kmem MutPtr[UInt64], ring_off Int) UInt64 {
         let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
         let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
         let claim = kmem_load_acq(kmem, ring_hdr_word(ring_off, 3))
-        if !ring_state_valid(head, tail)
-            || !ring_can_push(head, tail)
-            || !ring_mpsc_can_claim(head, tail, claim)
+        if !ring_cursors_ordered(head, tail, claim) || !(claim < (head + (16 as UInt64))) {
+            return RING_CLAIM_NONE
+        }
+        let h32 = ring_pos32(head)
+        let t32 = ring_pos32(tail)
+        let c32 = ring_pos32(claim)
+        if !ring_state_valid(h32, t32)
+            || !ring_can_push(h32, t32)
+            || !ring_mpsc_can_claim(h32, t32, c32)
         {
             return RING_CLAIM_NONE
         }
-        let next_claim = ring_next_pos(claim)
+        let next_claim = ring_cursor_next(claim)
         if kmem_cas_acq_rel(kmem, ring_hdr_word(ring_off, 3), claim, next_claim) {
             return claim
         }
@@ -286,73 +332,84 @@ pub fn ring_mpsc_try_claim(kmem MutPtr[UInt64], ring_off Int) UInt64 {
 pub fn ring_mpsc_write_slot(
     kmem MutPtr[UInt64],
     ring_off Int,
-    claimed_pos UInt64,
+    claimed_ticket UInt64,
     w0 UInt64,
     w1 UInt64,
 ) KernelErr {
-    if !ring_base_ok(ring_off) || claimed_pos > RING_POS_MAX {
+    if !ring_base_ok(ring_off) || claimed_ticket > RING_CURSOR_MAX {
         return KernelErr.InvalidSlot
     }
-    let slot = ring_slot(RingIdx.from(claimed_pos)) as Int
+    let slot = ring_slot(RingIdx.from(ring_pos32(claimed_ticket))) as Int
     kmem_store(kmem, ring_payload0_word(ring_off, slot), w0)
     kmem_store(kmem, ring_payload1_word(ring_off, slot), w1)
     KernelErr.Ok
 }
 
-// Phase 3a (Non-blocking Ordered Release Publication): publishes `claimed_pos` by advancing `tail`
-// from `claimed_pos -> ring_next_pos(claimed_pos)` with AcqRel CAS (Release barrier pairs with
-// consumer's Acquire load of `tail` in `ring_peek`/`ring_pop_advance`). Returns `WouldBlock` if
-// an earlier in-flight producer has not yet published its slot.
+// Phase 3 (Non-blocking Ordered Release Publication): publishes `claimed_ticket` by advancing the
+// monotonic 64-bit `tail` from `claimed_ticket -> claimed_ticket + 1` via AcqRel CAS (Release
+// barrier pairs with consumer's Acquire load of `tail` in `ring_peek`/`ring_pop_advance`).
+// Returns `WouldBlock` without discarding ticket ownership if an earlier claim is unpublished.
 @mem.no_heap
-pub fn ring_mpsc_try_publish(kmem MutPtr[UInt64], ring_off Int, claimed_pos UInt64) KernelErr {
-    if !ring_base_ok(ring_off) || claimed_pos > RING_POS_MAX {
+pub fn ring_mpsc_try_publish(kmem MutPtr[UInt64], ring_off Int, claimed_ticket UInt64) KernelErr {
+    if !ring_base_ok(ring_off) || claimed_ticket > RING_CURSOR_MAX {
         return KernelErr.InvalidSlot
     }
-    let next_t = ring_next_pos(claimed_pos)
-    if kmem_cas_acq_rel(kmem, ring_hdr_word(ring_off, 1), claimed_pos, next_t) {
+    let next_t = ring_cursor_next(claimed_ticket)
+    if kmem_cas_acq_rel(kmem, ring_hdr_word(ring_off, 1), claimed_ticket, next_t) {
         KernelErr.Ok
     } else {
         KernelErr.WouldBlock
     }
 }
 
-// Phase 3b (Bounded Ordered Release Publication): spins boundedly until preceding in-flight claims
-// publish `tail == claimed_pos`, then Release-publishes `tail = ring_next_pos(claimed_pos)`.
-@mem.no_heap
-pub fn ring_mpsc_publish(kmem MutPtr[UInt64], ring_off Int, claimed_pos UInt64) KernelErr {
-    if !ring_base_ok(ring_off) || claimed_pos > RING_POS_MAX {
-        return KernelErr.InvalidSlot
-    }
-    var tries Int = 0
-    while tries < 1024
-        invariant tries >= 0 && tries <= 1024
-        decreases 1024 - tries
-    {
-        let err = ring_mpsc_try_publish(kmem, ring_off, claimed_pos)
-        if err.tag() == KernelErr.Ok.tag() {
-            return KernelErr.Ok
-        }
-        tries = tries + 1
-    }
-    KernelErr.WouldBlock
-}
-
-// Zero-copy atomic MPSC push: atomically reserves an exclusive slot via CAS on `claim_tail`,
-// writes `(w0, w1)` into that claimed slot, and Release-publishes `tail` in strict FIFO order.
+// Zero-copy atomic synchronous push with ZERO abandoned reservations:
+// Only reserves a slot when no earlier MPSC claim is unpublished (`claim == tail`), using a
+// 64-bit monotonic AcqRel CAS `claim_tail: tail -> tail + 1`. If an earlier MPSC claim is in
+// flight (`claim != tail`), returns `WouldBlock` WITHOUT advancing `claim_tail`. Once the CAS
+// succeeds, this caller is strictly head-of-line, writes `(w0, w1)`, and immediately
+// Release-publishes `tail: tail -> tail + 1` in a single atomic CAS.
 @mem.no_heap
 pub fn ring_push(kmem MutPtr[UInt64], ring_off Int, w0 UInt64, w1 UInt64) KernelErr {
     if !ring_base_ok(ring_off) {
         return KernelErr.InvalidSlot
     }
-    let claimed = ring_mpsc_try_claim(kmem, ring_off)
-    if claimed > RING_POS_MAX {
-        return KernelErr.RingFull
+    var tries Int = 0
+    while tries < 64
+        invariant tries >= 0 && tries <= 64
+        decreases 64 - tries
+    {
+        let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
+        let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
+        let claim = kmem_load_acq(kmem, ring_hdr_word(ring_off, 3))
+        if !ring_cursors_ordered(head, tail, claim) {
+            return KernelErr.RingFull
+        }
+        let h32 = ring_pos32(head)
+        let t32 = ring_pos32(tail)
+        let c32 = ring_pos32(claim)
+        if !ring_state_valid(h32, t32)
+            || !ring_can_push(h32, t32)
+            || !ring_mpsc_can_claim(h32, t32, c32)
+        {
+            return KernelErr.RingFull
+        }
+        if claim != tail {
+            return KernelErr.WouldBlock
+        }
+        let next_cur = ring_cursor_next(tail)
+        if kmem_cas_acq_rel(kmem, ring_hdr_word(ring_off, 3), tail, next_cur) {
+            let slot = ring_slot(RingIdx.from(t32)) as Int
+            kmem_store(kmem, ring_payload0_word(ring_off, slot), w0)
+            kmem_store(kmem, ring_payload1_word(ring_off, slot), w1)
+            if kmem_cas_acq_rel(kmem, ring_hdr_word(ring_off, 1), tail, next_cur) {
+                return KernelErr.Ok
+            } else {
+                return KernelErr.WouldBlock
+            }
+        }
+        tries = tries + 1
     }
-    let werr = ring_mpsc_write_slot(kmem, ring_off, claimed, w0, w1)
-    if werr.tag() != KernelErr.Ok.tag() {
-        return werr
-    }
-    ring_mpsc_publish(kmem, ring_off, claimed)
+    KernelErr.WouldBlock
 }
 
 // Peeks the oldest unread payload word (`which == 0` -> w0, `which == 1` -> w1) before `ring_pop_advance`.
@@ -364,10 +421,15 @@ pub fn ring_peek(kmem MutPtr[UInt64], ring_off Int, which Int) UInt64 {
     }
     let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
     let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
-    if !ring_state_valid(head, tail) || !ring_can_pop(head, tail) {
+    if !ring_ht_ordered(head, tail) {
         return 0 as UInt64
     }
-    let slot = ring_slot(RingIdx.from(head)) as Int
+    let h32 = ring_pos32(head)
+    let t32 = ring_pos32(tail)
+    if !ring_state_valid(h32, t32) || !ring_can_pop(h32, t32) {
+        return 0 as UInt64
+    }
+    let slot = ring_slot(RingIdx.from(h32)) as Int
     if which == 0 {
         kmem_load(kmem, ring_payload0_word(ring_off, slot))
     } else {
@@ -375,7 +437,7 @@ pub fn ring_peek(kmem MutPtr[UInt64], ring_off Int, which Int) UInt64 {
     }
 }
 
-// Consumes one entry from `ring_off` by Release-storing `head = ring_next_pos(head)`.
+// Consumes one entry from `ring_off` by Release-storing monotonic 64-bit `head = head + 1`.
 // Paired symmetrically with producer's Acquire load of `head` so all prior payload reads complete
 // before any producer can reclaim and overwrite the slot.
 @mem.no_heap
@@ -385,33 +447,39 @@ pub fn ring_pop_advance(kmem MutPtr[UInt64], ring_off Int) KernelErr {
     }
     let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
     let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
-    if !ring_state_valid(head, tail) || !ring_can_pop(head, tail) {
+    if !ring_ht_ordered(head, tail) {
         return KernelErr.RingEmpty
     }
-    let next_h = ring_next_pos(head)
+    let h32 = ring_pos32(head)
+    let t32 = ring_pos32(tail)
+    if !ring_state_valid(h32, t32) || !ring_can_pop(h32, t32) {
+        return KernelErr.RingEmpty
+    }
+    let next_h = ring_cursor_next(head)
     kmem_store_rel(kmem, ring_hdr_word(ring_off, 0), next_h)
     KernelErr.Ok
 }
 
-// Zero-copy io_uring-style SQ -> CQ completion stub: drains 1 submission entry `(tag, arg)`
-// from `RING_SQ_OFF` and atomically reserves + publishes `(tag, arg ^ 0x5A5A)` into `RING_CQ_OFF`!
+// Zero-copy lossless io_uring-style SQ -> CQ completion stub: peeks `(tag, arg)` from `RING_SQ_OFF`,
+// atomically publishes `(tag, arg ^ 0x5A5A)` into `RING_CQ_OFF` FIRST, and ONLY pops `RING_SQ_OFF`
+// after `ring_push` succeeds (`RingFull` / `WouldBlock` leaves SQ 100% untouched!).
 @mem.no_heap
 pub fn ring_process_sq_to_cq_one(kmem MutPtr[UInt64]) KernelErr {
     let sq_h = kmem_load_acq(kmem, ring_hdr_word(RING_SQ_OFF, 0))
     let sq_t = kmem_load_acq(kmem, ring_hdr_word(RING_SQ_OFF, 1))
-    if !ring_state_valid(sq_h, sq_t) || !ring_can_pop(sq_h, sq_t) {
+    if !ring_ht_ordered(sq_h, sq_t) {
+        return KernelErr.RingEmpty
+    }
+    let sq_h32 = ring_pos32(sq_h)
+    let sq_t32 = ring_pos32(sq_t)
+    if !ring_state_valid(sq_h32, sq_t32) || !ring_can_pop(sq_h32, sq_t32) {
         return KernelErr.RingEmpty
     }
     let tag = ring_peek(kmem, RING_SQ_OFF, 0)
     let arg = ring_peek(kmem, RING_SQ_OFF, 1)
-    let cq_claim = ring_mpsc_try_claim(kmem, RING_CQ_OFF)
-    if cq_claim > RING_POS_MAX {
-        return KernelErr.RingFull
+    let push_err = ring_push(kmem, RING_CQ_OFF, tag, arg ^ (0x5A5A as UInt64))
+    if push_err.tag() != KernelErr.Ok.tag() {
+        return push_err
     }
-    discard ring_pop_advance(kmem, RING_SQ_OFF)
-    let werr = ring_mpsc_write_slot(kmem, RING_CQ_OFF, cq_claim, tag, arg ^ (0x5A5A as UInt64))
-    if werr.tag() != KernelErr.Ok.tag() {
-        return werr
-    }
-    ring_mpsc_publish(kmem, RING_CQ_OFF, cq_claim)
+    ring_pop_advance(kmem, RING_SQ_OFF)
 }

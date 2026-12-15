@@ -159,7 +159,10 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
         i = i + (1 as UInt64)
     }
     assert core.ring_len(kmem, core.RING_SQ_OFF) == (16 as UInt64)
-    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == (0x0000000C as UInt64)
+    // 64-bit monotonic cursor carries generation 1 across 32-bit rollover (`0xFFFFFFFC + 16 = 0x10000000C`)
+    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == (0x10000000C as UInt64)
+    assert core.ring_gen32(core.ring_get_tail(kmem, core.RING_SQ_OFF).raw()) == (1 as UInt64)
+    assert core.ring_pos32(core.ring_get_tail(kmem, core.RING_SQ_OFF).raw()) == (0x0000000C as UInt64)
     // 17th push MUST fail closed with `RingFull` without overwriting slot 0!
     assert core.ring_push(kmem, core.RING_SQ_OFF, 777 as UInt64, 888 as UInt64).tag() == core.KernelErr.RingFull.tag()
 
@@ -175,11 +178,15 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
         j = j + (1 as UInt64)
     }
     assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
-    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == (0x0000000C as UInt64)
+    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == (0x10000000C as UInt64)
+    assert core.ring_gen32(core.ring_get_head(kmem, core.RING_SQ_OFF).raw()) == (1 as UInt64)
+    assert core.ring_pos32(core.ring_get_head(kmem, core.RING_SQ_OFF).raw()) == (0x0000000C as UInt64)
 
-    // MPSC two-phase atomic reservation across 32-bit rollover (`0xFFFFFFFF -> 0x00000000`):
-    // proves distinct claims NEVER alias, out-of-order publish returns `WouldBlock`,
-    // in-flight capacity exhaustion fails closed (`RING_CLAIM_NONE`), and FIFO delivery stays intact!
+    // MPSC two-phase ABA-free 64-bit reservation across 32-bit rollover (`0xFFFFFFFF -> 0x100000000`):
+    // proves distinct claims carry distinct generations (`gen 0 -> gen 1`), NEVER alias,
+    // `ring_push` returns `WouldBlock` without advancing `claim_tail` while a claim is unpublished,
+    // out-of-order publish returns `WouldBlock`, in-flight exhaustion fails closed (`RING_CLAIM_NONE`),
+    // and ordered publication preserves exact FIFO delivery with zero stall!
     assert core.ring_init_at(
         kmem,
         core.RING_SQ_OFF,
@@ -188,10 +195,23 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     let c0 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
     let c1 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
     assert c0 == (0xFFFFFFFF as UInt64)
-    assert c1 == (0 as UInt64)
+    assert c1 == (0x100000000 as UInt64)
+    assert core.ring_gen32(c0) == (0 as UInt64)
+    assert core.ring_gen32(c1) == (1 as UInt64)
+    assert core.ring_pos32(c0) == (0xFFFFFFFF as UInt64)
+    assert core.ring_pos32(c1) == (0 as UInt64)
     assert c0 != c1
     assert core.ring_slot(core.RingIdx.from(c0)) != core.ring_slot(core.RingIdx.from(c1))
-    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (1 as UInt64)
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (0x100000001 as UInt64)
+    // While producer A/B hold unpublished claims, synchronous `ring_push` MUST return `WouldBlock`
+    // WITHOUT advancing `claim_tail` (zero abandoned reservation)!
+    assert core.ring_push(
+        kmem,
+        core.RING_SQ_OFF,
+        0x9999 as UInt64,
+        0x8888 as UInt64
+    ).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (0x100000001 as UInt64)
     // Neither producer has published yet -> consumer MUST observe empty ring!
     assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
     assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
@@ -213,19 +233,48 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     // Out-of-order publish of `c1` before `c0` MUST return `WouldBlock`!
     assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c1).tag() == core.KernelErr.WouldBlock.tag()
     assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
-    // Reserve the remaining 14 slots (total 16 in-flight); 17th claim MUST fail closed (`RING_CLAIM_NONE`)!
+    // Ordered release publication of `c0` then `c1` delivers both payloads intact, and then
+    // synchronous `ring_push` succeeds cleanly with zero stall!
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c0).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c1).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (2 as UInt64)
+    assert core.ring_push(
+        kmem,
+        core.RING_SQ_OFF,
+        0xCC02 as UInt64,
+        0x3333 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (3 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xAA00 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x1111 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xBB01 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x2222 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xCC02 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x3333 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+
+    // In-flight capacity exhaustion check: reserving 16 MPSC claims rejects 17th (`RING_CLAIM_NONE`)
+    // and rejects `ring_push` (`RingFull`) without overwriting any reserved slot!
+    assert core.ring_init_at(
+        kmem,
+        core.RING_SQ_OFF,
+        core.RingIdx.from(0xFFFFFFFE as UInt64)
+    ).tag() == core.KernelErr.Ok.tag()
     var extra UInt64 = 0 as UInt64
-    while extra < (14 as UInt64)
-        invariant extra <= (14 as UInt64)
-        decreases 14 - (extra as Int)
+    while extra < (16 as UInt64)
+        invariant extra <= (16 as UInt64)
+        decreases 16 - (extra as Int)
     {
         let ck = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
-        assert ck <= core.RING_POS_MAX
+        assert ck <= core.RING_CURSOR_MAX
         assert core.ring_mpsc_write_slot(
             kmem,
             core.RING_SQ_OFF,
             ck,
-            0xCC00 as UInt64 + extra,
+            (0xDD00 as UInt64) + extra,
             extra
         ).tag() == core.KernelErr.Ok.tag()
         extra = extra + (1 as UInt64)
@@ -237,27 +286,34 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
         0xDEAD as UInt64,
         0xBEEF as UInt64
     ).tag() == core.KernelErr.RingFull.tag()
-    // Ordered release publication of `c0` then `c1` delivers both payloads intact!
-    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c0).tag() == core.KernelErr.Ok.tag()
-    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c1).tag() == core.KernelErr.Ok.tag()
-    assert core.ring_len(kmem, core.RING_SQ_OFF) == (2 as UInt64)
-    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xAA00 as UInt64)
-    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x1111 as UInt64)
-    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xBB01 as UInt64)
-    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x2222 as UInt64)
-    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
 
     // MPSC claim guard across rollover boundary
     assert core.ring_mpsc_can_claim(0xFFFFFFFE as UInt64, 0 as UInt64, 1 as UInt64)
     assert !core.ring_mpsc_can_claim(0xFFFFFFF0 as UInt64, 0 as UInt64, 0 as UInt64)
 
-    // Zero-copy SQ -> CQ stub (including lossless full-CQ backpressure check)
+    // Zero-copy lossless SQ -> CQ stub:
+    //   1) Unpublished CQ MPSC claim -> `WouldBlock`, SQ entry untouched & CQ claim_tail unchanged!
+    //   2) Full CQ -> `RingFull`, SQ entry untouched!
+    //   3) Once CQ has space and no pending claim -> completion published & SQ popped cleanly!
     core.ring_init_sq_cq(kmem)
     assert core.ring_push(kmem, core.RING_SQ_OFF, 0x4B33 as UInt64, 0x1234 as UInt64).tag() == core.KernelErr.Ok.tag()
-    var cf UInt64 = 0 as UInt64
+    let cq_pending = core.ring_mpsc_try_claim(kmem, core.RING_CQ_OFF)
+    assert cq_pending == (0 as UInt64)
+    assert core.ring_process_sq_to_cq_one(kmem).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (1 as UInt64)
+    assert core.ring_get_claim_tail(kmem, core.RING_CQ_OFF).raw() == (1 as UInt64)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_CQ_OFF,
+        cq_pending,
+        0x7777 as UInt64,
+        0x6666 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_CQ_OFF, cq_pending).tag() == core.KernelErr.Ok.tag()
+    // Fill remaining 15 CQ slots -> CQ is now completely full (16/16)
+    var cf UInt64 = 1 as UInt64
     while cf < (16 as UInt64)
-        invariant cf <= (16 as UInt64)
+        invariant cf >= (1 as UInt64) && cf <= (16 as UInt64)
         decreases 16 - (cf as Int)
     {
         assert core.ring_push(kmem, core.RING_CQ_OFF, cf, cf).tag() == core.KernelErr.Ok.tag()
@@ -266,11 +322,12 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     // Full CQ MUST return RingFull without popping the queued SQ entry!
     assert core.ring_process_sq_to_cq_one(kmem).tag() == core.KernelErr.RingFull.tag()
     assert core.ring_len(kmem, core.RING_SQ_OFF) == (1 as UInt64)
-    // Pop 1 CQ entry -> now SQ -> CQ succeeds cleanly!
+    // Pop 1 CQ entry (the earlier MPSC entry `0x7777`) -> now SQ -> CQ succeeds cleanly!
+    assert core.ring_peek(kmem, core.RING_CQ_OFF, 0) == (0x7777 as UInt64)
     assert core.ring_pop_advance(kmem, core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
     assert core.ring_process_sq_to_cq_one(kmem).tag() == core.KernelErr.Ok.tag()
     assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
-    // Drain the 15 filler CQ entries and check our completion arrived at the tail!
+    // Drain the 15 filler CQ entries and check our completion arrived intact at the tail!
     var cd UInt64 = 0 as UInt64
     while cd < (15 as UInt64)
         invariant cd <= (15 as UInt64)

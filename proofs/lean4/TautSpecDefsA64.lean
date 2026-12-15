@@ -422,7 +422,8 @@ def SHELL_MAX_LINE_LEN : Int := 128
 def RING_POS_MAX : Int := 4294967295
 def RING_POS_MOD : Int := 4294967296
 def RING_COUNT_OVERFLOW : Int := 17
-def RING_CLAIM_NONE : Int := 4294967296
+def RING_CURSOR_MAX : Int := 9223372036854775776
+def RING_CLAIM_NONE : Int := 9223372036854775807
 def SCHED_MAX_TICKS : Int := 1073741823
 def RIGHT_NONE : Int := 0
 def RIGHT_READ : Int := 1
@@ -965,6 +966,18 @@ theorem taut_obl_ring_payload1_word_ensures_0 (ring_off : Int) (slot : Int) (h_r
   dsimp only [ring_payload1_word]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+def ring_pos32 (cursor : Int) : Int :=
+  (tautBand cursor RING_POS_MAX)
+
+def ring_gen32 (cursor : Int) : Int :=
+  (tautUshr cursor 32)
+
+def ring_ht_ordered (head : Int) (tail : Int) : Bool :=
+  (((decide (head ≤ tail)) && (decide (tail ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16))))
+
+def ring_cursors_ordered (head : Int) (tail : Int) (claim : Int) : Bool :=
+  (((((decide (head ≤ tail)) && (decide (tail ≤ claim))) && (decide (claim ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16)))) && (decide (claim ≤ (head + 16))))
 
 def sched_ctx_params_valid (budget : Int) (period : Int) : Bool :=
   ((((decide (period > 0)) && (decide (period ≤ SCHED_MAX_TICKS))) && (decide (budget > 0))) && (decide (budget ≤ period)))

@@ -95,7 +95,7 @@ fn bare_test_ring(kmem MutPtr[UInt64]) UInt64 {
     }
     let c0 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
     let c1 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
-    if c0 != (0xFFFFFFFF as UInt64) || c1 != (0 as UInt64) || ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
+    if c0 != (0xFFFFFFFF as UInt64) || c1 != (0x100000000 as UInt64) || ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
         return 35 as UInt64
     }
     if ring_mpsc_write_slot(kmem, RING_SQ_OFF, c1, 0xB1 as UInt64, 0x22 as UInt64).tag() != KernelErr.Ok.tag() {

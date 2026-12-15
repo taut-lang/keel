@@ -42,7 +42,7 @@ Keel scales from bare-metal no-MMU microcontrollers to hardware-isolated capabil
    - Period-gated replenishment: `sched_ctx_can_refill` refuses early refill when `elapsed < period`, preventing bandwidth amplification (`keel_sched_ctx_refill_requires_full_period`).
    - Monotonic utilization attenuation: deriving a child `SchedContext` clamps `child_budget <= parent_budget` and requires `child_period >= parent_period`, proving exact integer CPU-share monotonicity `child_budget * parent_period <= parent_budget * child_period` transitively across arbitrary delegation chains (`keel_sched_ctx_attenuate_monotonic_utilization`, `keel_sched_ctx_derive_chain_monotonic`).
 3. **Zero-Copy `SharedRing` SPSC/MPSC Channel (`core/ring.taut`)**: io_uring-style kernel-bypass submission/completion ring (`RING_CAP = 16`, `RING_MASK = 15`, nominal `@distinct RingIdx`) using 32-bit modular free-running indices (`0..=0xFFFFFFFF`, mod `2^32`, exact multiple of 16):
-   - Native hardware atomic MPSC slot reservation (`ring_mpsc_try_claim` via `atomic_cas_raw` `AcqRel/Acquire` on `claim_tail` -> exclusive `ring_mpsc_write_slot` -> ordered Release publication `ring_mpsc_try_publish`/`ring_mpsc_publish` via `AcqRel` CAS on `tail`), paired symmetrically with consumer `Acquire` loads of `tail` before payload reads and `Release` stores of `head` after reads (`core/types.taut` `kmem_load_acq` / `kmem_store_rel` / `kmem_cas_acq_rel`).
+   - Native hardware ABA-free 64-bit monotonic `(gen32 << 32) | pos32` MPSC cursors (`ring_mpsc_try_claim` via `atomic_cas_raw` `AcqRel/Acquire` on `claim_tail` -> exclusive `ring_mpsc_write_slot` -> non-blocking ordered Release publication `ring_mpsc_try_publish` via `AcqRel` CAS on `tail`), paired symmetrically with consumer `Acquire` loads of `tail` before payload reads and `Release` stores of `head` after reads (`core/types.taut` `kmem_load_acq` / `kmem_store_rel` / `kmem_cas_acq_rel`). Synchronous `ring_push` claims strictly when `claim == tail` (zero abandoned reservations) and `ring_process_sq_to_cq_one` publishes CQ before popping SQ (lossless backpressure).
    - Wrap-safe occupancy conservation across exact `0xFFFFFFFF -> 0` rollover (`keel_ring_count_wrap_conservation`, `keel_ring_pop_wrap_conservation`).
    - Full/empty fail-closed boundaries (`RingFull` / `RingEmpty`) and MPSC two-phase `claim_tail` slot non-aliasing (`keel_ring_mpsc_claim_disjoint` proving `ring_slot_raw claim_tail ≠ ring_slot_raw ((head + k) % 2^32)` for every unread or already-claimed entry `k`).
 
@@ -64,14 +64,14 @@ All 8 ELF64 images below are freshly built via `./build/tools/build_kernel --pro
 
 | Target Architecture | Backend | Profile | `.text` | `.rodata` | `.user.text` | `.user.rodata` | `.bss` (+ `.user.bss`) | `.frame.pool` | Final ELF Undef | Code Size Delta (`.text` + `.user.text`) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **30,134 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-66.8%** (`-61.4%` kernel `.text`) |
-| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 78,022 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **24,724 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-65.6%** (`-59.2%` kernel `.text`) |
-| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | 60,564 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **RISC-V 64** | LLVM `-O2` | **`keel-bare`** | **16,516 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-75.7%** (`-70.0%` kernel `.text`) |
-| **RISC-V 64** | LLVM `-O2` | `keel-micro` | 55,106 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **AArch64** | LLVM `-O2` | **`keel-bare`** | **13,960 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-68.5%** (`-53.1%` kernel `.text`) |
-| **AArch64** | LLVM `-O2` | `keel-micro` | 29,796 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **30,038 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-66.1%** (`-60.5%` kernel `.text`) |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 76,102 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **24,356 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-65.4%** (`-58.8%` kernel `.text`) |
+| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | 59,092 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **RISC-V 64** | LLVM `-O2` | **`keel-bare`** | **15,870 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-76.3%** (`-70.7%` kernel `.text`) |
+| **RISC-V 64** | LLVM `-O2` | `keel-micro` | 54,252 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **AArch64** | LLVM `-O2` | **`keel-bare`** | **13,644 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-68.7%** (`-53.1%` kernel `.text`) |
+| **AArch64** | LLVM `-O2` | `keel-micro` | 29,064 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
 
 **Static RAM reduction**: `keel-bare` uses **24 KiB** total static RAM (`8 KiB` state arena + `16 KiB` stack) vs `keel-micro`'s **1,172 KiB** (`124 KiB` kernel `.bss` incl. 32 KiB page tables + `24 KiB` `.user.bss` + `1,024 KiB` `.frame.pool`) — a **98.0% static RAM reduction**.
 
