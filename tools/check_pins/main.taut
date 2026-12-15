@@ -160,6 +160,7 @@ pure fn expected_safety_models() List[Text] {
         "keel_exit_owner_isolation_safe",
         "keel_sched_ctx_safe",
         "keel_shared_ring_safe",
+        "keel_mpsc_publish_torn_snapshot_safe",
     ]
 }
 
@@ -176,6 +177,7 @@ pure fn expected_fault_models() List[Text] {
         "keel_exit_fault_ambient_halt",
         "keel_sched_ctx_fault_overrun",
         "keel_shared_ring_fault_overwrite",
+        "keel_mpsc_publish_torn_snapshot_fault",
     ]
 }
 
@@ -315,8 +317,8 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
             f"taut modelcheck {rel}",
             false
         )?
-        if !out.contains("ALL 22 PROTOCOL CHECKS PASSED") {
-            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 22 PROTOCOL CHECKS PASSED`")
+        if !out.contains("ALL 24 PROTOCOL CHECKS PASSED") {
+            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 24 PROTOCOL CHECKS PASSED`")
         }
         let lines = out.lines()
         var si = 0
@@ -359,16 +361,16 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
         ti = ti + 1
     }
-    io.println("[pins]  modelcheck PASS: 22/22 exact models verified & executed (11 safety + 11 fault-injected across model_check{,_m2,_m3}.taut)")
-    Ok(22)
+    io.println("[pins]  modelcheck PASS: 24/24 exact models verified & executed (12 safety + 12 fault-injected across model_check{,_m2,_m3}.taut)")
+    Ok(24)
 }
 
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 69) {
+    let min_pins = match parsed.get_int_opt("min-pins", 71) {
         Ok(v) => v
-        Err(_) => 69
+        Err(_) => 71
     }
 
     let cwd = env.Env.cwd()

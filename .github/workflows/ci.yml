@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 3-Tier OS bare+micro, Lean 4 313 Thms / 0 Stripped, Pins 69/69, ModelCheck 22/22, Live QEMU RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 3-Tier OS bare+micro, Lean 4 317 Thms / 0 Stripped, Pins 71/71, ModelCheck 24/24, Live QEMU RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -63,7 +63,7 @@ jobs:
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (22/22 Models + Fault Injection across split verify/ suites)
+      - name: Tier-2 Exhaustive State-Space Model Checking (24/24 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --strict-overflow verify/model_check.taut
           taut check --strict-overflow verify/model_check_m2.taut
@@ -72,10 +72,10 @@ jobs:
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (97/97 Obls/Target 0 Stripped, 313/313 Axioms, 0 sorry) & Native Pins (69/69 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (98/98 Obls/Target 0 Stripped, 317/317 Axioms, 0 sorry) & Native Pins (71/71 + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 69 --self-test
+          ./build/tools/check_pins --min-pins 71 --self-test
 
       - name: Build Freestanding ELF64 Bare + Micro Images via Zero-Clang `kova as` & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
         run: |
@@ -139,7 +139,7 @@ jobs:
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
 
-      - name: Tier-1 & Tier-2 Verification (Bare + Micro + Shell, 22/22 ModelCheck)
+      - name: Tier-1 & Tier-2 Verification (Bare + Micro + Shell, 24/24 ModelCheck)
         run: |
           taut fmt --check .
           taut check profiles/bare/boot.taut --strict-overflow --target riscv64-freestanding

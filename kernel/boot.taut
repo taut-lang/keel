@@ -280,7 +280,10 @@ fn run_test_shared_ring(kmem MutPtr[UInt64]) UInt64 {
         return 68 as UInt64
     }
     ring_init_sq_cq(kmem)
-    if ring_push(kmem, RING_SQ_OFF, 0x10 as UInt64, 0x20 as UInt64).tag() != KernelErr.Ok.tag()
+    let mc0 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
+    if mc0 >= RING_CURSOR_MAX
+        || ring_mpsc_write_slot(kmem, RING_SQ_OFF, mc0, 0x10 as UInt64, 0x20 as UInt64).tag() != KernelErr.Ok.tag()
+        || ring_mpsc_try_publish(kmem, RING_SQ_OFF, mc0).tag() != KernelErr.Ok.tag()
         || ring_process_sq_to_cq_one(kmem).tag() != KernelErr.Ok.tag()
         || ring_peek(kmem, RING_CQ_OFF, 1) != ((0x20 as UInt64) ^ (0x5A5A as UInt64))
         || ring_pop_advance(kmem, RING_CQ_OFF).tag() != KernelErr.Ok.tag()

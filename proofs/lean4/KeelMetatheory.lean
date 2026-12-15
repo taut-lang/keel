@@ -2879,3 +2879,62 @@ theorem keel_discharge_a64_sched_ctx_attenuate_budget_ensures_1 :
 theorem keel_discharge_a64_sched_ctx_attenuated_ok_ensures_0 :
     boot_a64.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 :=
   keel_discharge_sched_ctx_attenuated_ok_ensures_0
+
+-- ============================================================================
+-- 16. R3 & R4 Permanent Formal Regression Proofs (`core/ring.taut`)
+-- ============================================================================
+
+-- Pinned to `core/ring.taut::ring_cursor_next` (R3 permanent formal regression proof):
+-- Strictly bounds 64-bit monotonic cursor advancement within `RING_CURSOR_MAX`, and proves
+-- `RING_CURSOR_MAX` itself cannot advance without exceeding the bound!
+theorem keel_ring_cursor_next_bounded (cursor : Int)
+    (h_lo : 0 ≤ cursor) (h_lt : cursor < RING_CURSOR_MAX) :
+    ring_cursor_next cursor ≤ RING_CURSOR_MAX ∧
+    ring_cursor_next cursor = cursor + 1 ∧
+    ring_cursor_next RING_CURSOR_MAX > RING_CURSOR_MAX := by
+  dsimp only [ring_cursor_next, RING_CURSOR_MAX] at h_lt ⊢
+  omega
+
+-- Pinned to `core/ring.taut::ring_classify_publish_snapshot` (R4 permanent formal regression proof):
+-- Proves directly on the live production snapshot classifier:
+--   (1) Any valid ticket `< RING_CURSOR_MAX` encountering a torn snapshot (`head2 ≠ head`,
+--       including `(head=0, tail=15, claim=17, head2=1, ticket=15)`) returns `2` (`RetryTorn`) — NEVER `3` (`InvalidSlot`)!
+--   (2) Any consistent ordered snapshot (`head2 = head`, `head ≤ tail ≤ claim ≤ RING_CURSOR_MAX`,
+--       `claim ≤ head + 16`) with a valid unpublished reservation (`tail ≤ ticket < claim`)
+--       returns `0` (`ReadyToPublish`) or `1` (`WouldBlock`) — NEVER `3` (`InvalidSlot`)!
+--   (3) Any unreserved (`ticket ≥ claim`) or stale (`ticket < tail`) ticket with stable `head2 = head`
+--       fails closed with `3` (`InvalidSlot`)!
+theorem keel_ring_publish_torn_snapshot_retries
+    (head tail claim head2 ticket : Int) :
+    (ticket < RING_CURSOR_MAX → head2 ≠ head →
+      ring_classify_publish_snapshot head tail claim head2 ticket = 2) ∧
+    (head2 = head → head ≤ tail → tail ≤ claim → claim ≤ RING_CURSOR_MAX →
+      tail ≤ head + 16 → claim ≤ head + 16 →
+      tail ≤ ticket → ticket < claim →
+      (ring_classify_publish_snapshot head tail claim head2 ticket = 0 ∨
+       ring_classify_publish_snapshot head tail claim head2 ticket = 1)) ∧
+    (head2 = head → (ticket ≥ claim ∨ ticket < tail) →
+      ring_classify_publish_snapshot head tail claim head2 ticket = 3) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro hlt hne
+    dsimp only [ring_classify_publish_snapshot]
+    have hnge : ¬ (ticket ≥ RING_CURSOR_MAX) := by omega
+    simp [hnge, hne]
+  · intro heq hht htc hcm hth hch htt htc2
+    dsimp only [ring_classify_publish_snapshot]
+    have hnge : ¬ (ticket ≥ RING_CURSOR_MAX) := by omega
+    have hord : ring_cursors_ordered head tail claim = true := by
+      dsimp only [ring_cursors_ordered]
+      simp [hht, htc, hcm, hth, hch]
+    have hinv : ¬ (ticket ≥ claim ∨ ticket < tail) := by omega
+    rw [if_neg hnge, if_neg (by omega), if_neg (by simp [hord]), if_neg hinv]
+    by_cases hteq : tail = ticket
+    · left; rw [if_neg (by omega)]
+    · right; rw [if_pos hteq]
+  · intro heq hbad
+    dsimp only [ring_classify_publish_snapshot]
+    by_cases hge : ticket ≥ RING_CURSOR_MAX
+    · simp [hge]
+    · by_cases hord : ring_cursors_ordered head tail claim = true
+      · simp [hge, heq, hord, hbad]
+      · simp [hge, heq, hord]

@@ -973,11 +973,23 @@ def ring_pos32 (cursor : Int) : Int :=
 def ring_gen32 (cursor : Int) : Int :=
   (tautUshr cursor 32)
 
+def ring_cursor_next (cursor : Int) : Int :=
+  (cursor + 1)
+
+-- Taut Obligation: ring_cursor_next::ensures_0 [ensures] sha256=e21ac48622e9cfdb
+theorem taut_obl_ring_cursor_next_ensures_0 (cursor : Int) (h_req_0 : (cursor < 9223372036854775776)) : (let result := (ring_cursor_next cursor); ((result ≤ 9223372036854775776) ∧ (result = (cursor + 1)))) := by
+  dsimp only [ring_cursor_next]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
 def ring_ht_ordered (head : Int) (tail : Int) : Bool :=
   (((decide (head ≤ tail)) && (decide (tail ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16))))
 
 def ring_cursors_ordered (head : Int) (tail : Int) (claim : Int) : Bool :=
   (((((decide (head ≤ tail)) && (decide (tail ≤ claim))) && (decide (claim ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16)))) && (decide (claim ≤ (head + 16))))
+
+def ring_classify_publish_snapshot (head : Int) (tail : Int) (claim : Int) (head2 : Int) (claimed_ticket : Int) : Int :=
+  (if (claimed_ticket ≥ RING_CURSOR_MAX) then 3 else (if (head2 ≠ head) then 2 else (if (¬ (ring_cursors_ordered head tail claim)) then 3 else (if ((claimed_ticket ≥ claim) ∨ (claimed_ticket < tail)) then 3 else (if (tail ≠ claimed_ticket) then 1 else 0)))))
 
 def sched_ctx_params_valid (budget : Int) (period : Int) : Bool :=
   ((((decide (period > 0)) && (decide (period ≤ SCHED_MAX_TICKS))) && (decide (budget > 0))) && (decide (budget ≤ period)))

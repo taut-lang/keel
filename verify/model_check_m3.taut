@@ -1,11 +1,14 @@
-// Keel Core & Microkernel — Tier 2 Exhaustive State-Space Model Checking (M3 Tiered OS Models 9..10)
+// Keel Core & Microkernel — Tier 2 Exhaustive State-Space Model Checking (M3 Tiered OS Models 9..11)
 //
-// Models 2 new Tier-0/Tier-2 safety protocols + 2 fault-injected negative controls (4/4 models):
+// Models 3 new Tier-0/Tier-2 safety protocols + 3 fault-injected negative controls (6/6 models):
 //   9.  MCS `SchedContext` Capability Protocol (budget<=period, fail-closed BudgetExhausted,
 //       period-gated refill, monotonic bandwidth attenuation + overrun fault)
 //   10. Zero-Copy `SharedRing` SPSC/MPSC Channel across 32-bit `0xFFFFFFFF -> 0` Wraparound
 //       (wrap-safe count conservation, MPSC two-phase claim disjointness, full/empty non-corruption
 //       + full-overwrite fault)
+//   11. Concurrent MPSC Publish Torn-Snapshot Stability Protocol (interleaved LoadHead/LoadTail/
+//       LoadClaim + ConsumerPop + ProducerBClaim starting at `(head=0, tail=15, claim=16)`; proves
+//       valid reserved ticket `15` NEVER spuriously fails with `InvalidSlot` + R4 regression fault)
 
 import std.verify
 import kernel
@@ -480,6 +483,224 @@ impl StateMachine for SharedRingModelState {
                     })
                 } else {
                     Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 11 (M3/R4): Concurrent MPSC Publish Torn-Snapshot Stability Protocol
+// ============================================================================
+// Permanently formalizes the Codex R4 concurrency interleaving:
+//   - Initial state: `(head=0, tail=15, claim=16)` where Producer A holds valid ticket `15`.
+//   - Producer A performs 4 separate interleavable atomic loads (`LoadHead`, `LoadTail`,
+//     `LoadClaim`, and `head2` re-read inside `ProdAEvalSafe`), interleaved arbitrarily with
+//     `ConsumerPop` (`head: 0 -> 1 -> 2`) and `ProdBClaim` (`claim: 16 -> 17 -> 18`).
+//   - Safe model invokes production `kernel.ring_classify_publish_snapshot(snap_head, snap_tail,
+//     snap_claim, self.head, ticket_a)`: a torn `(0, 15, 17)` snapshot sees `head2 = 1 != 0`,
+//     returns `RetryTorn (2)`, retries cleanly, and publishes `15 -> 16` (`Ok`).
+//   - Fault model (`FaultEvalWithoutHeadRecheck`) omits the `head2` stability re-check (passing
+//     `head2 = snap_head`), deterministically reproducing the exact R4 `(0, 15, 17)` violation!
+
+pub enum MpscPublishEvent {
+    ProdALoadHead,
+    ProdALoadTail,
+    ProdALoadClaim,
+    ProdAEvalSafe,
+    ConsumerPop,
+    ProdBClaim,
+    FaultEvalWithoutHeadRecheck,
+}
+
+pub record MpscPublishTornState {
+    head             UInt64
+    tail             UInt64
+    claim            UInt64
+    ticket_a         UInt64
+    phase            Int
+    snap_head        UInt64
+    snap_tail        UInt64
+    snap_claim       UInt64
+    saw_torn_retry   Bool
+    spurious_invalid Bool
+}
+
+pub pure fn init_mpsc_publish_torn_model() MpscPublishTornState {
+    MpscPublishTornState {
+        head = 0 as UInt64,
+        tail = 15 as UInt64,
+        claim = 16 as UInt64,
+        ticket_a = 15 as UInt64,
+        phase = 0,
+        snap_head = 0 as UInt64,
+        snap_tail = 0 as UInt64,
+        snap_claim = 0 as UInt64,
+        saw_torn_retry = false,
+        spurious_invalid = false,
+    }
+}
+
+pub pure fn mpsc_publish_safe_events(s MpscPublishTornState) List[MpscPublishEvent] {
+    discard s
+    [
+        MpscPublishEvent.ProdALoadHead,
+        MpscPublishEvent.ProdALoadTail,
+        MpscPublishEvent.ProdALoadClaim,
+        MpscPublishEvent.ProdAEvalSafe,
+        MpscPublishEvent.ConsumerPop,
+        MpscPublishEvent.ProdBClaim,
+    ]
+}
+
+pub pure fn mpsc_publish_fault_events(s MpscPublishTornState) List[MpscPublishEvent] {
+    discard s
+    [
+        MpscPublishEvent.ProdALoadHead,
+        MpscPublishEvent.ProdALoadTail,
+        MpscPublishEvent.ProdALoadClaim,
+        MpscPublishEvent.ConsumerPop,
+        MpscPublishEvent.ProdBClaim,
+        MpscPublishEvent.FaultEvalWithoutHeadRecheck,
+    ]
+}
+
+pub pure fn inv_mpsc_valid_ticket_never_invalid(s MpscPublishTornState) Bool {
+    !s.spurious_invalid
+        && s.head <= (16 as UInt64)
+        && s.head <= s.tail
+        && s.tail <= s.claim
+        && s.claim <= (s.head + (16 as UInt64))
+}
+
+pub pure fn witness_mpsc_torn_retry_and_publish(s MpscPublishTornState) Bool {
+    s.saw_torn_retry && s.phase == 4 && s.tail == (16 as UInt64) && s.claim >= (17 as UInt64)
+}
+
+@verify.model_check(
+    name = "keel_mpsc_publish_torn_snapshot_safe",
+    init = init_mpsc_publish_torn_model,
+    events = mpsc_publish_safe_events,
+    invariants = [inv_mpsc_valid_ticket_never_invalid],
+    witnesses = [witness_mpsc_torn_retry_and_publish],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "keel_mpsc_publish_torn_snapshot_fault",
+    baseline = keel_mpsc_publish_torn_snapshot_safe,
+    fault_action = FaultEvalWithoutHeadRecheck,
+    init = init_mpsc_publish_torn_model,
+    events = mpsc_publish_fault_events,
+    invariants = [inv_mpsc_valid_ticket_never_invalid],
+    expect_violation = "inv_mpsc_valid_ticket_never_invalid",
+    max_states = 4096
+)
+impl StateMachine for MpscPublishTornState {
+    type Event = MpscPublishEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev MpscPublishEvent) Result[MpscPublishTornState, ModelReject] {
+        match ev {
+            MpscPublishEvent.ConsumerPop => {
+                if self.head < self.tail && self.head < (2 as UInt64) {
+                    Ok(MpscPublishTornState { ..self, head = self.head + (1 as UInt64) })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscPublishEvent.ProdBClaim => {
+                if self.head <= (16 as UInt64)
+                    && self.claim < (self.head + (16 as UInt64))
+                    && self.claim < (18 as UInt64)
+                {
+                    Ok(MpscPublishTornState { ..self, claim = self.claim + (1 as UInt64) })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscPublishEvent.ProdALoadHead => {
+                if self.phase == 0 {
+                    Ok(MpscPublishTornState { ..self, snap_head = self.head, phase = 1 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscPublishEvent.ProdALoadTail => {
+                if self.phase == 1 {
+                    Ok(MpscPublishTornState { ..self, snap_tail = self.tail, phase = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscPublishEvent.ProdALoadClaim => {
+                if self.phase == 2 {
+                    Ok(MpscPublishTornState { ..self, snap_claim = self.claim, phase = 3 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscPublishEvent.ProdAEvalSafe => {
+                if self.phase != 3 || self.tail > (18 as UInt64) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Production 4th load (`head2 = self.head`) + production snapshot classifier!
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.snap_head,
+                        self.snap_tail,
+                        self.snap_claim,
+                        self.head,
+                        self.ticket_a
+                    )
+                    if cls == (0 as UInt64) {
+                        if self.tail == self.ticket_a {
+                            Ok(MpscPublishTornState {
+                                    ..self,
+                                    tail = self.tail + (1 as UInt64),
+                                    phase = 4,
+                            })
+                        } else {
+                            Ok(MpscPublishTornState { ..self, phase = 0 })
+                        }
+                    } else if cls == (1 as UInt64) {
+                        Ok(MpscPublishTornState { ..self, phase = 0 })
+                    } else if cls == (2 as UInt64) {
+                        Ok(MpscPublishTornState { ..self, saw_torn_retry = true, phase = 0 })
+                    } else {
+                        Ok(MpscPublishTornState { ..self, spurious_invalid = true })
+                    }
+                }
+            },
+            MpscPublishEvent.FaultEvalWithoutHeadRecheck => {
+                // Reproduces the exact R4 bug: evaluate `(snap_head, snap_tail, snap_claim)`
+                // without re-reading `head2` (`head2 = snap_head`), causing torn `(0, 15, 17)`
+                // to spuriously fail closed with `InvalidSlot (3)` for valid ticket `15`!
+                if self.phase != 3 || self.tail > (18 as UInt64) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.snap_head,
+                        self.snap_tail,
+                        self.snap_claim,
+                        self.snap_head,
+                        self.ticket_a
+                    )
+                    if cls == (0 as UInt64) {
+                        if self.tail == self.ticket_a {
+                            Ok(MpscPublishTornState {
+                                    ..self,
+                                    tail = self.tail + (1 as UInt64),
+                                    phase = 4,
+                            })
+                        } else {
+                            Ok(MpscPublishTornState { ..self, phase = 0 })
+                        }
+                    } else if cls == (1 as UInt64) {
+                        Ok(MpscPublishTornState { ..self, phase = 0 })
+                    } else if cls == (2 as UInt64) {
+                        Ok(MpscPublishTornState { ..self, saw_torn_retry = true, phase = 0 })
+                    } else {
+                        Ok(MpscPublishTornState { ..self, spurious_invalid = true })
+                    }
                 }
             },
         }

@@ -128,7 +128,7 @@ pub pure fn ramfs_entry_body(idx Int) Ptr[UInt8]
     } else if idx == 1 {
         c"Keel OS 0.3.0 (M3-Tiered) | Profiles: keel-bare (no-MMU) & keel-micro (Sv39/EL1-Stage1) | Heap: 0 B\n"
     } else if idx == 2 {
-        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 69/69\nTier-2 ModelCheck: 22/22 exhaustive BFS (11 safety + 11 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 97/97 obls/target (0 stripped), 53 RV64 + 53 A64 + 207 metatheory = 313 clean\n"
+        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 71/71\nTier-2 ModelCheck: 24/24 exhaustive BFS (12 safety + 12 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 98/98 obls/target (0 stripped), 54 RV64 + 54 A64 + 209 metatheory = 317 clean\n"
     } else {
         c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: --strict-overflow + wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + SchedContext + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass & Ring Wrap Corruption: Sv39/A64 PTE + SharedRing proofs\n"
     }

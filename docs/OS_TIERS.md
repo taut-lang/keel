@@ -64,14 +64,14 @@ All 8 ELF64 images below are freshly built via `./build/tools/build_kernel --pro
 
 | Target Architecture | Backend | Profile | `.text` | `.rodata` | `.user.text` | `.user.rodata` | `.bss` (+ `.user.bss`) | `.frame.pool` | Final ELF Undef | Code Size Delta (`.text` + `.user.text`) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **30,038 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-66.1%** (`-60.5%` kernel `.text`) |
-| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 76,102 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **24,356 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-65.4%** (`-58.8%` kernel `.text`) |
-| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | 59,092 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **RISC-V 64** | LLVM `-O2` | **`keel-bare`** | **15,870 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-76.3%** (`-70.7%` kernel `.text`) |
-| **RISC-V 64** | LLVM `-O2` | `keel-micro` | 54,252 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **AArch64** | LLVM `-O2` | **`keel-bare`** | **13,644 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-68.7%** (`-53.1%` kernel `.text`) |
-| **AArch64** | LLVM `-O2` | `keel-micro` | 29,064 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **31,078 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-66.4%** (`-61.1%` kernel `.text`) |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 79,846 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **25,108 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-65.6%** (`-59.3%` kernel `.text`) |
+| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | 61,620 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **RISC-V 64** | LLVM `-O2` | **`keel-bare`** | **16,382 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-75.9%** (`-70.3%` kernel `.text`) |
+| **RISC-V 64** | LLVM `-O2` | `keel-micro` | 55,100 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| **AArch64** | LLVM `-O2` | **`keel-bare`** | **14,452 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-67.6%** (`-51.9%` kernel `.text`) |
+| **AArch64** | LLVM `-O2` | `keel-micro` | 30,072 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
 
 **Static RAM reduction**: `keel-bare` uses **24 KiB** total static RAM (`8 KiB` state arena + `16 KiB` stack) vs `keel-micro`'s **1,172 KiB** (`124 KiB` kernel `.bss` incl. 32 KiB page tables + `24 KiB` `.user.bss` + `1,024 KiB` `.frame.pool`) — a **98.0% static RAM reduction**.
 
@@ -84,9 +84,9 @@ All 8 ELF64 images below are freshly built via `./build/tools/build_kernel --pro
 | **Tier 1 (`keel-bare` L0 + L1)** | `taut check profiles/bare/boot.taut --strict-overflow` (`rv64` & `a64`) | **800** L0-fast + **80** L1-Z3 (`0 Unknown`) | Zero-dep interval/range + Z3 `QF_BV`/LIA + C11 atomic ordering |
 | **Tier 1 (`keel-micro` L0 + L1)** | `taut check kernel/boot.taut --strict-overflow` (`rv64` & `a64`) | **2,498** L0-fast + **162** L1-Z3 (`0 Unknown`) | Includes all `core/` + `kernel/` contracts |
 | **Tier 1 (`ksh` Shell L0 + L1)** | `taut check user/ksh.taut --strict-overflow` (`rv64` & `a64`) | **336** L0-fast + **25** L1-Z3 (`0 Unknown`) | Independent `@mem.no_heap` U-mode/EL0 shell |
-| **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --self-test` (`verify/pins.txt`) | **69/69** wired pins (`0` drifted, `0` unwired) + **22/22** exact model bijection & execution | Canonical lexer-token SHA-256 + 1-token tamper reject |
-| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check{,_m2,_m3}.taut` | **22/22** exhaustive BFS (**11** safety + **11** fault-injected) | Includes MCS `SchedContext` (54 states) + `SharedRing` full-cap-16 rollover/MPSC (856 states) + transition-injected full-overwrite fault (92 states, 17-step trace) |
-| **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`Lean v4.36.0`) | **97/97** manifest obls/target (**53** auto + **44** exact-type discharges, **0 stripped**); **313/313** unique audited theorems (**53** RV64 + **53** A64 + **207** `KeelMetatheory`) | `lake build` + `lake setup-file`, `0 sorryAx`, `0` custom axioms, 64-hex SHA-256 manifest tamper self-test |
+| **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --self-test` (`verify/pins.txt`) | **71/71** wired pins (`0` drifted, `0` unwired) + **24/24** exact model bijection & execution | Canonical lexer-token SHA-256 + 1-token tamper reject |
+| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check{,_m2,_m3}.taut` | **24/24** exhaustive BFS (**12** safety + **12** fault-injected) | Includes MCS `SchedContext` (54 states), `SharedRing` full-cap-16 rollover/MPSC (856 states), AND concurrent MPSC publish torn-snapshot interleaving (Model 11: 151 states safe + 65 states R4 fault) |
+| **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`Lean v4.36.0`) | **98/98** manifest obls/target (**54** auto + **44** exact-type discharges, **0 stripped**); **317/317** unique audited theorems (**54** RV64 + **54** A64 + **209** `KeelMetatheory`) | `lake build` + `lake setup-file`, `0 sorryAx`, `0` custom axioms, 64-hex SHA-256 manifest tamper self-test |
 | **Dynamic Tests & Live QEMU** | `taut test` (`kova` & `aot`) + `./build/tools/boot_qemu --profile all` | **20/20** hosted tests (`allocs=0, live=0`) + **8/8** live QEMU images PASS | `keel-bare` (5/5 core tests) + `keel-micro` (10/10 boot + 15 `ksh` cmds + 8/8 hostile `audit`) |
 
 ---

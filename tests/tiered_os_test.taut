@@ -363,6 +363,97 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
 
+    // R4/R5 torn-snapshot & full-ring turnover concurrency checks:
+    //   1) Exact Codex R4 torn snapshot `(head=0, tail=15, claim=17, head2=1, ticket=15)` MUST
+    //      classify as `RetryTorn (2)` (NEVER `InvalidSlot (3)`!), and after re-reading stabilized
+    //      `(head=1, tail=15, claim=17, head2=1, ticket=15)` classifies as `ReadyToPublish (0)`!
+    assert core.ring_classify_publish_snapshot(
+        0 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        15 as UInt64
+    ) == (2 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        1 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        15 as UInt64
+    ) == (0 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        1 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        16 as UInt64
+    ) == (1 as UInt64)
+    // Stable corrupt header (`head2 == head == 0`, `claim - head == 17 > 16`) & unreserved/stale tickets -> `InvalidSlot (3)`
+    assert core.ring_classify_publish_snapshot(
+        0 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        0 as UInt64,
+        15 as UInt64
+    ) == (3 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        0 as UInt64,
+        0 as UInt64,
+        0 as UInt64,
+        0 as UInt64,
+        0 as UInt64
+    ) == (3 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        1 as UInt64,
+        16 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        15 as UInt64
+    ) == (3 as UInt64)
+
+    //   2) Live full-ring turnover interleaving across `(head=0->1, tail=15, claim=16->17)`:
+    //      Producer A claims 15, consumer pops 1 (`head=1`), Producer B claims 16 (`claim=17`);
+    //      B gets `WouldBlock`, A publishes `Ok`, B publishes `Ok`, stale re-publish returns `InvalidSlot`,
+    //      and genuinely stable corrupt header `(0, 15, 17)` in `kmem` returns `InvalidSlot`!
+    assert core.ring_init(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    var k UInt64 = 0 as UInt64
+    while k < (15 as UInt64)
+        invariant k <= (15 as UInt64)
+        decreases 15 - (k as Int)
+    {
+        assert core.ring_push(kmem, core.RING_SQ_OFF, k, k).tag() == core.KernelErr.Ok.tag()
+        k = k + (1 as UInt64)
+    }
+    let t15 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+    assert t15 == (15 as UInt64)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_SQ_OFF,
+        t15,
+        0x1515 as UInt64,
+        0xAAAA as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    let t16 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+    assert t16 == (16 as UInt64)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_SQ_OFF,
+        t16,
+        0x1616 as UInt64,
+        0xBBBB as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t16).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t15).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t16).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t15).tag() == core.KernelErr.InvalidSlot.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (16 as UInt64)
+    // Inject genuine stable corrupt header `(head=0, tail=15, claim=17)` -> MUST fail closed with `InvalidSlot`!
+    core.kmem_store_rel(kmem, core.RING_SQ_OFF, 0 as UInt64)
+    core.kmem_store_rel(kmem, core.RING_SQ_OFF + 1, 15 as UInt64)
+    core.kmem_store_rel(kmem, core.RING_SQ_OFF + 3, 17 as UInt64)
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, 15 as UInt64).tag() == core.KernelErr.InvalidSlot.tag()
+
     free_buf(kmem_raw)
 }
 
