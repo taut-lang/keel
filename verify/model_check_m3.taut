@@ -239,33 +239,39 @@ pub enum SharedRingEvent {
     MpscCommitClaim,
     PopEntry,
     RejectPushWhenFull,
+    RejectMpscWhenFull,
     RejectPopWhenEmpty,
     FaultPushWhenFull,
 }
 
 pub record SharedRingModelState {
-    head        UInt64
-    tail        UInt64
-    claim_tail  UInt64
-    model_count UInt64
-    in_flight   UInt64
-    total_ops   Int
-    wrapped     Bool
-    mpsc_used   Bool
-    corrupted   Bool
+    head                 UInt64
+    tail                 UInt64
+    claim_tail           UInt64
+    model_count          UInt64
+    in_flight            UInt64
+    total_ops            Int
+    wrapped              Bool
+    mpsc_used            Bool
+    saw_full_reject      Bool
+    saw_full_mpsc_reject Bool
+    corrupted            Bool
 }
 
-// Seeds ring right before the 32-bit `0xFFFFFFFF -> 0` rollover boundary!
+// Seeds ring 8 slots before 32-bit `0xFFFFFFFF -> 0` rollover so filling to full capacity 16
+// (`0xFFFFFFF8 -> 0x00000008`) directly exercises wraparound, full-ring rejection, and MPSC claims!
 pub pure fn init_shared_ring_model() SharedRingModelState {
     SharedRingModelState {
-        head = 0xFFFFFFFE as UInt64,
-        tail = 0xFFFFFFFE as UInt64,
-        claim_tail = 0xFFFFFFFE as UInt64,
+        head = 0xFFFFFFF8 as UInt64,
+        tail = 0xFFFFFFF8 as UInt64,
+        claim_tail = 0xFFFFFFF8 as UInt64,
         model_count = 0 as UInt64,
         in_flight = 0 as UInt64,
         total_ops = 0,
         wrapped = false,
         mpsc_used = false,
+        saw_full_reject = false,
+        saw_full_mpsc_reject = false,
         corrupted = false,
     }
 }
@@ -278,6 +284,7 @@ pub pure fn shared_ring_safe_events(s SharedRingModelState) List[SharedRingEvent
         SharedRingEvent.MpscCommitClaim,
         SharedRingEvent.PopEntry,
         SharedRingEvent.RejectPushWhenFull,
+        SharedRingEvent.RejectMpscWhenFull,
         SharedRingEvent.RejectPopWhenEmpty,
     ]
 }
@@ -304,8 +311,16 @@ pub pure fn inv_ring_mpsc_bounded(s SharedRingModelState) Bool {
         && (s.model_count + s.in_flight) <= (16 as UInt64)
 }
 
+pub pure fn witness_ring_reaches_full_16(s SharedRingModelState) Bool {
+    s.model_count == (16 as UInt64) && s.in_flight == (0 as UInt64) && s.wrapped && s.saw_full_reject
+}
+
 pub pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
-    s.wrapped && s.mpsc_used && s.model_count == (0 as UInt64) && s.in_flight == (0 as UInt64)
+    s.wrapped
+        && s.mpsc_used
+        && s.saw_full_mpsc_reject
+        && s.model_count == (0 as UInt64)
+        && s.in_flight == (0 as UInt64)
 }
 
 @verify.model_check(
@@ -313,8 +328,8 @@ pub pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
     init = init_shared_ring_model,
     events = shared_ring_safe_events,
     invariants = [inv_ring_count_conservation, inv_ring_mpsc_bounded],
-    witnesses = [witness_ring_wraparound_and_mpsc],
-    max_states = 512
+    witnesses = [witness_ring_reaches_full_16, witness_ring_wraparound_and_mpsc],
+    max_states = 8192
 )
 @verify.model_check(
     name = "keel_shared_ring_fault_overwrite",
@@ -324,7 +339,7 @@ pub pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
     events = shared_ring_fault_events,
     invariants = [inv_ring_count_conservation, inv_ring_mpsc_bounded],
     expect_violation = "inv_ring_count_conservation",
-    max_states = 512
+    max_states = 4096
 )
 impl StateMachine for SharedRingModelState {
     type Event = SharedRingEvent
@@ -334,7 +349,7 @@ impl StateMachine for SharedRingModelState {
         match ev {
             SharedRingEvent.PushEntry => {
                 // Single-step SPSC push (requires no uncommitted MPSC claims ahead of tail)
-                if self.total_ops >= 8 || self.in_flight != (0 as UInt64) || self.model_count >= (16 as UInt64) {
+                if self.total_ops >= 17 || self.in_flight != (0 as UInt64) || self.model_count >= (16 as UInt64) {
                     Err(ModelReject.Disabled)
                 } else if kernel.ring_can_push(self.head, self.tail)
                     && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
@@ -359,7 +374,7 @@ impl StateMachine for SharedRingModelState {
                 }
             },
             SharedRingEvent.MpscClaimSlot => {
-                if self.total_ops >= 8 || self.in_flight >= (2 as UInt64) {
+                if self.total_ops >= 17 || self.in_flight >= (2 as UInt64) {
                     Err(ModelReject.Disabled)
                 } else if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
                     let next_c = kernel.ring_next_pos(self.claim_tail)
@@ -407,9 +422,34 @@ impl StateMachine for SharedRingModelState {
                 }
             },
             SharedRingEvent.RejectPushWhenFull => {
-                // Full boundary check: if distance == 16 across wraparound (`head=0xFFFFFFF0, tail=0`), push MUST be rejected!
-                if kernel.ring_can_push(0xFFFFFFF0 as UInt64, 0 as UInt64) {
-                    Ok(SharedRingModelState { ..self, corrupted = true })
+                // Real reachable full-ring boundary test: at `model_count == 16`, a 17th push AND
+                // a 17th MPSC claim on `(self.head, self.tail, self.claim_tail)` MUST be rejected!
+                if self.model_count == (16 as UInt64) && self.in_flight == (0 as UInt64) && !self.saw_full_reject {
+                    if kernel.ring_can_push(self.head, self.tail)
+                        || kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
+                    {
+                        Ok(SharedRingModelState { ..self, corrupted = true })
+                    } else {
+                        Ok(SharedRingModelState { ..self, saw_full_reject = true })
+                    }
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SharedRingEvent.RejectMpscWhenFull => {
+                // Real reachable MPSC full-capacity boundary test: when `model_count + in_flight == 16`
+                // with active in-flight MPSC claims, another MPSC claim MUST be rejected!
+                if self.in_flight > (0 as UInt64)
+                    && self.model_count <= (16 as UInt64)
+                    && self.in_flight <= (16 as UInt64)
+                    && (self.model_count + self.in_flight) == (16 as UInt64)
+                    && !self.saw_full_mpsc_reject
+                {
+                    if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
+                        Ok(SharedRingModelState { ..self, corrupted = true })
+                    } else {
+                        Ok(SharedRingModelState { ..self, saw_full_mpsc_reject = true })
+                    }
                 } else {
                     Err(ModelReject.Disabled)
                 }
@@ -422,15 +462,25 @@ impl StateMachine for SharedRingModelState {
                 }
             },
             SharedRingEvent.FaultPushWhenFull => {
-                // Negative-control bug: push past capacity 16 overwriting unread head slot!
-                Ok(SharedRingModelState {
-                        ..self,
-                        head = 0xFFFFFFF0 as UInt64,
-                        tail = 1 as UInt64,
-                        claim_tail = 1 as UInt64,
-                        model_count = 17 as UInt64,
-                        corrupted = true,
-                })
+                // Transition-injected negative-control bug: ONLY fires when the ring has genuinely
+                // reached full capacity `16` via real pushes, omitting the `ring_can_push` guard
+                // so the push transition itself corrupts occupancy (`ring_count_raw == 17`)!
+                if self.model_count == (16 as UInt64)
+                    && self.in_flight == (0 as UInt64)
+                    && self.tail <= (0xFFFFFFFF as UInt64)
+                    && self.total_ops < 100
+                {
+                    let next_t = kernel.ring_next_pos(self.tail)
+                    Ok(SharedRingModelState {
+                            ..self,
+                            tail = next_t,
+                            claim_tail = next_t,
+                            model_count = self.model_count + (1 as UInt64),
+                            total_ops = self.total_ops + 1,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
             },
         }
     }

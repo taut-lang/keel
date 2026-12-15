@@ -63,10 +63,14 @@ jobs:
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (22/22 Models + Fault Injection)
+      - name: Tier-2 Exhaustive State-Space Model Checking (22/22 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --strict-overflow verify/model_check.taut
+          taut check --strict-overflow verify/model_check_m2.taut
+          taut check --strict-overflow verify/model_check_m3.taut
           taut modelcheck verify/model_check.taut
+          taut modelcheck verify/model_check_m2.taut
+          taut modelcheck verify/model_check_m3.taut
 
       - name: Tier-3 Direct-Production Lean 4 Audit (97/97 Obls/Target 0 Stripped, 313/313 Axioms, 0 sorry) & Native Pins (69/69 + Tamper Self-Test)
         run: |
@@ -144,7 +148,12 @@ jobs:
           taut check kernel/boot.taut --strict-overflow --target aarch64-freestanding
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
+          taut check --strict-overflow verify/model_check.taut
+          taut check --strict-overflow verify/model_check_m2.taut
+          taut check --strict-overflow verify/model_check_m3.taut
           taut modelcheck verify/model_check.taut
+          taut modelcheck verify/model_check_m2.taut
+          taut modelcheck verify/model_check_m3.taut
 
       - name: Build Freestanding ELF64 & Live QEMU Boot Matrix (keel-bare + keel-micro, Zero-LLVM Kova + LLVM, RV64 + A64)
         run: |
@@ -161,7 +170,7 @@ jobs:
           taut test tests/tiered_os_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 16/16 live=0)
+    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 20/20 allocs=0 live=0)
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -197,7 +206,12 @@ jobs:
           taut check kernel/boot.taut --strict-overflow --target aarch64-freestanding
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
+          taut check --strict-overflow verify/model_check.taut
+          taut check --strict-overflow verify/model_check_m2.taut
+          taut check --strict-overflow verify/model_check_m3.taut
           taut modelcheck verify/model_check.taut
+          taut modelcheck verify/model_check_m2.taut
+          taut modelcheck verify/model_check_m3.taut
 
       - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol Gate (Bare + Micro + Shell, RV64 + A64)
         run: |

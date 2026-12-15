@@ -40,6 +40,7 @@ _start:
     j       _keel_bare_park
 
 _keel_bare_fail_exit:
+    li      t1, 0x100000
     slli    t0, a0, 16
     li      t2, 0x3333
     or      t0, t0, t2

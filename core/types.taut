@@ -272,6 +272,46 @@ pub fn kmem_store(kmem MutPtr[UInt64], word_idx Int, val UInt64)
     }
 }
 
+// Formally verified acquire/release/CAS word operations into `.bss` kernel arena (`D-35`).
+// Lower directly to native hardware atomics (`load atomic acquire`, `store atomic release`,
+// `cmpxchg acq_rel acquire`) with zero runtime symbols on Kova & LLVM freestanding RV64/AArch64.
+@mem.no_heap
+pub fn kmem_load_acq(kmem MutPtr[UInt64], word_idx Int) UInt64
+    requires word_idx >= 0 && word_idx < 1024
+{
+    unsafe {
+        let base_addr = kmem as UInt64
+        let byte_off = (word_idx as UInt64) * (8 as UInt64)
+        let p = wrapping { base_addr + byte_off } as MutPtr[Int]
+        let raw = atomic_load_raw(p, 1)
+        wrapping { raw as UInt64 }
+    }
+}
+
+@mem.no_heap
+pub fn kmem_store_rel(kmem MutPtr[UInt64], word_idx Int, val UInt64)
+    requires word_idx >= 0 && word_idx < 1024
+{
+    unsafe {
+        let base_addr = kmem as UInt64
+        let byte_off = (word_idx as UInt64) * (8 as UInt64)
+        let p = wrapping { base_addr + byte_off } as MutPtr[Int]
+        discard atomic_store_raw(p, wrapping { val as Int }, 2)
+    }
+}
+
+@mem.no_heap
+pub fn kmem_cas_acq_rel(kmem MutPtr[UInt64], word_idx Int, expected UInt64, desired UInt64) Bool
+    requires word_idx >= 0 && word_idx < 1024
+{
+    unsafe {
+        let base_addr = kmem as UInt64
+        let byte_off = (word_idx as UInt64) * (8 as UInt64)
+        let p = wrapping { base_addr + byte_off } as MutPtr[Int]
+        atomic_cas_raw(p, wrapping { expected as Int }, wrapping { desired as Int }, 3, 1)
+    }
+}
+
 // Bounded accessors for `BootInfo` (24 words) and `TrapFrame` prefix (10 words).
 @mem.no_heap
 pub fn boot_info_load(info_addr UInt64, idx Int) UInt64

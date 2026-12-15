@@ -89,7 +89,37 @@ fn bare_test_ring(kmem MutPtr[UInt64]) UInt64 {
     if ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
         return 29 as UInt64
     }
-    // 2. Verify zero-copy SQ -> CQ roundtrip stub
+    // 2. Verify MPSC atomic CAS slot reservation & ordered release publication across rollover
+    if ring_init_at(kmem, RING_SQ_OFF, RingIdx.from(0xFFFFFFFF as UInt64)).tag() != KernelErr.Ok.tag() {
+        return 34 as UInt64
+    }
+    let c0 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
+    let c1 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
+    if c0 != (0xFFFFFFFF as UInt64) || c1 != (0 as UInt64) || ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
+        return 35 as UInt64
+    }
+    if ring_mpsc_write_slot(kmem, RING_SQ_OFF, c1, 0xB1 as UInt64, 0x22 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 36 as UInt64
+    }
+    if ring_mpsc_write_slot(kmem, RING_SQ_OFF, c0, 0xA0 as UInt64, 0x11 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 37 as UInt64
+    }
+    if ring_mpsc_try_publish(kmem, RING_SQ_OFF, c1).tag() != KernelErr.WouldBlock.tag() {
+        return 38 as UInt64
+    }
+    if ring_mpsc_try_publish(kmem, RING_SQ_OFF, c0).tag() != KernelErr.Ok.tag()
+        || ring_mpsc_try_publish(kmem, RING_SQ_OFF, c1).tag() != KernelErr.Ok.tag()
+    {
+        return 39 as UInt64
+    }
+    if ring_peek(kmem, RING_SQ_OFF, 0) != (0xA0 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag()
+        || ring_peek(kmem, RING_SQ_OFF, 0) != (0xB1 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag()
+    {
+        return 40 as UInt64
+    }
+    // 3. Verify zero-copy SQ -> CQ roundtrip stub
     ring_init_sq_cq(kmem)
     if ring_push(kmem, RING_SQ_OFF, 0x42 as UInt64, 0x1234 as UInt64).tag() != KernelErr.Ok.tag() {
         return 30 as UInt64

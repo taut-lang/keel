@@ -4,7 +4,7 @@
 
 Keel is the flagship systems-programming proof point of the [Taut](https://github.com/taut-lang/taut) language and [Kova](https://github.com/taut-lang/kova) compiler backend: **Tier-0 shared `core/`** + **Tier-1 no-MMU `profiles/bare/` (`keel-bare`)** + **Tier-2 MMU microkernel `kernel/` (`keel-micro`)** + **Pure-Taut interactive userspace shell (`user/ksh.taut`)** + **Pure-Taut build/QEMU/proof tooling (`tools/`, `0 .py` files!)** + **RISC-V 64 / AArch64 assembly HALs** (assembled directly by `kova as` with zero `clang`!), compiled to freestanding ELF64 objects with **zero undefined runtime symbols**, **zero kernel heap allocations**, and **three orthogonal formal verification tiers** (L0/L1-SMT + `69/69` wired pins + `22/22` exhaustive `@verify.model_check` + `313/313` audited direct-production Lean 4 theorems covering `97/97` manifest obligations per target with `0` stripped).
 
-> See **[`docs/OS_TIERS.md`](docs/OS_TIERS.md)** for the 3-tier static OS architecture (`keel-bare` / `keel-micro` / future `keel-server`), privilege-level mapping, and exact measured footprint comparison (`-68%` to `-75%` code size, `-98%` static RAM on `keel-bare`), and **[`docs/WHY_FORMAL_OS.md`](docs/WHY_FORMAL_OS.md)** for the CVE-elimination matrix and empirical bug ledger.
+> See **[`docs/OS_TIERS.md`](docs/OS_TIERS.md)** for the 3-tier static OS architecture (`keel-bare` / `keel-micro` / future `keel-server`), privilege-level mapping, and exact measured footprint comparison (`-65.6%` to `-75.7%` code size, `-98%` static RAM on `keel-bare`), and **[`docs/WHY_FORMAL_OS.md`](docs/WHY_FORMAL_OS.md)** for the CVE-elimination matrix and empirical bug ledger.
 
 ---
 
@@ -80,14 +80,14 @@ All freestanding objects and final linked ELF64 images are gated by `tools/build
 
 | Target Architecture | Backend | Profile | Final ELF Undef | `.text` | `.rodata` | `.user.text` | `.user.rodata` | `.bss` (+ `.user.bss`) | Live QEMU `virt` Verification |
 |---|---|---|---:|---:|---:|---:|---:|---:|---|
-| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **26,326 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
-| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **21,988 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
-| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 74,614 B | 2,638 B | 12,612 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 10/10 + HAL ABI + 15 cmds + 8/8 audit** (`satp=0x800000000008001a`) |
-| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 58,292 B | 2,638 B | 11,248 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 10/10 + AAPCS64 d8-d15 ABI + 15 cmds + 8/8 audit** (`SCTLR_EL1=0xcd183d`) |
-| **RISC-V 64** | LLVM (`-O2`, `kova as`) | **`keel-bare`** | **0** | **18,028 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`0 R_RISCV_HI20`, `[KEEL-BARE] ALL_PASS`) |
-| **AArch64** | LLVM (`-O2`, `kova as`) | **`keel-bare`** | **0** | **12,572 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`[KEEL-BARE] ALL_PASS`) |
-| **RISC-V 64** | LLVM (`-O2`, `kova as`) | `keel-micro` | **0** | 58,270 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | **PASS 10/10 + HAL ABI + 15 cmds + 8/8 audit** (`0 R_RISCV_HI20`) |
-| **AArch64** | LLVM (`-O2`, `kova as`) | `keel-micro` | **0** | 29,188 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | **PASS 10/10 + AAPCS64 d8-d15 ABI + 15 cmds + 8/8 audit** |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **30,134 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
+| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **24,724 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 78,022 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 10/10 + HAL ABI + 15 cmds + 8/8 audit** (`satp=0x800000000008001a`) |
+| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 60,564 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 10/10 + AAPCS64 d8-d15 ABI + 15 cmds + 8/8 audit** (`SCTLR_EL1=0xcd183d`) |
+| **RISC-V 64** | LLVM (`-O2`, `kova as`) | **`keel-bare`** | **0** | **16,516 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`0 R_RISCV_HI20`, `[KEEL-BARE] ALL_PASS`) |
+| **AArch64** | LLVM (`-O2`, `kova as`) | **`keel-bare`** | **0** | **13,960 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`[KEEL-BARE] ALL_PASS`) |
+| **RISC-V 64** | LLVM (`-O2`, `kova as`) | `keel-micro` | **0** | 55,106 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | **PASS 10/10 + HAL ABI + 15 cmds + 8/8 audit** (`0 R_RISCV_HI20`) |
+| **AArch64** | LLVM (`-O2`, `kova as`) | `keel-micro` | **0** | 29,796 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | **PASS 10/10 + AAPCS64 d8-d15 ABI + 15 cmds + 8/8 audit** |
 
 ### Actual Captured Zero-LLVM Kova Interactive Shell Transcripts
 
