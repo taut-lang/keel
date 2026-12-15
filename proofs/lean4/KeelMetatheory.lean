@@ -380,19 +380,61 @@ structure FrameBitmapState where
   used  : Int
   words : Fin 4 → Int
 
+private theorem frame_bitmap_read_word_fin (words : Fin 4 → Int) (j : Fin 4) :
+    frame_bitmap_read_word (words 0) (words 1) (words 2) (words 3) (j.val : Int) = words j := by
+  match j with
+  | ⟨0, _⟩ => rfl
+  | ⟨1, _⟩ => rfl
+  | ⟨2, _⟩ => rfl
+  | ⟨3, _⟩ => rfl
+
+private theorem frame_word_idx_nat (idx : Nat) :
+    frame_word_idx (idx : Int) = ((idx / 64 : Nat) : Int) := by
+  dsimp only [frame_word_idx]; omega
+
+-- P2-07: `bitmapGet`, `bitmapSetWord`, `bitmapClearWord`, and `frameStep` execute the EXACT
+-- exported production functions from `kernel/frame.taut` (`TautSpecDefs.lean`)!
 def bitmapGet (words : Fin 4 → Int) (idx : Nat) : Bool :=
-  if h : idx < 256 then
-    frame_bit_is_set (words ⟨idx / 64, by omega⟩) (frame_bit_pos (idx : Int))
+  if idx < 256 then
+    frame_bitmap_is_allocated (words 0) (words 1) (words 2) (words 3) (idx : Int)
   else
     false
 
-def bitmapSetWord (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) : Fin 4 → Int :=
-  let wIdx : Fin 4 := ⟨idx / 64, by omega⟩
-  fun j => if j = wIdx then frame_bit_set (words wIdx) (frame_bit_pos (idx : Int)) else words j
+def bitmapSetWord (words : Fin 4 → Int) (idx : Nat) (_h : idx < 256) : Fin 4 → Int :=
+  fun j => frame_bitmap_next_word_after_alloc (words 0) (words 1) (words 2) (words 3) (idx : Int) (j.val : Int)
 
-def bitmapClearWord (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) : Fin 4 → Int :=
-  let wIdx : Fin 4 := ⟨idx / 64, by omega⟩
-  fun j => if j = wIdx then frame_bit_clear (words wIdx) (frame_bit_pos (idx : Int)) else words j
+def bitmapClearWord (words : Fin 4 → Int) (idx : Nat) (_h : idx < 256) : Fin 4 → Int :=
+  fun j => frame_bitmap_next_word_after_free (words 0) (words 1) (words 2) (words 3) (idx : Int) (j.val : Int)
+
+private theorem bitmapGet_eq_bit (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) :
+    bitmapGet words idx = frame_bit_is_set (words ⟨idx / 64, by omega⟩) (frame_bit_pos (idx : Int)) := by
+  dsimp only [bitmapGet, frame_bitmap_is_allocated]
+  simp only [h, ite_true]
+  rw [frame_word_idx_nat idx]
+  exact congrArg (fun w => frame_bit_is_set w (frame_bit_pos (idx : Int)))
+    (frame_bitmap_read_word_fin words ⟨idx / 64, by omega⟩)
+
+private theorem bitmapSetWord_eq_ite (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) (j : Fin 4) :
+    bitmapSetWord words idx h j =
+      if j = ⟨idx / 64, by omega⟩ then frame_bit_set (words j) (frame_bit_pos (idx : Int)) else words j := by
+  dsimp only [bitmapSetWord, frame_bitmap_next_word_after_alloc]
+  rw [frame_bitmap_read_word_fin words j, frame_word_idx_nat idx]
+  by_cases hw : j = ⟨idx / 64, by omega⟩
+  · subst hw; simp
+  · have hne : (j.val : Int) ≠ ((idx / 64 : Nat) : Int) := by
+      intro heq; apply hw; exact Fin.ext (by dsimp; omega)
+    simp only [hw, hne, ite_false]
+
+private theorem bitmapClearWord_eq_ite (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) (j : Fin 4) :
+    bitmapClearWord words idx h j =
+      if j = ⟨idx / 64, by omega⟩ then frame_bit_clear (words j) (frame_bit_pos (idx : Int)) else words j := by
+  dsimp only [bitmapClearWord, frame_bitmap_next_word_after_free]
+  rw [frame_bitmap_read_word_fin words j, frame_word_idx_nat idx]
+  by_cases hw : j = ⟨idx / 64, by omega⟩
+  · subst hw; simp
+  · have hne : (j.val : Int) ≠ ((idx / 64 : Nat) : Int) := by
+      intro heq; apply hw; exact Fin.ext (by dsimp; omega)
+    simp only [hw, hne, ite_false]
 
 def bitmapPopcount (words : Fin 4 → Int) : Nat → Nat
   | 0 => 0
@@ -433,20 +475,21 @@ private theorem findFirstFree_spec (words : Fin 4 → Int) (n : Nat) :
 
 private theorem bitmapGet_set_self (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) :
     bitmapGet (bitmapSetWord words idx h) idx = true := by
-  dsimp only [bitmapGet, bitmapSetWord, frame_bit_pos]
-  simp only [h, dite_true, ite_true]
+  rw [bitmapGet_eq_bit _ idx h, bitmapSetWord_eq_ite words idx h ⟨idx / 64, by omega⟩]
+  simp only [ite_true]
+  dsimp only [frame_bit_pos]
   have hmod : ((idx : Int) % 64) = ((idx % 64 : Nat) : Int) := by omega
   rw [hmod]
   exact frame_bit_is_set_set_self (words ⟨idx / 64, by omega⟩) (idx % 64) (Nat.mod_lt _ (by omega))
 
 private theorem bitmapGet_set_other (words : Fin 4 → Int) (idx j : Nat) (h : idx < 256) (hj : j < 256) (hne : idx ≠ j) :
     bitmapGet (bitmapSetWord words idx h) j = bitmapGet words j := by
-  dsimp only [bitmapGet, bitmapSetWord, frame_bit_pos]
-  simp only [hj, dite_true]
+  rw [bitmapGet_eq_bit _ j hj, bitmapGet_eq_bit _ j hj, bitmapSetWord_eq_ite words idx h ⟨j / 64, by omega⟩]
   by_cases hw : (⟨j / 64, by omega⟩ : Fin 4) = ⟨idx / 64, by omega⟩
   · simp only [hw, ite_true]
     have hdiv : j / 64 = idx / 64 := congrArg Fin.val hw
     have hmod_ne : idx % 64 ≠ j % 64 := by omega
+    dsimp only [frame_bit_pos]
     have h1 : ((idx : Int) % 64) = ((idx % 64 : Nat) : Int) := by omega
     have h2 : ((j : Int) % 64) = ((j % 64 : Nat) : Int) := by omega
     rw [h1, h2]
@@ -456,20 +499,21 @@ private theorem bitmapGet_set_other (words : Fin 4 → Int) (idx j : Nat) (h : i
 
 private theorem bitmapGet_clear_self (words : Fin 4 → Int) (idx : Nat) (h : idx < 256) :
     bitmapGet (bitmapClearWord words idx h) idx = false := by
-  dsimp only [bitmapGet, bitmapClearWord, frame_bit_pos]
-  simp only [h, dite_true, ite_true]
+  rw [bitmapGet_eq_bit _ idx h, bitmapClearWord_eq_ite words idx h ⟨idx / 64, by omega⟩]
+  simp only [ite_true]
+  dsimp only [frame_bit_pos]
   have hmod : ((idx : Int) % 64) = ((idx % 64 : Nat) : Int) := by omega
   rw [hmod]
   exact frame_bit_is_set_clear_self (words ⟨idx / 64, by omega⟩) (idx % 64) (Nat.mod_lt _ (by omega))
 
 private theorem bitmapGet_clear_other (words : Fin 4 → Int) (idx j : Nat) (h : idx < 256) (hj : j < 256) (hne : idx ≠ j) :
     bitmapGet (bitmapClearWord words idx h) j = bitmapGet words j := by
-  dsimp only [bitmapGet, bitmapClearWord, frame_bit_pos]
-  simp only [hj, dite_true]
+  rw [bitmapGet_eq_bit _ j hj, bitmapGet_eq_bit _ j hj, bitmapClearWord_eq_ite words idx h ⟨j / 64, by omega⟩]
   by_cases hw : (⟨j / 64, by omega⟩ : Fin 4) = ⟨idx / 64, by omega⟩
   · simp only [hw, ite_true]
     have hdiv : j / 64 = idx / 64 := congrArg Fin.val hw
     have hmod_ne : idx % 64 ≠ j % 64 := by omega
+    dsimp only [frame_bit_pos]
     have h1 : ((idx : Int) % 64) = ((idx % 64 : Nat) : Int) := by omega
     have h2 : ((j : Int) % 64) = ((j % 64 : Nat) : Int) := by omega
     rw [h1, h2]
@@ -526,23 +570,79 @@ private theorem bitmapPopcount_clear (words : Fin 4 → Int) (n idx : Nat)
       rw [bitmapGet_clear_other words idx m (by omega) (by omega) heq]
       omega
 
+private theorem frame_alloc_can_take_sound (total free_n used_n w0 w1 w2 w3 idx : Int) :
+    frame_alloc_can_take total free_n used_n w0 w1 w2 w3 idx = true →
+    total > 0 ∧ total ≤ 256 ∧ idx ≥ 0 ∧ idx < total ∧ free_n > 0 ∧ used_n ≥ 0 ∧
+    free_n + used_n = total ∧ frame_bitmap_is_allocated w0 w1 w2 w3 idx = false := by
+  intro h
+  dsimp only [frame_alloc_can_take, frame_conservation_ok] at h
+  by_cases hbad :
+      (((((((total ≤ 0 ∨ total > 256) ∨ idx < 0) ∨ idx ≥ total) ∨ free_n ≤ 0) ∨ free_n > 256) ∨ used_n < 0) ∨
+        used_n > 256) ∨ ¬((free_n + used_n == total) = true)
+  · simp only [hbad, ite_true] at h
+    exact Bool.noConfusion h
+  · simp only [hbad, ite_false] at h
+    have h1 : ¬(total ≤ 0) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl x))))))))
+    have h2 : ¬(total > 256) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x))))))))
+    have h3 : ¬(idx < 0) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x)))))))
+    have h4 : ¬(idx ≥ total) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x))))))
+    have h5 : ¬(free_n ≤ 0) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x)))))
+    have h7 : ¬(used_n < 0) := fun x => hbad (Or.inl (Or.inl (Or.inr x)))
+    have h9 : ¬(¬((free_n + used_n == total) = true)) := fun x => hbad (Or.inr x)
+    have hcons : free_n + used_n = total := by
+      have hb : (free_n + used_n == total) = true := Classical.byContradiction h9
+      simpa using hb
+    have hbit : frame_bitmap_is_allocated w0 w1 w2 w3 idx = false := by
+      cases hb : frame_bitmap_is_allocated w0 w1 w2 w3 idx <;> simp_all
+    exact ⟨by omega, by omega, by omega, by omega, by omega, by omega, hcons, hbit⟩
+
+private theorem frame_free_can_release_sound (total free_n used_n w0 w1 w2 w3 idx : Int) :
+    frame_free_can_release total free_n used_n w0 w1 w2 w3 idx = true →
+    total > 0 ∧ total ≤ 256 ∧ idx ≥ 0 ∧ idx < total ∧ free_n ≥ 0 ∧ free_n < 256 ∧
+    used_n > 0 ∧ free_n + used_n = total ∧ frame_bitmap_is_allocated w0 w1 w2 w3 idx = true := by
+  intro h
+  dsimp only [frame_free_can_release, frame_conservation_ok] at h
+  by_cases hbad :
+      (((((((total ≤ 0 ∨ total > 256) ∨ idx < 0) ∨ idx ≥ total) ∨ free_n < 0) ∨ free_n ≥ 256) ∨ used_n ≤ 0) ∨
+        used_n > 256) ∨ ¬((free_n + used_n == total) = true)
+  · simp only [hbad, ite_true] at h
+    exact Bool.noConfusion h
+  · simp only [hbad, ite_false] at h
+    have h1 : ¬(total ≤ 0) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl x))))))))
+    have h2 : ¬(total > 256) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x))))))))
+    have h3 : ¬(idx < 0) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x)))))))
+    have h4 : ¬(idx ≥ total) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x))))))
+    have h5 : ¬(free_n < 0) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr x)))))
+    have h6 : ¬(free_n ≥ 256) := fun x => hbad (Or.inl (Or.inl (Or.inl (Or.inr x))))
+    have h7 : ¬(used_n ≤ 0) := fun x => hbad (Or.inl (Or.inl (Or.inr x)))
+    have h9 : ¬(¬((free_n + used_n == total) = true)) := fun x => hbad (Or.inr x)
+    have hcons : free_n + used_n = total := by
+      have hb : (free_n + used_n == total) = true := Classical.byContradiction h9
+      simpa using hb
+    exact ⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, hcons, h⟩
+
+-- P2-07: Production-driven 4-word bitmap allocator step (every guard, word update, and counter update
+-- calls the exact exported production functions from `kernel/frame.taut`!).
 def frameStep (st : FrameBitmapState) (op : FrameOp) : FrameBitmapState × Bool :=
   match op with
   | FrameOp.alloc =>
-      if h : st.total ≤ 256 ∧ st.free > 0 ∧ st.used ≥ 0 ∧ st.free + st.used = (st.total : Int) then
-        match hfind : findFirstFree st.words st.total with
-        | some idx =>
-            if hlt : idx < st.total then
-              ({ st with
-                  free := frame_alloc_next_free st.free st.used (st.total : Int),
-                  used := st.used + 1,
-                  words := bitmapSetWord st.words idx (by omega) }, true)
-            else (st, false)
-        | none => (st, false)
-      else (st, false)
+      match findFirstFree st.words st.total with
+      | some idx =>
+          if htake : frame_alloc_can_take (st.total : Int) st.free st.used
+              (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) = true then
+            let hsound := frame_alloc_can_take_sound (st.total : Int) st.free st.used
+              (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) htake
+            ({ st with
+                free := frame_alloc_next_free st.free st.used (st.total : Int),
+                used := st.used + 1,
+                words := bitmapSetWord st.words idx (by omega) }, true)
+          else (st, false)
+      | none => (st, false)
   | FrameOp.free idx =>
-      if h : st.total ≤ 256 ∧ idx < st.total ∧ bitmapGet st.words idx = true ∧
-             st.used > 0 ∧ st.free ≥ 0 ∧ st.free + st.used = (st.total : Int) then
+      if hrel : frame_free_can_release (st.total : Int) st.free st.used
+          (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) = true then
+        let hsound := frame_free_can_release_sound (st.total : Int) st.free st.used
+          (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) hrel
         ({ st with
             free := frame_free_next_free st.free st.used (st.total : Int),
             used := st.used - 1,
@@ -553,19 +653,27 @@ def frameRun (st : FrameBitmapState) : List FrameOp → FrameBitmapState
   | [] => st
   | op :: rest => frameRun (frameStep st op).1 rest
 
--- P2-07: Freeing an unallocated or out-of-range frame index is ALWAYS rejected fail-closed (zero counter mutation)!
+-- Pinned to `kernel/frame.taut::frame_free_can_release` (P2-07):
+-- Freeing an unallocated or out-of-range frame index is ALWAYS rejected fail-closed (zero counter mutation)!
 theorem keel_frame_free_unallocated_rejected (st : FrameBitmapState) (idx : Nat)
     (hbad : idx ≥ st.total ∨ bitmapGet st.words idx = false) :
     frameStep st (FrameOp.free idx) = (st, false) := by
   dsimp only [frameStep]
   split
-  · next h =>
+  · next hrel =>
+    have hs := frame_free_can_release_sound (st.total : Int) st.free st.used
+      (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) hrel
     rcases hbad with hge | hfalse
     · omega
-    · rw [hfalse] at h; exact Bool.noConfusion h.2.2.1
+    · have hidx256 : idx < 256 := by omega
+      dsimp only [bitmapGet] at hfalse
+      simp only [hidx256, ite_true] at hfalse
+      rw [hfalse] at hs
+      exact Bool.noConfusion hs.2.2.2.2.2.2.2.2
   · rfl
 
--- P2-07: Inductive conservation + exact `used = popcount(bitmap)` + out-of-range clean invariant across ALL traces!
+-- Pinned to `kernel/frame.taut::frame_bitmap_*` + `frame_alloc_can_take` (P2-07):
+-- Inductive conservation + exact `used = popcount(bitmap)` + out-of-range clean invariant across ALL traces!
 theorem keel_frame_trace_conservation (st : FrameBitmapState) (ops : List FrameOp)
     (htot : 0 < st.total ∧ st.total ≤ 256)
     (hfree : 0 ≤ st.free) (hused : 0 ≤ st.used)
@@ -587,19 +695,24 @@ theorem keel_frame_trace_conservation (st : FrameBitmapState) (ops : List FrameO
     cases op with
     | alloc =>
       dsimp only [frameStep]
-      split
-      · next hcond =>
-        cases hfind : findFirstFree st.words st.total with
-        | none =>
-          exact ih st htot hfree hused hcons hpop hhi
-        | some idx =>
-          have hspec := findFirstFree_spec st.words st.total
-          rw [hfind] at hspec
-          have hlt : idx < st.total := hspec.1
-          have hunset : bitmapGet st.words idx = false := hspec.2
-          simp only [hlt, dite_true]
+      cases hfind : findFirstFree st.words st.total with
+      | none =>
+        dsimp only
+        exact ih st htot hfree hused hcons hpop hhi
+      | some idx =>
+        dsimp only
+        split
+        · next htake =>
+          have hs := frame_alloc_can_take_sound (st.total : Int) st.free st.used
+            (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) htake
+          have hlt : idx < st.total := by omega
+          have hidx256 : idx < 256 := by omega
+          have hunset : bitmapGet st.words idx = false := by
+            dsimp only [bitmapGet]
+            simp only [hidx256, ite_true]
+            exact hs.2.2.2.2.2.2.2
           have hstep := keel_frame_alloc_preserves_conservation st.free st.used (st.total : Int)
-            ⟨by omega, by omega⟩ ⟨⟨hcond.2.1, hused⟩, hcons⟩
+            ⟨by omega, by omega⟩ ⟨⟨hs.2.2.2.2.1, hused⟩, hcons⟩
           have hpop' : st.used + 1 = (bitmapPopcount (bitmapSetWord st.words idx (by omega)) st.total : Int) := by
             rw [bitmapPopcount_set st.words st.total idx htot.2 hlt hunset]
             omega
@@ -612,15 +725,21 @@ theorem keel_frame_trace_conservation (st : FrameBitmapState) (ops : List FrameO
               used := st.used + 1,
               words := bitmapSetWord st.words idx (by omega) }
             htot hstep.1 (by dsimp; omega) hstep.2 hpop' hhi'
-      · exact ih st htot hfree hused hcons hpop hhi
+        · exact ih st htot hfree hused hcons hpop hhi
     | free idx =>
       dsimp only [frameStep]
       split
-      · next hcond =>
-        have hlt : idx < st.total := hcond.2.1
-        have hset : bitmapGet st.words idx = true := hcond.2.2.1
+      · next hrel =>
+        have hs := frame_free_can_release_sound (st.total : Int) st.free st.used
+          (st.words 0) (st.words 1) (st.words 2) (st.words 3) (idx : Int) hrel
+        have hlt : idx < st.total := by omega
+        have hidx256 : idx < 256 := by omega
+        have hset : bitmapGet st.words idx = true := by
+          dsimp only [bitmapGet]
+          simp only [hidx256, ite_true]
+          exact hs.2.2.2.2.2.2.2.2
         have hstep := keel_frame_free_preserves_conservation st.free st.used (st.total : Int)
-          ⟨by omega, by omega⟩ ⟨⟨⟨hfree, by omega⟩, hcond.2.2.2.1⟩, hcons⟩
+          ⟨by omega, by omega⟩ ⟨⟨⟨hfree, by omega⟩, hs.2.2.2.2.2.2.1⟩, hcons⟩
         have hpos_free : 0 ≤ frame_free_next_free st.free st.used (st.total : Int) := by
           dsimp only [frame_free_next_free]; omega
         have hpop' : st.used - 1 = (bitmapPopcount (bitmapClearWord st.words idx (by omega)) st.total : Int) := by
@@ -1838,7 +1957,7 @@ theorem keel_arch_a64_trap_and_ram_contract :
   decide
 
 -- ============================================================================
--- 8. Exact-Type Machine-Checked Discharges for ALL 35 Exported Obligations (P1-07)
+-- 8. Exact-Type Machine-Checked Discharges for ALL 37 RV64 Exported Obligations (P1-07)
 --    ZERO stripped obligations: every `taut_obl_prop_*` from `TautSpecDefs.lean`
 --    is type-checked directly by Lean 4 here AND verified in `AxiomAudit.lean`!
 -- ============================================================================
@@ -1867,6 +1986,28 @@ theorem keel_discharge_cap_attenuate_rights_ensures_1 :
     taut_obl_prop_cap_attenuate_rights_ensures_1 := by
   intro parent requested
   exact keel_cap_attenuate_bounded parent requested
+
+theorem keel_discharge_frame_alloc_can_take_ensures_0 :
+    taut_obl_prop_frame_alloc_can_take_ensures_0 := by
+  intro total free_n used_n w0 w1 w2 w3 idx
+  dsimp only
+  by_cases h : frame_alloc_can_take total free_n used_n w0 w1 w2 w3 idx = true
+  · right
+    have hr := frame_alloc_can_take_sound total free_n used_n w0 w1 w2 w3 idx h
+    exact ⟨⟨⟨⟨⟨⟨⟨hr.1, hr.2.1⟩, hr.2.2.1⟩, hr.2.2.2.1⟩, hr.2.2.2.2.1⟩, hr.2.2.2.2.2.1⟩, hr.2.2.2.2.2.2.1⟩,
+      by rw [hr.2.2.2.2.2.2.2]; decide⟩
+  · left; exact h
+
+theorem keel_discharge_frame_free_can_release_ensures_0 :
+    taut_obl_prop_frame_free_can_release_ensures_0 := by
+  intro total free_n used_n w0 w1 w2 w3 idx
+  dsimp only
+  by_cases h : frame_free_can_release total free_n used_n w0 w1 w2 w3 idx = true
+  · right
+    have hr := frame_free_can_release_sound total free_n used_n w0 w1 w2 w3 idx h
+    exact ⟨⟨⟨⟨⟨⟨⟨⟨hr.1, hr.2.1⟩, hr.2.2.1⟩, hr.2.2.2.1⟩, hr.2.2.2.2.1⟩, hr.2.2.2.2.2.1⟩, hr.2.2.2.2.2.2.1⟩,
+      hr.2.2.2.2.2.2.2.1⟩, hr.2.2.2.2.2.2.2.2⟩
+  · left; exact h
 
 theorem keel_discharge_frame_range_valid_ensures_0 :
     taut_obl_prop_frame_range_valid_ensures_0 := by
@@ -2089,6 +2230,280 @@ theorem keel_discharge_console_line_classify_byte_ensures_1 :
     taut_obl_prop_console_line_classify_byte_ensures_1 := by
   intro cur_len max_len cr_pending truncated ch _hreq
   dsimp only [console_line_classify_byte]
+  by_cases h1 : cr_pending = true ∧ ch = 10
+  · simp [h1]
+  · simp only [h1, ite_false]
+    split
+    · left; decide
+    · split
+      · left; decide
+      · split
+        · split
+          · next hok =>
+            right
+            exact ⟨by cases truncated <;> simp_all, hok.2⟩
+          · left; decide
+        · split
+          · split <;> (left; decide)
+          · left; decide
+
+-- ============================================================================
+-- 9. Exact-Type Machine-Checked Discharges for ALL 37 AArch64 Exported Obligations (P1-07)
+--    ZERO textual-correspondence shortcut: Lean 4's kernel independently type-checks
+--    EVERY `boot_a64.taut_obl_prop_*` here AND in `AxiomAudit.lean`!
+-- ============================================================================
+
+theorem keel_discharge_a64_classify_user_exit_action_ensures_0 :
+    boot_a64.taut_obl_prop_classify_user_exit_action_ensures_0 :=
+  keel_discharge_classify_user_exit_action_ensures_0
+
+theorem keel_discharge_a64_classify_exit_probe_action_ensures_0 :
+    boot_a64.taut_obl_prop_classify_exit_probe_action_ensures_0 :=
+  keel_discharge_classify_exit_probe_action_ensures_0
+
+theorem keel_discharge_a64_classify_exit_probe_action_ensures_1 :
+    boot_a64.taut_obl_prop_classify_exit_probe_action_ensures_1 :=
+  keel_discharge_classify_exit_probe_action_ensures_1
+
+theorem keel_discharge_a64_cap_attenuate_rights_ensures_0 :
+    boot_a64.taut_obl_prop_cap_attenuate_rights_ensures_0 :=
+  keel_discharge_cap_attenuate_rights_ensures_0
+
+theorem keel_discharge_a64_cap_attenuate_rights_ensures_1 :
+    boot_a64.taut_obl_prop_cap_attenuate_rights_ensures_1 :=
+  keel_discharge_cap_attenuate_rights_ensures_1
+
+theorem keel_discharge_a64_frame_alloc_can_take_ensures_0 :
+    boot_a64.taut_obl_prop_frame_alloc_can_take_ensures_0 :=
+  keel_discharge_frame_alloc_can_take_ensures_0
+
+theorem keel_discharge_a64_frame_free_can_release_ensures_0 :
+    boot_a64.taut_obl_prop_frame_free_can_release_ensures_0 :=
+  keel_discharge_frame_free_can_release_ensures_0
+
+theorem keel_discharge_a64_frame_range_valid_ensures_0 :
+    boot_a64.taut_obl_prop_frame_range_valid_ensures_0 :=
+  keel_discharge_frame_range_valid_ensures_0
+
+theorem keel_discharge_a64_frame_pool_in_ram_ensures_0 :
+    boot_a64.taut_obl_prop_frame_pool_in_ram_ensures_0 :=
+  keel_discharge_frame_pool_in_ram_ensures_0
+
+theorem keel_discharge_a64_ipc_decide_send_ensures_0 :
+    boot_a64.taut_obl_prop_ipc_decide_send_ensures_0 := by
+  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
+  dsimp only [boot_a64.ipc_decide_send]
+  split
+  · left; decide
+  · next hinit =>
+    split
+    · split
+      · next hcond =>
+        right
+        exact ⟨⟨⟨⟨by cases hc : boot_a64.ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all,
+          by assumption⟩, hcond.1.1⟩, hcond.1.2⟩, hcond.2⟩
+      · left; decide
+    · split
+      · split <;> (left; decide)
+      · left; decide
+
+theorem keel_discharge_a64_ipc_decide_send_ensures_1 :
+    boot_a64.taut_obl_prop_ipc_decide_send_ensures_1 := by
+  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
+  dsimp only [boot_a64.ipc_decide_send]
+  split
+  · left; decide
+  · next hinit =>
+    split
+    · split <;> (left; decide)
+    · split
+      · next hep =>
+        split
+        · next hblk =>
+          right
+          exact ⟨⟨by cases hc : boot_a64.ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all, hep⟩, hblk⟩
+        · left; decide
+      · left; decide
+
+theorem keel_discharge_a64_ipc_decide_send_ensures_2 :
+    boot_a64.taut_obl_prop_ipc_decide_send_ensures_2 := by
+  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
+  dsimp only [boot_a64.ipc_decide_send]
+  split
+  · left; decide
+  · next hinit =>
+    split
+    · split <;> (left; decide)
+    · split
+      · next hep =>
+        split
+        · left; decide
+        · next hblk =>
+          right
+          exact ⟨⟨by cases hc : boot_a64.ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all, hep⟩, hblk⟩
+      · left; decide
+
+theorem keel_discharge_a64_ipc_decide_recv_ensures_0 :
+    boot_a64.taut_obl_prop_ipc_decide_recv_ensures_0 := by
+  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
+  dsimp only [boot_a64.ipc_decide_recv]
+  split
+  · left; decide
+  · next hinit =>
+    split
+    · left; decide
+    · split
+      · next hep =>
+        split
+        · next hcond =>
+          right
+          exact ⟨⟨⟨⟨by cases hc : boot_a64.ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all,
+            hep⟩, hcond.1.1⟩, hcond.1.2⟩, hcond.2⟩
+        · left; decide
+      · split <;> (left; decide)
+
+theorem keel_discharge_a64_ipc_decide_recv_ensures_1 :
+    boot_a64.taut_obl_prop_ipc_decide_recv_ensures_1 := by
+  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
+  dsimp only [boot_a64.ipc_decide_recv]
+  split
+  · left; decide
+  · next hinit =>
+    split
+    · next hep =>
+      right
+      exact ⟨by cases hc : boot_a64.ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all, hep⟩
+    · split
+      · split <;> (left; decide)
+      · split <;> (left; decide)
+
+theorem keel_discharge_a64_ipc_decide_recv_ensures_2 :
+    boot_a64.taut_obl_prop_ipc_decide_recv_ensures_2 := by
+  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
+  dsimp only [boot_a64.ipc_decide_recv]
+  split
+  · left; decide
+  · next hinit =>
+    split
+    · left; decide
+    · split
+      · split <;> (left; decide)
+      · split
+        · next hcond =>
+          right
+          exact ⟨⟨by cases hc : boot_a64.ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all,
+            hcond.1⟩, hcond.2⟩
+        · left; decide
+
+theorem keel_discharge_a64_ipc_decide_reply_ensures_0 :
+    boot_a64.taut_obl_prop_ipc_decide_reply_ensures_0 := by
+  intro caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid _hreq
+  dsimp only [boot_a64.ipc_decide_reply]
+  split
+  · next hcond => right; exact hcond
+  · left; decide
+
+theorem keel_discharge_a64_sv39_vpn0_raw_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_vpn0_raw_ensures_0 :=
+  keel_discharge_sv39_vpn0_raw_ensures_0
+
+theorem keel_discharge_a64_sv39_vpn1_raw_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_vpn1_raw_ensures_0 :=
+  keel_discharge_sv39_vpn1_raw_ensures_0
+
+theorem keel_discharge_a64_sv39_vpn2_raw_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_vpn2_raw_ensures_0 :=
+  keel_discharge_sv39_vpn2_raw_ensures_0
+
+theorem keel_discharge_a64_sv39_vpn0_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_vpn0_ensures_0 :=
+  keel_discharge_sv39_vpn0_ensures_0
+
+theorem keel_discharge_a64_sv39_vpn1_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_vpn1_ensures_0 :=
+  keel_discharge_sv39_vpn1_ensures_0
+
+theorem keel_discharge_a64_sv39_vpn2_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_vpn2_ensures_0 :=
+  keel_discharge_sv39_vpn2_ensures_0
+
+theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_0 :=
+  keel_discharge_sv39_make_leaf_raw_ensures_0
+
+theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_1 :
+    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_1 :=
+  keel_discharge_sv39_make_leaf_raw_ensures_1
+
+theorem keel_discharge_a64_sv39_pte_record_raw_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_0 :=
+  keel_discharge_sv39_pte_record_raw_ensures_0
+
+theorem keel_discharge_a64_sv39_pte_record_raw_ensures_1 :
+    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_1 :=
+  keel_discharge_sv39_pte_record_raw_ensures_1
+
+theorem keel_discharge_a64_sv39_raw_is_valid_leaf_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_raw_is_valid_leaf_ensures_0 :=
+  keel_discharge_sv39_raw_is_valid_leaf_ensures_0
+
+theorem keel_discharge_a64_sv39_raw_is_wx_safe_ensures_0 :
+    boot_a64.taut_obl_prop_sv39_raw_is_wx_safe_ensures_0 :=
+  keel_discharge_sv39_raw_is_wx_safe_ensures_0
+
+theorem keel_discharge_a64_a64_make_leaf_raw_ensures_0 :
+    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_0 :=
+  keel_discharge_a64_make_leaf_raw_ensures_0
+
+theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_0 :
+    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_0 :=
+  keel_discharge_a64_make_device_leaf_raw_ensures_0
+
+theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_1 :
+    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_1 :=
+  keel_discharge_a64_make_device_leaf_raw_ensures_1
+
+theorem keel_discharge_a64_a64_pte_record_raw_ensures_0 :
+    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_0 :=
+  keel_discharge_a64_pte_record_raw_ensures_0
+
+theorem keel_discharge_a64_a64_raw_is_wx_safe_ensures_0 :
+    boot_a64.taut_obl_prop_a64_raw_is_wx_safe_ensures_0 :=
+  keel_discharge_a64_raw_is_wx_safe_ensures_0
+
+theorem keel_discharge_a64_syscall_cap_allowed_ensures_0 :
+    boot_a64.taut_obl_prop_syscall_cap_allowed_ensures_0 :=
+  keel_discharge_syscall_cap_allowed_ensures_0
+
+theorem keel_discharge_a64_syscall_halt_allowed_ensures_0 :
+    boot_a64.taut_obl_prop_syscall_halt_allowed_ensures_0 :=
+  keel_discharge_syscall_halt_allowed_ensures_0
+
+theorem keel_discharge_a64_console_line_classify_byte_ensures_0 :
+    boot_a64.taut_obl_prop_console_line_classify_byte_ensures_0 := by
+  intro cur_len max_len cr_pending truncated ch _hreq
+  dsimp only [boot_a64.console_line_classify_byte]
+  by_cases h1 : cr_pending = true ∧ ch = 10
+  · simp [h1]
+  · simp only [h1, ite_false]
+    split
+    · left; decide
+    · split
+      · left; decide
+      · split
+        · split <;> (left; decide)
+        · split
+          · split
+            · next hok =>
+              right
+              exact ⟨by cases truncated <;> simp_all, hok.2⟩
+            · left; decide
+          · left; decide
+
+theorem keel_discharge_a64_console_line_classify_byte_ensures_1 :
+    boot_a64.taut_obl_prop_console_line_classify_byte_ensures_1 := by
+  intro cur_len max_len cr_pending truncated ch _hreq
+  dsimp only [boot_a64.console_line_classify_byte]
   by_cases h1 : cr_pending = true ∧ ch = 10
   · simp [h1]
   · simp only [h1, ite_false]

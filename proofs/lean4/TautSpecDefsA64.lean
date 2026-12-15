@@ -462,6 +462,8 @@ def STAT_BAD_PTR_COUNT : Int := 538
 def STAT_LAST_USER_EXIT : Int := 539
 def STAT_BAD_PATH_COUNT : Int := 540
 def STAT_CONSOLE_CR_PENDING : Int := 541
+def STAT_CONSOLE_DISCARD_EOL : Int := 542
+def STAT_UART_TX_DROPS : Int := 543
 def RAMFS_KPATH_OFF : Int := 544
 def BOOT_INFO_WORDS : Int := 24
 def BOOT_KMEM_BASE : Int := 0
@@ -843,6 +845,32 @@ def frame_bit_set (word : Int) (bit : Int) : Int :=
 
 def frame_bit_clear (word : Int) (bit : Int) : Int :=
   (let mask := (tautShl 1 bit); (tautBand word (-mask - 1)))
+
+def frame_bitmap_read_word (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (w : Int) : Int :=
+  (if (w = 0) then w0 else (if (w = 1) then w1 else (if (w = 2) then w2 else w3)))
+
+def frame_bitmap_is_allocated (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (idx : Int) : Bool :=
+  (let w := (frame_word_idx idx); let b := (frame_bit_pos idx); (frame_bit_is_set (frame_bitmap_read_word w0 w1 w2 w3 w) b))
+
+def frame_bitmap_next_word_after_alloc (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (alloc_idx : Int) (target_w : Int) : Int :=
+  (let cur := (frame_bitmap_read_word w0 w1 w2 w3 target_w); (if (target_w = (frame_word_idx alloc_idx)) then (frame_bit_set cur (frame_bit_pos alloc_idx)) else cur))
+
+def frame_bitmap_next_word_after_free (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (free_idx : Int) (target_w : Int) : Int :=
+  (let cur := (frame_bitmap_read_word w0 w1 w2 w3 target_w); (if (target_w = (frame_word_idx free_idx)) then (frame_bit_clear cur (frame_bit_pos free_idx)) else cur))
+
+def frame_alloc_can_take (total : Int) (free_n : Int) (used_n : Int) (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (idx : Int) : Bool :=
+  (if (((((((((total ≤ 0) ∨ (total > 256)) ∨ (idx < 0)) ∨ (idx ≥ total)) ∨ (free_n ≤ 0)) ∨ (free_n > 256)) ∨ (used_n < 0)) ∨ (used_n > 256)) ∨ (¬ (frame_conservation_ok free_n used_n total))) then false else (!(frame_bitmap_is_allocated w0 w1 w2 w3 idx)))
+
+-- Taut Obligation: frame_alloc_can_take::ensures_0 [ensures] sha256=c0376fbdec451737
+def taut_obl_prop_frame_alloc_can_take_ensures_0 : Prop :=
+  ∀ (total : Int) (free_n : Int) (used_n : Int) (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (idx : Int), (let result := (frame_alloc_can_take total free_n used_n w0 w1 w2 w3 idx); ((¬ result) ∨ ((((((((total > 0) ∧ (total ≤ 256)) ∧ (idx ≥ 0)) ∧ (idx < total)) ∧ (free_n > 0)) ∧ (used_n ≥ 0)) ∧ ((free_n + used_n) = total)) ∧ (¬ (frame_bitmap_is_allocated w0 w1 w2 w3 idx)))))
+
+def frame_free_can_release (total : Int) (free_n : Int) (used_n : Int) (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (idx : Int) : Bool :=
+  (if (((((((((total ≤ 0) ∨ (total > 256)) ∨ (idx < 0)) ∨ (idx ≥ total)) ∨ (free_n < 0)) ∨ (free_n ≥ 256)) ∨ (used_n ≤ 0)) ∨ (used_n > 256)) ∨ (¬ (frame_conservation_ok free_n used_n total))) then false else (frame_bitmap_is_allocated w0 w1 w2 w3 idx))
+
+-- Taut Obligation: frame_free_can_release::ensures_0 [ensures] sha256=3ff7ef4e90edeaf4
+def taut_obl_prop_frame_free_can_release_ensures_0 : Prop :=
+  ∀ (total : Int) (free_n : Int) (used_n : Int) (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (idx : Int), (let result := (frame_free_can_release total free_n used_n w0 w1 w2 w3 idx); ((¬ result) ∨ (((((((((total > 0) ∧ (total ≤ 256)) ∧ (idx ≥ 0)) ∧ (idx < total)) ∧ (free_n ≥ 0)) ∧ (free_n < 256)) ∧ (used_n > 0)) ∧ ((free_n + used_n) = total)) ∧ (frame_bitmap_is_allocated w0 w1 w2 w3 idx))))
 
 def is_page_aligned (addr : Int) : Bool :=
   ((tautBand addr 4095) == 0)

@@ -125,7 +125,7 @@ pub const MAX_ENDPOINTS Int = 16
 //   [264..392) Task table:   16 tasks x 8 words (state, prio, asid, badge_rx, msg0..msg3)
 //   [392..520) Endpoint tbl: 16 eps   x 8 words (state, waiter_tid, sender_tid, pending_badge, buf0..buf3)
 //   [520..536) Task pending endpoint table: 16 tasks x 1 word (`NO_EP` or `0..15`)
-//   [536..544) M1/M2 Trap/Syscall telemetry & UART framing state (syscalls, cap_denies, bad_ptrs, exit, bad_paths, cr_pending)
+//   [536..544) M1/M2 Trap/Syscall telemetry & UART framing state (syscalls, cap_denies, bad_ptrs, exit, bad_paths, cr_pending, discard_eol, uart_tx_drops)
 //   [544..552) Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer (KEEL-06 TOCTOU guard)
 //   [552..1024) Reserved for future M3 timer/IRQ counters
 pub const KMEM_MIN_WORDS Int = 1024
@@ -154,6 +154,8 @@ pub const STAT_BAD_PTR_COUNT Int = 538
 pub const STAT_LAST_USER_EXIT Int = 539
 pub const STAT_BAD_PATH_COUNT Int = 540
 pub const STAT_CONSOLE_CR_PENDING Int = 541
+pub const STAT_CONSOLE_DISCARD_EOL Int = 542
+pub const STAT_UART_TX_DROPS Int = 543
 // Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer in `.bss` (KEEL-06 TOCTOU guard).
 pub const RAMFS_KPATH_OFF Int = 544
 

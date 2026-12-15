@@ -19,6 +19,7 @@ extern "C" fn keel_ecall(
 ) UInt64
 
 // Syscall opcode constants matching `kernel/types.taut`.
+const SYS_YIELD UInt64 = 0 as UInt64
 const SYS_CONSOLE_WRITE UInt64 = 1 as UInt64
 const SYS_IPC_SEND UInt64 = 2 as UInt64
 const SYS_IPC_RECV UInt64 = 3 as UInt64
@@ -145,21 +146,50 @@ fn ksh_cstr_len(s Ptr[UInt8]) UInt64
     i
 }
 
+// P2-02: Bounded retry on UART TX `ERR_WOULD_BLOCK` (yielding between attempts), returning exact syscall status.
 @mem.no_heap
 fn sys_write_bytes(addr UInt64, len UInt64) UInt64 {
     if len == (0 as UInt64) {
         return ERR_OK
     }
-    unsafe {
-        keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, addr, len, 0 as UInt64, 0 as UInt64)
+    var attempt Int = 0
+    var rc UInt64 = ERR_WOULD_BLOCK
+    while attempt < 4
+        invariant attempt >= 0 && attempt <= 4
+        decreases 4 - attempt
+    {
+        rc = unsafe {
+            keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, addr, len, 0 as UInt64, 0 as UInt64)
+        }
+        if rc != ERR_WOULD_BLOCK {
+            return rc
+        }
+        discard unsafe {
+            keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+        }
+        attempt = attempt + 1
     }
+    rc
 }
 
+// Fallible console string write returning `true` iff delivered without persistent UART TX timeout.
+@mem.no_heap
+fn ksh_try_puts(s Ptr[UInt8]) Bool {
+    let n = ksh_cstr_len(s)
+    if n == (0 as UInt64) {
+        return true
+    }
+    sys_write_bytes(s as UInt64, n) == ERR_OK
+}
+
+// Explicit best-effort interactive shell print (retries `ERR_WOULD_BLOCK` inside `sys_write_bytes`
+// and yields once on persistent TX backpressure so interactive output never halts the shell).
 @mem.no_heap
 fn ksh_puts(s Ptr[UInt8]) {
-    let n = ksh_cstr_len(s)
-    if n > (0 as UInt64) {
-        discard sys_write_bytes(s as UInt64, n)
+    if !ksh_try_puts(s) {
+        discard unsafe {
+            keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+        }
     }
 }
 
@@ -605,7 +635,12 @@ pub fn user_main(user_scratch UInt64) UInt64 {
     // P1-05: Persistent interactive loop with independently bounded per-line parsing.
     // Submitting arbitrary blank lines NEVER triggers `SYS_HALT` — only explicit `halt` does!
     while true {
-        ksh_puts(c"keel> ")
+        if !ksh_try_puts(c"keel> ") {
+            discard unsafe {
+                keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+            }
+            continue
+        }
         let raw_len = unsafe {
             keel_ecall(SYS_CONSOLE_READ, CAP_CONSOLE, line_addr, 128 as UInt64, 0 as UInt64, 0 as UInt64)
         }
@@ -613,6 +648,12 @@ pub fn user_main(user_scratch UInt64) UInt64 {
             let err = raw_len & (0xFFFF as UInt64)
             if err == ERR_LINE_TOO_LONG {
                 ksh_puts(c"[ksh] error: line too long (max 128 chars)\n")
+                continue
+            }
+            if err == ERR_WOULD_BLOCK {
+                discard unsafe {
+                    keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+                }
                 continue
             }
             return unsafe { keel_ecall(SYS_EXIT, 2 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64) }

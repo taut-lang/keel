@@ -266,22 +266,17 @@ pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
 // and launches the interactive Pure-Taut userspace shell (`user/ksh.taut`) in real U-mode / EL0!
 @mem.no_heap
 fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
-    // P1-04: Derive physical frame pool from linker-reserved BootInfo (falling back to arch RAM default)
-    // and strictly validate `[fp_base, fp_base + 256 * 4096)` against platform physical RAM!
+    // P1-04: Unconditionally require linker-reserved BootInfo physical frame pool (`[start, end)`)
+    // matching the hardware page-table mapping, and strictly validate it against platform RAM!
     let boot_fp_start = boot_info_load(info_addr, BOOT_FRAME_POOL_START)
     let boot_fp_end = boot_info_load(info_addr, BOOT_FRAME_POOL_END)
-    let fp_base = if boot_fp_start != (0 as UInt64) {
-        boot_fp_start
-    } else {
-        arch_default_frame_pool_base()
+    if boot_fp_start == (0 as UInt64)
+        || boot_fp_end <= boot_fp_start
+        || (boot_fp_end - boot_fp_start) < ((256 as UInt64) * (4096 as UInt64))
+    {
+        return 70 as UInt64
     }
-    if boot_fp_start != (0 as UInt64) {
-        if boot_fp_end < boot_fp_start
-            || (boot_fp_end - boot_fp_start) < ((256 as UInt64) * (4096 as UInt64))
-        {
-            return 70 as UInt64
-        }
-    }
+    let fp_base = boot_fp_start
     if !frame_pool_in_ram(fp_base, 256, arch_ram_base(), arch_ram_end()) {
         return 70 as UInt64
     }
@@ -322,6 +317,8 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
     kmem_store(kmem, STAT_LAST_USER_EXIT, 0 as UInt64)
     kmem_store(kmem, STAT_BAD_PATH_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_CONSOLE_CR_PENDING, 0 as UInt64)
+    kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    kmem_store(kmem, STAT_UART_TX_DROPS, 0 as UInt64)
 
     let t1 = keel_task_create(kmem, 1, 8, Asid.from(1 as UInt64))
     let t2 = keel_task_create(kmem, 2, 5, Asid.from(2 as UInt64))

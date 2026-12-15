@@ -10,6 +10,11 @@ pub trait Console {
     fn put_byte(self, b UInt8) Bool
 }
 
+pub trait ConsoleRx {
+    @mem.no_heap
+    fn next_byte(self) UInt8
+}
+
 // Nominal zero-cost UART handle (`@distinct`, 100% `@mem.no_heap`, zero allocation).
 @distinct
 pub type MmioUart = UInt64
@@ -326,6 +331,13 @@ impl Console for MmioUart {
     @mem.no_heap
     fn put_byte(self, b UInt8) Bool {
         uart_hw_putc(self.raw(), b)
+    }
+}
+
+impl ConsoleRx for MmioUart {
+    @mem.no_heap
+    fn next_byte(self) UInt8 {
+        uart_hw_getc_blocking(self.raw())
     }
 }
 

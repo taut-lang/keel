@@ -3,6 +3,7 @@
 // both `--backend kova` and `--backend aot` (LLVM) with zero Perceus leaks (`live=0`).
 
 import kernel
+import std.mem
 
 extern "C" fn calloc(nmemb UInt64, size UInt64) UInt64
 extern "C" fn free(ptr UInt64)
@@ -1083,4 +1084,143 @@ fn test_p2_01_p2_05_p2_06_console_framing_sv39_leaf_and_a64_svc_pc() {
     free_buf(tf)
     free_buf(kmem_raw)
     free_buf(info)
+}
+
+// Zero-heap scripted Rx/Tx test harnesses exercising production `kernel.console_read_line_core`!
+// `ScriptedRx` points to a 3-word `[buf_addr, pos, len]` control block; `TestTx(0)` succeeds, `TestTx(1)` times out.
+@distinct
+type ScriptedRx = UInt64
+
+@distinct
+type TestTx = UInt64
+
+impl kernel.ConsoleRx for ScriptedRx {
+    @mem.no_heap
+    fn next_byte(self) UInt8 {
+        let ctl = self.raw() as MutPtr[UInt64]
+        let buf = kernel.kmem_load(ctl, 0)
+        let pos = kernel.kmem_load(ctl, 1)
+        let cap = kernel.kmem_load(ctl, 2)
+        if pos >= cap {
+            return 10 as UInt8
+        }
+        kernel.kmem_store(ctl, 1, wrapping { pos + (1 as UInt64) })
+        kernel.arch_read_user_u8(wrapping { buf + pos })
+    }
+}
+
+impl kernel.Console for TestTx {
+    @mem.no_heap
+    fn put_byte(self, b UInt8) Bool {
+        discard b
+        self.raw() == (0 as UInt64)
+    }
+}
+
+@test
+fn test_p1_04_p2_01_p2_02_p2_07_missing_pool_long_line_tx_fail_and_bitmap() {
+    // 1. P1-04: Missing/zero `.frame.pool` BootInfo descriptor MUST fail closed in MMU + boot!
+    let info_raw = alloc_words(32 as UInt64)
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let pt_alloc = alloc_words(4608 as UInt64)
+    let pt_aligned = align_up_4k(pt_alloc)
+    populate_synth_boot_info(
+        info_raw,
+        kmem_raw,
+        8192 as UInt64,
+        pt_aligned,
+        0x80000000 as UInt64,
+        0x80006000 as UInt64,
+        0x80007000 as UInt64,
+        0x80010000 as UInt64,
+        0x80014000 as UInt64,
+    )
+    kernel.boot_info_store(info_raw, kernel.BOOT_FRAME_POOL_START, 0 as UInt64)
+    kernel.boot_info_store(info_raw, kernel.BOOT_FRAME_POOL_END, 0 as UInt64)
+    assert !kernel.boot_layout_isolated(info_raw)
+    assert kernel.sv39_build_boot_tables(info_raw) == (0 as UInt64)
+    assert kernel.a64_build_boot_tables(info_raw) == (0 as UInt64)
+    assert kernel.keel_main(0 as UInt64, 0 as UInt64, info_raw) != (0 as UInt64)
+
+    // 2. P2-01: Oversized >4,096-byte line (5,000 'a' + '\n' + "uname\r\nps\n") MUST NOT split suffix into next command!
+    let kmem = kmem_raw as MutPtr[UInt64]
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_CR_PENDING, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_UART_TX_DROPS, 0 as UInt64)
+
+    let rx_buf = alloc_words(1500 as UInt64)
+    let ctl_raw = alloc_words(4 as UInt64)
+    let out_buf = alloc_words(32 as UInt64)
+    var i UInt64 = 0 as UInt64
+    while i < (5000 as UInt64)
+        invariant i <= (5000 as UInt64)
+        decreases 5000 - (i as Int)
+    {
+        kernel.arch_write_user_u8(wrapping { rx_buf + i }, 97 as UInt8)
+        i = i + (1 as UInt64)
+    }
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5000 as UInt64) }, 10 as UInt8)
+    // Next command: "uname\r\n"
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5001 as UInt64) }, 117 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5002 as UInt64) }, 110 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5003 as UInt64) }, 97 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5004 as UInt64) }, 109 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5005 as UInt64) }, 101 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5006 as UInt64) }, 13 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5007 as UInt64) }, 10 as UInt8)
+    // Third command: "ps\n" (verifies CRLF '\n' after "uname\r" is swallowed cleanly!)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5008 as UInt64) }, 112 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5009 as UInt64) }, 115 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5010 as UInt64) }, 10 as UInt8)
+
+    let ctl = ctl_raw as MutPtr[UInt64]
+    kernel.kmem_store(ctl, 0, rx_buf)
+    kernel.kmem_store(ctl, 1, 0 as UInt64)
+    kernel.kmem_store(ctl, 2, 5011 as UInt64)
+    let rx = ScriptedRx.from(ctl_raw)
+    let ok_tx = TestTx.from(0 as UInt64)
+    let bad_tx = TestTx.from(1 as UInt64)
+
+    let r1 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert r1 == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.LineTooLong.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (1 as UInt64)
+    assert kernel.kmem_load(ctl, 1) == (4096 as UInt64)
+
+    // Call #2 drains bytes 4096..5000 ('a'x904 + '\n') cleanly and delivers "uname" (5 bytes)!
+    let r2 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert r2 == (5 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (0 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_CR_PENDING) == (1 as UInt64)
+    assert kernel.arch_read_user_u8(out_buf) == (117 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { out_buf + (4 as UInt64) }) == (101 as UInt8)
+
+    // Call #3 swallows the trailing '\n' of "uname\r\n" and delivers "ps" (2 bytes)!
+    let r3 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert r3 == (2 as UInt64)
+    assert kernel.arch_read_user_u8(out_buf) == (112 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { out_buf + (1 as UInt64) }) == (115 as UInt8)
+
+    // 3. P2-02: UART TX timeout during console echo MUST propagate `WouldBlock` and count drop!
+    kernel.kmem_store(ctl, 1, 5008 as UInt64)
+    let r_tx = kernel.console_read_line_core(kmem, rx, bad_tx, out_buf, 128 as UInt64)
+    assert r_tx == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.WouldBlock.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_UART_TX_DROPS) == (1 as UInt64)
+
+    // 4. P2-07: Single-source 4-word bitmap helpers across all 4 words (`0, 63, 64, 128, 192, 255`)
+    let z = 0 as UInt64
+    assert kernel.frame_alloc_can_take(256, 256, 0, z, z, z, z, 193)
+    assert !kernel.frame_free_can_release(256, 256, 0, z, z, z, z, 193)
+    let nw3 = kernel.frame_bitmap_next_word_after_alloc(z, z, z, z, 193, 3)
+    assert kernel.frame_bitmap_next_word_after_alloc(z, z, z, z, 193, 0) == z
+    assert kernel.frame_bitmap_is_allocated(z, z, z, nw3, 193)
+    assert !kernel.frame_alloc_can_take(256, 255, 1, z, z, z, nw3, 193)
+    assert kernel.frame_free_can_release(256, 255, 1, z, z, z, nw3, 193)
+    assert kernel.frame_bitmap_next_word_after_free(z, z, z, nw3, 193, 3) == z
+
+    free_buf(out_buf)
+    free_buf(ctl_raw)
+    free_buf(rx_buf)
+    free_buf(pt_alloc)
+    free_buf(kmem_raw)
+    free_buf(info_raw)
 }

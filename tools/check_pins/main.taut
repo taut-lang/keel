@@ -141,9 +141,9 @@ fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 50) {
+    let min_pins = match parsed.get_int_opt("min-pins", 55) {
         Ok(v) => v
-        Err(_) => 50
+        Err(_) => 55
     }
 
     let cwd = env.Env.cwd()
@@ -192,6 +192,16 @@ fn run_main() Result[Int, Text] {
     if verified_pins != annotated_pins {
         return Err(
             f"FAIL-CLOSED: kernel/@verify.pin inventory mismatch (pins.txt verified={verified_pins}, kernel/*.taut @verify.pin={annotated_pins})"
+        )
+    }
+    let ramfs_src = match fs.read(f"{cwd}/kernel/ramfs.taut") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let expected_pins_banner = f"Native Pins: {verified_pins}/{verified_pins}"
+    if !ramfs_src.contains(expected_pins_banner) {
+        return Err(
+            f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)"
         )
     }
     if self_test {

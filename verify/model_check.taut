@@ -333,7 +333,7 @@ impl StateMachine for FrameModelState {
 // ============================================================================
 
 pub record IpcModelState {
-    // Real `TaskState` tags: 1=Ready, 3=BlockedSend, 4=BlockedRecv, 5=Dead
+    // Real `TaskState` tags: 0=Free, 1=Ready, 3=BlockedSend, 4=BlockedRecv, 5=Dead
     t0_state        UInt8
     t0_pend_ep      UInt64
     t1_state        UInt8
@@ -355,6 +355,7 @@ pub record IpcModelState {
 }
 
 pub enum IpcEvent {
+    T0CreateFromFree
     T0SendBlockEp0
     T0SendNonBlockEp0
     T0AttemptSecondEp1
@@ -362,8 +363,9 @@ pub enum IpcEvent {
     T1ReplyEp0
     T1ReplyWrongEp1
     T0ExitDetach
-    T0Respawn
+    T0AttemptCreateWhileDead
     FaultLostWakeup
+    FaultExitWithoutDetach
 }
 
 pub pure fn init_ipc_model() IpcModelState {
@@ -387,6 +389,29 @@ pub pure fn init_ipc_model() IpcModelState {
     }
 }
 
+pub pure fn init_ipc_lifecycle_model() IpcModelState {
+    IpcModelState {
+        t0_state = 0 as UInt8,
+        t0_pend_ep = kernel.NO_EP,
+        t1_state = 1 as UInt8,
+        t1_pend_ep = kernel.NO_EP,
+        ep0_state = kernel.EP_IDLE,
+        ep0_waiter = kernel.NO_TID,
+        ep0_sender = kernel.NO_TID,
+        ep1_state = kernel.EP_IDLE,
+        ep1_sender = kernel.NO_TID,
+        saw_rendezvous = false,
+        saw_reply = false,
+        saw_buffered = false,
+        saw_exit_detach = false,
+        lost_wakeup = false,
+        dead_revived = false,
+        double_blocked = false,
+    }
+}
+
+// Pure IPC progress events ONLY (no exit/respawn lifecycle transitions!) so `deadlock_free = true`
+// genuinely proves IPC progress across every reachable IPC state.
 pub pure fn ipc_safe_events(s IpcModelState) List[IpcEvent] {
     discard s
     [
@@ -396,8 +421,6 @@ pub pure fn ipc_safe_events(s IpcModelState) List[IpcEvent] {
         IpcEvent.T1RecvBlockEp0,
         IpcEvent.T1ReplyEp0,
         IpcEvent.T1ReplyWrongEp1,
-        IpcEvent.T0ExitDetach,
-        IpcEvent.T0Respawn,
     ]
 }
 
@@ -408,6 +431,33 @@ pub pure fn ipc_fault_events(s IpcModelState) List[IpcEvent] {
         IpcEvent.T1RecvBlockEp0,
         IpcEvent.T1ReplyEp0,
         IpcEvent.FaultLostWakeup,
+    ]
+}
+
+// Production-faithful lifecycle events: `Free -> Ready` creation (`ipc_task_create`), IPC ops,
+// terminal `Active/Blocked -> Dead` exit detach (`keel_task_terminate`), and rejection of `Dead -> Ready`.
+pub pure fn ipc_lifecycle_events(s IpcModelState) List[IpcEvent] {
+    discard s
+    [
+        IpcEvent.T0CreateFromFree,
+        IpcEvent.T0SendBlockEp0,
+        IpcEvent.T0SendNonBlockEp0,
+        IpcEvent.T0AttemptSecondEp1,
+        IpcEvent.T1RecvBlockEp0,
+        IpcEvent.T1ReplyEp0,
+        IpcEvent.T1ReplyWrongEp1,
+        IpcEvent.T0ExitDetach,
+        IpcEvent.T0AttemptCreateWhileDead,
+    ]
+}
+
+pub pure fn ipc_lifecycle_fault_events(s IpcModelState) List[IpcEvent] {
+    discard s
+    [
+        IpcEvent.T0CreateFromFree,
+        IpcEvent.T0SendBlockEp0,
+        IpcEvent.T1RecvBlockEp0,
+        IpcEvent.FaultExitWithoutDetach,
     ]
 }
 
@@ -453,17 +503,23 @@ pub pure fn witness_ipc_completed(s IpcModelState) Bool {
     s.saw_rendezvous
         && s.saw_reply
         && s.saw_buffered
-        && s.saw_exit_detach
         && s.ep0_state == kernel.EP_IDLE
         && s.t0_state == (1 as UInt8)
         && s.t1_state == (1 as UInt8)
+}
+
+pub pure fn witness_ipc_lifecycle_detached(s IpcModelState) Bool {
+    s.saw_exit_detach
+        && s.t0_state == (5 as UInt8)
+        && s.t0_pend_ep == kernel.NO_EP
+        && s.ep0_state == kernel.EP_IDLE
 }
 
 @verify.model_check(
     name = "keel_ipc_rendezvous_safe",
     init = init_ipc_model,
     events = ipc_safe_events,
-    invariants = [inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup, inv_ipc_dead_detached],
+    invariants = [inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup],
     witnesses = [witness_ipc_completed],
     deadlock_free = true,
     max_states = 512
@@ -474,8 +530,26 @@ pub pure fn witness_ipc_completed(s IpcModelState) Bool {
     fault_action = FaultLostWakeup,
     init = init_ipc_model,
     events = ipc_fault_events,
-    invariants = [inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup, inv_ipc_dead_detached],
+    invariants = [inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup],
     expect_violation = "inv_ipc_ep_sync",
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_ipc_lifecycle_detach_safe",
+    init = init_ipc_lifecycle_model,
+    events = ipc_lifecycle_events,
+    invariants = [inv_ipc_dead_detached, inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup],
+    witnesses = [witness_ipc_lifecycle_detached],
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_ipc_fault_dead_leak",
+    baseline = keel_ipc_lifecycle_detach_safe,
+    fault_action = FaultExitWithoutDetach,
+    init = init_ipc_lifecycle_model,
+    events = ipc_lifecycle_fault_events,
+    invariants = [inv_ipc_dead_detached, inv_ipc_no_mutual_block, inv_ipc_ep_sync, inv_ipc_no_lost_wakeup],
+    expect_violation = "inv_ipc_dead_detached",
     max_states = 512
 )
 impl StateMachine for IpcModelState {
@@ -484,6 +558,18 @@ impl StateMachine for IpcModelState {
 
     pub pure fn step(self, ev IpcEvent) Result[IpcModelState, ModelReject] {
         match ev {
+            IpcEvent.T0CreateFromFree => {
+                // Production `ipc_task_create` requires `TaskState.Free` (0); NEVER revives `Dead` (5)!
+                if self.t0_state == (0 as UInt8) {
+                    Ok(IpcModelState {
+                            ..self,
+                            t0_state = 1 as UInt8,
+                            t0_pend_ep = kernel.NO_EP,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
             IpcEvent.T0SendBlockEp0 => {
                 let dec = kernel.ipc_decide_send(
                     self.t0_state,
@@ -675,8 +761,8 @@ impl StateMachine for IpcModelState {
                 }
             },
             IpcEvent.T0ExitDetach => {
-                // P1-03: Terminating t0 runs production `ipc_endpoint_matches_terminated_task` to detach ep0!
-                if self.t0_state == (5 as UInt8) {
+                // P1-03: Terminating live t0 runs production `ipc_endpoint_matches_terminated_task` to detach ep0!
+                if self.t0_state == (0 as UInt8) || self.t0_state == (5 as UInt8) {
                     Err(ModelReject.Disabled)
                 } else if kernel.ipc_endpoint_matches_terminated_task(
                     self.ep0_state,
@@ -701,13 +787,12 @@ impl StateMachine for IpcModelState {
                     })
                 }
             },
-            IpcEvent.T0Respawn => {
-                if self.t0_state == (5 as UInt8) {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = 1 as UInt8,
-                            t0_pend_ep = kernel.NO_EP,
-                    })
+            IpcEvent.T0AttemptCreateWhileDead => {
+                // Production `ipc_task_create` rejects non-Free (`Dead`) slots — verify zero `Dead -> Ready` revival.
+                if self.t0_state != (5 as UInt8) {
+                    Err(ModelReject.Disabled)
+                } else if self.t0_state == (0 as UInt8) {
+                    Ok(IpcModelState { ..self, dead_revived = true })
                 } else {
                     Err(ModelReject.Disabled)
                 }
@@ -720,6 +805,18 @@ impl StateMachine for IpcModelState {
                             ep0_state = kernel.EP_IDLE,
                             ep0_sender = kernel.NO_TID,
                             lost_wakeup = true,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            IpcEvent.FaultExitWithoutDetach => {
+                // Negative-control bug: task terminates to `Dead` without detaching endpoint reference!
+                if self.ep0_state == kernel.EP_SEND_WAIT && self.t0_state == (3 as UInt8) {
+                    Ok(IpcModelState {
+                            ..self,
+                            t0_state = 5 as UInt8,
+                            t0_pend_ep = kernel.NO_EP,
                     })
                 } else {
                     Err(ModelReject.Disabled)

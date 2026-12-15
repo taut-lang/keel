@@ -10,6 +10,7 @@
 //     verifies `lake build` + `lake setup-file KeelMetatheory.lean`, and executes an exact-set
 //     multi-line-aware `#print axioms` audit asserting ONLY `{propext, Classical.choice, Quot.sound}`.
 
+import std.encoding.json
 import std.os.args
 import std.os.env
 import std.os.fs
@@ -18,8 +19,16 @@ import std.os.process
 import std.text
 import tools.common
 
+// P1-07: Independent expected obligation & theorem inventory floors (never derived solely from discovered decls!).
+const EXPECTED_OBLS_PER_TARGET Int = 75
+const EXPECTED_MIN_RV64_AUTO Int = 38
+const EXPECTED_MIN_A64_AUTO Int = 38
+const EXPECTED_MIN_METATHEORY_THMS Int = 175
+const EXPECTED_MIN_TOTAL_AUDITED Int = 251
+
 record PreserveResult {
     clean_src       Text
+    manifest_obls   List[Text]
     auto_proved     List[Text]
     deferred_obls   List[Text]
     stripped_stubs  Int
@@ -180,12 +189,50 @@ fn convert_sorry_theorem_to_prop_def(header Text, thm_name Text) Result[Text, Te
     }
 }
 
-// Preserves EVERY generated obligation from `TautSpec.lean` with ZERO stripped obligations (`stripped_stubs == 0`).
-fn preserve_obligations(raw_src Text, target_ns Text) Result[PreserveResult, Text] {
+// Parses `lean4_manifest.json` emitted by `taut check --export-lean4` and returns the exact
+// unique list of exported `lean_theorem_name` obligations.
+fn parse_export_manifest(manifest_path Text) Result[List[Text], Text] {
+    let raw = match fs.read(manifest_path) {
+        Ok(s) => s
+        Err(e) => { return Err(f"FAIL-CLOSED: missing Lean 4 export manifest `{manifest_path}` ({e.message()})") }
+    }
+    let doc = match json.parse(raw) {
+        Ok(v) => v
+        Err(_) => { return Err(f"FAIL-CLOSED: invalid JSON in `{manifest_path}`") }
+    }
+    let obls_val = match doc.get("obligations") {
+        Some(v) => v
+        None => { return Err(f"FAIL-CLOSED: missing `obligations` array in `{manifest_path}`") }
+    }
+    let n = obls_val.len()
+    var out List[Text] = []
+    var i = 0
+    while i < n {
+        let item = match obls_val.at(i) {
+            Some(v) => v
+            None => { return Err(f"FAIL-CLOSED: missing obligation entry {i} in `{manifest_path}`") }
+        }
+        let nm = match item.get_str("lean_theorem_name") {
+            Some(s) => s
+            None => { return Err(f"FAIL-CLOSED: missing `lean_theorem_name` at index {i} in `{manifest_path}`") }
+        }
+        if list_contains(out, nm) {
+            return Err(f"FAIL-CLOSED: duplicate obligation `{nm}` in `{manifest_path}`")
+        }
+        out.push(nm)
+        i = i + 1
+    }
+    Ok(out)
+}
+
+// Preserves EVERY generated obligation from `TautSpec.lean`, reconciles 1-to-1 against `manifest_obls`,
+// and GENUINELY measures `stripped_stubs` (missing/dropped obligations from clean_src) without hardcoding 0!
+fn preserve_obligations(raw_src Text, target_ns Text, manifest_obls List[Text]) Result[PreserveResult, Text] {
     let lines = raw_src.lines()
     var out List[Text] = []
     var auto_proved List[Text] = []
     var deferred_obls List[Text] = []
+    var dropped_sorry = 0
     var i = 0
     while i < len(lines) {
         let line = lines[i]
@@ -210,10 +257,17 @@ fn preserve_obligations(raw_src Text, target_ns Text) Result[PreserveResult, Tex
                 let body = text.join_text(block, "\n")
                 let body_code = strip_lean_comments(body)
                 if has_word(body_code, "sorry") {
-                    let prop_def = convert_sorry_theorem_to_prop_def(line, thm_name)?
-                    deferred_obls.push(thm_name)
-                    out.push(prop_def)
-                    out.push("")
+                    match convert_sorry_theorem_to_prop_def(line, thm_name) {
+                        Ok(prop_def) => {
+                            deferred_obls.push(thm_name)
+                            out.push(prop_def)
+                            out.push("")
+                        }
+                        Err(err) => {
+                            dropped_sorry = dropped_sorry + 1
+                            return Err(err)
+                        }
+                    }
                 } else {
                     if thm_name.starts_with("taut_obl_") {
                         auto_proved.push(thm_name)
@@ -231,11 +285,54 @@ fn preserve_obligations(raw_src Text, target_ns Text) Result[PreserveResult, Tex
             }
         }
     }
+    let clean_src = text.join_text(out, "\n") ++ "\n"
+
+    // Reconcile every manifest obligation against clean_src to compute genuine `stripped_stubs`.
+    var missing_from_output = 0
+    var mi = 0
+    while mi < len(manifest_obls) {
+        let obl = manifest_obls[mi]
+        let in_auto = list_contains(auto_proved, obl)
+        let in_def = list_contains(deferred_obls, obl)
+        if in_auto && in_def {
+            return Err(f"FAIL-CLOSED: obligation `{obl}` classified as both auto and deferred")
+        }
+        if in_auto {
+            if !clean_src.contains(f"theorem {obl} ") && !clean_src.contains(f"theorem {obl}(") {
+                missing_from_output = missing_from_output + 1
+            }
+        } else if in_def {
+            let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
+            if !clean_src.contains(f"def {prop_nm} : Prop :=") {
+                missing_from_output = missing_from_output + 1
+            }
+        } else {
+            missing_from_output = missing_from_output + 1
+        }
+        mi = mi + 1
+    }
+    // Also reject any discovered obligation not present in the export manifest.
+    var ai = 0
+    while ai < len(auto_proved) {
+        if !list_contains(manifest_obls, auto_proved[ai]) {
+            return Err(f"FAIL-CLOSED: auto-proved `{auto_proved[ai]}` absent from lean4_manifest.json")
+        }
+        ai = ai + 1
+    }
+    var di = 0
+    while di < len(deferred_obls) {
+        if !list_contains(manifest_obls, deferred_obls[di]) {
+            return Err(f"FAIL-CLOSED: deferred `{deferred_obls[di]}` absent from lean4_manifest.json")
+        }
+        di = di + 1
+    }
+    let stripped_stubs = dropped_sorry + missing_from_output
     Ok(PreserveResult {
-            clean_src = text.join_text(out, "\n") ++ "\n",
+            clean_src = clean_src,
+            manifest_obls = manifest_obls,
             auto_proved = auto_proved,
             deferred_obls = deferred_obls,
-            stripped_stubs = 0,
+            stripped_stubs = stripped_stubs,
     })
 }
 
@@ -443,7 +540,8 @@ fn export_and_preserve(
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
-    let res = preserve_obligations(raw_spec, target_ns)?
+    let manifest_obls = parse_export_manifest(f"{tmp_dir}/lean4_manifest.json")?
+    let res = preserve_obligations(raw_spec, target_ns, manifest_obls)?
     discard check_forbidden_source(out_lean, res.clean_src)?
     match fs.write(out_lean, res.clean_src) {
         Ok(_) => {}
@@ -480,7 +578,28 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         defs_a64_lean,
     )?
     if rv_res.stripped_stubs != 0 || a64_res.stripped_stubs != 0 {
-        return Err("FAIL-CLOSED: stripped obligations must be 0")
+        return Err(
+            f"FAIL-CLOSED: stripped obligations must be 0 (rv64={rv_res.stripped_stubs}, a64={a64_res.stripped_stubs})"
+        )
+    }
+    let rv_manifest_n = len(rv_res.manifest_obls)
+    let a64_manifest_n = len(a64_res.manifest_obls)
+    let rv_accounted = len(rv_res.auto_proved) + len(rv_res.deferred_obls)
+    let a64_accounted = len(a64_res.auto_proved) + len(a64_res.deferred_obls)
+    if rv_manifest_n < EXPECTED_OBLS_PER_TARGET || a64_manifest_n < EXPECTED_OBLS_PER_TARGET {
+        return Err(
+            f"FAIL-CLOSED: exported manifest obligations below expected floor {EXPECTED_OBLS_PER_TARGET} (rv64={rv_manifest_n}, a64={a64_manifest_n})"
+        )
+    }
+    if rv_manifest_n != a64_manifest_n || rv_accounted != rv_manifest_n || a64_accounted != a64_manifest_n {
+        return Err(
+            f"FAIL-CLOSED: manifest reconciliation mismatch (rv64={rv_accounted}/{rv_manifest_n}, a64={a64_accounted}/{a64_manifest_n})"
+        )
+    }
+    if len(rv_res.auto_proved) < EXPECTED_MIN_RV64_AUTO || len(a64_res.auto_proved) < EXPECTED_MIN_A64_AUTO {
+        return Err(
+            f"FAIL-CLOSED: auto-proved obligations below floor (rv64={len(rv_res.auto_proved)}<{EXPECTED_MIN_RV64_AUTO}, a64={len(a64_res.auto_proved)}<{EXPECTED_MIN_A64_AUTO})"
+        )
     }
     let arch_diffs = verify_arch_spec_correspondence(rv_res.clean_src, a64_res.clean_src)?
 
@@ -575,14 +694,19 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         None => {}
     }
 
-    // 3. Machine-checked exact-type discharge check + independent `#print axioms` audit for EVERY theorem!
+    // 3. Machine-checked exact-type discharge check for BOTH RV64 and AArch64 + independent `#print axioms` audit!
     let meta_thms = extract_public_theorems(meta_src)
+    if len(meta_thms) < EXPECTED_MIN_METATHEORY_THMS {
+        return Err(
+            f"FAIL-CLOSED: KeelMetatheory theorem inventory below independent floor ({len(meta_thms)} < {EXPECTED_MIN_METATHEORY_THMS})"
+        )
+    }
     var audit_lines List[Text] = [
         "import TautSpecDefs",
         "import TautSpecDefsA64",
         "import KeelMetatheory",
         "",
-        "-- Machine-checked exact-type correspondence for EVERY deferred exported obligation (P1-07):",
+        "-- Machine-checked exact-type correspondence for EVERY RV64 deferred exported obligation (P1-07):",
     ]
     var di = 0
     while di < len(rv_res.deferred_obls) {
@@ -591,6 +715,16 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_")
         audit_lines.push(f"example : boot.{prop_nm} := {dis_nm}")
         di = di + 1
+    }
+    audit_lines.push("")
+    audit_lines.push("-- Machine-checked exact-type correspondence for EVERY AArch64 deferred exported obligation (P1-07):")
+    var a64_di = 0
+    while a64_di < len(a64_res.deferred_obls) {
+        let obl = a64_res.deferred_obls[a64_di]
+        let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
+        let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_a64_")
+        audit_lines.push(f"example : boot_a64.{prop_nm} := {dis_nm}")
+        a64_di = a64_di + 1
     }
     audit_lines.push("")
 
@@ -634,20 +768,58 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         return Err(f"FAIL-CLOSED: Lean 4 audit stderr contains disallowed sorry/trust output:\n{audit_proc.stderr}")
     }
     let total = audit_axioms_output(audit_proc.stdout, expected)?
+    let expected_sum = len(rv_res.auto_proved) + len(a64_res.auto_proved) + len(meta_thms)
+    if total != expected_sum || total < EXPECTED_MIN_TOTAL_AUDITED {
+        return Err(
+            f"FAIL-CLOSED: total audited unique theorems mismatch (audited={total}, sum={expected_sum}, floor={EXPECTED_MIN_TOTAL_AUDITED})"
+        )
+    }
+
+    // 4. Write structured JSON receipt & verify `/proc/proofs` telemetry in `kernel/ramfs.taut` matches live numbers (P2-08)!
+    let receipt_path = f"{cwd}/build/lean4_receipt.json"
+    let receipt_json = "{\n"
+        ++ "  \"ok\": true,\n"
+        ++ f"  \"rv64_manifest_obligations\": {rv_manifest_n},\n"
+        ++ f"  \"rv64_auto_proved\": {len(rv_res.auto_proved)},\n"
+        ++ f"  \"rv64_exact_discharged\": {len(rv_res.deferred_obls)},\n"
+        ++ f"  \"rv64_stripped_stubs\": {rv_res.stripped_stubs},\n"
+        ++ f"  \"a64_manifest_obligations\": {a64_manifest_n},\n"
+        ++ f"  \"a64_auto_proved\": {len(a64_res.auto_proved)},\n"
+        ++ f"  \"a64_exact_discharged\": {len(a64_res.deferred_obls)},\n"
+        ++ f"  \"a64_stripped_stubs\": {a64_res.stripped_stubs},\n"
+        ++ f"  \"metatheory_theorems\": {len(meta_thms)},\n"
+        ++ f"  \"total_audited_unique_theorems\": {total}\n"
+        ++ "}\n"
+    match fs.write(receipt_path, receipt_json) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0: {rv_manifest_n}/{rv_manifest_n} obls/target (0 stripped), {len(rv_res.auto_proved)} RV64 + {len(a64_res.auto_proved)} A64 + {len(meta_thms)} metatheory = {total} clean"
+    if !sync_mode {
+        let ramfs_src = match fs.read(f"{cwd}/kernel/ramfs.taut") {
+            Ok(s) => s
+            Err(e) => { return Err(e.message()) }
+        }
+        if !ramfs_src.contains(expected_proc_line) {
+            return Err(
+                f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` Tier-3 telemetry drifted!\n  expected substring: {expected_proc_line}"
+            )
+        }
+    }
 
     let ver_proc = process.Process.spawn_capture(lean, ["--version"])
     let ver_lines = ver_proc.stdout.lines()
     let lean_ver = if len(ver_lines) > 0 { ver_lines[0].trim() } else { "lean4" }
 
-    let total_exported = len(rv_res.auto_proved) + len(rv_res.deferred_obls)
     io.println(f"[lean4] PASS ({lean_ver})")
     io.println("        Direct production defs exported from: kernel/boot.taut -> TautSpecDefs.olean + TautSpecDefsA64.olean")
-    io.println(f"        Exported obligations (0 stripped):    {total_exported}/{total_exported} ({len(rv_res.auto_proved)} auto + {len(rv_res.deferred_obls)} exact-type KeelMetatheory discharges, stripped=0)")
-    io.println(f"        Dual-target RV64/AArch64 spec check:  PASS ({arch_diffs} arch-only diffs, {len(a64_res.auto_proved)} A64 auto-proved)")
+    io.println(f"        RV64 manifest obligations:            {rv_accounted}/{rv_manifest_n} ({len(rv_res.auto_proved)} auto + {len(rv_res.deferred_obls)} exact-type Lean discharges, stripped={rv_res.stripped_stubs})")
+    io.println(f"        AArch64 manifest obligations:         {a64_accounted}/{a64_manifest_n} ({len(a64_res.auto_proved)} auto + {len(a64_res.deferred_obls)} exact-type Lean discharges, stripped={a64_res.stripped_stubs})")
+    io.println(f"        Dual-target RV64/AArch64 spec check:  PASS ({arch_diffs} arch-only diffs)")
     io.println(f"        KeelMetatheory theorems proved:       {len(meta_thms)}")
     io.println(f"        Committed spec drift check:           PASS (exact RV64 + AArch64 match)")
     io.println(f"        Lake IDE/LSP workspace:               {lake_status}")
-    io.println(f"        Axiom audit (exact unique set):       {total}/{total} CLEAN (0 sorryAx, 0 custom axioms)")
+    io.println(f"        Axiom audit (exact unique set):       {total}/{total} CLEAN ({len(rv_res.auto_proved)} RV64 + {len(a64_res.auto_proved)} A64 + {len(meta_thms)} metatheory; 0 sorryAx, 0 custom axioms)")
     Ok(0)
 }
 
