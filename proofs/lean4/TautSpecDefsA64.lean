@@ -1085,7 +1085,7 @@ def romfs_asset_name_byte (id : Int) (rel_off : Int) : Int :=
   (romfs_read_byte_at (romfs_name_byte_offset id rel_off))
 
 def romfs_checksum_step (acc : Int) (b : Int) : Int :=
-  (tautBxor (tautWrapMul acc 33) b)
+  (let mul32 := (tautBand (acc * 33) 4294967295); (tautBxor mul32 b))
 
 -- Imperative/loop obligation `romfs_lookup_ptr::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 

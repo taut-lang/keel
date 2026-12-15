@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 4-Profile OS mcu32+bare+micro, Lean 4 342 Thms / 0 Stripped, Pins 77/77, ModelCheck 26/26, Live QEMU RV32+CM4+RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 4-Profile OS mcu32+bare+micro, Lean 4 343 Thms / 0 Stripped, Pins 77/77, ModelCheck 28/28, Live QEMU RV32+CM4+RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -38,10 +38,12 @@ jobs:
         with:
           install-lean: 'true'
 
-      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64)
+      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
           qemu-system-riscv32 --version | head -n 1
           qemu-system-arm --version | head -n 1
           qemu-system-riscv64 --version | head -n 1
@@ -67,7 +69,7 @@ jobs:
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (26/26 Models + Fault Injection across split verify/ suites)
+      - name: Tier-2 Exhaustive State-Space Model Checking (28/28 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --strict-overflow verify/model_check.taut
           taut check --strict-overflow verify/model_check_m2.taut
@@ -78,13 +80,15 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (107/107 Obls/Target 0 Stripped, 342/342 Axioms, 0 sorry) & Native Pins (77/77 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (107/107 Obls/Target 0 Stripped, 343/343 Axioms, 0 sorry) & Native Pins (77/77 + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
           ./build/tools/check_pins --min-pins 77 --self-test
 
-      - name: Build Freestanding ELF64 Bare + Micro (Kova + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS)
+      - name: Build Freestanding ELF64 Bare + Micro (Kova + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |
+          ./build/tools/build_kernel --self-test
+          ./build/tools/boot_qemu --self-test
           ./build/tools/build_kernel --profile all --arch all --backend kova
           ./build/tools/build_kernel --profile all --arch all --backend llvm
           ./build/tools/build_kernel --profile mcu32 --arch all
@@ -116,7 +120,7 @@ jobs:
           cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   linux-arm64:
-    name: Linux AArch64 (0 Python, Tier 1+2 Verify 26/26, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 23/23)
+    name: Linux AArch64 (0 Python, Tier 1+2 Verify 28/28, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 23/23)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -138,10 +142,14 @@ jobs:
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
         uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3b6bcd7ee007671fafa01ce2fe7fb4e50c5da166
 
-      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64)
+      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
+          qemu-system-riscv32 --version | head -n 1
+          qemu-system-arm --version | head -n 1
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |
@@ -149,7 +157,7 @@ jobs:
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
 
-      - name: Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 26/26 ModelCheck)
+      - name: Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 28/28 ModelCheck)
         run: |
           taut fmt --check .
           taut check profiles/mcu32/boot.taut --strict-overflow --target riscv32-unknown-none-elf
@@ -169,8 +177,10 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Build Freestanding ELF64 + ELF32 & Live QEMU Boot Matrix (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
+      - name: Build Freestanding ELF64 + ELF32 & Live QEMU Boot Matrix (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64 + Self-Tests)
         run: |
+          ./build/tools/build_kernel --self-test
+          ./build/tools/boot_qemu --self-test
           ./build/tools/build_kernel --profile all --arch all --backend kova
           ./build/tools/build_kernel --profile all --arch all --backend llvm
           ./build/tools/build_kernel --profile mcu32 --arch all
@@ -188,7 +198,7 @@ jobs:
           taut test tests/mcu32_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify 26/26, Kova Cross-ELF64 0-Undef Gate, Unit Tests 23/23)
+    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify 28/28, Kova Cross-ELF64 0-Undef Gate, Unit Tests 23/23)
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -214,8 +224,10 @@ jobs:
         run: |
           mkdir -p build/tools
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
+          taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
+          ./build/tools/boot_qemu --self-test
 
-      - name: Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 26/26 ModelCheck)
+      - name: Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 28/28 ModelCheck)
         run: |
           taut fmt --check .
           taut check profiles/mcu32/boot.taut --strict-overflow --target riscv32-unknown-none-elf

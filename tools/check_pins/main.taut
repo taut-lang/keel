@@ -162,6 +162,7 @@ pure fn expected_safety_models() List[Text] {
         "keel_shared_ring_safe",
         "keel_mpsc_publish_torn_snapshot_safe",
         "keel_romfs_xip_safe",
+        "keel_romfs_readonly_safe",
     ]
 }
 
@@ -180,6 +181,7 @@ pure fn expected_fault_models() List[Text] {
         "keel_shared_ring_fault_overwrite",
         "keel_mpsc_publish_torn_snapshot_fault",
         "keel_romfs_xip_fault_oob",
+        "keel_romfs_readonly_fault_sram_write",
     ]
 }
 
@@ -319,8 +321,8 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
             f"taut modelcheck {rel}",
             false
         )?
-        if !out.contains("ALL 26 PROTOCOL CHECKS PASSED") {
-            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 26 PROTOCOL CHECKS PASSED`")
+        if !out.contains("ALL 28 PROTOCOL CHECKS PASSED") {
+            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 28 PROTOCOL CHECKS PASSED`")
         }
         let lines = out.lines()
         var si = 0
@@ -363,8 +365,8 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
         ti = ti + 1
     }
-    io.println("[pins]  modelcheck PASS: 26/26 exact models verified & executed (13 safety + 13 fault-injected across model_check{,_m2,_m3,_m4}.taut)")
-    Ok(26)
+    io.println("[pins]  modelcheck PASS: 28/28 exact models verified & executed (14 safety + 14 fault-injected across model_check{,_m2,_m3,_m4}.taut)")
+    Ok(28)
 }
 
 fn run_main() Result[Int, Text] {

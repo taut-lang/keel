@@ -24,8 +24,8 @@ import tools.common
 const EXPECTED_OBLS_PER_TARGET Int = 107
 const EXPECTED_MIN_RV64_AUTO Int = 61
 const EXPECTED_MIN_A64_AUTO Int = 61
-const EXPECTED_MIN_METATHEORY_THMS Int = 220
-const EXPECTED_MIN_TOTAL_AUDITED Int = 342
+const EXPECTED_MIN_METATHEORY_THMS Int = 221
+const EXPECTED_MIN_TOTAL_AUDITED Int = 343
 
 record ManifestObl {
     obligation_id Text

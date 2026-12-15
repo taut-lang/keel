@@ -9,12 +9,16 @@ import std.os.args
 import std.os.env
 import std.os.fs
 import std.os.io
+import std.os.process
 import std.text
 import tools.common
 
 const SHT_SYMTAB Int = 2
+const SHT_STRTAB Int = 3
 const SHT_RELA Int = 4
 const SHN_UNDEF Int = 0
+const SHF_ALLOC Int = 2
+const PT_LOAD Int = 1
 const STT_SECTION Int = 3
 const STT_FILE Int = 4
 const R_RISCV_HI20 Int = 26
@@ -22,18 +26,49 @@ const MCU32_MAX_FLASH_BYTES Int = 6144
 const MCU32_MAX_SRAM_BYTES Int = 4096
 
 record ElfSection {
-    name    Text
-    sh_type Int
-    offset  Int
-    size    Int
-    link    Int
-    entsize Int
+    name     Text
+    sh_type  Int
+    sh_flags Int
+    sh_addr  Int
+    offset   Int
+    size     Int
+    link     Int
+    entsize  Int
+}
+
+record ElfPhdr {
+    p_type   Int
+    p_offset Int
+    p_vaddr  Int
+    p_paddr  Int
+    p_filesz Int
+    p_memsz  Int
+    p_flags  Int
 }
 
 record ElfParsed {
     e_type    Int
     e_machine Int
     sections  List[ElfSection]
+    phdrs     List[ElfPhdr]
+}
+
+record Elf32SymSummary {
+    defined_syms   List[Text]
+    undef_syms     List[Text]
+    ramfs_syms     List[Text]
+    has_flash_s    Bool
+    flash_s        Int
+    has_flash_e    Bool
+    flash_e        Int
+    has_sram_s     Bool
+    sram_s         Int
+    has_sram_e     Bool
+    sram_e         Int
+    has_stack_top  Bool
+    stack_top      Int
+    has_vectors    Bool
+    vectors_addr   Int
 }
 
 record ObjAudit {
@@ -55,6 +90,56 @@ pure fn read_cstr_from_bytes(data Bytes, start Int, limit Int) Text {
         i = i + 1
     }
     tb.finish()
+}
+
+// Strict fail-closed NUL-terminated string reader: rejects out-of-bounds offsets or unterminated entries!
+fn read_cstr_strict(data Bytes, table_off Int, table_size Int, rel_off Int, label Text) Result[Text, Text] {
+    if rel_off < 0 || rel_off >= table_size {
+        return Err(f"FAIL-CLOSED: {label} string offset {rel_off} out of bounds (table size={table_size})")
+    }
+    let start = table_off + rel_off
+    let end = table_off + table_size
+    if start < 0 || end > data.len() || start >= end {
+        return Err(f"FAIL-CLOSED: {label} string table bounds [{start}..{end}) exceed file size {data.len()}")
+    }
+    var tb = text.TextBuilder.new()
+    var i = start
+    while i < end {
+        let b = data.get(i) as Int
+        if b == 0 {
+            return Ok(tb.finish())
+        }
+        tb.push_byte(b)
+        i = i + 1
+    }
+    Err(f"FAIL-CLOSED: unterminated string at offset {rel_off} in {label}")
+}
+
+pure fn contains_ascii_ci(haystack Text, needle_lower Text) Bool {
+    let n = len(haystack)
+    let m = len(needle_lower)
+    if m == 0 || m > n {
+        return false
+    }
+    var i = 0
+    while i + m <= n {
+        var j = 0
+        var matched = true
+        while j < m {
+            let hb = haystack.byte_at(i + j)
+            let lb = if hb >= 65 && hb <= 90 { hb + 32 } else { hb }
+            if lb != needle_lower.byte_at(j) {
+                matched = false
+                break
+            }
+            j = j + 1
+        }
+        if matched {
+            return true
+        }
+        i = i + 1
+    }
+    false
 }
 
 fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
@@ -97,6 +182,8 @@ fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
         }
         let sh_name = data.read_u32_le(off) as Int
         let sh_type = data.read_u32_le(off + 4) as Int
+        let sh_flags = data.read_u64_le(off + 8) as Int
+        let sh_addr = data.read_u64_le(off + 16) as Int
         let sh_offset = data.read_u64_le(off + 24) as Int
         let sh_size = data.read_u64_le(off + 32) as Int
         let sh_link = data.read_u32_le(off + 40) as Int
@@ -105,6 +192,8 @@ fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
         sections.push(ElfSection {
                 name = "",
                 sh_type = sh_type,
+                sh_flags = sh_flags,
+                sh_addr = sh_addr,
                 offset = sh_offset,
                 size = sh_size,
                 link = sh_link,
@@ -123,6 +212,8 @@ fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
         named.push(ElfSection {
                 name = nm,
                 sh_type = s.sh_type,
+                sh_flags = s.sh_flags,
+                sh_addr = s.sh_addr,
                 offset = s.offset,
                 size = s.size,
                 link = s.link,
@@ -135,6 +226,7 @@ fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
             e_type = e_type,
             e_machine = e_machine,
             sections = named,
+            phdrs = [],
     })
 }
 
@@ -157,14 +249,17 @@ fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
     }
     let e_type = data.read_u16_le(16) as Int
     let e_machine = data.read_u16_le(18) as Int
+    let e_phoff = data.read_u32_le(28) as Int
     let e_shoff = data.read_u32_le(32) as Int
+    let e_phentsize = data.read_u16_le(42) as Int
+    let e_phnum = data.read_u16_le(44) as Int
     let e_shentsize = data.read_u16_le(46) as Int
     let e_shnum = data.read_u16_le(48) as Int
     let e_shstrndx = data.read_u16_le(50) as Int
     if e_shoff <= 0 || e_shnum <= 0 || e_shentsize < 40 {
         return Err("ELF32 binary has no valid section header table")
     }
-    if e_shstrndx < 0 || e_shstrndx >= e_shnum {
+    if e_shstrndx <= 0 || e_shstrndx >= e_shnum {
         return Err("ELF32 e_shstrndx out of bounds")
     }
 
@@ -173,11 +268,13 @@ fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
     var idx = 0
     while idx < e_shnum {
         let off = e_shoff + idx * e_shentsize
-        if off + 40 > n {
+        if off < 0 || off + 40 > n {
             return Err("ELF32 section header table out of bounds")
         }
         let sh_name = data.read_u32_le(off) as Int
         let sh_type = data.read_u32_le(off + 4) as Int
+        let sh_flags = data.read_u32_le(off + 8) as Int
+        let sh_addr = data.read_u32_le(off + 12) as Int
         let sh_offset = data.read_u32_le(off + 16) as Int
         let sh_size = data.read_u32_le(off + 20) as Int
         let sh_link = data.read_u32_le(off + 24) as Int
@@ -186,6 +283,8 @@ fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
         sections.push(ElfSection {
                 name = "",
                 sh_type = sh_type,
+                sh_flags = sh_flags,
+                sh_addr = sh_addr,
                 offset = sh_offset,
                 size = sh_size,
                 link = sh_link,
@@ -195,15 +294,19 @@ fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
     }
 
     let shstr = sections[e_shstrndx]
-    let shstr_end = shstr.offset + shstr.size
+    if shstr.sh_type != SHT_STRTAB || shstr.offset < 0 || shstr.size <= 0 || shstr.offset + shstr.size > n {
+        return Err("FAIL-CLOSED: ELF32 .shstrtab is missing, wrong type, or out of bounds")
+    }
     var named List[ElfSection] = []
     var k = 0
     while k < len(sections) {
         let s = sections[k]
-        let nm = read_cstr_from_bytes(data, shstr.offset + raw_name_offs[k], shstr_end)
+        let nm = read_cstr_strict(data, shstr.offset, shstr.size, raw_name_offs[k], ".shstrtab")?
         named.push(ElfSection {
                 name = nm,
                 sh_type = s.sh_type,
+                sh_flags = s.sh_flags,
+                sh_addr = s.sh_addr,
                 offset = s.offset,
                 size = s.size,
                 link = s.link,
@@ -212,10 +315,47 @@ fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
         k = k + 1
     }
 
+    var phdrs List[ElfPhdr] = []
+    if e_phnum > 0 {
+        if e_phoff <= 0 || e_phentsize < 32 {
+            return Err("FAIL-CLOSED: ELF32 malformed program header table metadata")
+        }
+        var pi = 0
+        while pi < e_phnum {
+            let poff = e_phoff + pi * e_phentsize
+            if poff < 0 || poff + 32 > n {
+                return Err("FAIL-CLOSED: ELF32 program header table out of bounds")
+            }
+            let p_type = data.read_u32_le(poff) as Int
+            let p_offset = data.read_u32_le(poff + 4) as Int
+            let p_vaddr = data.read_u32_le(poff + 8) as Int
+            let p_paddr = data.read_u32_le(poff + 12) as Int
+            let p_filesz = data.read_u32_le(poff + 16) as Int
+            let p_memsz = data.read_u32_le(poff + 20) as Int
+            let p_flags = data.read_u32_le(poff + 24) as Int
+            if p_type == PT_LOAD {
+                if p_filesz > p_memsz || p_offset < 0 || p_offset + p_filesz > n {
+                    return Err(f"FAIL-CLOSED: ELF32 corrupt PT_LOAD segment {pi} (filesz={p_filesz}, memsz={p_memsz}, off={p_offset})")
+                }
+            }
+            phdrs.push(ElfPhdr {
+                    p_type = p_type,
+                    p_offset = p_offset,
+                    p_vaddr = p_vaddr,
+                    p_paddr = p_paddr,
+                    p_filesz = p_filesz,
+                    p_memsz = p_memsz,
+                    p_flags = p_flags,
+            })
+            pi = pi + 1
+        }
+    }
+
     Ok(ElfParsed {
             e_type = e_type,
             e_machine = e_machine,
             sections = named,
+            phdrs = phdrs,
     })
 }
 
@@ -244,6 +384,134 @@ pure fn bytes_contains_ascii(data Bytes, needle Text) Bool {
     false
 }
 
+// Fail-closed complete ELF32 `SHT_SYMTAB` + `SHT_STRTAB` audit:
+// requires exactly 1 complete, aligned, in-bounds `SHT_SYMTAB` linked to a valid `SHT_STRTAB`
+// with NUL-terminated names for every symbol entry (zero silent skipping or truncation!).
+fn audit_elf32_symtab(data Bytes, parsed ElfParsed, path Text) Result[Elf32SymSummary, Text] {
+    var symtab_idx = -1
+    var symtab_count = 0
+    var si = 0
+    while si < len(parsed.sections) {
+        if parsed.sections[si].sh_type == SHT_SYMTAB {
+            symtab_idx = si
+            symtab_count = symtab_count + 1
+        }
+        si = si + 1
+    }
+    if symtab_count != 1 || symtab_idx < 0 {
+        return Err(f"FAIL-CLOSED: {path} must contain exactly 1 SHT_SYMTAB section (found {symtab_count})")
+    }
+    let sec = parsed.sections[symtab_idx]
+    if sec.entsize != 16 || sec.size <= 0 || (sec.size % 16) != 0 {
+        return Err(f"FAIL-CLOSED: {path} malformed SHT_SYMTAB (size={sec.size}, entsize={sec.entsize})")
+    }
+    if sec.offset < 0 || sec.offset + sec.size > data.len() {
+        return Err(f"FAIL-CLOSED: {path} truncated SHT_SYMTAB (offset={sec.offset}, size={sec.size}, file={data.len()})")
+    }
+    if sec.link <= 0 || sec.link >= len(parsed.sections) {
+        return Err(f"FAIL-CLOSED: {path} invalid SHT_SYMTAB sh_link={sec.link}")
+    }
+    let strtab = parsed.sections[sec.link]
+    if strtab.sh_type != SHT_STRTAB || strtab.offset < 0 || strtab.size <= 0
+        || strtab.offset + strtab.size > data.len() {
+        return Err(f"FAIL-CLOSED: {path} malformed/out-of-bounds linked SHT_STRTAB (idx={sec.link})")
+    }
+
+    var defined_syms List[Text] = []
+    var undef_syms List[Text] = []
+    var ramfs_syms List[Text] = []
+    var has_flash_s = false
+    var flash_s = 0
+    var has_flash_e = false
+    var flash_e = 0
+    var has_sram_s = false
+    var sram_s = 0
+    var has_sram_e = false
+    var sram_e = 0
+    var has_stack_top = false
+    var stack_top = 0
+    var has_vectors = false
+    var vectors_addr = 0
+
+    let count = sec.size / 16
+    var sym_i = 1
+    while sym_i < count {
+        let off = sec.offset + sym_i * 16
+        let st_name = data.read_u32_le(off) as Int
+        let st_value = data.read_u32_le(off + 4) as Int
+        let st_info = data.get(off + 12) as Int
+        let st_shndx = data.read_u16_le(off + 14) as Int
+        let st_type = st_info & 15
+        let sym_name = read_cstr_strict(data, strtab.offset, strtab.size, st_name, ".strtab")?
+        if st_type != STT_SECTION && st_type != STT_FILE && len(sym_name) > 0 {
+            if contains_ascii_ci(sym_name, "ramfs") {
+                ramfs_syms.push(sym_name)
+            }
+            if st_shndx == SHN_UNDEF {
+                undef_syms.push(sym_name)
+            } else {
+                defined_syms.push(sym_name)
+                if sym_name == "__flash_start" {
+                    has_flash_s = true
+                    flash_s = st_value
+                }
+                if sym_name == "__flash_end" {
+                    has_flash_e = true
+                    flash_e = st_value
+                }
+                if sym_name == "__sram_start" {
+                    has_sram_s = true
+                    sram_s = st_value
+                }
+                if sym_name == "__sram_end" {
+                    has_sram_e = true
+                    sram_e = st_value
+                }
+                if sym_name == "__stack_top" {
+                    has_stack_top = true
+                    stack_top = st_value
+                }
+                if sym_name == "_vectors" {
+                    has_vectors = true
+                    vectors_addr = st_value
+                }
+            }
+        }
+        sym_i = sym_i + 1
+    }
+
+    Ok(Elf32SymSummary {
+            defined_syms = defined_syms,
+            undef_syms = undef_syms,
+            ramfs_syms = ramfs_syms,
+            has_flash_s = has_flash_s,
+            flash_s = flash_s,
+            has_flash_e = has_flash_e,
+            flash_e = flash_e,
+            has_sram_s = has_sram_s,
+            sram_s = sram_s,
+            has_sram_e = has_sram_e,
+            sram_e = sram_e,
+            has_stack_top = has_stack_top,
+            stack_top = stack_top,
+            has_vectors = has_vectors,
+            vectors_addr = vectors_addr,
+    })
+}
+
+pure fn ramfs_forbidden_payloads() List[Text] {
+    [
+        "/etc/motd",
+        "/etc/version",
+        "/proc/proofs",
+        "/proc/cve_shield",
+        "Welcome to Keel",
+        "Eliminated by Construction",
+        "Keel OS 0.3.0",
+        "ramfs_",
+    ]
+}
+
 fn audit_mcu32_object(
     obj_path Text,
     expected_machine Int,
@@ -262,63 +530,38 @@ fn audit_mcu32_object(
     if parsed.e_machine != expected_machine {
         return Err(f"{obj_path}: expected {machine_name} ({expected_machine}), got e_machine={parsed.e_machine}")
     }
+    let syms = audit_elf32_symtab(data, parsed, obj_path)?
 
-    var defined_syms List[Text] = []
-    var undef_syms List[Text] = []
-    var ramfs_syms List[Text] = []
     var req_sec_bytes = 0
-
     var si = 0
     while si < len(parsed.sections) {
         let sec = parsed.sections[si]
         if sec.name == required_section {
             req_sec_bytes = req_sec_bytes + sec.size
         }
-        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 16 && sec.link >= 0 && sec.link < len(parsed.sections) {
-            let strtab = parsed.sections[sec.link]
-            let str_end = strtab.offset + strtab.size
-            let count = sec.size / sec.entsize
-            var sym_i = 1
-            while sym_i < count {
-                let off = sec.offset + sym_i * sec.entsize
-                if off + 16 > data.len() {
-                    break
-                }
-                let st_name = data.read_u32_le(off) as Int
-                let st_info = data.get(off + 12) as Int
-                let st_shndx = data.read_u16_le(off + 14) as Int
-                let st_type = st_info & 15
-                if st_type != STT_SECTION && st_type != STT_FILE {
-                    let sym_name = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
-                    if len(sym_name) > 0 {
-                        if sym_name.contains("ramfs") {
-                            ramfs_syms.push(sym_name)
-                        }
-                        if st_shndx == SHN_UNDEF {
-                            undef_syms.push(sym_name)
-                        } else {
-                            defined_syms.push(sym_name)
-                        }
-                    }
-                }
-                sym_i = sym_i + 1
-            }
-        }
         si = si + 1
     }
 
-    if len(undef_syms) > 0 {
-        let joined = text.join_text(undef_syms, ", ")
+    if len(syms.undef_syms) > 0 {
+        let joined = text.join_text(syms.undef_syms, ", ")
         return Err(f"FAIL-CLOSED MCU32 0-undef-rt gate violated in {obj_path}: undefined symbols = [{joined}]")
     }
-    if len(ramfs_syms) > 0 {
-        let joined = text.join_text(ramfs_syms, ", ")
+    if len(syms.ramfs_syms) > 0 {
+        let joined = text.join_text(syms.ramfs_syms, ", ")
         return Err(f"FAIL-CLOSED MCU32 0-RamFS gate violated in {obj_path}: RamFS symbols leaked = [{joined}]")
+    }
+    let needles = ramfs_forbidden_payloads()
+    var ni = 0
+    while ni < len(needles) {
+        if bytes_contains_ascii(data, needles[ni]) {
+            return Err(f"FAIL-CLOSED MCU32 0-RamFS gate violated in {obj_path}: leaked payload `{needles[ni]}`")
+        }
+        ni = ni + 1
     }
     var rdi = 0
     while rdi < len(required_defined) {
         let req = required_defined[rdi]
-        if !list_contains_text(defined_syms, req) {
+        if !list_contains_text(syms.defined_syms, req) {
             return Err(f"FAIL-CLOSED: exported symbol `{req}` missing from {obj_path}")
         }
         rdi = rdi + 1
@@ -328,8 +571,8 @@ fn audit_mcu32_object(
     }
     Ok(ObjAudit {
             obj_bytes = data.len(),
-            defined_count = len(defined_syms),
-            hal_undef = undef_syms,
+            defined_count = len(syms.defined_syms),
+            hal_undef = syms.undef_syms,
             req_sec_bytes = req_sec_bytes,
     })
 }
@@ -346,73 +589,128 @@ fn audit_mcu32_final_elf(elf_path Text, expected_machine Int, machine_name Text)
     if parsed.e_machine != expected_machine {
         return Err(f"{elf_path}: expected {machine_name} ({expected_machine}), got e_machine={parsed.e_machine}")
     }
-    var undef List[Text] = []
-    var ramfs_syms List[Text] = []
+    let syms = audit_elf32_symtab(data, parsed, elf_path)?
+    if len(syms.undef_syms) > 0 {
+        let joined = text.join_text(syms.undef_syms, ", ")
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} has undefined symbols: [{joined}]")
+    }
+    if len(syms.ramfs_syms) > 0 {
+        let joined = text.join_text(syms.ramfs_syms, ", ")
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} leaked RamFS symbols: [{joined}]")
+    }
+    let needles = ramfs_forbidden_payloads()
+    var ni = 0
+    while ni < len(needles) {
+        if bytes_contains_ascii(data, needles[ni]) {
+            return Err(f"FAIL-CLOSED: final ELF32 {elf_path} leaked RamFS payload `{needles[ni]}`!")
+        }
+        ni = ni + 1
+    }
+
+    // 1. Strict SHF_ALLOC section whitelist: reject ANY unrecognized allocated section (e.g. `.noinit`)!
     var text_sz = 0
     var ro_sz = 0
     var data_sz = 0
     var bss_sz = 0
-
     var si = 0
     while si < len(parsed.sections) {
         let sec = parsed.sections[si]
-        if sec.name == ".text" { text_sz = text_sz + sec.size }
-        if sec.name == ".rodata" { ro_sz = ro_sz + sec.size }
-        if sec.name == ".data" { data_sz = data_sz + sec.size }
-        if sec.name == ".bss" { bss_sz = bss_sz + sec.size }
-
-        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 16 && sec.link >= 0 && sec.link < len(parsed.sections) {
-            let strtab = parsed.sections[sec.link]
-            let str_end = strtab.offset + strtab.size
-            let count = sec.size / sec.entsize
-            var sym_i = 1
-            while sym_i < count {
-                let off = sec.offset + sym_i * sec.entsize
-                if off + 16 > data.len() {
-                    break
-                }
-                let st_name = data.read_u32_le(off) as Int
-                let st_info = data.get(off + 12) as Int
-                let st_shndx = data.read_u16_le(off + 14) as Int
-                let st_type = st_info & 15
-                if st_type != STT_SECTION && st_type != STT_FILE {
-                    let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
-                    if len(nm) > 0 {
-                        if nm.contains("ramfs") {
-                            ramfs_syms.push(nm)
-                        }
-                        if st_shndx == SHN_UNDEF {
-                            undef.push(nm)
-                        }
-                    }
-                }
-                sym_i = sym_i + 1
+        if (sec.sh_flags & SHF_ALLOC) != 0 {
+            if sec.name == ".text" {
+                text_sz = text_sz + sec.size
+            } else if sec.name == ".rodata" {
+                ro_sz = ro_sz + sec.size
+            } else if sec.name == ".data" {
+                data_sz = data_sz + sec.size
+            } else if sec.name == ".bss" {
+                bss_sz = bss_sz + sec.size
+            } else {
+                return Err(
+                    f"FAIL-CLOSED: unrecognized SHF_ALLOC section `{sec.name}` (size={sec.size}, addr={sec.sh_addr}) in {elf_path}"
+                )
             }
         }
         si = si + 1
     }
-    if len(undef) > 0 {
-        let joined = text.join_text(undef, ", ")
-        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} has undefined symbols: [{joined}]")
+
+    // 2. Complete PT_LOAD segment accounting across Flash LMA and SRAM VMA (including gaps & `.data` LMA!)
+    let is_rv32 = expected_machine == 243
+    let flash_origin = if is_rv32 { 0x80000000 } else { 0 }
+    let sram_origin = if is_rv32 { 0x80010000 } else { 0x20000000 }
+    var load_count = 0
+    var flash_hi = flash_origin
+    var sram_hi = sram_origin
+    var pi = 0
+    while pi < len(parsed.phdrs) {
+        let ph = parsed.phdrs[pi]
+        if ph.p_type == PT_LOAD {
+            load_count = load_count + 1
+            if ph.p_filesz > 0 {
+                if ph.p_paddr < flash_origin || ph.p_paddr + ph.p_filesz > flash_origin + MCU32_MAX_FLASH_BYTES {
+                    return Err(
+                        f"FAIL-CLOSED MCU32 Flash PT_LOAD segment {pi} out of 6144 B Flash window (paddr={ph.p_paddr}, filesz={ph.p_filesz})"
+                    )
+                }
+                if ph.p_paddr + ph.p_filesz > flash_hi {
+                    flash_hi = ph.p_paddr + ph.p_filesz
+                }
+            }
+            if ph.p_memsz > 0 && ph.p_vaddr >= sram_origin {
+                if ph.p_vaddr + ph.p_memsz > sram_origin + MCU32_MAX_SRAM_BYTES {
+                    return Err(
+                        f"FAIL-CLOSED MCU32 SRAM PT_LOAD segment {pi} out of 4096 B SRAM window (vaddr={ph.p_vaddr}, memsz={ph.p_memsz})"
+                    )
+                }
+                if ph.p_vaddr + ph.p_memsz > sram_hi {
+                    sram_hi = ph.p_vaddr + ph.p_memsz
+                }
+            } else if ph.p_memsz > 0
+                && (ph.p_vaddr < flash_origin || ph.p_vaddr + ph.p_memsz > flash_origin + MCU32_MAX_FLASH_BYTES) {
+                return Err(
+                    f"FAIL-CLOSED MCU32 PT_LOAD segment {pi} vaddr outside Flash/SRAM regions (vaddr={ph.p_vaddr}, memsz={ph.p_memsz})"
+                )
+            }
+        }
+        pi = pi + 1
     }
-    if len(ramfs_syms) > 0 {
-        let joined = text.join_text(ramfs_syms, ", ")
-        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} leaked RamFS symbols: [{joined}]")
+    if load_count == 0 {
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} has 0 PT_LOAD segments")
     }
-    if bytes_contains_ascii(data, "/proc/cve_shield") || bytes_contains_ascii(data, "Welcome to Keel M2/M3") {
-        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} leaked RamFS .rodata payload bytes!")
+
+    // 3. Cross-check linker boundary symbols & ABI stack/VTOR alignment invariants!
+    if !syms.has_flash_s || !syms.has_flash_e || !syms.has_sram_s || !syms.has_sram_e || !syms.has_stack_top {
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} missing required linker budget symbols (__flash_*/__sram_*/__stack_top)")
     }
-    let flash_sz = text_sz + ro_sz
-    let sram_sz = data_sz + bss_sz
+    if syms.flash_s != flash_origin || syms.sram_s != sram_origin {
+        return Err(f"FAIL-CLOSED: unexpected Flash/SRAM origin symbols in {elf_path}")
+    }
+    let sym_flash = syms.flash_e - syms.flash_s
+    let sym_sram = syms.sram_e - syms.sram_s
+    let pt_flash = flash_hi - flash_origin
+    let pt_sram = sram_hi - sram_origin
+    let flash_sz = if sym_flash > pt_flash { sym_flash } else { pt_flash }
+    let sram_sz = if sym_sram > pt_sram { sym_sram } else { pt_sram }
     if flash_sz <= 0 || flash_sz > MCU32_MAX_FLASH_BYTES {
         return Err(
-            f"FAIL-CLOSED MCU32 Flash budget exceeded in {elf_path}: .text({text_sz}) + .rodata({ro_sz}) = {flash_sz} B > {MCU32_MAX_FLASH_BYTES} B limit"
+            f"FAIL-CLOSED MCU32 Flash budget exceeded in {elf_path}: Flash={flash_sz} B > {MCU32_MAX_FLASH_BYTES} B limit"
         )
     }
     if sram_sz <= 0 || sram_sz > MCU32_MAX_SRAM_BYTES {
         return Err(
-            f"FAIL-CLOSED MCU32 SRAM budget exceeded in {elf_path}: .data({data_sz}) + .bss({bss_sz}) = {sram_sz} B > {MCU32_MAX_SRAM_BYTES} B limit"
+            f"FAIL-CLOSED MCU32 SRAM budget exceeded in {elf_path}: SRAM={sram_sz} B > {MCU32_MAX_SRAM_BYTES} B limit"
         )
+    }
+    if is_rv32 {
+        if (syms.stack_top & 15) != 0 {
+            return Err(f"FAIL-CLOSED RV32 ABI violation: __stack_top={syms.stack_top} not 16-byte aligned")
+        }
+    } else {
+        if (syms.stack_top & 7) != 0 {
+            return Err(f"FAIL-CLOSED AAPCS32 ABI violation: __stack_top={syms.stack_top} not 8-byte aligned")
+        }
+        if !syms.has_vectors || (syms.vectors_addr & 255) != 0 {
+            return Err(f"FAIL-CLOSED ARMv7-M VTOR violation: _vectors missing or not 256-byte aligned")
+        }
     }
     Ok(
         f".text={text_sz} B, .rodata={ro_sz} B, Flash={flash_sz}/{MCU32_MAX_FLASH_BYTES} B, .data={data_sz} B, .bss={bss_sz} B, SRAM={sram_sz}/{MCU32_MAX_SRAM_BYTES} B, 0 undef, 0 RamFS"
@@ -678,13 +976,25 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
 
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{build_dir}/keel-{arch}{suffix}.elf"
+    let tmp_elf = f"{elf_path}.tmp"
+    discard fs.remove_file(tmp_elf)
     discard common.run_spawn_checked(
         lld,
-        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", elf_path, hal_obj, kern_obj, user_obj],
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, kern_obj, user_obj],
         f"link ELF64 ({arch}/{backend})",
         true,
     )?
-    let summary = audit_final_elf(elf_path)?
+    let summary = match audit_final_elf(tmp_elf) {
+        Ok(s) => s
+        Err(msg) => {
+            discard fs.remove_file(tmp_elf)
+            return Err(msg)
+        }
+    }
+    if !fs.rename(tmp_elf, elf_path) {
+        discard fs.remove_file(tmp_elf)
+        return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
+    }
     io.println(f"[elf]  build/keel-{arch}{suffix}.elf: {summary}")
     Ok(0)
 }
@@ -746,13 +1056,25 @@ fn build_arch_bare(arch Text, backend Text, opt Text, obj_only Bool) Result[Int,
 
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{build_dir}/keel-bare-{arch}{suffix}.elf"
+    let tmp_elf = f"{elf_path}.tmp"
+    discard fs.remove_file(tmp_elf)
     discard common.run_spawn_checked(
         lld,
-        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", elf_path, hal_obj, bare_obj],
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, bare_obj],
         f"link bare ELF64 ({arch}/{backend})",
         true,
     )?
-    let summary = audit_final_elf(elf_path)?
+    let summary = match audit_final_elf(tmp_elf) {
+        Ok(s) => s
+        Err(msg) => {
+            discard fs.remove_file(tmp_elf)
+            return Err(msg)
+        }
+    }
+    if !fs.rename(tmp_elf, elf_path) {
+        discard fs.remove_file(tmp_elf)
+        return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
+    }
     io.println(f"[elf]  build/keel-bare-{arch}{suffix}.elf: {summary}")
     Ok(0)
 }
@@ -818,20 +1140,308 @@ fn build_arch_mcu32(arch Text, opt Text, obj_only Bool) Result[Int, Text] {
     }
 
     let elf_path = f"{build_dir}/keel-mcu32-{arch}.elf"
+    let tmp_elf = f"{elf_path}.tmp"
+    discard fs.remove_file(tmp_elf)
     discard common.run_spawn_checked(
         lld,
-        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", elf_path, hal_obj, mcu_obj],
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, mcu_obj],
         f"link mcu32 ELF32 ({arch}/llvm)",
         true,
     )?
-    let summary = audit_mcu32_final_elf(elf_path, e_machine, e_machine_name)?
+    let summary = match audit_mcu32_final_elf(tmp_elf, e_machine, e_machine_name) {
+        Ok(s) => s
+        Err(msg) => {
+            discard fs.remove_file(tmp_elf)
+            return Err(msg)
+        }
+    }
+    if !fs.rename(tmp_elf, elf_path) {
+        discard fs.remove_file(tmp_elf)
+        return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
+    }
     io.println(f"[elf]  build/keel-mcu32-{arch}.elf: {summary}")
+    Ok(0)
+}
+
+// Fail-closed negative & embedded startup regression self-test (`--self-test`):
+//   1. RV32 `.data`/`.sdata` relocation + 16-byte stack alignment + live QEMU verification!
+//   2. RV32 4-byte `.bss` 16-byte stack alignment verification!
+//   3. Hard Flash (> 6,144 B) & SRAM (> 4,096 B) linker ASSERT rejection on BOTH RV32 & ARMv7E-M!
+//   4. ELF32 audit negative gates: unrecognized `.noinit` SHF_ALLOC section, missing `SHT_SYMTAB`,
+//      truncated `SHT_SYMTAB`, and retained RamFS payload string (`"/etc/motd"`) ALL rejected fail-closed!
+fn run_mcu32_self_test() Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let tmp = f"{cwd}/build/mcu32_selftest_tmp"
+    discard fs.remove_dir_all(tmp)
+    discard fs.mkdir_all(tmp)
+
+    let clang = common.require_tool("clang", ["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "/usr/bin/clang", "clang"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "/usr/bin/ld.lld", "ld.lld"])?
+    let rv32_hal = f"{cwd}/arch/riscv32/hal_mcu32.S"
+    let rv32_ld = f"{cwd}/arch/riscv32/linker_mcu32.ld"
+    let m4_hal = f"{cwd}/arch/armv7em/hal_mcu32.S"
+    let m4_ld = f"{cwd}/arch/armv7em/linker_mcu32.ld"
+
+    let hal_rv32_o = f"{tmp}/hal_rv32.o"
+    let hal_m4_o = f"{tmp}/hal_m4.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", rv32_hal, "-o", hal_rv32_o],
+        "selftest assemble rv32 hal",
+        false,
+    )?
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", m4_hal, "-o", hal_m4_o],
+        "selftest assemble armv7em hal",
+        false,
+    )?
+
+    // (1) RV32 `.data` + `.sdata` relocation + 16-byte stack alignment + live QEMU verification
+    let data_s = f"{tmp}/rv32_data.S"
+    let data_src = ".section .data, \"aw\"\n.balign 4\nd_word: .word 0xCAFEBABE\n.section .sdata, \"aw\"\n.balign 4\nsd_word: .word 0x12345678\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la t0, d_word\n    lw t1, 0(t0)\n    li t2, 0xCAFEBABE\n    bne t1, t2, 1f\n    la t0, sd_word\n    lw t1, 0(t0)\n    li t2, 0x12345678\n    bne t1, t2, 2f\n    andi t3, sp, 15\n    bnez t3, 3f\n    li a0, 0\n    ret\n1:  li a0, 11\n    ret\n2:  li a0, 12\n    ret\n3:  li a0, 13\n    ret\n"
+    match fs.write(data_s, data_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let data_o = f"{tmp}/rv32_data.o"
+    let data_elf = f"{tmp}/rv32_data.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", data_s, "-o", data_o],
+        "selftest assemble rv32_data.S",
+        false,
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", data_elf, hal_rv32_o, data_o],
+        "selftest link rv32_data.elf",
+        false,
+    )?
+    discard audit_mcu32_final_elf(data_elf, 243, "EM_RISCV")?
+    match common.find_tool(["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"]) {
+        Some(qbin) => {
+            let qcmd = f"{common.shell_quote(qbin)} -machine virt -bios none -nographic -m 4M -kernel {common.shell_quote(data_elf)}"
+            let wcmd = f"sh -c \"{qcmd} </dev/null 2>&1 & pid=\\$!; (sleep 10 >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
+            let qres = process.Process.exec(wcmd)
+            if qres.exit_code != 0 {
+                discard fs.remove_dir_all(tmp)
+                return Err(f"selftest FAILED: RV32 .data/.sdata relocation boot returned exit={qres.exit_code}")
+            }
+        }
+        None => {}
+    }
+
+    // (2) RV32 4-byte `.bss` MUST still preserve 16-byte stack alignment (`__stack_top & 15 == 0`)
+    let bss4_s = f"{tmp}/rv32_bss4.S"
+    let bss4_src = ".section .bss, \"aw\", @nobits\n.balign 4\nb4: .space 4\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la t0, b4\n    lw t1, 0(t0)\n    mv a0, t1\n    ret\n"
+    match fs.write(bss4_s, bss4_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let bss4_o = f"{tmp}/rv32_bss4.o"
+    let bss4_elf = f"{tmp}/rv32_bss4.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", bss4_s, "-o", bss4_o],
+        "selftest assemble rv32_bss4.S",
+        false,
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", bss4_elf, hal_rv32_o, bss4_o],
+        "selftest link rv32_bss4.elf",
+        false,
+    )?
+    discard audit_mcu32_final_elf(bss4_elf, 243, "EM_RISCV")?
+
+    // (3) Hard Flash (> 6,144 B) & SRAM (> 4,096 B) linker ASSERT rejections on BOTH RV32 & ARMv7E-M!
+    let big_flash_rv = f"{tmp}/big_flash_rv.S"
+    match fs.write(big_flash_rv, ".section .rodata, \"a\"\n.global bf\nbf: .space 6200, 1\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, bf\n    lbu a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_flash_rv_o = f"{tmp}/big_flash_rv.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", big_flash_rv, "-o", big_flash_rv_o],
+        "selftest asm big_flash_rv",
+        false
+    )?
+    let lk_bf_rv = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", f"{tmp}/big_flash_rv.elf", hal_rv32_o, big_flash_rv_o])
+    if lk_bf_rv.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: RV32 linker did NOT reject > 6144 B Flash image!")
+    }
+
+    let big_sram_rv = f"{tmp}/big_sram_rv.S"
+    match fs.write(big_sram_rv, ".section .bss, \"aw\", @nobits\n.global bs\nbs: .space 1600\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, bs\n    lw a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_sram_rv_o = f"{tmp}/big_sram_rv.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", big_sram_rv, "-o", big_sram_rv_o],
+        "selftest asm big_sram_rv",
+        false
+    )?
+    let lk_bs_rv = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", f"{tmp}/big_sram_rv.elf", hal_rv32_o, big_sram_rv_o])
+    if lk_bs_rv.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: RV32 linker did NOT reject > 4096 B SRAM image!")
+    }
+
+    let big_flash_m4 = f"{tmp}/big_flash_m4.S"
+    match fs.write(big_flash_m4, ".syntax unified\n.cpu cortex-m4\n.thumb\n.section .rodata, \"a\"\nbf: .space 6200, 1\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\n.thumb_func\nkeel_mcu32_main:\n    ldr r0, =bf\n    ldrb r0, [r0]\n    bx lr\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_flash_m4_o = f"{tmp}/big_flash_m4.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", big_flash_m4, "-o", big_flash_m4_o],
+        "selftest asm big_flash_m4",
+        false
+    )?
+    let lk_bf_m4 = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", m4_ld, "-o", f"{tmp}/big_flash_m4.elf", hal_m4_o, big_flash_m4_o])
+    if lk_bf_m4.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: ARMv7E-M linker did NOT reject > 6144 B Flash image!")
+    }
+
+    let big_sram_m4 = f"{tmp}/big_sram_m4.S"
+    match fs.write(big_sram_m4, ".syntax unified\n.cpu cortex-m4\n.thumb\n.section .bss, \"aw\", %nobits\nbs: .space 1600\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\n.thumb_func\nkeel_mcu32_main:\n    ldr r0, =bs\n    ldr r0, [r0]\n    bx lr\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_sram_m4_o = f"{tmp}/big_sram_m4.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", big_sram_m4, "-o", big_sram_m4_o],
+        "selftest asm big_sram_m4",
+        false
+    )?
+    let lk_bs_m4 = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", m4_ld, "-o", f"{tmp}/big_sram_m4.elf", hal_m4_o, big_sram_m4_o])
+    if lk_bs_m4.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: ARMv7E-M linker did NOT reject > 4096 B SRAM image!")
+    }
+
+    // (4) Unrecognized SHF_ALLOC section (`.noinit`) MUST be rejected fail-closed by `audit_mcu32_final_elf`!
+    let noinit_s = f"{tmp}/rv32_noinit.S"
+    match fs.write(noinit_s, ".section .noinit, \"aw\", @nobits\nni: .space 64\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, ni\n    lw a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let noinit_o = f"{tmp}/rv32_noinit.o"
+    let noinit_elf = f"{tmp}/rv32_noinit.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", noinit_s, "-o", noinit_o],
+        "selftest asm noinit",
+        false
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", noinit_elf, hal_rv32_o, noinit_o],
+        "selftest link noinit",
+        false
+    )?
+    match audit_mcu32_final_elf(noinit_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject unrecognized .noinit SHF_ALLOC section!")
+        }
+        Err(_) => {}
+    }
+
+    // (5) Missing SHT_SYMTAB (--strip-all) MUST be rejected fail-closed!
+    let stripped_elf = f"{tmp}/rv32_stripped.elf"
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "--strip-all", "-T", rv32_ld, "-o", stripped_elf, hal_rv32_o, data_o],
+        "selftest link stripped ELF32",
+        false,
+    )?
+    match audit_mcu32_final_elf(stripped_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject missing SHT_SYMTAB (--strip-all)!")
+        }
+        Err(_) => {}
+    }
+
+    // (6) Retained RamFS payload string (`"/etc/motd"`) MUST be rejected fail-closed!
+    let leak_s = f"{tmp}/rv32_ramfs_leak.S"
+    match fs.write(leak_s, ".section .rodata, \"a\"\nleaked: .asciz \"/etc/motd\"\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, leaked\n    lbu a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let leak_o = f"{tmp}/rv32_ramfs_leak.o"
+    let leak_elf = f"{tmp}/rv32_ramfs_leak.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", leak_s, "-o", leak_o],
+        "selftest asm leak",
+        false
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", leak_elf, hal_rv32_o, leak_o],
+        "selftest link leak",
+        false
+    )?
+    match audit_mcu32_final_elf(leak_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject leaked RamFS payload `/etc/motd`!")
+        }
+        Err(_) => {}
+    }
+
+    // (7) Truncated SHT_SYMTAB (truncated file) MUST be rejected fail-closed!
+    let data_bytes = match fs.read_bytes(data_elf) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let trunc_elf = f"{tmp}/rv32_trunc.elf"
+    let trunc_len = if data_bytes.len() > 256 { data_bytes.len() - 64 } else { 52 }
+    var tb = Bytes.with_capacity(trunc_len)
+    var ti = 0
+    while ti < trunc_len {
+        tb.push(data_bytes.get(ti))
+        ti = ti + 1
+    }
+    match fs.write_bytes(trunc_elf, tb) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    match audit_mcu32_final_elf(trunc_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject truncated ELF32!")
+        }
+        Err(_) => {}
+    }
+
+    discard fs.remove_dir_all(tmp)
+    io.println("[gate] PASS mcu32 self-test: RV32 .data/.sdata live QEMU relocation + 16B stack align + RV32/M4 Flash/SRAM ASSERT rejects + .noinit/strip/RamFS-leak/truncation fail-closed!")
     Ok(0)
 }
 
 pub fn main() Int {
     common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "opt", "profile"])
+    if parsed.has_flag("self-test") {
+        match run_mcu32_self_test() {
+            Ok(_) => { return 0 }
+            Err(msg) => {
+                io.eprintln(f"ERROR: {msg}")
+                return 1
+            }
+        }
+    }
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
     let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
     let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")

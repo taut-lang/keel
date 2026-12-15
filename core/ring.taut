@@ -263,6 +263,16 @@ pub fn ring_init_sq_cq(kmem MutPtr[UInt64]) {
     discard ring_init(kmem, RING_CQ_OFF)
 }
 
+// Diagnostic raw-cursor integrity check: distinguishes corrupted volatile cursors (`> RING_CURSOR_MAX`)
+// from legitimate initial `0` without allocating `Option[RingIdx]` inside `@mem.no_heap`!
+@mem.no_heap
+pub fn ring_raw_cursor_valid(kmem MutPtr[UInt64], ring_off Int, field Int) Bool {
+    if !ring_base_ok(ring_off) || (field != 0 && field != 1 && field != 3) {
+        return false
+    }
+    kmem_load_acq(kmem, ring_hdr_word(ring_off, field)) <= RING_CURSOR_MAX
+}
+
 @mem.no_heap
 pub fn ring_get_head(kmem MutPtr[UInt64], ring_off Int) RingIdx {
     if !ring_base_ok(ring_off) {

@@ -3002,10 +3002,151 @@ theorem keel_romfs_names_injective (i j : Int)
     rcases hcj with rfl | rfl | rfl | rfl <;>
     first | (exfalso; exact hne rfl) | (left; decide) | (right; decide)
 
+-- Helper: pure Nat modular reduction of `romfs_checksum_step` (zero 2^64 BitVec unfolding needed!).
+private theorem romfs_checksum_step_nat (a c : Nat) (ha : a < 4294967296) (hc : c < 256) :
+    romfs_checksum_step (a : Int) (c : Int) = (((a * 33) % 4294967296 ^^^ c : Nat) : Int) := by
+  have hmul32_eq :
+      tautBand ((a : Int) * 33) 4294967295 = (((a * 33) % 4294967296 : Nat) : Int) := by
+    dsimp only [tautBand]
+    have hmul_int : (a : Int) * 33 = ((a * 33 : Nat) : Int) := by omega
+    rw [hmul_int, BitVec.ofInt_natCast]
+    have hmask : BitVec.ofInt 64 4294967295 = BitVec.ofNat 64 (2 ^ 32 - 1) := by decide
+    rw [hmask, BitVec.toInt_eq_toNat_cond]
+    have htoNat :
+        (BitVec.ofNat 64 (a * 33) &&& BitVec.ofNat 64 (2 ^ 32 - 1)).toNat = (a * 33) % 4294967296 := by
+      rw [BitVec.toNat_and, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+      have hsub : (2 ^ 32 - 1) % 2 ^ 64 = 2 ^ 32 - 1 := by decide
+      rw [hsub, Nat.and_two_pow_sub_one_eq_mod]
+      have hmod_lt : a * 33 < 2 ^ 64 := by omega
+      rw [Nat.mod_eq_of_lt hmod_lt]
+    rw [htoNat]
+    have hlt63 : 2 * ((a * 33) % 4294967296) < 2 ^ 64 := by
+      have : (a * 33) % 4294967296 < 4294967296 := Nat.mod_lt _ (by decide)
+      omega
+    simp [hlt63]
+  dsimp only [romfs_checksum_step]
+  rw [hmul32_eq]
+  dsimp only [tautBxor]
+  rw [BitVec.ofInt_natCast, BitVec.ofInt_natCast, BitVec.toInt_eq_toNat_cond]
+  have hlt1 : (a * 33) % 4294967296 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hxor_toNat :
+      (BitVec.ofNat 64 ((a * 33) % 4294967296) ^^^ BitVec.ofNat 64 c).toNat =
+        ((a * 33) % 4294967296) ^^^ c := by
+    rw [BitVec.toNat_xor, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+    have hm1 : ((a * 33) % 4294967296) % 2 ^ 64 = (a * 33) % 4294967296 :=
+      Nat.mod_eq_of_lt (by omega)
+    have hm2 : c % 2 ^ 64 = c := Nat.mod_eq_of_lt (by omega)
+    rw [hm1, hm2]
+  rw [hxor_toNat]
+  have hxor_lt32 : ((a * 33) % 4294967296) ^^^ c < 2 ^ 32 :=
+    Nat.xor_lt_two_pow hlt1 (by omega)
+  have hlt63 : 2 * (((a * 33) % 4294967296) ^^^ c) < 2 ^ 64 := by omega
+  simp [hlt63]
+
 -- Pinned to `core/romfs.taut::romfs_checksum_step`
-theorem keel_romfs_checksum_step_deterministic (acc b : Int) :
-    romfs_checksum_step acc b = romfs_checksum_step acc b :=
-  rfl
+-- Substantive width-sensitive 32-bit modular correspondence: proves that the exported 64-bit
+-- `romfs_checksum_step` matches an independent 32-bit `BitVec 32` DJB2-XOR specification
+-- `((acc_32 * 33) ^^^ b_32).toNat` for ALL `0 ≤ acc < 2^32` and `0 ≤ b < 256`, and always stays
+-- strictly inside `[0, 2^32)` (eliminating any 32-bit MCU vs 64-bit host arithmetic drift!).
+theorem keel_romfs_checksum_step_u32_sound (acc b : Int)
+    (ha0 : 0 ≤ acc) (ha1 : acc < 4294967296)
+    (hb0 : 0 ≤ b) (hb1 : b < 256) :
+    romfs_checksum_step acc b =
+      ((((BitVec.ofInt 32 acc * 33#32) ^^^ BitVec.ofInt 32 b).toNat : Nat) : Int) ∧
+    0 ≤ romfs_checksum_step acc b ∧
+    romfs_checksum_step acc b < 4294967296 := by
+  obtain ⟨a, rfl⟩ : ∃ n : Nat, acc = (n : Int) := ⟨acc.toNat, by omega⟩
+  obtain ⟨c, rfl⟩ : ∃ n : Nat, b = (n : Int) := ⟨b.toNat, by omega⟩
+  have ha_nat : a < 4294967296 := by omega
+  have hc_nat : c < 256 := by omega
+  have hstep := romfs_checksum_step_nat a c ha_nat hc_nat
+  have hspec32 :
+      ((BitVec.ofInt 32 (a : Int) * 33#32) ^^^ BitVec.ofInt 32 (c : Int)).toNat =
+        ((a * 33) % 4294967296) ^^^ c := by
+    rw [BitVec.ofInt_natCast, BitVec.ofInt_natCast]
+    rw [BitVec.toNat_xor, BitVec.toNat_mul, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
+    have hm_a : a % 2 ^ 32 = a := Nat.mod_eq_of_lt (by omega)
+    have hm_33 : 33 % 2 ^ 32 = 33 := by decide
+    have hm_c : c % 2 ^ 32 = c := Nat.mod_eq_of_lt (by omega)
+    rw [hm_a, hm_33, hm_c]
+  have hlt_mod : (a * 33) % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hxor_lt : ((a * 33) % 2 ^ 32) ^^^ c < 2 ^ 32 :=
+    Nat.xor_lt_two_pow hlt_mod (by omega)
+  rw [hstep, hspec32]
+  exact ⟨rfl, by omega, by omega⟩
+
+-- Independent recursive fold specification for `romfs_asset_checksum` over live exported `.rodata` bytes.
+def romfs_fold_checksum (id : Int) : Nat → Int
+  | 0 => ROMFS_CHECKSUM_SEED
+  | n + 1 =>
+      romfs_checksum_step (romfs_fold_checksum id n)
+        (romfs_read_byte_at (romfs_byte_offset id (n : Int)))
+
+private theorem romfs_read_byte_at_range (idx : Int) :
+    0 ≤ romfs_read_byte_at idx ∧ romfs_read_byte_at idx < 256 := by
+  dsimp only [romfs_read_byte_at, tautIdx]
+  split
+  · exact ⟨by decide, by decide⟩
+  · have hbound : ∀ (xs : List Int) (i : Nat), (∀ x ∈ xs, 0 ≤ x ∧ x < 256) → 0 ≤ xs.getD i 0 ∧ xs.getD i 0 < 256 := by
+      intro xs
+      induction xs with
+      | nil => intro i _; simp [List.getD]
+      | cons y ys ihl =>
+          intro i hall
+          cases i with
+          | zero =>
+              have hy := hall y (List.Mem.head ys)
+              simpa [List.getD] using hy
+          | succ m =>
+              have htail := ihl m (fun x hx => hall x (List.Mem.tail y hx))
+              simpa [List.getD] using htail
+    exact hbound _ _ (by decide)
+
+private def romfs_fold_nat (id : Int) : Nat → Nat
+  | 0 => 5381
+  | n + 1 =>
+      ((romfs_fold_nat id n * 33) % 4294967296) ^^^
+        (romfs_read_byte_at (romfs_byte_offset id (n : Int))).toNat
+
+private theorem romfs_fold_nat_lt (id : Int) (n : Nat) :
+    romfs_fold_nat id n < 4294967296 := by
+  induction n with
+  | zero =>
+      unfold romfs_fold_nat
+      decide
+  | succ k ih =>
+      unfold romfs_fold_nat
+      have hr := romfs_read_byte_at_range (romfs_byte_offset id (k : Int))
+      have hlt_mod : (romfs_fold_nat id k * 33) % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+      have hxor_lt : ((romfs_fold_nat id k * 33) % 2 ^ 32) ^^^ (romfs_read_byte_at (romfs_byte_offset id (k : Int))).toNat < 2 ^ 32 :=
+        Nat.xor_lt_two_pow hlt_mod (by omega)
+      exact hxor_lt
+
+private theorem romfs_fold_checksum_eq_nat (id : Int) (n : Nat) :
+    romfs_fold_checksum id n = (romfs_fold_nat id n : Int) := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+      unfold romfs_fold_checksum romfs_fold_nat
+      rw [ih]
+      have hr := romfs_read_byte_at_range (romfs_byte_offset id (k : Int))
+      have hb_eq :
+          romfs_read_byte_at (romfs_byte_offset id (k : Int)) =
+            ((romfs_read_byte_at (romfs_byte_offset id (k : Int))).toNat : Int) := by
+        omega
+      rw [hb_eq]
+      exact romfs_checksum_step_nat (romfs_fold_nat id k) _ (romfs_fold_nat_lt id k) (by omega)
+
+-- Directly verifies exact 32-bit golden checksums of ALL 4 `.rodata` XIP assets in Lean 4's kernel,
+-- matching the live RV32 & ARMv7E-M QEMU UART banner digest `crc=0x258abad9`!
+theorem keel_romfs_asset_checksums_exact :
+    romfs_fold_checksum 0 14 = 0x258ABAD9 ∧
+    romfs_fold_checksum 1 11 = 0xB8EB9326 ∧
+    romfs_fold_checksum 2 19 = 0x06A5EDE9 ∧
+    romfs_fold_checksum 3 13 = 0xB26FA9E0 := by
+  rw [romfs_fold_checksum_eq_nat, romfs_fold_checksum_eq_nat,
+      romfs_fold_checksum_eq_nat, romfs_fold_checksum_eq_nat]
+  exact ⟨by decide, by decide, by decide, by decide⟩
 
 -- Exact-Type Discharges for M4 ROMFS Obligations (RV64 `boot` & AArch64 `boot_a64`)
 

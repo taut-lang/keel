@@ -215,6 +215,80 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
     Ok(0)
 }
 
+fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text] {
+    let norm = raw.replace_all("\r\n", "\n").replace_all("\r", "\n")
+    let raw_lines = norm.split("\n")
+    var lines List[Text] = []
+    var li = 0
+    while li < len(raw_lines) {
+        let trimmed = raw_lines[li].trim()
+        if len(trimmed) > 0 {
+            if trimmed.contains("[KEEL-MCU32] FAIL") || trimmed.contains("[KEEL-MCU32] TRAP") {
+                return Err(f"QEMU keel-mcu32 {arch} emitted forbidden marker line: `{trimmed}`")
+            }
+            lines.push(trimmed)
+        }
+        li = li + 1
+    }
+
+    let markers = mcu32_required_markers(arch)
+    if len(lines) != len(markers) {
+        return Err(
+            f"QEMU keel-mcu32 {arch} transcript line count mismatch: expected exactly {len(markers)} ordered lines, got {len(lines)}"
+        )
+    }
+    var all_pass_count = 0
+    var mi = 0
+    while mi < len(markers) {
+        if lines[mi].contains("ALL_PASS") {
+            all_pass_count = all_pass_count + 1
+        }
+        if lines[mi] != markers[mi] {
+            return Err(
+                f"QEMU keel-mcu32 {arch} line {mi + 1} mismatch: expected `{markers[mi]}`, got `{lines[mi]}`"
+            )
+        }
+        mi = mi + 1
+    }
+    if all_pass_count != 1 {
+        return Err(f"QEMU keel-mcu32 {arch} expected exactly 1 terminal ALL_PASS line, got {all_pass_count}")
+    }
+    Ok(0)
+}
+
+fn run_boot_qemu_self_test() Result[Int, Text] {
+    let good_rv32 = text.join_text(mcu32_required_markers("riscv32"), "\r\n") ++ "\r\n"
+    discard validate_mcu32_transcript("riscv32", good_rv32)?
+
+    let good_m4 = text.join_text(mcu32_required_markers("armv7em"), "\n") ++ "\n"
+    discard validate_mcu32_transcript("armv7em", good_m4)?
+
+    // Reject trailing digit forgery (`arch_id=0x000000010` vs `0x00000001`)
+    let forged = good_rv32.replace_first("arch_id=0x00000001", "arch_id=0x000000010")
+    match validate_mcu32_transcript("riscv32", forged) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted forged arch_id=0x000000010") }
+        Err(_) => {}
+    }
+
+    // Reject duplicate terminal ALL_PASS line
+    let dup = good_rv32 ++ "[KEEL-MCU32] ALL_PASS tests=4/4 arch_id=0x00000001\n"
+    match validate_mcu32_transcript("riscv32", dup) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted duplicate ALL_PASS") }
+        Err(_) => {}
+    }
+
+    // Reject out-of-order marker lines
+    let m = mcu32_required_markers("riscv32")
+    let ooo = f"{m[0]}\n{m[2]}\n{m[1]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", ooo) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted out-of-order markers") }
+        Err(_) => {}
+    }
+
+    io.println("[gate] PASS boot_qemu self-test: exact ordered MCU32 transcript validation rejects forged hex, duplicates, and reordered lines!")
+    Ok(0)
+}
+
 fn boot_arch_mcu32(arch Text, timeout_s Int, force_build Bool) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let elf_path = f"{cwd}/build/keel-mcu32-{arch}.elf"
@@ -235,23 +309,7 @@ fn boot_arch_mcu32(arch Text, timeout_s Int, force_build Bool) Result[Int, Text]
         return Err(f"QEMU keel-mcu32 {arch} exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
     }
 
-    let forbidden = ["[KEEL-MCU32] FAIL", "[KEEL-MCU32] TRAP"]
-    var fi = 0
-    while fi < len(forbidden) {
-        if res.output.contains(forbidden[fi]) {
-            return Err(f"QEMU keel-mcu32 {arch} emitted forbidden marker `{forbidden[fi]}`")
-        }
-        fi = fi + 1
-    }
-
-    let markers = mcu32_required_markers(arch)
-    var mi = 0
-    while mi < len(markers) {
-        if !res.output.contains(markers[mi]) {
-            return Err(f"QEMU keel-mcu32 {arch} missing required marker: `{markers[mi]}`")
-        }
-        mi = mi + 1
-    }
+    discard validate_mcu32_transcript(arch, res.output)?
 
     io.println(f"[qemu] PASS keel-mcu32 {arch}: 32-bit MCU XIP ROMFS + compact MCS/Ring/Cap 4/4 passed in {elapsed_ms} ms!")
     Ok(0)
@@ -321,6 +379,15 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
 pub fn main() Int {
     common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout", "profile"])
+    if parsed.has_flag("self-test") {
+        match run_boot_qemu_self_test() {
+            Ok(_) => { return 0 }
+            Err(msg) => {
+                io.eprintln(f"ERROR: {msg}")
+                return 1
+            }
+        }
+    }
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
     let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
     let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")

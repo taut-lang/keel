@@ -40,6 +40,7 @@ fn test_m4_romfs_xip_lookup_bounds_and_checksum() {
     assert core.romfs_slice_in_bounds(0 as UInt32, 72 as UInt32, 72 as UInt32)
     assert !core.romfs_slice_in_bounds(72 as UInt32, 1 as UInt32, 72 as UInt32)
     assert !core.romfs_slice_in_bounds(0xFFFFFFFF as UInt32, 1 as UInt32, 72 as UInt32)
+    assert !core.romfs_slice_in_bounds(0xFFFFFFFF as UInt32, 1 as UInt32, 0xFFFFFFFF as UInt32)
     assert !core.romfs_slice_in_bounds(10 as UInt32, 0xFFFFFFFF as UInt32, 72 as UInt32)
 
     // 3. Deterministic zero-SRAM lookup directly against `.rodata` Flash XIP bytes
@@ -51,8 +52,9 @@ fn test_m4_romfs_xip_lookup_bounds_and_checksum() {
     assert core.romfs_lookup_ptr(c"ban", 3 as UInt32) == -1
     assert core.romfs_lookup_ptr(c"", 0 as UInt32) == -1
     assert core.romfs_lookup_ptr(c"way_too_long_asset_name", 23 as UInt32) == -1
+    assert core.romfs_lookup_ptr((0 as UInt64) as Ptr[UInt8], 3 as UInt32) == -1
 
-    // 4. Direct XIP byte access & deterministic checksum match live RV32 + Cortex-M4 QEMU boots (`0x258abad9`)
+    // 4. Direct XIP byte access & exact 32-bit modular checksums matching Lean 4 + RV32/M4 QEMU!
     let a0 = core.RomAssetId.from(0 as UInt32)
     let a1 = core.RomAssetId.from(1 as UInt32)
     let a2 = core.RomAssetId.from(2 as UInt32)
@@ -64,9 +66,12 @@ fn test_m4_romfs_xip_lookup_bounds_and_checksum() {
     assert core.romfs_asset_byte(a1, 0 as UInt32) == (48 as UInt8)  // '0' in "0.4.0-mcu32"
     assert core.romfs_asset_byte(a2, 0 as UInt32) == (115 as UInt8) // 's' in "sram=2560B;ramfs=0B"
     assert core.romfs_asset_byte(a3, 0 as UInt32) == (75 as UInt8)  // 'K' in "KEEL-ROMFS-V1"
-    assert core.romfs_asset_checksum(a0) == (0x258abad9 as UInt32)
-    assert core.romfs_asset_checksum(a0) != core.romfs_asset_checksum(a1)
-    assert core.romfs_asset_checksum(a2) != core.romfs_asset_checksum(a3)
+    assert core.romfs_asset_checksum(a0) == (0x258ABAD9 as UInt32)
+    assert core.romfs_asset_checksum(a1) == (0xB8EB9326 as UInt32)
+    assert core.romfs_asset_checksum(a2) == (0x06A5EDE9 as UInt32)
+    assert core.romfs_asset_checksum(a3) == (0xB26FA9E0 as UInt32)
+    // Width-sensitive 32-bit wraparound boundary: ((0xFFFFFFFF * 33) mod 2^32) ^ 0xFF == 0xFFFFFF20
+    assert core.romfs_checksum_step(0xFFFFFFFF as UInt32, 0xFF as UInt8) == (0xFFFFFF20 as UInt32)
 }
 
 @test
@@ -136,18 +141,34 @@ fn test_m4_distinct_where_try_from_boundaries() {
 fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
     assert mcu32.keel_mcu32_magic() == (0x4B4D3332 as UInt32)
 
-    // Reject null arena and undersized (< 512 B) arena fail-closed
+    // Reject invalid SRAM budget (`0` or `> 4096 B`) AND null / undersized (< 512 B) arena fail-closed
+    assert mcu32.keel_mcu32_main(
+        mcu32.MCU32_ARCH_HOST,
+        0 as UInt32,
+        0x20000000 as UInt32,
+        512 as UInt32,
+        0 as UInt32
+    ) == (2 as UInt32)
+    assert mcu32.keel_mcu32_main(
+        mcu32.MCU32_ARCH_HOST,
+        0 as UInt32,
+        0x20000000 as UInt32,
+        512 as UInt32,
+        4097 as UInt32
+    ) == (2 as UInt32)
     assert mcu32.keel_mcu32_main(
         mcu32.MCU32_ARCH_HOST,
         0 as UInt32,
         0 as UInt32,
-        512 as UInt32
+        512 as UInt32,
+        2560 as UInt32
     ) == (1 as UInt32)
     assert mcu32.keel_mcu32_main(
         mcu32.MCU32_ARCH_HOST,
         0 as UInt32,
         0x20000000 as UInt32,
-        256 as UInt32
+        256 as UInt32,
+        2560 as UInt32
     ) == (1 as UInt32)
 
     // Run full MCU32 profile self-test suite over an exact 512-byte (128 x UInt32) compact arena
@@ -176,4 +197,18 @@ fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
     assert mcu32.mcu32_ring_pop(arena, 0).tag() == core.KernelErr.InvalidSlot.tag()
 
     free_buf(arena_raw)
+
+    // Corrupted raw volatile ring cursor (`> RING_CURSOR_MAX`) is detected by `ring_raw_cursor_valid`
+    // and fails closed cleanly without panicking or misreporting a healthy ring!
+    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS as UInt64, 8 as UInt64) }
+    let kmem = kmem_raw as MutPtr[UInt64]
+    core.ring_init_sq_cq(kmem)
+    assert core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 0)
+    assert core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 1)
+    assert core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 3)
+    core.kmem_store(kmem, core.RING_SQ_OFF, core.RING_CURSOR_MAX + (1 as UInt64))
+    assert !core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 0)
+    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == (0 as UInt64)
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == core.RING_COUNT_OVERFLOW
+    free_buf(kmem_raw)
 }

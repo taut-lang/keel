@@ -191,11 +191,15 @@ pub pure fn romfs_asset_name_byte(id RomAssetId, rel_off UInt32) UInt8
     romfs_read_byte_at(romfs_name_byte_offset(id.raw(), rel_off))
 }
 
+// Explicit 32-bit modular DJB2-XOR step: `((acc * 33) mod 2^32) ^ b`.
+// Widening to `UInt64` avoids 64-bit overflow (`acc * 33 < 2^38`) while masking `& 0xFFFFFFFF`
+// guarantees exact bit-for-bit 32-bit equivalence across RV32, ARMv7E-M, RV64, AArch64, and Lean 4!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_deterministic")
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_u32_sound")
 pub pure fn romfs_checksum_step(acc UInt32, b UInt8) UInt32 {
-    wrapping { (acc * (33 as UInt32)) ^ (b as UInt32) }
+    let mul32 = ((acc as UInt64) * (33 as UInt64)) & (0xFFFFFFFF as UInt64)
+    (mul32 ^ (b as UInt64)) as UInt32
 }
 
 // Deterministic zero-SRAM Flash XIP asset checksum (reads straight from `.rodata`).
@@ -218,14 +222,19 @@ pub pure fn romfs_asset_checksum(id RomAssetId) UInt32 {
 // ============================================================================
 // Deterministic Zero-SRAM Flash XIP Asset Lookup (0 RamFS, 0 Heap, 0 Copy)
 // ============================================================================
+// Safety contract for `name_ptr`: callers MUST pass either null (rejected fail-closed)
+// or a readable buffer of at least `name_len` bytes (e.g., static `.rodata` `c"..."` literal).
 
 @mem.no_heap
 pub fn romfs_ptr_matches_entry(name_ptr Ptr[UInt8], name_len UInt32, id RomAssetId) Bool {
+    let base = name_ptr as UInt64
+    if base == (0 as UInt64) {
+        return false
+    }
     let expected_len = romfs_entry_name_len(id.raw())
     if name_len != expected_len {
         return false
     }
-    let base = name_ptr as UInt64
     var i UInt32 = 0 as UInt32
     while i < expected_len
         invariant i <= expected_len
@@ -246,12 +255,13 @@ pub fn romfs_ptr_matches_entry(name_ptr Ptr[UInt8], name_len UInt32, id RomAsset
 
 // Deterministic linear lookup by `(name_ptr, name_len)` directly against Flash `.rodata`:
 //   `0..3` -> matched `RomAssetId` index
-//   `-1`   -> not found (or invalid length `0` / `> ROMFS_MAX_NAME_LEN`)
+//   `-1`   -> not found (or null pointer / invalid length `0` / `> ROMFS_MAX_NAME_LEN`)
+// Safety contract: non-null `name_ptr` MUST point to at least `name_len` readable bytes.
 @mem.no_heap
 pub fn romfs_lookup_ptr(name_ptr Ptr[UInt8], name_len UInt32) Int
     ensures result >= -1 && result < 4
 {
-    if name_len == (0 as UInt32) || name_len > ROMFS_MAX_NAME_LEN {
+    if (name_ptr as UInt64) == (0 as UInt64) || name_len == (0 as UInt32) || name_len > ROMFS_MAX_NAME_LEN {
         return -1
     }
     var idx UInt32 = 0 as UInt32

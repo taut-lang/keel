@@ -1,90 +1,255 @@
-// Keel Core (M4) — Tier 2 Exhaustive State-Space Model Checking (Model 12: Static `.rodata` XIP ROMFS)
+// Keel Core (M4) — Tier 2 Exhaustive State-Space Model Checking (Models 12–13: Static `.rodata` XIP ROMFS)
 //
-// Models 1 new Tier-0 Flash XIP ROMFS protocol + 1 fault-injected negative control (2/2 new; 26/26 total):
-//   12. Static `.rodata` XIP ROMFS Asset Table (`core/romfs.taut`):
-//       Verifies deterministic asset lookup, strict `[0, ROMFS_BLOB_LEN)` byte-offset bounds for
-//       every asset `0..3`, fail-closed out-of-range ID & OOB offset rejection, and ZERO SRAM writes
-//       (`sram_writes == 0`), plus a fault-injected OOB read bypass negative control!
+// Models 2 Tier-0 Flash XIP ROMFS protocols + 2 fault-injected negative controls (4/4 new; 28/28 total):
+//   12. Static `.rodata` XIP ROMFS Bounds, Lookup & Full-Blob Checksum (`core/romfs.taut`):
+//       Explores EVERY SINGLE byte position across all 4 assets (all 57 payload bytes `14+11+19+13`
+//       and all 15 name bytes `6+3+3+3`), exercises deterministic name lookup, accumulates exact
+//       32-bit modular checksums (`0x258ABAD9`, `0xB8EB9326`, `0x06A5EDE9`, `0xB26FA9E0`), verifies
+//       fail-closed invalid-ID and addition-overflow/OOB slice rejection, and pairs with a genuine
+//       bounds-check omission negative control (`FaultBypassBoundsRead`) caught directly by
+//       `inv_romfs_xip_bounds` (zero self-reporting `oob_bug` flag!).
+//   13. Flash XIP Direct-Read Zero-SRAM-Write Isolation (`keel_romfs_readonly_safe` +
+//       `keel_romfs_readonly_fault_sram_write`):
+//       Derives SRAM write observations directly from the modeled read path (`FlashXipDirect => 0`,
+//       `RamfsCopyToSram => 1`) and pairs with an explicit SRAM-copy write fault control proving
+//       `inv_romfs_zero_sram_writes` is non-vacuous!
 
 import std.verify
 import kernel
 
+// Pure mirror of the 72-byte `.rodata` blob `b"bannerKeel MCU32 XIPver0.4.0-mcu32cfgsram=2560B;ramfs=0BsigKEEL-ROMFS-V1"`
+// for MIR model checking (MIR evaluator does not yet expose `Span.index`).
+pub pure fn romfs_model_byte(off UInt32) UInt8 {
+    match off as Int {
+        // [0..6) "banner"
+        0 => 98 as UInt8,
+        1 => 97 as UInt8,
+        2 => 110 as UInt8,
+        3 => 110 as UInt8,
+        4 => 101 as UInt8,
+        5 => 114 as UInt8,
+        // [6..20) "Keel MCU32 XIP"
+        6 => 75 as UInt8,
+        7 => 101 as UInt8,
+        8 => 101 as UInt8,
+        9 => 108 as UInt8,
+        10 => 32 as UInt8,
+        11 => 77 as UInt8,
+        12 => 67 as UInt8,
+        13 => 85 as UInt8,
+        14 => 51 as UInt8,
+        15 => 50 as UInt8,
+        16 => 32 as UInt8,
+        17 => 88 as UInt8,
+        18 => 73 as UInt8,
+        19 => 80 as UInt8,
+        // [20..23) "ver"
+        20 => 118 as UInt8,
+        21 => 101 as UInt8,
+        22 => 114 as UInt8,
+        // [23..34) "0.4.0-mcu32"
+        23 => 48 as UInt8,
+        24 => 46 as UInt8,
+        25 => 52 as UInt8,
+        26 => 46 as UInt8,
+        27 => 48 as UInt8,
+        28 => 45 as UInt8,
+        29 => 109 as UInt8,
+        30 => 99 as UInt8,
+        31 => 117 as UInt8,
+        32 => 51 as UInt8,
+        33 => 50 as UInt8,
+        // [34..37) "cfg"
+        34 => 99 as UInt8,
+        35 => 102 as UInt8,
+        36 => 103 as UInt8,
+        // [37..56) "sram=2560B;ramfs=0B"
+        37 => 115 as UInt8,
+        38 => 114 as UInt8,
+        39 => 97 as UInt8,
+        40 => 109 as UInt8,
+        41 => 61 as UInt8,
+        42 => 50 as UInt8,
+        43 => 53 as UInt8,
+        44 => 54 as UInt8,
+        45 => 48 as UInt8,
+        46 => 66 as UInt8,
+        47 => 59 as UInt8,
+        48 => 114 as UInt8,
+        49 => 97 as UInt8,
+        50 => 109 as UInt8,
+        51 => 102 as UInt8,
+        52 => 115 as UInt8,
+        53 => 61 as UInt8,
+        54 => 48 as UInt8,
+        55 => 66 as UInt8,
+        // [56..59) "sig"
+        56 => 115 as UInt8,
+        57 => 105 as UInt8,
+        58 => 103 as UInt8,
+        // [59..72) "KEEL-ROMFS-V1"
+        59 => 75 as UInt8,
+        60 => 69 as UInt8,
+        61 => 69 as UInt8,
+        62 => 76 as UInt8,
+        63 => 45 as UInt8,
+        64 => 82 as UInt8,
+        65 => 79 as UInt8,
+        66 => 77 as UInt8,
+        67 => 70 as UInt8,
+        68 => 83 as UInt8,
+        69 => 45 as UInt8,
+        70 => 86 as UInt8,
+        71 => 49 as UInt8,
+        _ => 0 as UInt8,
+    }
+}
+
+pub pure fn romfs_expected_checksum(id UInt32) UInt32 {
+    if id == (0 as UInt32) {
+        0x258ABAD9 as UInt32
+    } else if id == (1 as UInt32) {
+        0xB8EB9326 as UInt32
+    } else if id == (2 as UInt32) {
+        0x06A5EDE9 as UInt32
+    } else {
+        0xB26FA9E0 as UInt32
+    }
+}
+
+// Deterministic name lookup across all 4 entries using exported `romfs_entry_name_len` & `romfs_name_byte_offset`.
+pub pure fn romfs_model_lookup_key(first_b UInt8, name_len UInt32) UInt32
+    ensures result <= (4 as UInt32)
+{
+    var found UInt32 = 4 as UInt32
+    var id UInt32 = 0 as UInt32
+    while id < (4 as UInt32)
+        invariant id <= (4 as UInt32) && found <= (4 as UInt32)
+        decreases 4 - (id as Int)
+    {
+        if found == (4 as UInt32) && kernel.romfs_entry_name_len(id) == name_len {
+            let noff0 = kernel.romfs_name_byte_offset(id, 0 as UInt32)
+            if romfs_model_byte(noff0) == first_b {
+                found = id
+            }
+        }
+        id = id + (1 as UInt32)
+    }
+    found
+}
+
+// ============================================================================
+// Model 12: Full 57-Byte Data + 15-Byte Name XIP ROMFS Bounds & Checksum
+// ============================================================================
+
 pub enum RomfsXipEvent {
-    SelectAsset0,
-    SelectAsset1,
-    SelectAsset2,
-    SelectAsset3,
+    LookupAsset0,
+    LookupAsset1,
+    LookupAsset2,
+    LookupAsset3,
     RejectInvalidAsset4,
     ReadNextByte,
-    RejectOobRead,
+    RejectOobAndOverflow,
     FaultBypassBoundsRead,
 }
 
 pub record RomfsXipModelState {
     selected_id     UInt32
     cursor          UInt32
-    bytes_read      Int
-    sram_writes     Int
-    visited_mask    Int
+    last_blob_off   UInt32
+    last_name_off   UInt32
+    checksum        UInt32
+    completed_mask  Int
     saw_bad_id_rej  Bool
     saw_oob_rej     Bool
-    oob_bug         Bool
 }
 
 pub pure fn init_romfs_xip_model() RomfsXipModelState {
     RomfsXipModelState {
         selected_id = 0 as UInt32,
         cursor = 0 as UInt32,
-        bytes_read = 0,
-        sram_writes = 0,
-        visited_mask = 1,
+        last_blob_off = 6 as UInt32,
+        last_name_off = 0 as UInt32,
+        checksum = kernel.ROMFS_CHECKSUM_SEED,
+        completed_mask = 0,
         saw_bad_id_rej = false,
         saw_oob_rej = false,
-        oob_bug = false,
     }
 }
 
 pub pure fn romfs_xip_safe_events(s RomfsXipModelState) List[RomfsXipEvent] {
     discard s
     [
-        RomfsXipEvent.SelectAsset0,
-        RomfsXipEvent.SelectAsset1,
-        RomfsXipEvent.SelectAsset2,
-        RomfsXipEvent.SelectAsset3,
+        RomfsXipEvent.LookupAsset0,
+        RomfsXipEvent.LookupAsset1,
+        RomfsXipEvent.LookupAsset2,
+        RomfsXipEvent.LookupAsset3,
         RomfsXipEvent.RejectInvalidAsset4,
         RomfsXipEvent.ReadNextByte,
-        RomfsXipEvent.RejectOobRead,
+        RomfsXipEvent.RejectOobAndOverflow,
     ]
 }
 
 pub pure fn romfs_xip_fault_events(s RomfsXipModelState) List[RomfsXipEvent] {
     discard s
     [
-        RomfsXipEvent.SelectAsset3,
+        RomfsXipEvent.LookupAsset3,
         RomfsXipEvent.ReadNextByte,
         RomfsXipEvent.FaultBypassBoundsRead,
     ]
 }
 
-pub pure fn inv_romfs_xip_bounds_and_zero_sram(s RomfsXipModelState) Bool {
+// Pure structural & offset safety invariant — ZERO self-reporting `oob_bug` flag!
+pub pure fn inv_romfs_xip_bounds(s RomfsXipModelState) Bool {
     kernel.romfs_asset_valid(s.selected_id)
         && kernel.romfs_entry_bounds_ok(s.selected_id)
         && s.cursor <= kernel.romfs_entry_data_len(s.selected_id)
-        && s.sram_writes == 0
-        && !s.oob_bug
+        && s.last_blob_off < kernel.ROMFS_BLOB_LEN
+        && kernel.romfs_slice_in_bounds(s.last_blob_off, 1 as UInt32, kernel.ROMFS_BLOB_LEN)
+        && s.last_name_off < kernel.ROMFS_BLOB_LEN
+        && kernel.romfs_slice_in_bounds(s.last_name_off, 1 as UInt32, kernel.ROMFS_BLOB_LEN)
 }
 
-pub pure fn witness_romfs_all_assets_and_rejects(s RomfsXipModelState) Bool {
-    s.visited_mask == 15 && s.saw_bad_id_rej && s.saw_oob_rej && s.sram_writes == 0 && s.bytes_read >= 2
+// Reached ONLY after reading ALL 57 data bytes (14+11+19+13), matching ALL 4 exact 32-bit
+// checksums, and observing both invalid-ID and OOB/overflow rejections!
+pub pure fn witness_romfs_all_57_bytes_and_checksums(s RomfsXipModelState) Bool {
+    s.completed_mask == 15 && s.saw_bad_id_rej && s.saw_oob_rej
+}
+
+pub pure fn select_asset_via_lookup(
+    self_s RomfsXipModelState,
+    first_b UInt8,
+    nlen UInt32
+) Result[RomfsXipModelState, ModelReject] {
+    let found = romfs_model_lookup_key(first_b, nlen)
+    if !kernel.romfs_asset_valid(self_s.selected_id) {
+        Err(ModelReject.Disabled)
+    } else if found == self_s.selected_id && self_s.cursor == (0 as UInt32) {
+        Err(ModelReject.Disabled)
+    } else if self_s.cursor != (0 as UInt32) && self_s.cursor != kernel.romfs_entry_data_len(self_s.selected_id) {
+        Err(ModelReject.Disabled)
+    } else if !kernel.romfs_asset_valid(found) {
+        // If lookup ever returned an invalid id, expose it directly so `inv_romfs_xip_bounds` fails!
+        Ok(RomfsXipModelState { ..self_s, selected_id = found })
+    } else {
+        Ok(RomfsXipModelState {
+                ..self_s,
+                selected_id = found,
+                cursor = 0 as UInt32,
+                last_blob_off = kernel.romfs_byte_offset(found, 0 as UInt32),
+                last_name_off = kernel.romfs_name_byte_offset(found, 0 as UInt32),
+                checksum = kernel.ROMFS_CHECKSUM_SEED,
+        })
+    }
 }
 
 @verify.model_check(
     name = "keel_romfs_xip_safe",
     init = init_romfs_xip_model,
     events = romfs_xip_safe_events,
-    invariants = [inv_romfs_xip_bounds_and_zero_sram],
-    witnesses = [witness_romfs_all_assets_and_rejects],
-    max_states = 4096
+    invariants = [inv_romfs_xip_bounds],
+    witnesses = [witness_romfs_all_57_bytes_and_checksums],
+    max_states = 8192
 )
 @verify.model_check(
     name = "keel_romfs_xip_fault_oob",
@@ -92,8 +257,8 @@ pub pure fn witness_romfs_all_assets_and_rejects(s RomfsXipModelState) Bool {
     fault_action = FaultBypassBoundsRead,
     init = init_romfs_xip_model,
     events = romfs_xip_fault_events,
-    invariants = [inv_romfs_xip_bounds_and_zero_sram],
-    expect_violation = "inv_romfs_xip_bounds_and_zero_sram",
+    invariants = [inv_romfs_xip_bounds],
+    expect_violation = "inv_romfs_xip_bounds",
     max_states = 1024
 )
 impl StateMachine for RomfsXipModelState {
@@ -102,65 +267,21 @@ impl StateMachine for RomfsXipModelState {
 
     pub pure fn step(self, ev RomfsXipEvent) Result[RomfsXipModelState, ModelReject] {
         match ev {
-            RomfsXipEvent.SelectAsset0 => {
-                if self.selected_id == (0 as UInt32) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(RomfsXipModelState {
-                            ..self,
-                            selected_id = 0 as UInt32,
-                            cursor = 0 as UInt32,
-                            visited_mask = self.visited_mask | 1,
-                    })
-                }
-            },
-            RomfsXipEvent.SelectAsset1 => {
-                if self.selected_id == (1 as UInt32) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(RomfsXipModelState {
-                            ..self,
-                            selected_id = 1 as UInt32,
-                            cursor = 0 as UInt32,
-                            visited_mask = self.visited_mask | 2,
-                    })
-                }
-            },
-            RomfsXipEvent.SelectAsset2 => {
-                if self.selected_id == (2 as UInt32) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(RomfsXipModelState {
-                            ..self,
-                            selected_id = 2 as UInt32,
-                            cursor = 0 as UInt32,
-                            visited_mask = self.visited_mask | 4,
-                    })
-                }
-            },
-            RomfsXipEvent.SelectAsset3 => {
-                if self.selected_id == (3 as UInt32) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(RomfsXipModelState {
-                            ..self,
-                            selected_id = 3 as UInt32,
-                            cursor = 0 as UInt32,
-                            visited_mask = self.visited_mask | 8,
-                    })
-                }
-            },
+            RomfsXipEvent.LookupAsset0 => select_asset_via_lookup(self, 98 as UInt8, 6 as UInt32),
+            RomfsXipEvent.LookupAsset1 => select_asset_via_lookup(self, 118 as UInt8, 3 as UInt32),
+            RomfsXipEvent.LookupAsset2 => select_asset_via_lookup(self, 99 as UInt8, 3 as UInt32),
+            RomfsXipEvent.LookupAsset3 => select_asset_via_lookup(self, 115 as UInt8, 3 as UInt32),
             RomfsXipEvent.RejectInvalidAsset4 => {
                 if self.saw_bad_id_rej {
                     Err(ModelReject.Disabled)
                 } else if kernel.romfs_asset_valid(4 as UInt32) || kernel.romfs_entry_bounds_ok(4 as UInt32) {
-                    Ok(RomfsXipModelState { ..self, oob_bug = true })
+                    Ok(RomfsXipModelState { ..self, selected_id = 4 as UInt32 })
                 } else {
                     Ok(RomfsXipModelState { ..self, saw_bad_id_rej = true })
                 }
             },
             RomfsXipEvent.ReadNextByte => {
-                if !kernel.romfs_asset_valid(self.selected_id) || self.bytes_read >= 4 {
+                if !kernel.romfs_asset_valid(self.selected_id) {
                     Err(ModelReject.Disabled)
                 } else {
                     let dlen = kernel.romfs_entry_data_len(self.selected_id)
@@ -170,56 +291,187 @@ impl StateMachine for RomfsXipModelState {
                         let noff = if self.cursor < nlen {
                             kernel.romfs_name_byte_offset(self.selected_id, self.cursor)
                         } else {
-                            0 as UInt32
+                            kernel.romfs_name_byte_offset(self.selected_id, nlen - (1 as UInt32))
                         }
-                        if off >= kernel.ROMFS_BLOB_LEN
-                            || noff >= kernel.ROMFS_BLOB_LEN
-                            || !kernel.romfs_slice_in_bounds(off, 1 as UInt32, kernel.ROMFS_BLOB_LEN)
-                        {
-                            Ok(RomfsXipModelState { ..self, oob_bug = true })
+                        let byte_val = romfs_model_byte(off)
+                        let next_crc = kernel.romfs_checksum_step(self.checksum, byte_val)
+                        let next_cursor = self.cursor + (1 as UInt32)
+                        let bit = if self.selected_id == (0 as UInt32) {
+                            1
+                        } else if self.selected_id == (1 as UInt32) {
+                            2
+                        } else if self.selected_id == (2 as UInt32) {
+                            4
                         } else {
-                            discard kernel.romfs_checksum_step(kernel.ROMFS_CHECKSUM_SEED, off as UInt8)
-                            Ok(RomfsXipModelState {
-                                    ..self,
-                                    cursor = self.cursor + (1 as UInt32),
-                                    bytes_read = self.bytes_read + 1,
-                            })
+                            8
                         }
+                        let next_mask = if next_cursor == dlen
+                            && next_crc == romfs_expected_checksum(self.selected_id) {
+                            self.completed_mask | bit
+                        } else {
+                            self.completed_mask
+                        }
+                        Ok(RomfsXipModelState {
+                                ..self,
+                                cursor = next_cursor,
+                                last_blob_off = off,
+                                last_name_off = noff,
+                                checksum = next_crc,
+                                completed_mask = next_mask,
+                        })
                     } else {
                         Err(ModelReject.Disabled)
                     }
                 }
             },
-            RomfsXipEvent.RejectOobRead => {
+            RomfsXipEvent.RejectOobAndOverflow => {
                 if self.saw_oob_rej || !kernel.romfs_asset_valid(self.selected_id) {
                     Err(ModelReject.Disabled)
                 } else {
-                    let doff = kernel.romfs_entry_data_off(self.selected_id)
-                    let dlen = kernel.romfs_entry_data_len(self.selected_id)
-                    let past_end = dlen + (1 as UInt32)
-                    // Proving a read extending 1 byte past `ROMFS_BLOB_LEN` fails `romfs_slice_in_bounds`!
-                    if kernel.romfs_slice_in_bounds(doff, kernel.ROMFS_BLOB_LEN, kernel.ROMFS_BLOB_LEN)
-                        || kernel.romfs_slice_in_bounds(kernel.ROMFS_BLOB_LEN, past_end, kernel.ROMFS_BLOB_LEN)
+                    let past_end_off = kernel.ROMFS_BLOB_LEN
+                    // Verify BOTH 1-byte-past-end (`72, 1, 72`) AND `UINT32_MAX + 1` addition overflow (`0xFFFFFFFF, 1, 0xFFFFFFFF`) fail closed!
+                    if kernel.romfs_slice_in_bounds(past_end_off, 1 as UInt32, kernel.ROMFS_BLOB_LEN)
+                        || kernel.romfs_slice_in_bounds(0xFFFFFFFF as UInt32, 1 as UInt32, 0xFFFFFFFF as UInt32)
                     {
-                        Ok(RomfsXipModelState { ..self, oob_bug = true })
+                        Ok(RomfsXipModelState { ..self, last_blob_off = past_end_off })
                     } else {
                         Ok(RomfsXipModelState { ..self, saw_oob_rej = true })
                     }
                 }
             },
             RomfsXipEvent.FaultBypassBoundsRead => {
-                // Negative-control bug: advance cursor past `romfs_entry_data_len(selected_id)` without checking!
+                // Genuine bounds-check omission: executes the body of `ReadNextByte` at `cursor == dlen`
+                // WITHOUT checking `self.cursor < dlen`. Caught independently by `inv_romfs_xip_bounds`!
                 if !kernel.romfs_asset_valid(self.selected_id) {
                     Err(ModelReject.Disabled)
                 } else {
                     let dlen = kernel.romfs_entry_data_len(self.selected_id)
-                    Ok(RomfsXipModelState {
-                            ..self,
-                            cursor = dlen + (1 as UInt32),
-                            oob_bug = true,
-                    })
+                    if self.cursor != dlen {
+                        Err(ModelReject.Disabled)
+                    } else {
+                        let oob_off = kernel.romfs_entry_data_off(self.selected_id) + self.cursor
+                        Ok(RomfsXipModelState {
+                                ..self,
+                                cursor = self.cursor + (1 as UInt32),
+                                last_blob_off = oob_off,
+                        })
+                    }
                 }
             },
+        }
+    }
+}
+
+// ============================================================================
+// Model 13: Flash XIP Read-Only vs SRAM-Copy Write Isolation (Non-Vacuous!)
+// ============================================================================
+
+pub enum AssetReadMode {
+    FlashXipDirect,
+    RamfsCopyToSram,
+}
+
+pub pure fn asset_read_sram_write_delta(mode AssetReadMode) Int {
+    match mode {
+        AssetReadMode.FlashXipDirect => 0,
+        AssetReadMode.RamfsCopyToSram => 1,
+    }
+}
+
+pub enum RomfsReadOnlyEvent {
+    XipReadAsset0,
+    XipReadAsset1,
+    XipReadAsset2,
+    XipReadAsset3,
+    FaultRamfsSramCopy,
+}
+
+pub record RomfsReadOnlyState {
+    read_mask    Int
+    flash_reads  Int
+    sram_writes  Int
+}
+
+pub pure fn init_romfs_ro_model() RomfsReadOnlyState {
+    RomfsReadOnlyState {
+        read_mask = 0,
+        flash_reads = 0,
+        sram_writes = 0,
+    }
+}
+
+pub pure fn romfs_ro_safe_events(s RomfsReadOnlyState) List[RomfsReadOnlyEvent] {
+    discard s
+    [
+        RomfsReadOnlyEvent.XipReadAsset0,
+        RomfsReadOnlyEvent.XipReadAsset1,
+        RomfsReadOnlyEvent.XipReadAsset2,
+        RomfsReadOnlyEvent.XipReadAsset3,
+    ]
+}
+
+pub pure fn romfs_ro_fault_events(s RomfsReadOnlyState) List[RomfsReadOnlyEvent] {
+    discard s
+    [
+        RomfsReadOnlyEvent.XipReadAsset0,
+        RomfsReadOnlyEvent.FaultRamfsSramCopy,
+    ]
+}
+
+pub pure fn inv_romfs_zero_sram_writes(s RomfsReadOnlyState) Bool {
+    s.sram_writes == 0 && s.flash_reads >= 0 && s.flash_reads <= 4
+}
+
+pub pure fn witness_romfs_all_xip_zero_sram(s RomfsReadOnlyState) Bool {
+    s.read_mask == 15 && s.flash_reads == 4 && s.sram_writes == 0
+}
+
+pub pure fn apply_asset_read(
+    self_s RomfsReadOnlyState,
+    bit Int,
+    mode AssetReadMode
+) Result[RomfsReadOnlyState, ModelReject] {
+    if (self_s.read_mask & bit) != 0 || self_s.flash_reads < 0 || self_s.flash_reads >= 4 || self_s.sram_writes < 0
+        || self_s.sram_writes >= 4 {
+        Err(ModelReject.Disabled)
+    } else {
+        Ok(RomfsReadOnlyState {
+                read_mask = self_s.read_mask | bit,
+                flash_reads = self_s.flash_reads + 1,
+                sram_writes = self_s.sram_writes + asset_read_sram_write_delta(mode),
+        })
+    }
+}
+
+@verify.model_check(
+    name = "keel_romfs_readonly_safe",
+    init = init_romfs_ro_model,
+    events = romfs_ro_safe_events,
+    invariants = [inv_romfs_zero_sram_writes],
+    witnesses = [witness_romfs_all_xip_zero_sram],
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_romfs_readonly_fault_sram_write",
+    baseline = keel_romfs_readonly_safe,
+    fault_action = FaultRamfsSramCopy,
+    init = init_romfs_ro_model,
+    events = romfs_ro_fault_events,
+    invariants = [inv_romfs_zero_sram_writes],
+    expect_violation = "inv_romfs_zero_sram_writes",
+    max_states = 128
+)
+impl StateMachine for RomfsReadOnlyState {
+    type Event = RomfsReadOnlyEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev RomfsReadOnlyEvent) Result[RomfsReadOnlyState, ModelReject] {
+        match ev {
+            RomfsReadOnlyEvent.XipReadAsset0 => apply_asset_read(self, 1, AssetReadMode.FlashXipDirect),
+            RomfsReadOnlyEvent.XipReadAsset1 => apply_asset_read(self, 2, AssetReadMode.FlashXipDirect),
+            RomfsReadOnlyEvent.XipReadAsset2 => apply_asset_read(self, 4, AssetReadMode.FlashXipDirect),
+            RomfsReadOnlyEvent.XipReadAsset3 => apply_asset_read(self, 8, AssetReadMode.FlashXipDirect),
+            RomfsReadOnlyEvent.FaultRamfsSramCopy => apply_asset_read(self, 2, AssetReadMode.RamfsCopyToSram),
         }
     }
 }

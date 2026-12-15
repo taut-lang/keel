@@ -53,6 +53,7 @@ pub const MCU32_ARCH_ARMV7EM UInt32 = 2 as UInt32
 //   [108..128) Reserved (80 B)
 pub const MCU32_ARENA_WORDS Int = 128
 pub const MCU32_ARENA_BYTES UInt32 = 512 as UInt32
+pub const MCU32_MAX_SRAM_BYTES UInt32 = 4096 as UInt32
 pub const MCU32_CAP_OFF Int = 0
 pub const MCU32_SCHED_OFF Int = 16
 pub const MCU32_SQ_OFF Int = 36
@@ -177,6 +178,43 @@ fn mcu_put_hex32(arch_id UInt32, uart_base UInt32, val UInt32) {
         }
         mcu_putc(arch_id, uart_base, ch)
         shift = shift - 4
+    }
+}
+
+// Division-free decimal printer for bounded SRAM byte counts (`0..=65535`, zero libgcc `__udivdi3`!).
+@mem.no_heap
+fn mcu_put_u32_dec(arch_id UInt32, uart_base UInt32, val UInt32) {
+    var rem UInt32 = val
+    var started Bool = false
+    var step Int = 0
+    while step < 5
+        invariant step >= 0 && step <= 5
+        decreases 5 - step
+    {
+        let place UInt32 = if step == 0 {
+            10000 as UInt32
+        } else if step == 1 {
+            1000 as UInt32
+        } else if step == 2 {
+            100 as UInt32
+        } else if step == 3 {
+            10 as UInt32
+        } else {
+            1 as UInt32
+        }
+        var d UInt32 = 0 as UInt32
+        while rem >= place && d < (9 as UInt32)
+            invariant d <= (9 as UInt32)
+            decreases 9 - (d as Int)
+        {
+            rem = rem - place
+            d = d + (1 as UInt32)
+        }
+        if d > (0 as UInt32) || started || step == 4 {
+            mcu_putc(arch_id, uart_base, ((48 as UInt32) + d) as UInt8)
+            started = true
+        }
+        step = step + 1
     }
 }
 
@@ -580,6 +618,7 @@ pub fn keel_mcu32_main_body(
     uart_base UInt32,
     arena_addr UInt32,
     arena_bytes UInt32,
+    sram_bytes UInt32,
 ) UInt32 {
     mcu_puts(arch_id, uart_base, c"[KEEL-MCU32] BOOT profile=mcu32 arch=")
     if arch_id == MCU32_ARCH_RISCV32 {
@@ -589,10 +628,16 @@ pub fn keel_mcu32_main_body(
     } else {
         mcu_puts(arch_id, uart_base, c"host")
     }
-    mcu_puts(arch_id, uart_base, c" sram=2560B ramfs=0B arena=")
+    mcu_puts(arch_id, uart_base, c" sram=")
+    mcu_put_u32_dec(arch_id, uart_base, sram_bytes)
+    mcu_puts(arch_id, uart_base, c"B ramfs=0B arena=")
     mcu_put_hex32(arch_id, uart_base, arena_addr)
     mcu_putc(arch_id, uart_base, 10 as UInt8)
 
+    if sram_bytes == (0 as UInt32) || sram_bytes > MCU32_MAX_SRAM_BYTES {
+        mcu_puts(arch_id, uart_base, c"[KEEL-MCU32] FAIL sram_budget\n")
+        return 2 as UInt32
+    }
     if arena_addr == (0 as UInt32) || arena_bytes < MCU32_ARENA_BYTES {
         mcu_puts(arch_id, uart_base, c"[KEEL-MCU32] FAIL arena\n")
         return 1 as UInt32
@@ -632,8 +677,9 @@ pub fn keel_mcu32_main(
     uart_base UInt32,
     arena_addr UInt32,
     arena_bytes UInt32,
+    sram_bytes UInt32,
 ) UInt32 {
-    keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes)
+    keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes, sram_bytes)
 }
 
 @target(os = "unix")
@@ -643,8 +689,9 @@ pub fn keel_mcu32_main(
     uart_base UInt32,
     arena_addr UInt32,
     arena_bytes UInt32,
+    sram_bytes UInt32,
 ) UInt32 {
-    keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes)
+    keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes, sram_bytes)
 }
 
 @target(os = "windows")
@@ -654,6 +701,7 @@ pub fn keel_mcu32_main(
     uart_base UInt32,
     arena_addr UInt32,
     arena_bytes UInt32,
+    sram_bytes UInt32,
 ) UInt32 {
-    keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes)
+    keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes, sram_bytes)
 }
