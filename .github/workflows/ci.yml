@@ -43,7 +43,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
-          command -v clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64
+          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64; do
+            command -v "$tool" >/dev/null
+          done
           clang --version | head -n 1
           ld.lld --version | head -n 1
           qemu-system-riscv32 --version | head -n 1
@@ -149,11 +151,15 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
-          command -v clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64
+          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64; do
+            command -v "$tool" >/dev/null
+          done
           clang --version | head -n 1
           ld.lld --version | head -n 1
           qemu-system-riscv32 --version | head -n 1
           qemu-system-arm --version | head -n 1
+          qemu-system-riscv64 --version | head -n 1
+          qemu-system-aarch64 --version | head -n 1
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |

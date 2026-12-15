@@ -55,25 +55,28 @@ pure fn hex_digit_char(n Int) Text {
     }
 }
 
-fn unique_tmp_path(base_path Text) Text {
+fn unique_tmp_path(base_path Text) Result[Text, Text] {
     let ns = time.monotonic_ns()
-    var tb = text.TextBuilder.new()
-    match crypto.random_bytes(8) {
-        Ok(rb) => {
-            var i = 0
-            while i < rb.len() {
-                let b = rb.get(i) as Int
-                tb.push(hex_digit_char(b >> 4))
-                tb.push(hex_digit_char(b & 15))
-                i = i + 1
-            }
-        }
+    let rb = match crypto.random_bytes(8) {
+        Ok(b) => b
         Err(_) => {
-            tb.push("0000000000000000")
+            return Err(f"FAIL-CLOSED: OS CSPRNG crypto.random_bytes(8) failed while generating unique temp path for `{base_path}`")
         }
     }
+    var tb = text.TextBuilder.new()
+    var i = 0
+    while i < rb.len() {
+        let b = rb.get(i) as Int
+        tb.push(hex_digit_char(b >> 4))
+        tb.push(hex_digit_char(b & 15))
+        i = i + 1
+    }
     let rand_hex = tb.finish()
-    f"{base_path}.tmp.{ns}.{rand_hex}"
+    let candidate = f"{base_path}.tmp.{ns}.{rand_hex}"
+    if fs.exists(candidate) {
+        return Err(f"FAIL-CLOSED: unique temp path collision on `{candidate}`")
+    }
+    Ok(candidate)
 }
 
 record ElfSection {
@@ -1082,8 +1085,7 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
 
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{build_dir}/keel-{arch}{suffix}.elf"
-    let tmp_elf = unique_tmp_path(elf_path)
-    discard fs.remove_file(tmp_elf)
+    let tmp_elf = unique_tmp_path(elf_path)?
     discard common.run_spawn_checked(
         lld,
         ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, kern_obj, user_obj],
@@ -1162,8 +1164,7 @@ fn build_arch_bare(arch Text, backend Text, opt Text, obj_only Bool) Result[Int,
 
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{build_dir}/keel-bare-{arch}{suffix}.elf"
-    let tmp_elf = unique_tmp_path(elf_path)
-    discard fs.remove_file(tmp_elf)
+    let tmp_elf = unique_tmp_path(elf_path)?
     discard common.run_spawn_checked(
         lld,
         ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, bare_obj],
@@ -1246,8 +1247,7 @@ fn build_arch_mcu32(arch Text, opt Text, obj_only Bool) Result[Int, Text] {
     }
 
     let elf_path = f"{build_dir}/keel-mcu32-{arch}.elf"
-    let tmp_elf = unique_tmp_path(elf_path)
-    discard fs.remove_file(tmp_elf)
+    let tmp_elf = unique_tmp_path(elf_path)?
     discard common.run_spawn_checked(
         lld,
         ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, mcu_obj],
@@ -1277,8 +1277,7 @@ fn build_arch_mcu32(arch Text, opt Text, obj_only Bool) Result[Int, Text] {
 //      truncated `SHT_SYMTAB`, and retained RamFS payload string (`"/etc/motd"`) ALL rejected fail-closed!
 fn run_mcu32_self_test() Result[Int, Text] {
     let cwd = env.Env.cwd()
-    let tmp = unique_tmp_path(f"{cwd}/build/mcu32_selftest")
-    discard fs.remove_dir_all(tmp)
+    let tmp = unique_tmp_path(f"{cwd}/build/mcu32_selftest")?
     discard fs.mkdir_all(tmp)
 
     let clang = common.require_tool("clang", ["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "/usr/bin/clang", "clang"])?

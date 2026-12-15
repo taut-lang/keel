@@ -459,7 +459,9 @@ pub enum RomfsReadOnlyEvent {
 pub record RomfsReadOnlyState {
     read_mask          Int
     flash_reads        Int
+    bad_flash_reads    Int
     sram_writes        Int
+    bad_bus_writes     Int
     last_flash_addr    UInt32
     xip_digest         UInt32
     sram_dirty_digest  UInt32
@@ -469,7 +471,9 @@ pub pure fn init_romfs_ro_model() RomfsReadOnlyState {
     RomfsReadOnlyState {
         read_mask = 0,
         flash_reads = 0,
+        bad_flash_reads = 0,
         sram_writes = 0,
+        bad_bus_writes = 0,
         last_flash_addr = MCU_FLASH_RODATA_BASE,
         xip_digest = kernel.ROMFS_CHECKSUM_SEED,
         sram_dirty_digest = 0 as UInt32,
@@ -494,7 +498,8 @@ pub pure fn romfs_ro_fault_events(s RomfsReadOnlyState) List[RomfsReadOnlyEvent]
     ]
 }
 
-// Single shared Harvard memory-bus classifier: classifies every memory access strictly by physical address!
+// Single shared Harvard memory-bus classifier: validates EVERY read and EVERY write strictly by
+// physical address region, recording sticky violation counters that subsequent valid ops can never erase!
 pub pure fn mcu_bus_exec(
     s RomfsReadOnlyState,
     is_write Bool,
@@ -502,16 +507,29 @@ pub pure fn mcu_bus_exec(
     byte_val UInt8
 ) RomfsReadOnlyState {
     if !is_write {
-        let next_reads = if s.flash_reads >= 0 && s.flash_reads < 1024 {
-            s.flash_reads + 1
+        if addr >= MCU_FLASH_RODATA_BASE && addr < MCU_FLASH_LIMIT {
+            let next_reads = if s.flash_reads >= 0 && s.flash_reads < 1024 {
+                s.flash_reads + 1
+            } else {
+                s.flash_reads
+            }
+            RomfsReadOnlyState {
+                ..s,
+                flash_reads = next_reads,
+                last_flash_addr = addr,
+                xip_digest = kernel.romfs_checksum_step(s.xip_digest, byte_val),
+            }
         } else {
-            s.flash_reads
-        }
-        RomfsReadOnlyState {
-            ..s,
-            flash_reads = next_reads,
-            last_flash_addr = addr,
-            xip_digest = kernel.romfs_checksum_step(s.xip_digest, byte_val),
+            let next_bad = if s.bad_flash_reads >= 0 && s.bad_flash_reads < 1024 {
+                s.bad_flash_reads + 1
+            } else {
+                s.bad_flash_reads
+            }
+            RomfsReadOnlyState {
+                ..s,
+                bad_flash_reads = next_bad,
+                last_flash_addr = addr,
+            }
         }
     } else if addr >= MCU_SRAM_BASE && addr < MCU_SRAM_LIMIT {
         let next_writes = if s.sram_writes >= 0 && s.sram_writes < 1024 {
@@ -530,12 +548,19 @@ pub pure fn mcu_bus_exec(
             sram_dirty_digest = kernel.romfs_checksum_step(seed, byte_val),
         }
     } else {
-        s
+        let next_bad_w = if s.bad_bus_writes >= 0 && s.bad_bus_writes < 1024 {
+            s.bad_bus_writes + 1
+        } else {
+            s.bad_bus_writes
+        }
+        RomfsReadOnlyState { ..s, bad_bus_writes = next_bad_w }
     }
 }
 
 pub pure fn inv_romfs_zero_sram_writes(s RomfsReadOnlyState) Bool {
     s.sram_writes == 0
+        && s.bad_bus_writes == 0
+        && s.bad_flash_reads == 0
         && s.sram_dirty_digest == (0 as UInt32)
         && s.last_flash_addr >= MCU_FLASH_RODATA_BASE
         && s.last_flash_addr < MCU_FLASH_LIMIT
@@ -546,7 +571,9 @@ pub pure fn inv_romfs_zero_sram_writes(s RomfsReadOnlyState) Bool {
 pub pure fn witness_romfs_all_xip_zero_sram(s RomfsReadOnlyState) Bool {
     s.read_mask == 15
         && s.flash_reads == 57
+        && s.bad_flash_reads == 0
         && s.sram_writes == 0
+        && s.bad_bus_writes == 0
         && s.sram_dirty_digest == (0 as UInt32)
 }
 
