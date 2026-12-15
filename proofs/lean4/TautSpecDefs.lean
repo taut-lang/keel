@@ -424,6 +424,11 @@ def RING_POS_MOD : Int := 4294967296
 def RING_COUNT_OVERFLOW : Int := 17
 def RING_CURSOR_MAX : Int := 9223372036854775776
 def RING_CLAIM_NONE : Int := 9223372036854775807
+def ROMFS_ASSET_COUNT : Int := 4
+def ROMFS_ASSET_COUNT_U32 : Int := 4
+def ROMFS_BLOB_LEN : Int := 72
+def ROMFS_MAX_NAME_LEN : Int := 16
+def ROMFS_CHECKSUM_SEED : Int := 5381
 def SCHED_MAX_TICKS : Int := 1073741823
 def RIGHT_NONE : Int := 0
 def RIGHT_READ : Int := 1
@@ -521,15 +526,20 @@ def EP_SEND_WAIT : Int := 2
 def EP_BUFFERED : Int := 3
 def NO_TID : Int := 4294967295
 def NO_EP : Int := 4294967295
+def RomAssetId := { value : Int // ((value ≥ 0) ∧ (value < 4)) }
 abbrev PhysAddr := Int
 abbrev VirtAddr := Int
-abbrev Ppn := Int
-abbrev CapId := Int
-abbrev TaskId := Int
-abbrev EndpointId := Int
-abbrev Asid := Int
-abbrev SchedCtxId := Int
-abbrev RingIdx := Int
+def Ppn := { value : Int // ((value ≥ 0) ∧ (value ≤ 4503599627370495)) }
+def CapId := { value : Int // ((value ≥ 0) ∧ (value < 64)) }
+def CapSlot := { value : Int // ((value ≥ 0) ∧ (value < 64)) }
+def FrameIdx := { value : Int // ((value ≥ 0) ∧ (value < 256)) }
+def TaskId := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
+def EndpointId := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
+def Asid := { value : Int // ((value ≥ 0) ∧ (value ≤ 65535)) }
+def SchedCtxId := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
+def RingIdx := { value : Int // ((value ≥ 0) ∧ (value ≤ 9223372036854775776)) }
+def RingSlot := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
+def IrqNum := { value : Int // ((value ≥ 0) ∧ (value < 256)) }
 abbrev MmioUart := Int
 
 inductive SchedChargeDecision where
@@ -876,9 +886,12 @@ def taut_obl_prop_ring_slot_raw_ensures_0 : Prop :=
 def ring_slot (pos : Int) : Int :=
   (ring_slot_raw pos)
 
--- Taut Obligation: ring_slot::ensures_0 [ensures] sha256=59ac3d2998a4dbcb
+-- Taut Obligation: ring_slot::ensures_0 [ensures] sha256=996e854bd3cf1297
 def taut_obl_prop_ring_slot_ensures_0 : Prop :=
-  ∀ (pos : Int), (let result := (ring_slot pos); (result < 16))
+  ∀ (pos : Int) (h_alias_pos : ((pos ≥ 0) ∧ (pos ≤ 9223372036854775776))), (let result := (ring_slot pos); (result < 16))
+
+def ring_slot_typed (pos : Int) : Int :=
+  (ring_slot_raw pos)
 
 def ring_next_pos (pos : Int) : Int :=
   (if (pos = RING_POS_MAX) then 0 else (pos + 1))
@@ -990,6 +1003,91 @@ def ring_cursors_ordered (head : Int) (tail : Int) (claim : Int) : Bool :=
 
 def ring_classify_publish_snapshot (head : Int) (tail : Int) (claim : Int) (head2 : Int) (claimed_ticket : Int) : Int :=
   (if (claimed_ticket ≥ RING_CURSOR_MAX) then 3 else (if (head2 ≠ head) then 2 else (if (¬ (ring_cursors_ordered head tail claim)) then 3 else (if ((claimed_ticket ≥ claim) ∨ (claimed_ticket < tail)) then 3 else (if (tail ≠ claimed_ticket) then 1 else 0)))))
+
+def romfs_asset_valid (raw_id : Int) : Bool :=
+  (decide (raw_id < 4))
+
+-- Taut Obligation: romfs_asset_valid::ensures_0 [ensures] sha256=e47b16556e3a46cb
+theorem taut_obl_romfs_asset_valid_ensures_0 (raw_id : Int) : (let result := (romfs_asset_valid raw_id); (result = (decide (raw_id < 4)))) := by
+  first | rfl | (dsimp only [romfs_asset_valid]; rfl)
+
+def romfs_slice_in_bounds (off : Int) (slice_len : Int) (total_len : Int) : Bool :=
+  (((decide (off ≤ total_len)) && (decide (slice_len ≤ total_len))) && (decide ((off + slice_len) ≤ total_len)))
+
+-- Taut Obligation: romfs_slice_in_bounds::ensures_0 [ensures] sha256=ea9090a23354e504
+theorem taut_obl_romfs_slice_in_bounds_ensures_0 (off : Int) (slice_len : Int) (total_len : Int) : (let result := (romfs_slice_in_bounds off slice_len total_len); (result = (((decide (off ≤ total_len)) && (decide (slice_len ≤ total_len))) && (decide ((off + slice_len) ≤ total_len))))) := by
+  first | rfl | (dsimp only [romfs_slice_in_bounds]; rfl)
+
+def romfs_entry_name_off (id : Int) : Int :=
+  (if (id = 0) then 0 else (if (id = 1) then 20 else (if (id = 2) then 34 else 56)))
+
+-- Taut Obligation: romfs_entry_name_off::ensures_0 [ensures] sha256=cfa0a3992a7c4880
+theorem taut_obl_romfs_entry_name_off_ensures_0 (id : Int) (h_req_0 : (id < 4)) : (let result := (romfs_entry_name_off id); (result < 72)) := by
+  dsimp only [romfs_entry_name_off]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+def romfs_entry_name_len (id : Int) : Int :=
+  (if (id = 0) then 6 else 3)
+
+-- Taut Obligation: romfs_entry_name_len::ensures_0 [ensures] sha256=61b17284682dd36b
+theorem taut_obl_romfs_entry_name_len_ensures_0 (id : Int) (h_req_0 : (id < 4)) : (let result := (romfs_entry_name_len id); ((result ≥ 3) ∧ (result ≤ 6))) := by
+  dsimp only [romfs_entry_name_len]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+def romfs_entry_data_off (id : Int) : Int :=
+  (if (id = 0) then 6 else (if (id = 1) then 23 else (if (id = 2) then 37 else 59)))
+
+-- Taut Obligation: romfs_entry_data_off::ensures_0 [ensures] sha256=cece6b5cc5381e0f
+theorem taut_obl_romfs_entry_data_off_ensures_0 (id : Int) (h_req_0 : (id < 4)) : (let result := (romfs_entry_data_off id); (result < 72)) := by
+  dsimp only [romfs_entry_data_off]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+def romfs_entry_data_len (id : Int) : Int :=
+  (if (id = 0) then 14 else (if (id = 1) then 11 else (if (id = 2) then 19 else 13)))
+
+-- Taut Obligation: romfs_entry_data_len::ensures_0 [ensures] sha256=f692225294984642
+theorem taut_obl_romfs_entry_data_len_ensures_0 (id : Int) (h_req_0 : (id < 4)) : (let result := (romfs_entry_data_len id); ((result ≥ 11) ∧ (result ≤ 19))) := by
+  dsimp only [romfs_entry_data_len]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+def romfs_entry_bounds_ok (id : Int) : Bool :=
+  ((((((decide (id < 4)) && (decide ((romfs_entry_name_len id) > 0))) && (decide ((romfs_entry_data_len id) > 0))) && (romfs_slice_in_bounds (romfs_entry_name_off id) (romfs_entry_name_len id) ROMFS_BLOB_LEN)) && (romfs_slice_in_bounds (romfs_entry_data_off id) (romfs_entry_data_len id) ROMFS_BLOB_LEN)) && (decide (((romfs_entry_name_off id) + (romfs_entry_name_len id)) ≤ (romfs_entry_data_off id))))
+
+-- Taut Obligation: romfs_entry_bounds_ok::ensures_0 [ensures] sha256=fcef18cf6cee407e
+theorem taut_obl_romfs_entry_bounds_ok_ensures_0 (id : Int) : (let result := (romfs_entry_bounds_ok id); (result = ((((((decide (id < 4)) && (decide ((romfs_entry_name_len id) > 0))) && (decide ((romfs_entry_data_len id) > 0))) && (romfs_slice_in_bounds (romfs_entry_name_off id) (romfs_entry_name_len id) ROMFS_BLOB_LEN)) && (romfs_slice_in_bounds (romfs_entry_data_off id) (romfs_entry_data_len id) ROMFS_BLOB_LEN)) && (decide (((romfs_entry_name_off id) + (romfs_entry_name_len id)) ≤ (romfs_entry_data_off id)))))) := by
+  first | rfl | (dsimp only [romfs_entry_bounds_ok]; rfl)
+
+def romfs_byte_offset (id : Int) (rel_off : Int) : Int :=
+  ((romfs_entry_data_off id) + rel_off)
+
+-- Taut Obligation: romfs_byte_offset::ensures_0 [ensures] sha256=ac8418cc91a0984d
+def taut_obl_prop_romfs_byte_offset_ensures_0 : Prop :=
+  ∀ (id : Int) (rel_off : Int) (h_req_0 : ((id < 4) ∧ (rel_off < (romfs_entry_data_len id)))), (let result := (romfs_byte_offset id rel_off); (result < 72))
+
+def romfs_name_byte_offset (id : Int) (rel_off : Int) : Int :=
+  ((romfs_entry_name_off id) + rel_off)
+
+-- Taut Obligation: romfs_name_byte_offset::ensures_0 [ensures] sha256=ee0aa72324201a53
+def taut_obl_prop_romfs_name_byte_offset_ensures_0 : Prop :=
+  ∀ (id : Int) (rel_off : Int) (h_req_0 : ((id < 4) ∧ (rel_off < (romfs_entry_name_len id)))), (let result := (romfs_name_byte_offset id rel_off); (result < 72))
+
+def romfs_read_byte_at (blob_idx : Int) : Int :=
+  (let blob := [98, 97, 110, 110, 101, 114, 75, 101, 101, 108, 32, 77, 67, 85, 51, 50, 32, 88, 73, 80, 118, 101, 114, 48, 46, 52, 46, 48, 45, 109, 99, 117, 51, 50, 99, 102, 103, 115, 114, 97, 109, 61, 50, 53, 54, 48, 66, 59, 114, 97, 109, 102, 115, 61, 48, 66, 115, 105, 103, 75, 69, 69, 76, 45, 82, 79, 77, 70, 83, 45, 86, 49]; (tautIdx blob blob_idx))
+
+def romfs_asset_byte (id : Int) (rel_off : Int) : Int :=
+  (romfs_read_byte_at (romfs_byte_offset id rel_off))
+
+def romfs_asset_name_byte (id : Int) (rel_off : Int) : Int :=
+  (romfs_read_byte_at (romfs_name_byte_offset id rel_off))
+
+def romfs_checksum_step (acc : Int) (b : Int) : Int :=
+  (let mul32 := (tautBand (acc * 33) 4294967295); (tautBxor mul32 b))
+
+-- Imperative/loop obligation `romfs_lookup_ptr::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 def sched_ctx_params_valid (budget : Int) (period : Int) : Bool :=
   ((((decide (period > 0)) && (decide (period ≤ SCHED_MAX_TICKS))) && (decide (budget > 0))) && (decide (budget ≤ period)))
@@ -1538,6 +1636,42 @@ def taut_obl_prop_console_line_classify_byte_ensures_0 : Prop :=
 -- Taut Obligation: console_line_classify_byte::ensures_1 [ensures] sha256=186df6af26faf698
 def taut_obl_prop_console_line_classify_byte_ensures_1 : Prop :=
   ∀ (cur_len : Int) (max_len : Int) (cr_pending : Bool) (truncated : Bool) (ch : Int) (h_req_0 : ((max_len ≤ 128) ∧ (cur_len ≤ max_len))), (let result := (console_line_classify_byte cur_len max_len cr_pending truncated ch); ((result ≠ ConsoleByteAction.Backspace) ∨ ((¬ truncated) ∧ (cur_len > 0))))
+
+def RomAssetId_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 4)) then (Option.some v) else Option.none)
+
+def Ppn_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v ≤ 4503599627370495)) then (Option.some v) else Option.none)
+
+def CapId_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 64)) then (Option.some v) else Option.none)
+
+def CapSlot_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 64)) then (Option.some v) else Option.none)
+
+def FrameIdx_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 256)) then (Option.some v) else Option.none)
+
+def TaskId_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 16)) then (Option.some v) else Option.none)
+
+def EndpointId_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 16)) then (Option.some v) else Option.none)
+
+def Asid_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v ≤ 65535)) then (Option.some v) else Option.none)
+
+def SchedCtxId_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 16)) then (Option.some v) else Option.none)
+
+def RingIdx_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v ≤ 9223372036854775776)) then (Option.some v) else Option.none)
+
+def RingSlot_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 16)) then (Option.some v) else Option.none)
+
+def IrqNum_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 0) ∧ (v < 256)) then (Option.some v) else Option.none)
 
 def SchedChargeDecision_from_tag (v : Int) : (Option SchedChargeDecision) :=
   (match v with | 0 => (Option.some SchedChargeDecision.Charged) | 1 => (Option.some SchedChargeDecision.BudgetExhausted) | 2 => (Option.some SchedChargeDecision.InvalidCtx) | _ => Option.none)

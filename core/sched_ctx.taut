@@ -190,49 +190,31 @@ pub fn sched_ctx_init_all(kmem MutPtr[UInt64]) {
 
 @mem.no_heap
 pub fn sched_ctx_is_valid(kmem MutPtr[UInt64], ctx_id SchedCtxId) Bool {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return false
-    }
     kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 0)) != (0 as UInt64)
 }
 
 @mem.no_heap
 pub fn sched_ctx_get_budget(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return 0 as UInt64
-    }
     kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 1))
 }
 
 @mem.no_heap
 pub fn sched_ctx_get_period(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return 0 as UInt64
-    }
     kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 2))
 }
 
 @mem.no_heap
 pub fn sched_ctx_get_consumed(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return 0 as UInt64
-    }
     kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 3))
 }
 
 @mem.no_heap
 pub fn sched_ctx_get_refills(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return 0 as UInt64
-    }
     kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 4))
 }
 
 @mem.no_heap
 pub fn sched_ctx_create(kmem MutPtr[UInt64], ctx_id SchedCtxId, budget UInt64, period UInt64) KernelErr {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return KernelErr.InvalidSlot
-    }
     if !sched_ctx_params_valid(budget, period) {
         return KernelErr.PermDenied
     }
@@ -251,9 +233,6 @@ pub fn sched_ctx_create(kmem MutPtr[UInt64], ctx_id SchedCtxId, budget UInt64, p
 // Consumes `delta` ticks from `ctx_id`; fails closed with `KernelErr.BudgetExhausted` on overrun!
 @mem.no_heap
 pub fn sched_ctx_charge(kmem MutPtr[UInt64], ctx_id SchedCtxId, delta UInt64) KernelErr {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return KernelErr.InvalidSlot
-    }
     let idx = ctx_id.raw() as Int
     if kmem_load(kmem, sched_ctx_word(idx, 0)) == (0 as UInt64) {
         return KernelErr.InvalidCap
@@ -276,9 +255,6 @@ pub fn sched_ctx_charge(kmem MutPtr[UInt64], ctx_id SchedCtxId, delta UInt64) Ke
 // Period-gated budget replenishment: resets `consumed = 0` ONLY when `elapsed >= period`.
 @mem.no_heap
 pub fn sched_ctx_refill(kmem MutPtr[UInt64], ctx_id SchedCtxId, elapsed UInt64) KernelErr {
-    if ctx_id.raw() >= (16 as UInt64) {
-        return KernelErr.InvalidSlot
-    }
     let idx = ctx_id.raw() as Int
     if kmem_load(kmem, sched_ctx_word(idx, 0)) == (0 as UInt64) {
         return KernelErr.InvalidCap
@@ -303,7 +279,7 @@ pub fn sched_ctx_derive(
     req_budget UInt64,
     req_period UInt64,
 ) KernelErr {
-    if parent_id.raw() >= (16 as UInt64) || child_id.raw() >= (16 as UInt64) || parent_id == child_id {
+    if parent_id == child_id {
         return KernelErr.InvalidSlot
     }
     let p_idx = parent_id.raw() as Int

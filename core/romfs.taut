@@ -1,0 +1,279 @@
+// Keel Core (Tier 0) — Zero-Heap, Zero-SRAM Static `.rodata` XIP Asset Table (`core/romfs.taut`)
+// Designed specifically for low-end 32-bit MCUs (`keel-mcu32`) and flat Flash XIP profiles where
+// `core/ramfs.taut` is omitted so static RamFS RAM footprint is strictly ZERO bytes!
+//
+// Key formal properties (`@mem.no_heap`, `@verify.checkfree`, `@verify.pin`, Lean 4):
+//   - Zero heap allocation and zero SRAM mutation (`0` bytes `.bss`/`.data` required).
+//   - Overflow-free 32-bit slice bounds (`romfs_slice_in_bounds`) and verified per-asset offsets
+//     strictly inside `[0, ROMFS_BLOB_LEN)` with pairwise disjoint, injective asset names.
+//   - Single-line `@embed(...)` swap seam: when Taut merges `@embed`, replace the static `b"..."`
+//     literal inside `romfs_read_byte_at` with `@embed("assets/mcu32_romfs.bin")` with zero API changes!
+
+import std.mem
+import std.verify
+
+pub const ROMFS_ASSET_COUNT Int = 4
+pub const ROMFS_ASSET_COUNT_U32 UInt32 = 4 as UInt32
+pub const ROMFS_BLOB_LEN UInt32 = 72 as UInt32
+pub const ROMFS_MAX_NAME_LEN UInt32 = 16 as UInt32
+pub const ROMFS_CHECKSUM_SEED UInt32 = 5381 as UInt32
+
+// Nominal zero-cost static asset handle with `where` bounds + auto-synthesized `RomAssetId.try_from` (D-54/D-64).
+@distinct
+@derive(Eq, Ord)
+pub type RomAssetId = UInt32 where self >= (0 as UInt32) && self < (4 as UInt32)
+
+// ============================================================================
+// Pure Formally Verified XIP Slice Bounds & Descriptor Table (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_asset_valid(raw_id UInt32) Bool
+    ensures result == (raw_id < (4 as UInt32))
+{
+    raw_id < (4 as UInt32)
+}
+
+// Overflow-free 32-bit slice range validation (`off + slice_len <= total_len` without wrapping!).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_slice_in_bounds_sound")
+pub pure fn romfs_slice_in_bounds(off UInt32, slice_len UInt32, total_len UInt32) Bool
+    ensures result == (off <= total_len
+    && slice_len <= total_len
+    && ((off as UInt64) + (slice_len as UInt64)) <= (total_len as UInt64))
+{
+    off <= total_len
+        && slice_len <= total_len
+        && ((off as UInt64) + (slice_len as UInt64)) <= (total_len as UInt64)
+}
+
+// Packed 72-byte `.rodata` XIP asset table layout:
+//   id=0: name "banner" [0..6)   | data "Keel MCU32 XIP"       [6..20)
+//   id=1: name "ver"    [20..23) | data "0.4.0-mcu32"          [23..34)
+//   id=2: name "cfg"    [34..37) | data "sram=2560B;ramfs=0B"  [37..56)
+//   id=3: name "sig"    [56..59) | data "KEEL-ROMFS-V1"        [59..72)
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_entry_name_off(id UInt32) UInt32
+    requires id < (4 as UInt32)
+    ensures result < (72 as UInt32)
+{
+    if id == (0 as UInt32) {
+        0 as UInt32
+    } else if id == (1 as UInt32) {
+        20 as UInt32
+    } else if id == (2 as UInt32) {
+        34 as UInt32
+    } else {
+        56 as UInt32
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_entry_name_len(id UInt32) UInt32
+    requires id < (4 as UInt32)
+    ensures result >= (3 as UInt32) && result <= (6 as UInt32)
+{
+    if id == (0 as UInt32) {
+        6 as UInt32
+    } else {
+        3 as UInt32
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_entry_data_off(id UInt32) UInt32
+    requires id < (4 as UInt32)
+    ensures result < (72 as UInt32)
+{
+    if id == (0 as UInt32) {
+        6 as UInt32
+    } else if id == (1 as UInt32) {
+        23 as UInt32
+    } else if id == (2 as UInt32) {
+        37 as UInt32
+    } else {
+        59 as UInt32
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_entry_data_len(id UInt32) UInt32
+    requires id < (4 as UInt32)
+    ensures result >= (11 as UInt32) && result <= (19 as UInt32)
+{
+    if id == (0 as UInt32) {
+        14 as UInt32
+    } else if id == (1 as UInt32) {
+        11 as UInt32
+    } else if id == (2 as UInt32) {
+        19 as UInt32
+    } else {
+        13 as UInt32
+    }
+}
+
+// Verifies that asset `id` has non-empty name & payload slices strictly within `[0, ROMFS_BLOB_LEN)`
+// and that name bytes precede payload bytes without overlap.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_all_entries_in_bounds")
+pub pure fn romfs_entry_bounds_ok(id UInt32) Bool
+    ensures result == (id < (4 as UInt32)
+    && romfs_entry_name_len(id) > (0 as UInt32)
+    && romfs_entry_data_len(id) > (0 as UInt32)
+    && romfs_slice_in_bounds(romfs_entry_name_off(id), romfs_entry_name_len(id), ROMFS_BLOB_LEN)
+    && romfs_slice_in_bounds(romfs_entry_data_off(id), romfs_entry_data_len(id), ROMFS_BLOB_LEN)
+    && (romfs_entry_name_off(id) + romfs_entry_name_len(id)) <= romfs_entry_data_off(id))
+{
+    id < (4 as UInt32)
+        && romfs_entry_name_len(id) > (0 as UInt32)
+        && romfs_entry_data_len(id) > (0 as UInt32)
+        && romfs_slice_in_bounds(romfs_entry_name_off(id), romfs_entry_name_len(id), ROMFS_BLOB_LEN)
+        && romfs_slice_in_bounds(romfs_entry_data_off(id), romfs_entry_data_len(id), ROMFS_BLOB_LEN)
+        && (romfs_entry_name_off(id) + romfs_entry_name_len(id)) <= romfs_entry_data_off(id)
+}
+
+// Verified byte offset for asset payload reads (`0 <= result < ROMFS_BLOB_LEN`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_byte_offset_in_bounds")
+pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
+    requires id < (4 as UInt32) && rel_off < romfs_entry_data_len(id)
+    ensures result < (72 as UInt32)
+{
+    romfs_entry_data_off(id) + rel_off
+}
+
+// Verified byte offset for asset name reads (`0 <= result < ROMFS_BLOB_LEN`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_name_offset_in_bounds")
+pub pure fn romfs_name_byte_offset(id UInt32, rel_off UInt32) UInt32
+    requires id < (4 as UInt32) && rel_off < romfs_entry_name_len(id)
+    ensures result < (72 as UInt32)
+{
+    romfs_entry_name_off(id) + rel_off
+}
+
+// Direct Flash XIP `.rodata` byte read (D-55 `b"..."` byte literal; 0 heap, 0 SRAM, bounds-check elided!).
+// 1-line `@embed` swap seam: once `feat/verify-dx-and-embed` merges, swap the `b"..."` literal below
+// to `@embed("assets/mcu32_romfs.bin")` with zero caller or proof changes!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_names_injective")
+pub pure fn romfs_read_byte_at(blob_idx UInt32) UInt8
+    requires blob_idx < (72 as UInt32)
+{
+    let blob = b"bannerKeel MCU32 XIPver0.4.0-mcu32cfgsram=2560B;ramfs=0BsigKEEL-ROMFS-V1"
+    blob[blob_idx as Int]
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_asset_byte(id RomAssetId, rel_off UInt32) UInt8
+    requires rel_off < romfs_entry_data_len(id.raw())
+{
+    romfs_read_byte_at(romfs_byte_offset(id.raw(), rel_off))
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_asset_name_byte(id RomAssetId, rel_off UInt32) UInt8
+    requires rel_off < romfs_entry_name_len(id.raw())
+{
+    romfs_read_byte_at(romfs_name_byte_offset(id.raw(), rel_off))
+}
+
+// Explicit 32-bit modular DJB2-XOR step: `((acc * 33) mod 2^32) ^ b`.
+// Widening to `UInt64` avoids 64-bit overflow (`acc * 33 < 2^38`) while masking `& 0xFFFFFFFF`
+// guarantees exact bit-for-bit 32-bit equivalence across RV32, ARMv7E-M, RV64, AArch64, and Lean 4!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_u32_sound")
+pub pure fn romfs_checksum_step(acc UInt32, b UInt8) UInt32 {
+    let mul32 = ((acc as UInt64) * (33 as UInt64)) & (0xFFFFFFFF as UInt64)
+    (mul32 ^ (b as UInt64)) as UInt32
+}
+
+// Deterministic zero-SRAM Flash XIP asset checksum (reads straight from `.rodata`).
+@mem.no_heap
+pub pure fn romfs_asset_checksum(id RomAssetId) UInt32 {
+    let n = romfs_entry_data_len(id.raw())
+    var acc UInt32 = ROMFS_CHECKSUM_SEED
+    var i UInt32 = 0 as UInt32
+    while i < n
+        invariant i <= n
+        decreases (n as Int) - (i as Int)
+    {
+        let b = romfs_asset_byte(id, i)
+        acc = romfs_checksum_step(acc, b)
+        i = i + (1 as UInt32)
+    }
+    acc
+}
+
+// ============================================================================
+// Deterministic Zero-SRAM Flash XIP Asset Lookup (0 RamFS, 0 Heap, 0 Copy)
+// ============================================================================
+// Safety contract for `name_ptr`: callers MUST pass either null (rejected fail-closed)
+// or a readable buffer of at least `name_len` bytes (e.g., static `.rodata` `c"..."` literal).
+
+@mem.no_heap
+pub fn romfs_ptr_matches_entry(name_ptr Ptr[UInt8], name_len UInt32, id RomAssetId) Bool {
+    let base = name_ptr as UInt64
+    if base == (0 as UInt64) {
+        return false
+    }
+    let expected_len = romfs_entry_name_len(id.raw())
+    if name_len != expected_len {
+        return false
+    }
+    var i UInt32 = 0 as UInt32
+    while i < expected_len
+        invariant i <= expected_len
+        decreases (expected_len as Int) - (i as Int)
+    {
+        var query_b UInt8 = 0 as UInt8
+        unsafe {
+            let p = wrapping { base + (i as UInt64) } as Ptr[UInt8]
+            query_b = p.read()
+        }
+        if query_b != romfs_asset_name_byte(id, i) {
+            return false
+        }
+        i = i + (1 as UInt32)
+    }
+    true
+}
+
+// Deterministic linear lookup by `(name_ptr, name_len)` directly against Flash `.rodata`:
+//   `0..3` -> matched `RomAssetId` index
+//   `-1`   -> not found (or null pointer / invalid length `0` / `> ROMFS_MAX_NAME_LEN`)
+// Safety contract: non-null `name_ptr` MUST point to at least `name_len` readable bytes.
+@mem.no_heap
+pub fn romfs_lookup_ptr(name_ptr Ptr[UInt8], name_len UInt32) Int
+    ensures result >= -1 && result < 4
+{
+    if (name_ptr as UInt64) == (0 as UInt64) || name_len == (0 as UInt32) || name_len > ROMFS_MAX_NAME_LEN {
+        return -1
+    }
+    var idx UInt32 = 0 as UInt32
+    while idx < (4 as UInt32)
+        invariant idx <= (4 as UInt32)
+        decreases 4 - (idx as Int)
+    {
+        let aid = RomAssetId.from(idx)
+        if romfs_ptr_matches_entry(name_ptr, name_len, aid) {
+            return idx as Int
+        }
+        idx = idx + (1 as UInt32)
+    }
+    -1
+}

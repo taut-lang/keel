@@ -37,6 +37,12 @@ pub pure fn ring_slot(pos RingIdx) UInt64
     ring_slot_raw(pos.raw())
 }
 
+@mem.no_heap
+@verify.checkfree
+pub pure fn ring_slot_typed(pos RingIdx) RingSlot {
+    RingSlot.from(ring_slot_raw(pos.raw()))
+}
+
 // Overflow-free exact 32-bit modular successor `(pos + 1) mod 2^32` (`0xFFFFFFFF -> 0`).
 @mem.no_heap
 @verify.checkfree
@@ -235,10 +241,10 @@ pub fn ring_init(kmem MutPtr[UInt64], ring_off Int) KernelErr {
 }
 
 // Seeds ring head/tail/claim_tail to an arbitrary synchronized monotonic base in `[0, RING_CURSOR_MAX]`
-// (used by wraparound self-tests right across `0xFFFFFFFF -> 0x100000000`!).
+// (statically enforced by `RingIdx`'s `where` refinement; used by wraparound tests across `0xFFFFFFFF -> 0x100000000`!).
 @mem.no_heap
 pub fn ring_init_at(kmem MutPtr[UInt64], ring_off Int, start_pos RingIdx) KernelErr {
-    if !ring_base_ok(ring_off) || start_pos.raw() > RING_CURSOR_MAX {
+    if !ring_base_ok(ring_off) {
         return KernelErr.InvalidSlot
     }
     let err = ring_init(kmem, ring_off)
@@ -257,12 +263,27 @@ pub fn ring_init_sq_cq(kmem MutPtr[UInt64]) {
     discard ring_init(kmem, RING_CQ_OFF)
 }
 
+// Diagnostic raw-cursor integrity check: distinguishes corrupted volatile cursors (`> RING_CURSOR_MAX`)
+// from legitimate initial `0` without allocating `Option[RingIdx]` inside `@mem.no_heap`!
+@mem.no_heap
+pub fn ring_raw_cursor_valid(kmem MutPtr[UInt64], ring_off Int, field Int) Bool {
+    if !ring_base_ok(ring_off) || (field != 0 && field != 1 && field != 3) {
+        return false
+    }
+    kmem_load_acq(kmem, ring_hdr_word(ring_off, field)) <= RING_CURSOR_MAX
+}
+
 @mem.no_heap
 pub fn ring_get_head(kmem MutPtr[UInt64], ring_off Int) RingIdx {
     if !ring_base_ok(ring_off) {
         return RingIdx.from(0 as UInt64)
     }
-    RingIdx.from(kmem_load_acq(kmem, ring_hdr_word(ring_off, 0)))
+    let raw = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
+    if raw <= RING_CURSOR_MAX {
+        RingIdx.from(raw)
+    } else {
+        RingIdx.from(0 as UInt64)
+    }
 }
 
 @mem.no_heap
@@ -270,7 +291,12 @@ pub fn ring_get_tail(kmem MutPtr[UInt64], ring_off Int) RingIdx {
     if !ring_base_ok(ring_off) {
         return RingIdx.from(0 as UInt64)
     }
-    RingIdx.from(kmem_load_acq(kmem, ring_hdr_word(ring_off, 1)))
+    let raw = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
+    if raw <= RING_CURSOR_MAX {
+        RingIdx.from(raw)
+    } else {
+        RingIdx.from(0 as UInt64)
+    }
 }
 
 @mem.no_heap
@@ -278,7 +304,12 @@ pub fn ring_get_claim_tail(kmem MutPtr[UInt64], ring_off Int) RingIdx {
     if !ring_base_ok(ring_off) {
         return RingIdx.from(0 as UInt64)
     }
-    RingIdx.from(kmem_load_acq(kmem, ring_hdr_word(ring_off, 3)))
+    let raw = kmem_load_acq(kmem, ring_hdr_word(ring_off, 3))
+    if raw <= RING_CURSOR_MAX {
+        RingIdx.from(raw)
+    } else {
+        RingIdx.from(0 as UInt64)
+    }
 }
 
 // Pure snapshot classifier for `ring_mpsc_try_publish`:

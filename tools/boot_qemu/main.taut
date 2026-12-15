@@ -30,6 +30,19 @@ pure fn bare_required_markers(arch Text) List[Text] {
     ]
 }
 
+pure fn mcu32_required_markers(arch Text) List[Text] {
+    let arena_prefix = if arch == "riscv32" { "arena=0x80010000" } else { "arena=0x20000000" }
+    let id_hex = if arch == "riscv32" { "arch_id=0x00000001" } else { "arch_id=0x00000002" }
+    [
+        f"[KEEL-MCU32] BOOT profile=mcu32 arch={arch} sram=2560B ramfs=0B {arena_prefix}",
+        "[KEEL-MCU32] PASS romfs xip=Keel MCU32 XIP cfg=sram=2560B;ramfs=0B crc=0x258abad9",
+        "[KEEL-MCU32] PASS sched_ctx (32b compact MCS)",
+        "[KEEL-MCU32] PASS ring (32b wrap 0xFFFFFFFC->0x0000000C)",
+        "[KEEL-MCU32] PASS cap (32b mono attenuate)",
+        f"[KEEL-MCU32] ALL_PASS tests=4/4 {id_hex}",
+    ]
+}
+
 pure fn required_markers(arch Text) List[Text] {
     var m List[Text] = [
         f"[KEEL] BOOT arch={arch}",
@@ -100,6 +113,16 @@ fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text] {
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
         Ok(f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}")
+    } else if arch == "riscv32" {
+        let bin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
+        let qbin = common.shell_quote(bin)
+        let qelf = common.shell_quote(elf_path)
+        Ok(f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}")
+    } else if arch == "armv7em" {
+        let bin = common.require_tool("qemu-system-arm", ["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm", "qemu-system-arm"])?
+        let qbin = common.shell_quote(bin)
+        let qelf = common.shell_quote(elf_path)
+        Ok(f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}")
     } else {
         Err(f"unsupported arch: {arch}")
     }
@@ -192,6 +215,130 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
     Ok(0)
 }
 
+fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text] {
+    let norm = raw.replace_all("\r\n", "\n")
+    if !norm.ends_with("\n") {
+        return Err(f"QEMU keel-mcu32 {arch} transcript missing mandatory single trailing newline")
+    }
+    let body = norm[..len(norm) - 1]
+    let lines = body.split("\n")
+    let markers = mcu32_required_markers(arch)
+
+    var fi = 0
+    while fi < len(lines) {
+        if lines[fi].contains("[KEEL-MCU32] FAIL") || lines[fi].contains("[KEEL-MCU32] TRAP") {
+            return Err(f"QEMU keel-mcu32 {arch} emitted forbidden marker line: `{lines[fi]}`")
+        }
+        fi = fi + 1
+    }
+
+    if len(lines) != len(markers) {
+        return Err(
+            f"QEMU keel-mcu32 {arch} transcript line count mismatch: expected exactly {len(markers)} non-blank ordered lines (no extra blank lines), got {len(lines)}"
+        )
+    }
+    var all_pass_count = 0
+    var mi = 0
+    while mi < len(markers) {
+        if lines[mi].contains("ALL_PASS") {
+            all_pass_count = all_pass_count + 1
+        }
+        if lines[mi] != markers[mi] {
+            return Err(
+                f"QEMU keel-mcu32 {arch} line {mi + 1} exact mismatch: expected `{markers[mi]}`, got `{lines[mi]}`"
+            )
+        }
+        mi = mi + 1
+    }
+    if all_pass_count != 1 {
+        return Err(f"QEMU keel-mcu32 {arch} expected exactly 1 terminal ALL_PASS line, got {all_pass_count}")
+    }
+    Ok(0)
+}
+
+fn run_boot_qemu_self_test() Result[Int, Text] {
+    let good_rv32 = text.join_text(mcu32_required_markers("riscv32"), "\r\n") ++ "\r\n"
+    discard validate_mcu32_transcript("riscv32", good_rv32)?
+
+    let good_m4 = text.join_text(mcu32_required_markers("armv7em"), "\n") ++ "\n"
+    discard validate_mcu32_transcript("armv7em", good_m4)?
+
+    // Reject trailing digit forgery (`arch_id=0x000000010` vs `0x00000001`)
+    let forged = good_rv32.replace_first("arch_id=0x00000001", "arch_id=0x000000010")
+    match validate_mcu32_transcript("riscv32", forged) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted forged arch_id=0x000000010") }
+        Err(_) => {}
+    }
+
+    // Reject duplicate terminal ALL_PASS line
+    let dup = good_rv32 ++ "[KEEL-MCU32] ALL_PASS tests=4/4 arch_id=0x00000001\n"
+    match validate_mcu32_transcript("riscv32", dup) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted duplicate ALL_PASS") }
+        Err(_) => {}
+    }
+
+    // Reject out-of-order marker lines
+    let m = mcu32_required_markers("riscv32")
+    let ooo = f"{m[0]}\n{m[2]}\n{m[1]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", ooo) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted out-of-order markers") }
+        Err(_) => {}
+    }
+
+    // Reject leading/trailing whitespace on marker lines
+    let lead_ws = f" {m[0]}\n{m[1]}\n{m[2]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", lead_ws) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted leading whitespace") }
+        Err(_) => {}
+    }
+    let trail_ws = f"{m[0]}\n{m[1]} \n{m[2]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", trail_ws) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted trailing whitespace") }
+        Err(_) => {}
+    }
+
+    // Reject inserted interior blank line and extra trailing blank line
+    let blank_mid = f"{m[0]}\n\n{m[1]}\n{m[2]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", blank_mid) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted interior blank line") }
+        Err(_) => {}
+    }
+    let blank_end = good_m4 ++ "\n"
+    match validate_mcu32_transcript("armv7em", blank_end) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted extra trailing blank line") }
+        Err(_) => {}
+    }
+
+    io.println("[gate] PASS boot_qemu self-test: strict 6-line MCU32 validation rejects forged hex, duplicates, reordered lines, whitespace, and blank lines!")
+    Ok(0)
+}
+
+fn boot_arch_mcu32(arch Text, timeout_s Int, force_build Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let elf_path = f"{cwd}/build/keel-mcu32-{arch}.elf"
+    discard ensure_kernel_image(cwd, arch, "llvm", "mcu32", elf_path, force_build)?
+    let base_cmd = qemu_cmdline(arch, elf_path)?
+
+    let cmd = f"sh -c \"{base_cmd} </dev/null 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
+    io.println(f"[qemu] booting keel-mcu32 {arch} (32-bit MCU, 2560 B SRAM, 0 B RamFS, Flash XIP ROMFS)...")
+    let t0 = time.Instant.now()
+    let res = process.Process.exec(cmd)
+    let elapsed_ms = t0.elapsed_ms()
+
+    io.println(f"--- UART output (keel-mcu32 {arch}, {elapsed_ms} ms, exit={res.exit_code}) ---")
+    io.println(res.output.trim_end())
+    io.println("--- end UART ---")
+
+    if res.exit_code != 0 {
+        return Err(f"QEMU keel-mcu32 {arch} exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
+    }
+
+    discard validate_mcu32_transcript(arch, res.output)?
+
+    io.println(f"[qemu] PASS keel-mcu32 {arch}: 32-bit MCU XIP ROMFS + compact MCS/Ring/Cap 4/4 passed in {elapsed_ms} ms!")
+    Ok(0)
+}
+
 fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
@@ -256,6 +403,15 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
 pub fn main() Int {
     common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout", "profile"])
+    if parsed.has_flag("self-test") {
+        match run_boot_qemu_self_test() {
+            Ok(_) => { return 0 }
+            Err(msg) => {
+                io.eprintln(f"ERROR: {msg}")
+                return 1
+            }
+        }
+    }
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
     let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
     let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
@@ -276,13 +432,40 @@ pub fn main() Int {
         Err(_) => default_timeout
     }
 
-    if profile != "micro" && profile != "bare" && profile != "all" {
-        io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|all)")
+    if profile != "micro" && profile != "bare" && profile != "mcu32" && profile != "all" {
+        io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|mcu32|all)")
         return 1
     }
     if interactive && (arch == "all" || profile != "micro") {
         io.eprintln("ERROR: --interactive requires --profile micro and --arch riscv64 or --arch aarch64")
         return 1
+    }
+
+    if profile == "mcu32" {
+        var mcu_arches List[Text] = []
+        if arch == "all" {
+            mcu_arches.push("riscv32")
+            mcu_arches.push("armv7em")
+        } else if arch == "riscv32" {
+            mcu_arches.push("riscv32")
+        } else if arch == "armv7em" || arch == "cortex-m4" {
+            mcu_arches.push("armv7em")
+        } else {
+            io.eprintln(f"ERROR: invalid --arch `{arch}` for --profile mcu32 (expected riscv32|armv7em|cortex-m4|all)")
+            return 1
+        }
+        var mi = 0
+        while mi < len(mcu_arches) {
+            match boot_arch_mcu32(mcu_arches[mi], timeout_s, force_build) {
+                Ok(_) => {}
+                Err(msg) => {
+                    io.eprintln(f"ERROR: {msg}")
+                    return 1
+                }
+            }
+            mi = mi + 1
+        }
+        return 0
     }
 
     var arches List[Text] = []

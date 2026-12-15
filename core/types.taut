@@ -5,7 +5,8 @@
 import std.ffi
 import std.mem
 
-// Nominal zero-cost kernel identifiers, address spaces, MCS contexts, and ring indices (D-54).
+// Nominal zero-cost kernel identifiers, address spaces, MCS contexts, and ring indices (D-54 & D-64).
+// Domain-bounded IDs carry explicit `where` refinements + auto-synthesized `T.try_from(...)` (`0` bytes runtime overhead).
 @distinct
 @derive(Eq, Ord)
 pub type PhysAddr = UInt64
@@ -16,31 +17,47 @@ pub type VirtAddr = UInt64
 
 @distinct
 @derive(Eq, Ord)
-pub type Ppn = UInt64
+pub type Ppn = UInt64 where self >= (0 as UInt64) && self <= (0x000FFFFFFFFFFFFF as UInt64)
 
 @distinct
 @derive(Eq, Ord)
-pub type CapId = UInt64
+pub type CapId = UInt64 where self >= (0 as UInt64) && self < (64 as UInt64)
 
 @distinct
 @derive(Eq, Ord)
-pub type TaskId = UInt64
+pub type CapSlot = Int where self >= 0 && self < 64
 
 @distinct
 @derive(Eq, Ord)
-pub type EndpointId = UInt64
+pub type FrameIdx = Int where self >= 0 && self < 256
 
 @distinct
 @derive(Eq, Ord)
-pub type Asid = UInt64
+pub type TaskId = UInt64 where self >= (0 as UInt64) && self < (16 as UInt64)
 
 @distinct
 @derive(Eq, Ord)
-pub type SchedCtxId = UInt64
+pub type EndpointId = UInt64 where self >= (0 as UInt64) && self < (16 as UInt64)
 
 @distinct
 @derive(Eq, Ord)
-pub type RingIdx = UInt64
+pub type Asid = UInt64 where self >= (0 as UInt64) && self <= (65535 as UInt64)
+
+@distinct
+@derive(Eq, Ord)
+pub type SchedCtxId = UInt64 where self >= (0 as UInt64) && self < (16 as UInt64)
+
+@distinct
+@derive(Eq, Ord)
+pub type RingIdx = UInt64 where self >= (0 as UInt64) && self <= (0x7FFFFFFFFFFFFFE0 as UInt64)
+
+@distinct
+@derive(Eq, Ord)
+pub type RingSlot = UInt64 where self >= (0 as UInt64) && self < (16 as UInt64)
+
+@distinct
+@derive(Eq, Ord)
+pub type IrqNum = UInt32 where self >= (0 as UInt32) && self < (256 as UInt32)
 
 // Compact 1-byte kernel enumerations (D-60: auto-synthesized `@mem.no_heap` `.tag()`,
 // with uncalled `from_tag`/`name` derives cleanly pruned under `--lib obj --no-runtime`).

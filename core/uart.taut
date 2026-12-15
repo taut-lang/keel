@@ -211,6 +211,155 @@ pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
     }
 }
 
+// RISC-V 32-bit QEMU `virt` (`riscv32-unknown-none-elf`): NS16550A @ 0x1000_0000
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub pure fn arch_uart_base() UInt64 {
+    0x10000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub pure fn arch_ram_base() UInt64 {
+    0x80000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub pure fn arch_ram_end() UInt64 {
+    0x80014000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() UInt64 {
+    0x80010000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"riscv32"
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    243 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+    unsafe {
+        let thr = base as MutPtr[UInt8]
+        let lsr = wrapping { base + (5 as UInt64) } as MutPtr[UInt8]
+        var spin Int = 0
+        while spin < 65536
+            invariant spin >= 0 && spin <= 65536
+            decreases 65536 - spin
+        {
+            let st = lsr.read_volatile()
+            if (st & (0x20 as UInt8)) != (0 as UInt8) {
+                thr.write_volatile(b)
+                return true
+            }
+            spin = spin + 1
+        }
+        false
+    }
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub fn uart_hw_try_getc(base UInt64) Int {
+    unsafe {
+        let rbr = base as Ptr[UInt8]
+        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        let st = lsr.read_volatile()
+        if (st & (0x01 as UInt8)) == (0 as UInt8) {
+            return -1
+        }
+        rbr.read_volatile() as Int
+    }
+}
+
+@target(os = "freestanding", arch = "riscv32")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+    unsafe {
+        let rbr = base as Ptr[UInt8]
+        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        while true {
+            let st = lsr.read_volatile()
+            if (st & (0x01 as UInt8)) != (0 as UInt8) {
+                return rbr.read_volatile()
+            }
+        }
+        0 as UInt8
+    }
+}
+
+// Generic freestanding fallback for other targets (e.g. x86_64 host resolving thumbv7em-none-eabi;
+// `keel-mcu32` drives MMIO UART directly from its HAL-supplied descriptor, so these remain unused).
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_uart_base() UInt64 {
+    0x40004000 as UInt64
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_ram_base() UInt64 {
+    0x20000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_ram_end() UInt64 {
+    0x20004000 as UInt64
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() UInt64 {
+    0x20000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"freestanding"
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    40 as UInt64
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+    discard base
+    discard b
+    true
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn uart_hw_try_getc(base UInt64) Int {
+    discard base
+    -1
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+    discard base
+    10 as UInt8
+}
+
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_uart_base() UInt64 {

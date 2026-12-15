@@ -161,6 +161,8 @@ pure fn expected_safety_models() List[Text] {
         "keel_sched_ctx_safe",
         "keel_shared_ring_safe",
         "keel_mpsc_publish_torn_snapshot_safe",
+        "keel_romfs_xip_safe",
+        "keel_romfs_readonly_safe",
     ]
 }
 
@@ -178,6 +180,8 @@ pure fn expected_fault_models() List[Text] {
         "keel_sched_ctx_fault_overrun",
         "keel_shared_ring_fault_overwrite",
         "keel_mpsc_publish_torn_snapshot_fault",
+        "keel_romfs_xip_fault_oob",
+        "keel_romfs_readonly_fault_sram_write",
     ]
 }
 
@@ -204,7 +208,7 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
 }
 
 fn collect_model_check_inventory(verify_dir Text) Result[ModelCheckInventory, Text] {
-    let required_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut"]
+    let required_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m4.taut"]
     var ri = 0
     while ri < len(required_files) {
         let req_path = f"{verify_dir}/{required_files[ri]}"
@@ -307,7 +311,7 @@ fn verify_model_check_bijection(inv ModelCheckInventory) Result[Int, Text] {
 fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
     let exp_safety = expected_safety_models()
     let exp_fault = expected_fault_models()
-    let targets = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut"]
+    let targets = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m4.taut"]
     var ti = 0
     while ti < len(targets) {
         let rel = targets[ti]
@@ -317,8 +321,8 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
             f"taut modelcheck {rel}",
             false
         )?
-        if !out.contains("ALL 24 PROTOCOL CHECKS PASSED") {
-            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 24 PROTOCOL CHECKS PASSED`")
+        if !out.contains("ALL 28 PROTOCOL CHECKS PASSED") {
+            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 28 PROTOCOL CHECKS PASSED`")
         }
         let lines = out.lines()
         var si = 0
@@ -361,16 +365,16 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
         ti = ti + 1
     }
-    io.println("[pins]  modelcheck PASS: 24/24 exact models verified & executed (12 safety + 12 fault-injected across model_check{,_m2,_m3}.taut)")
-    Ok(24)
+    io.println("[pins]  modelcheck PASS: 28/28 exact models verified & executed (14 safety + 14 fault-injected across model_check{,_m2,_m3,_m4}.taut)")
+    Ok(28)
 }
 
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 71) {
+    let min_pins = match parsed.get_int_opt("min-pins", 77) {
         Ok(v) => v
-        Err(_) => 71
+        Err(_) => 77
     }
 
     let cwd = env.Env.cwd()
