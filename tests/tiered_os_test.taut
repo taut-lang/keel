@@ -1,0 +1,596 @@
+// Keel 3-Tier OS — Hosted Unit & Integration Tests (M3 Minimal Vertical Slice)
+// Covers Tier-0 `core` (`SchedContext`, `SharedRing`), Tier-1 `keel-bare` (`profiles.bare`),
+// and Tier-2 `keel-micro` MCS/SharedRing capability-gated syscalls (`allocs=0, live=0`).
+
+import core
+import kernel
+import profiles.bare
+import std.mem
+
+extern "C" fn calloc(nmemb UInt64, size UInt64) UInt64
+extern "C" fn free(ptr UInt64)
+
+fn alloc_words(n UInt64) UInt64 {
+    unsafe {
+        calloc(n, 8 as UInt64)
+    }
+}
+
+fn free_buf(base UInt64) {
+    unsafe {
+        free(base)
+    }
+}
+
+fn align_up_4k(addr UInt64) UInt64 {
+    wrapping { (addr + (4095 as UInt64)) & (~(4095 as UInt64)) }
+}
+
+fn populate_synth_boot_info(
+    info UInt64,
+    kmem UInt64,
+    kmem_bytes UInt64,
+    pt_pool UInt64,
+    base_va UInt64,
+    user_ro_start UInt64,
+    user_ro_end UInt64,
+    user_data_start UInt64,
+    user_data_end UInt64,
+) {
+    kernel.boot_info_store(info, kernel.BOOT_KMEM_BASE, kmem)
+    kernel.boot_info_store(info, kernel.BOOT_KMEM_BYTES, kmem_bytes)
+    kernel.boot_info_store(info, kernel.BOOT_PT_BASE, pt_pool)
+    kernel.boot_info_store(info, kernel.BOOT_KTEXT_START, base_va)
+    kernel.boot_info_store(info, kernel.BOOT_KTEXT_END, wrapping { base_va + (16384 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_KRO_START, wrapping { base_va + (16384 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_KRO_END, wrapping { base_va + (20480 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_UTEXT_START, wrapping { base_va + (20480 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_UTEXT_END, wrapping { base_va + (24576 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_URO_START, user_ro_start)
+    kernel.boot_info_store(info, kernel.BOOT_URO_END, user_ro_end)
+    kernel.boot_info_store(info, kernel.BOOT_KDATA_START, wrapping { base_va + (28672 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_KDATA_END, wrapping { base_va + (65536 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_UDATA_START, user_data_start)
+    kernel.boot_info_store(info, kernel.BOOT_UDATA_END, user_data_end)
+    kernel.boot_info_store(info, kernel.BOOT_USER_ENTRY, wrapping { base_va + (20480 as UInt64) })
+    kernel.boot_info_store(info, kernel.BOOT_USER_SP, user_data_end)
+    kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 1 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_KSTACK_GUARD, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USTACK_GUARD, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USER_SCRATCH, user_data_start)
+    kernel.boot_info_store(info, kernel.BOOT_FRAME_POOL_START, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_FRAME_POOL_END, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USER_SCRATCH_END, user_data_end)
+}
+
+@test
+fn test_m3_sched_ctx_budget_exhaustion_refill_and_monotonic_delegation() {
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let kmem = kmem_raw as MutPtr[UInt64]
+    core.sched_ctx_init_all(kmem)
+
+    let root_id = core.SchedCtxId.from(1 as UInt64)
+    let child_id = core.SchedCtxId.from(2 as UInt64)
+    let grand_id = core.SchedCtxId.from(3 as UInt64)
+
+    // Invalid budget/period rejected fail-closed
+    assert !core.sched_ctx_params_valid(0 as UInt64, 100 as UInt64)
+    assert !core.sched_ctx_params_valid(101 as UInt64, 100 as UInt64)
+    assert !core.sched_ctx_params_valid(10 as UInt64, 0x40000000 as UInt64)
+    assert core.sched_ctx_create(kmem, root_id, 101 as UInt64, 100 as UInt64).tag() == core.KernelErr.PermDenied.tag()
+
+    // Valid creation: 100/1000 ticks (10% utilization)
+    assert core.sched_ctx_create(kmem, root_id, 100 as UInt64, 1000 as UInt64).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_is_valid(kmem, root_id)
+    assert core.sched_ctx_get_budget(kmem, root_id) == (100 as UInt64)
+    assert core.sched_ctx_get_period(kmem, root_id) == (1000 as UInt64)
+    assert core.sched_ctx_get_consumed(kmem, root_id) == (0 as UInt64)
+
+    // Charge within budget succeeds; overrun fails closed with `BudgetExhausted`
+    assert core.sched_ctx_charge(kmem, root_id, 60 as UInt64).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_charge(kmem, root_id, 40 as UInt64).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_get_consumed(kmem, root_id) == (100 as UInt64)
+    assert core.sched_ctx_charge(kmem, root_id, 1 as UInt64).tag() == core.KernelErr.BudgetExhausted.tag()
+    assert core.sched_ctx_get_consumed(kmem, root_id) == (100 as UInt64)
+
+    // Premature refill refused; full-period refill resets consumed and increments refills
+    assert core.sched_ctx_refill(kmem, root_id, 999 as UInt64).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.sched_ctx_refill(kmem, root_id, 1000 as UInt64).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_get_consumed(kmem, root_id) == (0 as UInt64)
+    assert core.sched_ctx_get_refills(kmem, root_id) == (1 as UInt64)
+
+    // Monotonic delegation: shorter period denied; oversized budget clamped to parent budget
+    assert core.sched_ctx_derive(
+        kmem,
+        root_id,
+        child_id,
+        50 as UInt64,
+        500 as UInt64
+    ).tag() == core.KernelErr.PermDenied.tag()
+    assert core.sched_ctx_derive(
+        kmem,
+        root_id,
+        child_id,
+        250 as UInt64,
+        2000 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_get_budget(kmem, child_id) == (100 as UInt64)
+    assert core.sched_ctx_get_period(kmem, child_id) == (2000 as UInt64)
+    assert core.sched_ctx_attenuated_ok(100 as UInt64, 1000 as UInt64, 100 as UInt64, 2000 as UInt64)
+
+    // Transitive grandchild delegation preserves utilization monotonicity
+    assert core.sched_ctx_derive(
+        kmem,
+        child_id,
+        grand_id,
+        40 as UInt64,
+        4000 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_attenuated_ok(100 as UInt64, 1000 as UInt64, 40 as UInt64, 4000 as UInt64)
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let kmem = kmem_raw as MutPtr[UInt64]
+
+    // Exercise exact 32-bit io_uring rollover (`0xFFFFFFFC -> 0x0000000C`)
+    assert core.ring_init_at(
+        kmem,
+        core.RING_SQ_OFF,
+        core.RingIdx.from(0xFFFFFFFC as UInt64)
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
+
+    var i UInt64 = 0 as UInt64
+    while i < (16 as UInt64)
+        invariant i <= (16 as UInt64)
+        decreases 16 - (i as Int)
+    {
+        assert core.ring_push(
+            kmem,
+            core.RING_SQ_OFF,
+            i + (1000 as UInt64),
+            i * (13 as UInt64)
+        ).tag() == core.KernelErr.Ok.tag()
+        i = i + (1 as UInt64)
+    }
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (16 as UInt64)
+    // 64-bit monotonic cursor carries generation 1 across 32-bit rollover (`0xFFFFFFFC + 16 = 0x10000000C`)
+    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == (0x10000000C as UInt64)
+    assert core.ring_gen32(core.ring_get_tail(kmem, core.RING_SQ_OFF).raw()) == (1 as UInt64)
+    assert core.ring_pos32(core.ring_get_tail(kmem, core.RING_SQ_OFF).raw()) == (0x0000000C as UInt64)
+    // 17th push MUST fail closed with `RingFull` without overwriting slot 0!
+    assert core.ring_push(kmem, core.RING_SQ_OFF, 777 as UInt64, 888 as UInt64).tag() == core.KernelErr.RingFull.tag()
+
+    // Pop all 16 entries and check exact FIFO order across rollover
+    var j UInt64 = 0 as UInt64
+    while j < (16 as UInt64)
+        invariant j <= (16 as UInt64)
+        decreases 16 - (j as Int)
+    {
+        assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (j + (1000 as UInt64))
+        assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (j * (13 as UInt64))
+        assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+        j = j + (1 as UInt64)
+    }
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == (0x10000000C as UInt64)
+    assert core.ring_gen32(core.ring_get_head(kmem, core.RING_SQ_OFF).raw()) == (1 as UInt64)
+    assert core.ring_pos32(core.ring_get_head(kmem, core.RING_SQ_OFF).raw()) == (0x0000000C as UInt64)
+
+    // MPSC two-phase ABA-free 64-bit reservation across 32-bit rollover (`0xFFFFFFFF -> 0x100000000`):
+    // proves distinct claims carry distinct generations (`gen 0 -> gen 1`), NEVER alias,
+    // `ring_push` returns `WouldBlock` without advancing `claim_tail` while a claim is unpublished,
+    // out-of-order publish returns `WouldBlock`, in-flight exhaustion fails closed (`RING_CLAIM_NONE`),
+    // and ordered publication preserves exact FIFO delivery with zero stall!
+    assert core.ring_init_at(
+        kmem,
+        core.RING_SQ_OFF,
+        core.RingIdx.from(0xFFFFFFFF as UInt64)
+    ).tag() == core.KernelErr.Ok.tag()
+    let c0 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+    let c1 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+    assert c0 == (0xFFFFFFFF as UInt64)
+    assert c1 == (0x100000000 as UInt64)
+    assert core.ring_gen32(c0) == (0 as UInt64)
+    assert core.ring_gen32(c1) == (1 as UInt64)
+    assert core.ring_pos32(c0) == (0xFFFFFFFF as UInt64)
+    assert core.ring_pos32(c1) == (0 as UInt64)
+    assert c0 != c1
+    assert core.ring_slot(core.RingIdx.from(c0)) != core.ring_slot(core.RingIdx.from(c1))
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (0x100000001 as UInt64)
+    // While producer A/B hold unpublished claims, synchronous `ring_push` MUST return `WouldBlock`
+    // WITHOUT advancing `claim_tail` (zero abandoned reservation)!
+    assert core.ring_push(
+        kmem,
+        core.RING_SQ_OFF,
+        0x9999 as UInt64,
+        0x8888 as UInt64
+    ).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (0x100000001 as UInt64)
+    // Neither producer has published yet -> consumer MUST observe empty ring!
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
+    // Write payloads into exclusively reserved slots in reverse order (Producer 1 before Producer 0)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_SQ_OFF,
+        c1,
+        0xBB01 as UInt64,
+        0x2222 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_SQ_OFF,
+        c0,
+        0xAA00 as UInt64,
+        0x1111 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    // Out-of-order publish of `c1` before `c0` MUST return `WouldBlock`!
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c1).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+    // Ordered release publication of `c0` then `c1` delivers both payloads intact, and then
+    // synchronous `ring_push` succeeds cleanly with zero stall!
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c0).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, c1).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (2 as UInt64)
+    assert core.ring_push(
+        kmem,
+        core.RING_SQ_OFF,
+        0xCC02 as UInt64,
+        0x3333 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (3 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xAA00 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x1111 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xBB01 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x2222 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 0) == (0xCC02 as UInt64)
+    assert core.ring_peek(kmem, core.RING_SQ_OFF, 1) == (0x3333 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+
+    // In-flight capacity exhaustion check: reserving 16 MPSC claims rejects 17th (`RING_CLAIM_NONE`)
+    // and rejects `ring_push` (`RingFull`) without overwriting any reserved slot!
+    assert core.ring_init_at(
+        kmem,
+        core.RING_SQ_OFF,
+        core.RingIdx.from(0xFFFFFFFE as UInt64)
+    ).tag() == core.KernelErr.Ok.tag()
+    var extra UInt64 = 0 as UInt64
+    while extra < (16 as UInt64)
+        invariant extra <= (16 as UInt64)
+        decreases 16 - (extra as Int)
+    {
+        let ck = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+        assert ck <= core.RING_CURSOR_MAX
+        assert core.ring_mpsc_write_slot(
+            kmem,
+            core.RING_SQ_OFF,
+            ck,
+            (0xDD00 as UInt64) + extra,
+            extra
+        ).tag() == core.KernelErr.Ok.tag()
+        extra = extra + (1 as UInt64)
+    }
+    assert core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF) == core.RING_CLAIM_NONE
+    assert core.ring_push(
+        kmem,
+        core.RING_SQ_OFF,
+        0xDEAD as UInt64,
+        0xBEEF as UInt64
+    ).tag() == core.KernelErr.RingFull.tag()
+
+    // MPSC claim guard across rollover boundary
+    assert core.ring_mpsc_can_claim(0xFFFFFFFE as UInt64, 0 as UInt64, 1 as UInt64)
+    assert !core.ring_mpsc_can_claim(0xFFFFFFF0 as UInt64, 0 as UInt64, 0 as UInt64)
+
+    // Zero-copy lossless SQ -> CQ stub:
+    //   1) Unpublished CQ MPSC claim -> `WouldBlock`, SQ entry untouched & CQ claim_tail unchanged!
+    //   2) Full CQ -> `RingFull`, SQ entry untouched!
+    //   3) Once CQ has space and no pending claim -> completion published & SQ popped cleanly!
+    core.ring_init_sq_cq(kmem)
+    assert core.ring_push(kmem, core.RING_SQ_OFF, 0x4B33 as UInt64, 0x1234 as UInt64).tag() == core.KernelErr.Ok.tag()
+    let cq_pending = core.ring_mpsc_try_claim(kmem, core.RING_CQ_OFF)
+    assert cq_pending == (0 as UInt64)
+    assert core.ring_process_sq_to_cq_one(kmem).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (1 as UInt64)
+    assert core.ring_get_claim_tail(kmem, core.RING_CQ_OFF).raw() == (1 as UInt64)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_CQ_OFF,
+        cq_pending,
+        0x7777 as UInt64,
+        0x6666 as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_CQ_OFF, cq_pending).tag() == core.KernelErr.Ok.tag()
+    // Fill remaining 15 CQ slots -> CQ is now completely full (16/16)
+    var cf UInt64 = 1 as UInt64
+    while cf < (16 as UInt64)
+        invariant cf >= (1 as UInt64) && cf <= (16 as UInt64)
+        decreases 16 - (cf as Int)
+    {
+        assert core.ring_push(kmem, core.RING_CQ_OFF, cf, cf).tag() == core.KernelErr.Ok.tag()
+        cf = cf + (1 as UInt64)
+    }
+    // Full CQ MUST return RingFull without popping the queued SQ entry!
+    assert core.ring_process_sq_to_cq_one(kmem).tag() == core.KernelErr.RingFull.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (1 as UInt64)
+    // Pop 1 CQ entry (the earlier MPSC entry `0x7777`) -> now SQ -> CQ succeeds cleanly!
+    assert core.ring_peek(kmem, core.RING_CQ_OFF, 0) == (0x7777 as UInt64)
+    assert core.ring_pop_advance(kmem, core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_process_sq_to_cq_one(kmem).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (0 as UInt64)
+    // Drain the 15 filler CQ entries and check our completion arrived intact at the tail!
+    var cd UInt64 = 0 as UInt64
+    while cd < (15 as UInt64)
+        invariant cd <= (15 as UInt64)
+        decreases 15 - (cd as Int)
+    {
+        assert core.ring_pop_advance(kmem, core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
+        cd = cd + (1 as UInt64)
+    }
+    assert core.ring_peek(kmem, core.RING_CQ_OFF, 0) == (0x4B33 as UInt64)
+    assert core.ring_peek(kmem, core.RING_CQ_OFF, 1) == ((0x1234 as UInt64) ^ (0x5A5A as UInt64))
+    assert core.ring_pop_advance(kmem, core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
+
+    // R3 boundary checks:
+    //   1) Publishing an unreserved ticket (`0`) on a freshly initialized ring MUST return `InvalidSlot`
+    //      and leave `tail == 0` and `claim_tail == 0`!
+    assert core.ring_init(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, 0 as UInt64).tag()
+    == core.KernelErr.InvalidSlot.tag()
+    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == (0 as UInt64)
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (0 as UInt64)
+
+    //   2) A ring at `RING_CURSOR_MAX` rejects both `ring_push` (`RingFull`) and `ring_mpsc_try_claim`
+    //      (`RING_CLAIM_NONE`), leaving all cursors intact at `RING_CURSOR_MAX`!
+    assert core.ring_init_at(
+        kmem,
+        core.RING_SQ_OFF,
+        core.RingIdx.from(core.RING_CURSOR_MAX)
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_push(kmem, core.RING_SQ_OFF, 1 as UInt64, 2 as UInt64).tag()
+    == core.KernelErr.RingFull.tag()
+    assert core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF) == core.RING_CLAIM_NONE
+    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
+    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
+
+    // R4/R5 torn-snapshot & full-ring turnover concurrency checks:
+    //   1) Exact Codex R4 torn snapshot `(head=0, tail=15, claim=17, head2=1, ticket=15)` MUST
+    //      classify as `RetryTorn (2)` (NEVER `InvalidSlot (3)`!), and after re-reading stabilized
+    //      `(head=1, tail=15, claim=17, head2=1, ticket=15)` classifies as `ReadyToPublish (0)`!
+    assert core.ring_classify_publish_snapshot(
+        0 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        15 as UInt64
+    ) == (2 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        1 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        15 as UInt64
+    ) == (0 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        1 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        16 as UInt64
+    ) == (1 as UInt64)
+    // Stable corrupt header (`head2 == head == 0`, `claim - head == 17 > 16`) & unreserved/stale tickets -> `InvalidSlot (3)`
+    assert core.ring_classify_publish_snapshot(
+        0 as UInt64,
+        15 as UInt64,
+        17 as UInt64,
+        0 as UInt64,
+        15 as UInt64
+    ) == (3 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        0 as UInt64,
+        0 as UInt64,
+        0 as UInt64,
+        0 as UInt64,
+        0 as UInt64
+    ) == (3 as UInt64)
+    assert core.ring_classify_publish_snapshot(
+        1 as UInt64,
+        16 as UInt64,
+        17 as UInt64,
+        1 as UInt64,
+        15 as UInt64
+    ) == (3 as UInt64)
+
+    //   2) Live full-ring turnover interleaving across `(head=0->1, tail=15, claim=16->17)`:
+    //      Producer A claims 15, consumer pops 1 (`head=1`), Producer B claims 16 (`claim=17`);
+    //      B gets `WouldBlock`, A publishes `Ok`, B publishes `Ok`, stale re-publish returns `InvalidSlot`,
+    //      and genuinely stable corrupt header `(0, 15, 17)` in `kmem` returns `InvalidSlot`!
+    assert core.ring_init(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    var k UInt64 = 0 as UInt64
+    while k < (15 as UInt64)
+        invariant k <= (15 as UInt64)
+        decreases 15 - (k as Int)
+    {
+        assert core.ring_push(kmem, core.RING_SQ_OFF, k, k).tag() == core.KernelErr.Ok.tag()
+        k = k + (1 as UInt64)
+    }
+    let t15 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+    assert t15 == (15 as UInt64)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_SQ_OFF,
+        t15,
+        0x1515 as UInt64,
+        0xAAAA as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_pop_advance(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    let t16 = core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF)
+    assert t16 == (16 as UInt64)
+    assert core.ring_mpsc_write_slot(
+        kmem,
+        core.RING_SQ_OFF,
+        t16,
+        0x1616 as UInt64,
+        0xBBBB as UInt64
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t16).tag() == core.KernelErr.WouldBlock.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t15).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t16).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, t15).tag() == core.KernelErr.InvalidSlot.tag()
+    assert core.ring_len(kmem, core.RING_SQ_OFF) == (16 as UInt64)
+    // Inject genuine stable corrupt header `(head=0, tail=15, claim=17)` -> MUST fail closed with `InvalidSlot`!
+    core.kmem_store_rel(kmem, core.RING_SQ_OFF, 0 as UInt64)
+    core.kmem_store_rel(kmem, core.RING_SQ_OFF + 1, 15 as UInt64)
+    core.kmem_store_rel(kmem, core.RING_SQ_OFF + 3, 17 as UInt64)
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, 15 as UInt64).tag() == core.KernelErr.InvalidSlot.tag()
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m3_trap_dispatch_sched_info_and_shared_ring_syscalls() {
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let kmem = kmem_raw as MutPtr[UInt64]
+    let info_raw = alloc_words(32 as UInt64)
+    let tf_raw = alloc_words(16 as UInt64)
+    let ubuf_raw = alloc_words(16 as UInt64)
+    let pt_raw = alloc_words(4096 as UInt64)
+
+    populate_synth_boot_info(
+        info_raw,
+        kmem_raw,
+        8192 as UInt64,
+        align_up_4k(pt_raw),
+        0x80000000 as UInt64,
+        ubuf_raw,
+        wrapping { ubuf_raw + (128 as UInt64) },
+        ubuf_raw,
+        wrapping { ubuf_raw + (128 as UInt64) },
+    )
+    kernel.boot_info_store(info_raw, kernel.BOOT_ACTIVE_TID, 1 as UInt64)
+
+    kernel.cspace_init(kmem)
+    kernel.sched_ctx_init_all(kmem)
+    kernel.ring_init_sq_cq(kmem)
+    assert kernel.sched_ctx_create(
+        kmem,
+        kernel.SchedCtxId.from(1 as UInt64),
+        100 as UInt64,
+        1000 as UInt64
+    ).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.sched_ctx_charge(
+        kmem,
+        kernel.SchedCtxId.from(1 as UInt64),
+        15 as UInt64
+    ).tag() == kernel.KernelErr.Ok.tag()
+
+    // Mint Introspect (slot 27), SharedRing RW (slot 29), and SharedRing RO (slot 30) for tid=1
+    assert kernel.cspace_mint_root(
+        kmem,
+        1,
+        27,
+        kernel.CapKind.Introspect,
+        0 as UInt64,
+        kernel.RIGHT_READ,
+        0 as UInt64
+    ).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.cspace_mint_root(
+        kmem,
+        1,
+        29,
+        kernel.CapKind.SharedRing,
+        0 as UInt64,
+        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+        0 as UInt64
+    ).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.cspace_mint_root(
+        kmem,
+        1,
+        30,
+        kernel.CapKind.SharedRing,
+        0 as UInt64,
+        kernel.RIGHT_READ,
+        0 as UInt64
+    ).tag() == kernel.KernelErr.Ok.tag()
+
+    // 1. SYS_SCHED_INFO authorized -> returns [100, 1000, 15, 0]
+    kernel.tf_store(tf_raw, kernel.TF_CAUSE, 8 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_EPC, 0x80005000 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_OP, kernel.SyscallOp.SchedInfo.tag() as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A0, 27 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A1, 1 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A2, ubuf_raw)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf_raw, kernel.TF_A0) == (kernel.KernelErr.Ok.tag() as UInt64)
+    let uwords = ubuf_raw as MutPtr[UInt64]
+    assert kernel.kmem_load(uwords, 0) == (100 as UInt64)
+    assert kernel.kmem_load(uwords, 1) == (1000 as UInt64)
+    assert kernel.kmem_load(uwords, 2) == (15 as UInt64)
+    assert kernel.kmem_load(uwords, 3) == (0 as UInt64)
+
+    // 2. SYS_RING_SUBMIT on READ-only cap slot 30 -> PermDenied!
+    kernel.tf_store(tf_raw, kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag() as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A0, 30 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A1, 0x4B33 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A2, 0x1234 as UInt64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf_raw, kernel.TF_A0) == (kernel.KernelErr.PermDenied.tag() as UInt64)
+
+    // 3. SYS_RING_SUBMIT on RW cap slot 29 -> Ok, then SYS_RING_COMPLETE -> [0x4B33, 0x1234 ^ 0x5A5A]
+    kernel.tf_store(tf_raw, kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag() as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A0, 29 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A1, 0x4B33 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A2, 0x1234 as UInt64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf_raw, kernel.TF_A0) == (kernel.KernelErr.Ok.tag() as UInt64)
+
+    kernel.tf_store(tf_raw, kernel.TF_OP, kernel.SyscallOp.RingComplete.tag() as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A0, 29 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A1, ubuf_raw)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf_raw, kernel.TF_A0) == (kernel.KernelErr.Ok.tag() as UInt64)
+    assert kernel.kmem_load(uwords, 0) == (0x4B33 as UInt64)
+    assert kernel.kmem_load(uwords, 1) == ((0x1234 as UInt64) ^ (0x5A5A as UInt64))
+
+    // 4. Empty CQ returns RingEmpty + SYS_RING_STATS reports sq=1/1 cq=1/1
+    kernel.tf_store(tf_raw, kernel.TF_OP, kernel.SyscallOp.RingComplete.tag() as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A0, 29 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A1, ubuf_raw)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf_raw, kernel.TF_A0) == (kernel.KernelErr.RingEmpty.tag() as UInt64)
+
+    kernel.tf_store(tf_raw, kernel.TF_OP, kernel.SyscallOp.RingStats.tag() as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A0, 29 as UInt64)
+    kernel.tf_store(tf_raw, kernel.TF_A1, ubuf_raw)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf_raw, kernel.TF_A0) == (kernel.KernelErr.Ok.tag() as UInt64)
+    assert kernel.kmem_load(uwords, 0) == (1 as UInt64)
+    assert kernel.kmem_load(uwords, 1) == (1 as UInt64)
+    assert kernel.kmem_load(uwords, 2) == (1 as UInt64)
+    assert kernel.kmem_load(uwords, 3) == (1 as UInt64)
+
+    free_buf(pt_raw)
+    free_buf(ubuf_raw)
+    free_buf(tf_raw)
+    free_buf(info_raw)
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m3_keel_bare_profile_main_e2e() {
+    let arena_raw = alloc_words(1024 as UInt64)
+    assert bare.keel_bare_magic() == (0x4B45454C42415245 as UInt64)
+    let rc = bare.keel_bare_main(0 as UInt64, 0 as UInt64, arena_raw, 8192 as UInt64)
+    assert rc == (0 as UInt64)
+    free_buf(arena_raw)
+}

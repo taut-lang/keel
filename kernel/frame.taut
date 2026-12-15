@@ -1,6 +1,7 @@
 // Keel Microkernel — Zero-Heap Physical Frame Bitmap Allocator (MAX_FRAMES = 256)
 // Enforces non-double-allocation, non-double-free, and exact `free + used == total` conservation.
 
+import core.*
 import std.mem
 import std.verify
 

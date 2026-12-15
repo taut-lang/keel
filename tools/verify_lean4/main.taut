@@ -21,11 +21,11 @@ import std.text
 import tools.common
 
 // P1-07: Independent expected obligation & theorem inventory floors (never derived solely from discovered decls!).
-const EXPECTED_OBLS_PER_TARGET Int = 75
-const EXPECTED_MIN_RV64_AUTO Int = 38
-const EXPECTED_MIN_A64_AUTO Int = 38
-const EXPECTED_MIN_METATHEORY_THMS Int = 175
-const EXPECTED_MIN_TOTAL_AUDITED Int = 251
+const EXPECTED_OBLS_PER_TARGET Int = 98
+const EXPECTED_MIN_RV64_AUTO Int = 54
+const EXPECTED_MIN_A64_AUTO Int = 54
+const EXPECTED_MIN_METATHEORY_THMS Int = 209
+const EXPECTED_MIN_TOTAL_AUDITED Int = 317
 
 record ManifestObl {
     obligation_id Text
@@ -974,13 +974,13 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     }
     let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0: {rv_manifest_n}/{rv_manifest_n} obls/target (0 stripped), {len(rv_res.auto_proved)} RV64 + {len(a64_res.auto_proved)} A64 + {len(meta_thms)} metatheory = {total} clean"
     if !sync_mode {
-        let ramfs_src = match fs.read(f"{cwd}/kernel/ramfs.taut") {
+        let ramfs_src = match fs.read(f"{cwd}/core/ramfs.taut") {
             Ok(s) => s
             Err(e) => { return Err(e.message()) }
         }
         if !ramfs_src.contains(expected_proc_line) {
             return Err(
-                f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` Tier-3 telemetry drifted!\n  expected substring: {expected_proc_line}"
+                f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` Tier-3 telemetry drifted!\n  expected substring: {expected_proc_line}"
             )
         }
     }

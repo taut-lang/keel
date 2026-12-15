@@ -2,6 +2,7 @@
 // Supports live hardware 3-level 4 KiB RISC-V Sv39 and AArch64 EL1 Stage-1 TTBR0 paging.
 // Uses `: N` 64-bit register-packed bitfields verified in L1 QF_BV SMT + Lean 4 (DEF-66/DEF-71 closed).
 
+import core.*
 import std.ffi
 import std.mem
 import std.verify

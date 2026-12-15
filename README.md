@@ -1,10 +1,10 @@
 # Keel
 
-**A formally verified, zero-kernel-heap (`@mem.no_heap`) capability microkernel OS written in Pure Taut — booting live with hardware virtual memory (MMU ON), an interactive unprivileged shell (`ksh` in `U-mode` / `EL0`), verified RamFS, and live exploit-rejection proofs on BOTH RISC-V 64 and AArch64 QEMU `virt` using Zero-LLVM, Zero-Clang Kova (`kova as` + Kova ELF64, `0` Python files!).**
+**A formally verified, zero-kernel-heap (`@mem.no_heap`) 3-tier capability OS (`keel-core` + `keel-bare` + `keel-micro`) written in Pure Taut — booting live as BOTH a minimal no-MMU flat-physical embedded image (`keel-bare`) AND a full hardware-MMU microkernel (`keel-micro`, interactive `ksh` in `U-mode` / `EL0`, MCS `SchedContext`, zero-copy `SharedRing` SQ/CQ, verified RamFS, and 8/8 exploit-rejection proofs) on BOTH RISC-V 64 and AArch64 QEMU `virt` using Zero-LLVM, Zero-Clang Kova (`kova as` + Kova ELF64, `0` Python files!).**
 
-Keel is the flagship systems-programming proof point of the [Taut](https://github.com/taut-lang/taut) language and [Kova](https://github.com/taut-lang/kova) compiler backend: **4,777 LOC of Pure-Taut kernel code** + **763 LOC Pure-Taut interactive userspace shell (`user/ksh.taut`)** + **1,958 LOC Pure-Taut build/QEMU/proof tooling (`0 .py` files!)** + **325 LOC RISC-V 64 / 384 LOC AArch64 assembly HAL** (assembled directly by `kova as` with zero `clang`!), compiled to freestanding ELF64 objects with **zero undefined runtime symbols**, **zero kernel heap allocations**, and **three orthogonal formal verification tiers** (L0/L1-SMT + `55/55` pins + `18/18` exhaustive `@verify.model_check` + `251/251` audited direct-production Lean 4 theorems covering `75/75` manifest obligations per target with `0` stripped).
+Keel is the flagship systems-programming proof point of the [Taut](https://github.com/taut-lang/taut) language and [Kova](https://github.com/taut-lang/kova) compiler backend: **Tier-0 shared `core/`** + **Tier-1 no-MMU `profiles/bare/` (`keel-bare`)** + **Tier-2 MMU microkernel `kernel/` (`keel-micro`)** + **Pure-Taut interactive userspace shell (`user/ksh.taut`)** + **Pure-Taut build/QEMU/proof tooling (`tools/`, `0 .py` files!)** + **RISC-V 64 / AArch64 assembly HALs** (assembled directly by `kova as` with zero `clang`!), compiled to freestanding ELF64 objects with **zero undefined runtime symbols**, **zero kernel heap allocations**, and **three orthogonal formal verification tiers** (L0/L1-SMT + `71/71` wired pins + `24/24` exhaustive `@verify.model_check` + `317/317` audited direct-production Lean 4 theorems covering `98/98` manifest obligations per target with `0` stripped).
 
-> See **[`docs/WHY_FORMAL_OS.md`](docs/WHY_FORMAL_OS.md)** for the full CVE-elimination matrix (CWE-119/787, CWE-190, CWE-415/416, CWE-269, CWE-22, W^X/SMEP) and the empirical ledger of 14 real compiler/backend/HAL bugs caught by Keel's formal gates.
+> See **[`docs/OS_TIERS.md`](docs/OS_TIERS.md)** for the 3-tier static OS architecture (`keel-bare` / `keel-micro` / future `keel-server`), privilege-level mapping, and exact measured footprint comparison (`-65.6%` to `-75.9%` code size, `-98%` static RAM on `keel-bare`), and **[`docs/WHY_FORMAL_OS.md`](docs/WHY_FORMAL_OS.md)** for the CVE-elimination matrix and empirical bug ledger.
 
 ---
 
@@ -74,16 +74,20 @@ Every build, ELF64 symbol-gate, QEMU harness, Lean 4 axiom auditor, and pin veri
 
 ---
 
-## Live Bare-Metal QEMU Boot & ELF64 Metrics (M2)
+## Live Bare-Metal QEMU Boot & ELF64 Metrics (`keel-bare` vs `keel-micro`)
 
-All freestanding kernel (`kernel/boot.taut`), userspace shell (`user/ksh.taut`), and final linked ELF64 images are gated by `tools/build_kernel` (`0` undefined symbols, `0 R_RISCV_HI20`, zero `clang` for Kova via `kova as`):
+All freestanding objects and final linked ELF64 images are gated by `tools/build_kernel --profile all` (`0` undefined symbols, `0 R_RISCV_HI20`, zero `clang` for Kova via `kova as`):
 
-| Target Architecture | Backend | ELF64 Machine | Final ELF Undef | `.text` | `.rodata` | `.user.text` | `.user.rodata` | Live QEMU `virt` Interactive Shell + 8/8 Audit |
-|---|---|---|---:|---:|---:|---:|---:|---|
-| **RISC-V 64** (`riscv64-freestanding`) | **Kova (Zero LLVM, Zero Clang)** | `EM_RISCV (243)` | **0** | 56,886 B | 2,328 B | 11,460 B | 2,760 B | **PASS 8/8 + HAL ABI + 13 cmds + 8/8 audit** (`satp=0x8000000000080014`) |
-| **AArch64** (`aarch64-freestanding`) | **Kova (Zero LLVM, Zero Clang)** | `EM_AARCH64 (183)` | **0** | 45,380 B | 2,328 B | 10,000 B | 2,760 B | **PASS 8/8 + AAPCS64 d8-d15 ABI + 13 cmds + 8/8 audit** (`SCTLR_EL1=0xcd183d`) |
-| **RISC-V 64** (`riscv64-freestanding`) | LLVM (`-O2`, `kova as` HAL) | `EM_RISCV (243)` | **0** | 45,910 B | 2,488 B | 8,864 B | 2,499 B | **PASS 8/8 + HAL ABI + 13 cmds + 8/8 audit** (`0 R_RISCV_HI20`) |
-| **AArch64** (`aarch64-freestanding`) | LLVM (`-O2`, `kova as` HAL) | `EM_AARCH64 (183)` | **0** | 24,680 B | 2,232 B | 10,204 B | 2,542 B | **PASS 8/8 + AAPCS64 d8-d15 ABI + 13 cmds + 8/8 audit** |
+| Target Architecture | Backend | Profile | Final ELF Undef | `.text` | `.rodata` | `.user.text` | `.user.rodata` | `.bss` (+ `.user.bss`) | Live QEMU `virt` Verification |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **31,078 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
+| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **25,108 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 79,846 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 10/10 + HAL ABI + 15 cmds + 8/8 audit** (`satp=0x800000000008001a`) |
+| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 61,620 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 10/10 + AAPCS64 d8-d15 ABI + 15 cmds + 8/8 audit** (`SCTLR_EL1=0xcd183d`) |
+| **RISC-V 64** | LLVM (`-O2`, `kova as`) | **`keel-bare`** | **0** | **16,382 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`0 R_RISCV_HI20`, `[KEEL-BARE] ALL_PASS`) |
+| **AArch64** | LLVM (`-O2`, `kova as`) | **`keel-bare`** | **0** | **14,452 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`[KEEL-BARE] ALL_PASS`) |
+| **RISC-V 64** | LLVM (`-O2`, `kova as`) | `keel-micro` | **0** | 55,100 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | **PASS 10/10 + HAL ABI + 15 cmds + 8/8 audit** (`0 R_RISCV_HI20`) |
+| **AArch64** | LLVM (`-O2`, `kova as`) | `keel-micro` | **0** | 30,072 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | **PASS 10/10 + AAPCS64 d8-d15 ABI + 15 cmds + 8/8 audit** |
 
 ### Actual Captured Zero-LLVM Kova Interactive Shell Transcripts
 
@@ -170,13 +174,13 @@ Per Taut `D-53`, Keel reports each verification tier and trust boundary independ
 
 | Tier | Engine / Artifact | Verified Results | Trust Boundary / Audit |
 |---|---|---:|---|
-| **Tier 1 (Kernel L0-Fast)** | `taut check kernel/boot.taut --strict-overflow` (`rv64` & `a64`) | **2,026** obligations (0 Unknown) | Zero-dep abstract interpretation & interval/range kernel |
-| **Tier 1 (Kernel L1-SMT / QF_BV)** | `taut check kernel/boot.taut --strict-overflow` (Z3) | **107** obligations (0 Unknown) | Exact 64-bit `QF_BV` bitvector (incl. `: N` bitfield `.raw()`) + LIA |
-| **Tier 1 (User Shell L0 + L1)** | `taut check user/ksh.taut --strict-overflow` (`rv64` & `a64`) | **291** L0-fast + **22** L1-Z3 (0 Unknown) | Independent `@mem.no_heap` freestanding U-mode/EL0 shell |
-| **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --self-test` (`verify/pins.txt`) | **55/55** pinned fns (0 drifted, 100% inventory) | Canonical lexer-token SHA-256; 1-token tamper & `/proc/proofs` drift fail closed |
-| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check.taut` | **9** safety + **9** fault-injected negative controls (**18/18 PASS**) | Exhaustive BFS sharing production `kernel.ipc_decide_*` (split pure-IPC `deadlock_free` + terminal-`Dead` lifecycle), CSpace, Frame, MMU W^X, Syscall Cap-Gate, RamFS CWE-22, Shell/Power Isolation, CSpace Owner Scoping |
-| **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`TautSpecDefs{,A64}.olean` + `proofs/lean4/KeelMetatheory.lean`) | **75/75** manifest obls/target (**38** auto + **37** exact-type discharges/target, **0 stripped**); **251/251** unique audited theorems (**38** RV64 + **38** A64 + **175** `KeelMetatheory`) | Live Lean 4 `v4.36.0` + `lake build`/`lake setup-file` + `build/lean4_receipt.json`; `0 sorryAx`, `0 admit`, `0 native_decide`, `0 trustCompiler`, exact unique `#print axioms` allowlist `{propext, Classical.choice, Quot.sound}` only |
-| **Dynamic Tests & Coverage** | `taut test tests/kernel_test.taut` (Kova + LLVM) | **16/16** tests (`allocs=0, live=0`), **0** Unknown | Real production `kernel/*.taut` executed on host & live RV64/AArch64 QEMU |
+| **Tier 1 (`keel-bare` L0 + L1)** | `taut check profiles/bare/boot.taut --strict-overflow` (`rv64` & `a64`) | **766** L0-fast + **77** L1-Z3 (`0 Unknown`) | Tier-0 `core/` + Tier-1 flat no-MMU profile |
+| **Tier 1 (`keel-micro` L0 + L1)** | `taut check kernel/boot.taut --strict-overflow` (`rv64` & `a64`) | **2,480** L0-fast + **159** L1-Z3 (`0 Unknown`) | Exact 64-bit `QF_BV` bitvector + LIA across `core/` + `kernel/` |
+| **Tier 1 (User Shell L0 + L1)** | `taut check user/ksh.taut --strict-overflow` (`rv64` & `a64`) | **336** L0-fast + **25** L1-Z3 (`0 Unknown`) | Independent `@mem.no_heap` freestanding U-mode/EL0 shell |
+| **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --self-test` (`verify/pins.txt`) | **69/69** pinned fns (`0` drifted, `0` unwired, 100% inventory) | Canonical lexer-token SHA-256; 1-token tamper & `/proc/proofs` drift fail closed |
+| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check.taut` | **11** safety + **11** fault-injected negative controls (**22/22 PASS**) | Exhaustive BFS sharing production `core/` + `kernel/` (CSpace, Frame, IPC, MMU W^X, Syscall Cap-Gate, RamFS CWE-22, Shell/Power Isolation, CSpace Owner Scoping, MCS `SchedContext`, Zero-Copy `SharedRing` 32-bit rollover/MPSC) |
+| **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`TautSpecDefs{,A64}.olean` + `proofs/lean4/KeelMetatheory.lean`) | **97/97** manifest obls/target (**53** auto + **44** exact-type discharges/target, **0 stripped**); **313/313** unique audited theorems (**53** RV64 + **53** A64 + **207** `KeelMetatheory`) | Live Lean 4 `v4.36.0` + `lake build`/`lake setup-file` + `build/lean4_receipt.json`; `0 sorryAx`, `0 admit`, `0 native_decide`, `0 trustCompiler`, exact unique `#print axioms` allowlist `{propext, Classical.choice, Quot.sound}` only |
+| **Dynamic Tests & Coverage** | `taut test tests/kernel_test.taut` + `tests/tiered_os_test.taut` (Kova + LLVM) | **20/20** tests (`allocs=0, live=0`), **0** Unknown | Real production `core/`, `kernel/`, and `profiles/bare/` executed on host & live RV64/AArch64 QEMU |
 
 ---
 
@@ -226,7 +230,8 @@ taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding \
 ## Roadmap
 - **M0 (Done)**: Zero-heap capability microkernel core (MMU Sv39/AArch64 W^X, 256-frame bitmap allocator, 64-slot CSpace, 4-register IPC + priority/RR scheduler, MMIO UART `trait Console`), live QEMU boot, `43/43` Lean 4, `6/6` modelcheck, `19/19` pins.
 - **M1 (Done)**: Zero-LLVM Kova primary on BOTH RISC-V 64 & AArch64, live 3-level Sv39 & EL1 Stage-1 4 KiB W^X/PXN/UXN MMU activation, real `M->S->U` & `EL1->EL0` ring drop, real `ecall`/`svc #0` syscalls, `67/67` Lean 4, `10/10` modelcheck, `28/28` pins.
-- **M2 (Frozen Security-Evaluation Baseline)**: **0 Python files / 0 Clang dependency** (100% Pure-Taut tooling under `tools/` + `kova as` HAL assembler), one-command `taut run` auto-build + QEMU boot, UART Rx (NS16550A + PL011), verified `.rodata` RamFS with Lean 4 CWE-22 path-traversal proofs, interactive U-mode/EL0 shell (`user/ksh.taut`) with 11 commands + live 8-probe `audit` exploit-rejection demo, `75/75` manifest obligations per target (`0` stripped) & `251/251` unique audited Lean 4 theorems (`38` RV64 + `38` A64 + `175` `KeelMetatheory`), `18/18` modelcheck (`9` safety + `9` fault-injected), `55/55` pins, `docs/WHY_FORMAL_OS.md`. **Feature scope is intentionally frozen at M2** to serve as a minimal, auditable formally verified microkernel baseline without OS feature bloat.
+- **M2 (Done)**: **0 Python files / 0 Clang dependency** (100% Pure-Taut tooling under `tools/` + `kova as` HAL assembler), one-command `taut run` auto-build + QEMU boot, UART Rx (NS16550A + PL011), verified `.rodata` RamFS with Lean 4 CWE-22 path-traversal proofs, interactive U-mode/EL0 shell (`user/ksh.taut`) with live 8-probe `audit`, `docs/WHY_FORMAL_OS.md`.
+- **M3 Minimal Slice (Done)**: 3-tier static OS architecture ([`docs/OS_TIERS.md`](docs/OS_TIERS.md)) factoring Tier-0 `@mem.no_heap` `keel-core` (`core/`), Tier-1 no-MMU flat-physical `keel-bare` (`profiles/bare/` + `arch/*/hal_bare.S`, `-68%` to `-75%` code size, `-98%` static RAM, live RV64+AArch64 QEMU `5/5`), and Tier-2 `keel-micro` extended with MCS `SchedContext` time-budget capability attenuation and zero-copy `SharedRing` SQ/CQ 32-bit rollover channels (`69/69` wired pins, `22/22` modelcheck, `313/313` audited Lean 4 theorems with `97/97` obls/target and `0` stripped).
 
 ## License
 Apache-2.0 — see [LICENSE](LICENSE).

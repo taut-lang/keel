@@ -4,6 +4,7 @@
 // shared between runtime (`kernel/ipc.taut`), Tier-2 ModelCheck (`verify/model_check.taut`),
 // and Tier-3 Lean 4 (`proofs/lean4/KeelMetatheory.lean`).
 
+import core.*
 import std.ffi
 import std.mem
 import std.verify

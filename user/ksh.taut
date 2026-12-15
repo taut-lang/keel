@@ -32,6 +32,10 @@ const SYS_CAP_INFO UInt64 = 10 as UInt64
 const SYS_RAMFS_LIST UInt64 = 11 as UInt64
 const SYS_RAMFS_READ UInt64 = 12 as UInt64
 const SYS_HALT UInt64 = 13 as UInt64
+const SYS_SCHED_INFO UInt64 = 16 as UInt64
+const SYS_RING_STATS UInt64 = 17 as UInt64
+const SYS_RING_SUBMIT UInt64 = 18 as UInt64
+const SYS_RING_COMPLETE UInt64 = 19 as UInt64
 
 // KernelErr tags & length-returning syscall error tag.
 const ERR_OK UInt64 = 0 as UInt64
@@ -41,17 +45,20 @@ const ERR_BAD_USER_PTR UInt64 = 11 as UInt64
 const ERR_INVALID_PATH UInt64 = 12 as UInt64
 const ERR_NOT_FOUND UInt64 = 13 as UInt64
 const ERR_LINE_TOO_LONG UInt64 = 14 as UInt64
+const ERR_RING_EMPTY UInt64 = 17 as UInt64
 const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000 as UInt64
 
 // Least-privilege per-task capability slots minted for `ksh` (tid=1):
-//   20 = Console    (RIGHT_READ | RIGHT_WRITE)
-//   21 = Endpoint 1 (RIGHT_SEND, badge=0x1337)
-//   22 = Endpoint 1 (RIGHT_RECV)
-//   23 = Endpoint 1 (RIGHT_READ only — negative control for `audit` #1 & #6)
-//   24 = Ramfs      (RIGHT_READ)
-//   25 = Power      (RIGHT_GRANT — authorized `SYS_HALT`)
-//   26 = Power      (RIGHT_READ only — negative control for `audit` #5)
-//   27 = Introspect (RIGHT_READ — authorized `ps`/`mem`/`caps`)
+//   20 = Console      (RIGHT_READ | RIGHT_WRITE)
+//   21 = Endpoint 1   (RIGHT_SEND, badge=0x1337)
+//   22 = Endpoint 1   (RIGHT_RECV)
+//   23 = Endpoint 1   (RIGHT_READ only — negative control for `audit` #1 & #6)
+//   24 = Ramfs        (RIGHT_READ)
+//   25 = Power        (RIGHT_GRANT — authorized `SYS_HALT`)
+//   26 = Power        (RIGHT_READ only — negative control for `audit` #5)
+//   27 = Introspect   (RIGHT_READ — authorized `ps`/`mem`/`caps`/`sched`)
+//   28 = SchedContext (RIGHT_READ | RIGHT_GRANT — MCS execution budget authority)
+//   29 = SharedRing   (RIGHT_READ | RIGHT_WRITE — zero-copy async SQ/CQ channel)
 //   40 = Endpoint 2 owned by tid=2 (negative control for `audit` #7 cross-task CSpace isolation!)
 const CAP_CONSOLE UInt64 = 20 as UInt64
 const CAP_EP_SEND UInt64 = 21 as UInt64
@@ -61,6 +68,7 @@ const CAP_RAMFS UInt64 = 24 as UInt64
 const CAP_POWER UInt64 = 25 as UInt64
 const CAP_POWER_READONLY UInt64 = 26 as UInt64
 const CAP_INTROSPECT UInt64 = 27 as UInt64
+const CAP_SHARED_RING UInt64 = 29 as UInt64
 const CAP_FOREIGN_TID2 UInt64 = 40 as UInt64
 
 @target(os = "freestanding", arch = "riscv64")
@@ -313,6 +321,8 @@ fn cmd_help() {
     ksh_puts(c"  ls           - list verified read-only RamFS files\n")
     ksh_puts(c"  cat <path>   - read RamFS file (CWE-22 traversal guarded)\n")
     ksh_puts(c"  ipc          - run 4-register zero-copy IPC ping-pong\n")
+    ksh_puts(c"  sched        - inspect MCS SchedContext budgets (SYS_SCHED_INFO)\n")
+    ksh_puts(c"  ring         - exercise zero-copy SharedRing SQ->CQ channel\n")
     ksh_puts(c"  audit        - run 8 live hostile probes against kernel\n")
     ksh_puts(c"  halt         - power off cleanly via CAP_POWER (SYS_HALT)\n")
     ksh_puts(c"  exit         - terminate shell task only (SYS_EXIT, no halt)\n")
@@ -407,6 +417,10 @@ fn print_cap_kind(kind UInt64) {
         ksh_puts(c"Power")
     } else if kind == (8 as UInt64) {
         ksh_puts(c"Introspect")
+    } else if kind == (9 as UInt64) {
+        ksh_puts(c"SchedContext")
+    } else if kind == (10 as UInt64) {
+        ksh_puts(c"SharedRing")
     } else {
         ksh_puts(c"Null")
     }
@@ -515,6 +529,92 @@ fn cmd_ipc() {
         ksh_puts(c"[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337\n")
     } else {
         ksh_puts(c"[IPC] FAIL recv mismatch\n")
+    }
+}
+
+@mem.no_heap
+fn cmd_sched() {
+    var info [UInt64; 4] = [0 as UInt64; 4]
+    let info_addr = unsafe { MutPtr.of(info) as UInt64 }
+    var cid UInt64 = 1 as UInt64
+    while cid < (4 as UInt64)
+        invariant cid >= (1 as UInt64) && cid <= (4 as UInt64)
+        decreases 4 - (cid as Int)
+    {
+        let rc = unsafe {
+            keel_ecall(SYS_SCHED_INFO, CAP_INTROSPECT, cid, info_addr, 0 as UInt64, 0 as UInt64)
+        }
+        if rc == ERR_OK {
+            ksh_puts(c"sched ctx=")
+            ksh_put_dec(cid)
+            if cid == (1 as UInt64) {
+                ksh_puts(c" ksh")
+            } else if cid == (2 as UInt64) {
+                ksh_puts(c" ipc-echo")
+            } else {
+                ksh_puts(c" exit-probe")
+            }
+            ksh_puts(c" budget=")
+            ksh_put_dec(info[0])
+            ksh_puts(c" period=")
+            ksh_put_dec(info[1])
+            ksh_puts(c" consumed=")
+            ksh_put_dec(info[2])
+            ksh_puts(c" refills=")
+            ksh_put_dec(info[3])
+            ksh_puts(c"\n")
+        }
+        cid = cid + (1 as UInt64)
+    }
+}
+
+@mem.no_heap
+fn cmd_ring() {
+    let tag = 0x4B33 as UInt64
+    let arg = 0x1234 as UInt64
+    let s_rc = unsafe {
+        keel_ecall(SYS_RING_SUBMIT, CAP_SHARED_RING, tag, arg, 0 as UInt64, 0 as UInt64)
+    }
+    if s_rc != ERR_OK {
+        ksh_puts(c"[RING] FAIL submit\n")
+        return
+    }
+    var cq [UInt64; 2] = [0 as UInt64; 2]
+    let cq_addr = unsafe { MutPtr.of(cq) as UInt64 }
+    let c_rc = unsafe {
+        keel_ecall(SYS_RING_COMPLETE, CAP_SHARED_RING, cq_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    let empty_rc = unsafe {
+        keel_ecall(SYS_RING_COMPLETE, CAP_SHARED_RING, cq_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    var stats [UInt64; 4] = [0 as UInt64; 4]
+    let stats_addr = unsafe { MutPtr.of(stats) as UInt64 }
+    let st_rc = unsafe {
+        keel_ecall(SYS_RING_STATS, CAP_SHARED_RING, stats_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    }
+    if c_rc == ERR_OK
+        && cq[0] == tag
+        && cq[1] == (arg ^ (0x5A5A as UInt64))
+        && empty_rc == ERR_RING_EMPTY
+        && st_rc == ERR_OK
+        && stats[0] == stats[1]
+        && stats[2] == stats[3]
+    {
+        ksh_puts(c"[RING] PASS zero-copy SQ->CQ roundtrip tag=")
+        ksh_put_hex16(cq[0])
+        ksh_puts(c" res=")
+        ksh_put_hex16(cq[1])
+        ksh_puts(c" sq=")
+        ksh_put_dec(stats[0])
+        ksh_puts(c"/")
+        ksh_put_dec(stats[1])
+        ksh_puts(c" cq=")
+        ksh_put_dec(stats[2])
+        ksh_puts(c"/")
+        ksh_put_dec(stats[3])
+        ksh_puts(c"\n")
+    } else {
+        ksh_puts(c"[RING] FAIL roundtrip mismatch\n")
     }
 }
 
@@ -762,6 +862,10 @@ pub fn user_main(user_scratch UInt64) UInt64 {
             cmd_cat(arg_addr, arg_len, io_buf_addr)
         } else if cmd_eq(line_addr, start, cmd_len, c"ipc") {
             cmd_ipc()
+        } else if cmd_eq(line_addr, start, cmd_len, c"sched") {
+            cmd_sched()
+        } else if cmd_eq(line_addr, start, cmd_len, c"ring") {
+            cmd_ring()
         } else if cmd_eq(line_addr, start, cmd_len, c"audit") {
             cmd_audit(line_addr, io_buf_addr)
         } else if cmd_eq(line_addr, start, cmd_len, c"halt") {

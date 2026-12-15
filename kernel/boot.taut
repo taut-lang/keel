@@ -2,6 +2,7 @@
 // Compiled with `--lib obj --no-runtime` (zero libc, zero Taut hosted runtime, zero kernel heap).
 // Re-enables `@codegen.link_section(".text.boot")` (DEF-69 closed in Kova) and native `.tag()` (DEF-63/64 closed).
 
+pub import core.*
 import std.ffi
 import std.mem
 import std.verify
@@ -216,6 +217,82 @@ fn run_test_rodata_zero_heap(kmem_bytes UInt64) UInt64 {
     0 as UInt64
 }
 
+@mem.no_heap
+fn run_test_sched_ctx(kmem MutPtr[UInt64]) UInt64 {
+    sched_ctx_init_all(kmem)
+    let p_id = SchedCtxId.from(0 as UInt64)
+    let c_id = SchedCtxId.from(1 as UInt64)
+    if sched_ctx_create(kmem, p_id, 200 as UInt64, 100 as UInt64).tag() != KernelErr.PermDenied.tag() {
+        return 53 as UInt64
+    }
+    if sched_ctx_create(kmem, p_id, 100 as UInt64, 1000 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 54 as UInt64
+    }
+    if sched_ctx_charge(kmem, p_id, 100 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 55 as UInt64
+    }
+    if sched_ctx_charge(kmem, p_id, 1 as UInt64).tag() != KernelErr.BudgetExhausted.tag() {
+        return 56 as UInt64
+    }
+    if sched_ctx_refill(kmem, p_id, 500 as UInt64).tag() != KernelErr.WouldBlock.tag() {
+        return 57 as UInt64
+    }
+    if sched_ctx_refill(kmem, p_id, 1000 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 58 as UInt64
+    }
+    if sched_ctx_derive(kmem, p_id, c_id, 150 as UInt64, 2000 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 59 as UInt64
+    }
+    if sched_ctx_get_budget(kmem, c_id) != (100 as UInt64) || sched_ctx_get_period(kmem, c_id) != (2000 as UInt64) {
+        return 60 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn run_test_shared_ring(kmem MutPtr[UInt64]) UInt64 {
+    if ring_init_at(kmem, RING_SQ_OFF, RingIdx.from(0xFFFFFFFE as UInt64)).tag() != KernelErr.Ok.tag() {
+        return 62 as UInt64
+    }
+    if ring_push(kmem, RING_SQ_OFF, 1 as UInt64, 0xAA as UInt64).tag() != KernelErr.Ok.tag()
+        || ring_push(kmem, RING_SQ_OFF, 2 as UInt64, 0xBB as UInt64).tag() != KernelErr.Ok.tag()
+        || ring_push(kmem, RING_SQ_OFF, 3 as UInt64, 0xCC as UInt64).tag() != KernelErr.Ok.tag()
+    {
+        return 63 as UInt64
+    }
+    // Head=0xFFFFFFFE, Tail=0x00000001 across exact 32-bit wraparound -> len must equal 3!
+    if ring_len(kmem, RING_SQ_OFF) != (3 as UInt64) {
+        return 64 as UInt64
+    }
+    if ring_peek(kmem, RING_SQ_OFF, 0) != (1 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag() {
+        return 65 as UInt64
+    }
+    if ring_peek(kmem, RING_SQ_OFF, 0) != (2 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag() {
+        return 66 as UInt64
+    }
+    if ring_peek(kmem, RING_SQ_OFF, 0) != (3 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag() {
+        return 67 as UInt64
+    }
+    if ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.RingEmpty.tag() {
+        return 68 as UInt64
+    }
+    ring_init_sq_cq(kmem)
+    let mc0 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
+    if mc0 >= RING_CURSOR_MAX
+        || ring_mpsc_write_slot(kmem, RING_SQ_OFF, mc0, 0x10 as UInt64, 0x20 as UInt64).tag() != KernelErr.Ok.tag()
+        || ring_mpsc_try_publish(kmem, RING_SQ_OFF, mc0).tag() != KernelErr.Ok.tag()
+        || ring_process_sq_to_cq_one(kmem).tag() != KernelErr.Ok.tag()
+        || ring_peek(kmem, RING_CQ_OFF, 1) != ((0x20 as UInt64) ^ (0x5A5A as UInt64))
+        || ring_pop_advance(kmem, RING_CQ_OFF).tag() != KernelErr.Ok.tag()
+    {
+        return 69 as UInt64
+    }
+    0 as UInt64
+}
+
 // KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
 // ONLY an exclusive authorized `TRAP_RET_HALT_TAG` (`trap_ret_is_machine_halt(ret)`) may
 // trigger machine poweroff (`0` or `80 + exit_code`); `TRAP_RET_EXIT_TAG` (`SYS_EXIT`),
@@ -311,6 +388,8 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
 
     cspace_init(kmem)
     ipc_init(kmem)
+    sched_ctx_init_all(kmem)
+    ring_init_sq_cq(kmem)
     kmem_store(kmem, STAT_SYSCALL_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_CAP_DENY_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_BAD_PTR_COUNT, 0 as UInt64)
@@ -326,18 +405,44 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
     if t1.tag() != KernelErr.Ok.tag() || t2.tag() != KernelErr.Ok.tag() || t3.tag() != KernelErr.Ok.tag() {
         return 71 as UInt64
     }
-    // Mint per-task scoped least-privilege capability slots (KEEL-02):
+    // Provision MCS SchedContexts (root ctx=1 for ksh + monotonically derived ctx=2,3)
+    let sc1 = sched_ctx_create(kmem, SchedCtxId.from(1 as UInt64), 100 as UInt64, 1000 as UInt64)
+    let sc1_chg = sched_ctx_charge(kmem, SchedCtxId.from(1 as UInt64), 10 as UInt64)
+    let sc2 = sched_ctx_derive(
+        kmem,
+        SchedCtxId.from(1 as UInt64),
+        SchedCtxId.from(2 as UInt64),
+        50 as UInt64,
+        1000 as UInt64
+    )
+    let sc3 = sched_ctx_derive(
+        kmem,
+        SchedCtxId.from(1 as UInt64),
+        SchedCtxId.from(3 as UInt64),
+        25 as UInt64,
+        1000 as UInt64
+    )
+    if sc1.tag() != KernelErr.Ok.tag()
+        || sc1_chg.tag() != KernelErr.Ok.tag()
+        || sc2.tag() != KernelErr.Ok.tag()
+        || sc3.tag() != KernelErr.Ok.tag()
+    {
+        return 71 as UInt64
+    }
+    // Mint per-task scoped least-privilege capability slots (KEEL-02 + M3):
     //   `ksh` (tid=1):
-    //     slot 20: Console    (RIGHT_READ | RIGHT_WRITE) -> UART Rx + Tx
-    //     slot 21: Endpoint 1 (RIGHT_SEND, badge=0x1337) -> authorized IPC send
-    //     slot 22: Endpoint 1 (RIGHT_RECV)               -> authorized IPC recv
-    //     slot 23: Endpoint 1 (RIGHT_READ only)          -> negative-control cap (`audit` #1)
-    //     slot 24: Ramfs      (RIGHT_READ)               -> read-only `.rodata` RamFS
-    //     slot 25: Power      (RIGHT_GRANT)              -> authorized `SYS_HALT`
-    //     slot 26: Power      (RIGHT_READ only)          -> negative-control cap (`audit` #5)
-    //     slot 27: Introspect (RIGHT_READ)               -> authorized `ps`/`mem`/`caps`
+    //     slot 20: Console      (RIGHT_READ | RIGHT_WRITE) -> UART Rx + Tx
+    //     slot 21: Endpoint 1   (RIGHT_SEND, badge=0x1337) -> authorized IPC send
+    //     slot 22: Endpoint 1   (RIGHT_RECV)               -> authorized IPC recv
+    //     slot 23: Endpoint 1   (RIGHT_READ only)          -> negative-control cap (`audit` #1)
+    //     slot 24: Ramfs        (RIGHT_READ)               -> read-only `.rodata` RamFS
+    //     slot 25: Power        (RIGHT_GRANT)              -> authorized `SYS_HALT`
+    //     slot 26: Power        (RIGHT_READ only)          -> negative-control cap (`audit` #5)
+    //     slot 27: Introspect   (RIGHT_READ)               -> authorized `ps`/`mem`/`caps`/`sched`
+    //     slot 28: SchedContext (RIGHT_READ | RIGHT_GRANT) -> MCS execution budget authority
+    //     slot 29: SharedRing   (RIGHT_READ | RIGHT_WRITE) -> zero-copy async SQ/CQ channel
     //   `ipc-echo` (tid=2):
-    //     slot 40: Endpoint 2 (RIGHT_SEND | RIGHT_RECV)  -> foreign slot for cross-task isolation probe!
+    //     slot 40: Endpoint 2   (RIGHT_SEND | RIGHT_RECV)  -> foreign slot for cross-task isolation probe!
     let c20 = cspace_mint_root(kmem, 1, 20, CapKind.Console, 0 as UInt64, RIGHT_READ | RIGHT_WRITE, 0 as UInt64)
     let c21 = cspace_mint_root(kmem, 1, 21, CapKind.Endpoint, 1 as UInt64, RIGHT_SEND, 0x1337 as UInt64)
     let c22 = cspace_mint_root(kmem, 1, 22, CapKind.Endpoint, 1 as UInt64, RIGHT_RECV, 0 as UInt64)
@@ -346,6 +451,8 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
     let c25 = cspace_mint_root(kmem, 1, 25, CapKind.Power, 0 as UInt64, RIGHT_GRANT, 0 as UInt64)
     let c26 = cspace_mint_root(kmem, 1, 26, CapKind.Power, 0 as UInt64, RIGHT_READ, 0 as UInt64)
     let c27 = cspace_mint_root(kmem, 1, 27, CapKind.Introspect, 0 as UInt64, RIGHT_READ, 0 as UInt64)
+    let c28 = cspace_mint_root(kmem, 1, 28, CapKind.SchedContext, 1 as UInt64, RIGHT_READ | RIGHT_GRANT, 0 as UInt64)
+    let c29 = cspace_mint_root(kmem, 1, 29, CapKind.SharedRing, 0 as UInt64, RIGHT_READ | RIGHT_WRITE, 0 as UInt64)
     let c40 = cspace_mint_root(kmem, 2, 40, CapKind.Endpoint, 2 as UInt64, RIGHT_SEND | RIGHT_RECV, 0x2222 as UInt64)
     if c20.tag() != KernelErr.Ok.tag()
         || c21.tag() != KernelErr.Ok.tag()
@@ -355,6 +462,8 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
         || c25.tag() != KernelErr.Ok.tag()
         || c26.tag() != KernelErr.Ok.tag()
         || c27.tag() != KernelErr.Ok.tag()
+        || c28.tag() != KernelErr.Ok.tag()
+        || c29.tag() != KernelErr.Ok.tag()
         || c40.tag() != KernelErr.Ok.tag()
     {
         return 72 as UInt64
@@ -517,6 +626,26 @@ pub fn keel_main_body(
     console_puts(con, c"[KEEL] PASS zero_heap (0 allocs, .rodata c/b literals, 8 KiB static .bss)")
     console_put_nl(con)
 
+    let r_sc = run_test_sched_ctx(kmem)
+    if r_sc != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL sched_ctx code=")
+        console_put_hex(con, r_sc)
+        console_put_nl(con)
+        return r_sc
+    }
+    console_puts(con, c"[KEEL] PASS sched_ctx (MCS budget<=period + BudgetExhausted + monotonic attenuation)")
+    console_put_nl(con)
+
+    let r_rg = run_test_shared_ring(kmem)
+    if r_rg != (0 as UInt64) {
+        console_puts(con, c"[KEEL] FAIL shared_ring code=")
+        console_put_hex(con, r_rg)
+        console_put_nl(con)
+        return r_rg
+    }
+    console_puts(con, c"[KEEL] PASS shared_ring (zero-copy SharedRing wrap-safe SPSC/MPSC + SQ->CQ)")
+    console_put_nl(con)
+
     // M1 Test 7: Build 3-level 4 KiB W^X + U/K-isolated page tables & enable hardware MMU!
     let mmu_ctrl = arch_build_and_enable_mmu(boot_info_addr)
     if mmu_ctrl == (0 as UInt64) {
@@ -551,7 +680,7 @@ pub fn keel_main_body(
     console_put_hex(con, kmem_load(kmem, STAT_BAD_PATH_COUNT))
     console_put_nl(con)
 
-    console_puts(con, c"[KEEL] ALL_PASS tests=8/8 arch_id=")
+    console_puts(con, c"[KEEL] ALL_PASS tests=10/10 arch_id=")
     console_put_hex(con, arch_id_code())
     console_put_nl(con)
     0 as UInt64

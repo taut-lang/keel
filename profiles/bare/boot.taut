@@ -1,0 +1,371 @@
+// Keel Bare Profile (Tier 1: `keel-bare`) — Minimal No-MMU, Single-Core, Zero-Thread Embedded/MCU Image
+// Imports ONLY Tier-0 `core.*` (ZERO MMU page tables, ZERO virtual-address translation, ZERO frame allocator,
+// ZERO scheduler/IPC/trap overhead, ZERO userspace shell, ZERO heap allocations `@mem.no_heap`).
+
+import core.*
+import std.ffi
+import std.mem
+
+@mem.no_heap
+fn bare_test_cap(kmem MutPtr[UInt64]) UInt64 {
+    cspace_init(kmem)
+    let root_rights = RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT
+    let e0 = cspace_mint_root(kmem, 0, 0, CapKind.Console, 0 as UInt64, root_rights, 0 as UInt64)
+    if e0.tag() != KernelErr.Ok.tag() {
+        return 11 as UInt64
+    }
+    // Cross-owner denial check
+    if cspace_check(kmem, 1, 0, CapKind.Console, RIGHT_READ).tag() != KernelErr.PermDenied.tag() {
+        return 12 as UInt64
+    }
+    // Monotonic attenuation: requesting EXEC (not in parent) must be stripped
+    let e1 = cspace_derive(kmem, 0, 0, 1, RIGHT_READ | RIGHT_EXEC | RIGHT_GRANT, 0xB007 as UInt64)
+    if e1.tag() != KernelErr.Ok.tag() {
+        return 13 as UInt64
+    }
+    let r1 = cspace_get_rights(kmem, 1)
+    if (r1 & (~root_rights)) != (0 as UInt64) || r1 != (RIGHT_READ | RIGHT_GRANT) {
+        return 14 as UInt64
+    }
+    let e2 = cspace_derive(kmem, 0, 1, 2, RIGHT_READ, 0xDEAD as UInt64)
+    if e2.tag() != KernelErr.Ok.tag() || cspace_get_badge(kmem, 2) != (0xB007 as UInt64) {
+        return 15 as UInt64
+    }
+    // Transitive revocation sweeps direct child (1) + grandchild (2), leaving root (0) intact
+    let rev = cspace_revoke_children(kmem, 0, 0)
+    if rev != 2 || !cspace_is_valid(kmem, 0) || cspace_is_valid(kmem, 1) || cspace_is_valid(kmem, 2) {
+        return 16 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn bare_test_ring(kmem MutPtr[UInt64]) UInt64 {
+    // 1. Test wraparound across exact 32-bit io_uring rollover (`0xFFFFFFFC -> 0x00000002`)!
+    let wrap_base = RingIdx.from(0xFFFFFFFC as UInt64)
+    if ring_init_at(kmem, RING_SQ_OFF, wrap_base).tag() != KernelErr.Ok.tag() {
+        return 21 as UInt64
+    }
+    if ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
+        return 22 as UInt64
+    }
+    if ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.RingEmpty.tag() {
+        return 23 as UInt64
+    }
+    var i UInt64 = 0 as UInt64
+    while i < (16 as UInt64)
+        invariant i <= (16 as UInt64)
+        decreases 16 - (i as Int)
+    {
+        let err = ring_push(kmem, RING_SQ_OFF, i + (100 as UInt64), i * (7 as UInt64))
+        if err.tag() != KernelErr.Ok.tag() {
+            return 24 as UInt64
+        }
+        i = i + (1 as UInt64)
+    }
+    if ring_len(kmem, RING_SQ_OFF) != (16 as UInt64) {
+        return 25 as UInt64
+    }
+    // 17th push MUST fail closed with `RingFull` without corrupting slot 0!
+    if ring_push(kmem, RING_SQ_OFF, 999 as UInt64, 999 as UInt64).tag() != KernelErr.RingFull.tag() {
+        return 26 as UInt64
+    }
+    // Verify exact FIFO payload recovery across the wrap boundary
+    var j UInt64 = 0 as UInt64
+    while j < (16 as UInt64)
+        invariant j <= (16 as UInt64)
+        decreases 16 - (j as Int)
+    {
+        let w0 = ring_peek(kmem, RING_SQ_OFF, 0)
+        let w1 = ring_peek(kmem, RING_SQ_OFF, 1)
+        if w0 != (j + (100 as UInt64)) || w1 != (j * (7 as UInt64)) {
+            return 27 as UInt64
+        }
+        if ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag() {
+            return 28 as UInt64
+        }
+        j = j + (1 as UInt64)
+    }
+    if ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
+        return 29 as UInt64
+    }
+    // 2. Verify MPSC atomic CAS slot reservation & ordered release publication across rollover
+    if ring_init_at(kmem, RING_SQ_OFF, RingIdx.from(0xFFFFFFFF as UInt64)).tag() != KernelErr.Ok.tag() {
+        return 34 as UInt64
+    }
+    let c0 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
+    let c1 = ring_mpsc_try_claim(kmem, RING_SQ_OFF)
+    if c0 != (0xFFFFFFFF as UInt64) || c1 != (0x100000000 as UInt64) || ring_len(kmem, RING_SQ_OFF) != (0 as UInt64) {
+        return 35 as UInt64
+    }
+    if ring_mpsc_write_slot(kmem, RING_SQ_OFF, c1, 0xB1 as UInt64, 0x22 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 36 as UInt64
+    }
+    if ring_mpsc_write_slot(kmem, RING_SQ_OFF, c0, 0xA0 as UInt64, 0x11 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 37 as UInt64
+    }
+    if ring_mpsc_try_publish(kmem, RING_SQ_OFF, c1).tag() != KernelErr.WouldBlock.tag() {
+        return 38 as UInt64
+    }
+    if ring_mpsc_try_publish(kmem, RING_SQ_OFF, c0).tag() != KernelErr.Ok.tag()
+        || ring_mpsc_try_publish(kmem, RING_SQ_OFF, c1).tag() != KernelErr.Ok.tag()
+    {
+        return 39 as UInt64
+    }
+    if ring_peek(kmem, RING_SQ_OFF, 0) != (0xA0 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag()
+        || ring_peek(kmem, RING_SQ_OFF, 0) != (0xB1 as UInt64)
+        || ring_pop_advance(kmem, RING_SQ_OFF).tag() != KernelErr.Ok.tag()
+    {
+        return 40 as UInt64
+    }
+    // 3. Verify zero-copy SQ -> CQ roundtrip stub
+    ring_init_sq_cq(kmem)
+    if ring_push(kmem, RING_SQ_OFF, 0x42 as UInt64, 0x1234 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 30 as UInt64
+    }
+    if ring_process_sq_to_cq_one(kmem).tag() != KernelErr.Ok.tag() {
+        return 31 as UInt64
+    }
+    if ring_peek(kmem, RING_CQ_OFF, 0) != (0x42 as UInt64)
+        || ring_peek(kmem, RING_CQ_OFF, 1) != ((0x1234 as UInt64) ^ (0x5A5A as UInt64))
+    {
+        return 32 as UInt64
+    }
+    if ring_pop_advance(kmem, RING_CQ_OFF).tag() != KernelErr.Ok.tag() {
+        return 33 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn bare_test_sched_ctx(kmem MutPtr[UInt64]) UInt64 {
+    sched_ctx_init_all(kmem)
+    let root_id = SchedCtxId.from(0 as UInt64)
+    let child_id = SchedCtxId.from(1 as UInt64)
+    // Reject invalid budget > period
+    if sched_ctx_create(kmem, root_id, 200 as UInt64, 100 as UInt64).tag() != KernelErr.PermDenied.tag() {
+        return 41 as UInt64
+    }
+    // Create valid MCS context: budget=100, period=1000 (10% CPU bandwidth)
+    if sched_ctx_create(kmem, root_id, 100 as UInt64, 1000 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 42 as UInt64
+    }
+    if sched_ctx_charge(kmem, root_id, 60 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 43 as UInt64
+    }
+    if sched_ctx_charge(kmem, root_id, 40 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 44 as UInt64
+    }
+    // Overrun MUST fail closed with `BudgetExhausted` (preemption required)!
+    if sched_ctx_charge(kmem, root_id, 1 as UInt64).tag() != KernelErr.BudgetExhausted.tag() {
+        return 45 as UInt64
+    }
+    if sched_ctx_get_consumed(kmem, root_id) != (100 as UInt64) {
+        return 46 as UInt64
+    }
+    // Premature refill (`elapsed < period`) MUST fail with `WouldBlock`!
+    if sched_ctx_refill(kmem, root_id, 999 as UInt64).tag() != KernelErr.WouldBlock.tag() {
+        return 47 as UInt64
+    }
+    // Full period refill resets consumed=0 and increments refill_count
+    if sched_ctx_refill(kmem, root_id, 1000 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 48 as UInt64
+    }
+    if sched_ctx_get_consumed(kmem, root_id) != (0 as UInt64) || sched_ctx_get_refills(kmem, root_id) != (1 as UInt64) {
+        return 49 as UInt64
+    }
+    // Monotonic delegation: requesting shorter period (500 < 1000) MUST fail closed!
+    if sched_ctx_derive(kmem, root_id, child_id, 50 as UInt64, 500 as UInt64).tag() != KernelErr.PermDenied.tag() {
+        return 50 as UInt64
+    }
+    // Valid monotonic delegation: requesting budget=150 > parent=100 over period=2000 clamps to 100/2000 (5% <= 10%)!
+    if sched_ctx_derive(kmem, root_id, child_id, 150 as UInt64, 2000 as UInt64).tag() != KernelErr.Ok.tag() {
+        return 51 as UInt64
+    }
+    if sched_ctx_get_budget(kmem, child_id) != (100 as UInt64)
+        || sched_ctx_get_period(kmem, child_id) != (2000 as UInt64) {
+        return 52 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn bare_test_ramfs() UInt64 {
+    let p_motd = c"/etc/motd"
+    let p_proofs = c"/proc/proofs"
+    let p_trav = c"/etc/../kernel"
+    let p_dot = c"/etc/./motd"
+    let p_dbl = c"//etc/motd"
+    if ramfs_validate_and_lookup_flat(p_motd as UInt64, 9 as UInt64) != 0 {
+        return 61 as UInt64
+    }
+    if ramfs_validate_and_lookup_flat(p_proofs as UInt64, 12 as UInt64) != 2 {
+        return 62 as UInt64
+    }
+    if ramfs_validate_and_lookup_flat(p_trav as UInt64, 14 as UInt64) != -2 {
+        return 63 as UInt64
+    }
+    if ramfs_validate_and_lookup_flat(p_dot as UInt64, 11 as UInt64) != -2 {
+        return 64 as UInt64
+    }
+    if ramfs_validate_and_lookup_flat(p_dbl as UInt64, 10 as UInt64) != -2 {
+        return 65 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+fn bare_test_zero_heap(arena_bytes UInt64) UInt64 {
+    let sig = b"KEELB0"
+    if sig.len() != 6 || sig[0] != (75 as UInt8) || sig[4] != (66 as UInt8) || sig[5] != (48 as UInt8) {
+        return 71 as UInt64
+    }
+    if arena_bytes < KMEM_MIN_BYTES {
+        return 72 as UInt64
+    }
+    0 as UInt64
+}
+
+@mem.no_heap
+pub pure fn keel_bare_magic_value() UInt64 {
+    0x4B45454C42415245 as UInt64
+}
+
+@target(os = "freestanding")
+@ffi.export
+@codegen.link_section(".text.boot")
+@codegen.used
+@mem.no_heap
+pub pure fn keel_bare_magic() UInt64 {
+    keel_bare_magic_value()
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn keel_bare_magic() UInt64 {
+    keel_bare_magic_value()
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn keel_bare_magic() UInt64 {
+    keel_bare_magic_value()
+}
+
+@mem.no_heap
+pub fn keel_bare_main_body(
+    cpu_id UInt64,
+    dtb_addr UInt64,
+    arena_addr UInt64,
+    arena_bytes UInt64,
+) UInt64 {
+    let con = MmioUart.from(arch_uart_base())
+    console_puts(con, c"[KEEL-BARE] BOOT profile=bare mmu=off threads=0 arch=")
+    console_puts(con, arch_name_cstr())
+    console_puts(con, c" cpu=")
+    console_put_hex(con, cpu_id)
+    console_puts(con, c" dtb=")
+    console_put_hex(con, dtb_addr)
+    console_puts(con, c" arena=")
+    console_put_hex(con, arena_addr)
+    console_put_nl(con)
+
+    if arena_addr == (0 as UInt64) || arena_bytes < KMEM_MIN_BYTES {
+        console_puts(con, c"[KEEL-BARE] FAIL bad_arena")
+        console_put_nl(con)
+        return 1 as UInt64
+    }
+    let kmem = arena_addr as MutPtr[UInt64]
+
+    let r1 = bare_test_cap(kmem)
+    if r1 != (0 as UInt64) {
+        console_puts(con, c"[KEEL-BARE] FAIL cap code=")
+        console_put_hex(con, r1)
+        console_put_nl(con)
+        return r1
+    }
+    console_puts(con, c"[KEEL-BARE] PASS cap (monotonic attenuation + owner scoping + transitive revoke)")
+    console_put_nl(con)
+
+    let r2 = bare_test_ring(kmem)
+    if r2 != (0 as UInt64) {
+        console_puts(con, c"[KEEL-BARE] FAIL ring code=")
+        console_put_hex(con, r2)
+        console_put_nl(con)
+        return r2
+    }
+    console_puts(con, c"[KEEL-BARE] PASS ring (zero-copy SharedRing wrap-safe SPSC/MPSC + full/empty bounds)")
+    console_put_nl(con)
+
+    let r3 = bare_test_sched_ctx(kmem)
+    if r3 != (0 as UInt64) {
+        console_puts(con, c"[KEEL-BARE] FAIL sched_ctx code=")
+        console_put_hex(con, r3)
+        console_put_nl(con)
+        return r3
+    }
+    console_puts(con, c"[KEEL-BARE] PASS sched_ctx (MCS budget<=period + BudgetExhausted + monotonic attenuation)")
+    console_put_nl(con)
+
+    let r4 = bare_test_ramfs()
+    if r4 != (0 as UInt64) {
+        console_puts(con, c"[KEEL-BARE] FAIL ramfs code=")
+        console_put_hex(con, r4)
+        console_put_nl(con)
+        return r4
+    }
+    console_puts(con, c"[KEEL-BARE] PASS ramfs (static .rodata RamFS + CWE-22 traversal rejection)")
+    console_put_nl(con)
+
+    let r5 = bare_test_zero_heap(arena_bytes)
+    if r5 != (0 as UInt64) {
+        console_puts(con, c"[KEEL-BARE] FAIL zero_heap code=")
+        console_put_hex(con, r5)
+        console_put_nl(con)
+        return r5
+    }
+    console_puts(con, c"[KEEL-BARE] PASS zero_heap (0 allocs, flat physical HAL, 0 MMU, 0 page tables)")
+    console_put_nl(con)
+
+    console_puts(con, c"[KEEL-BARE] ALL_PASS tests=5/5 arch_id=")
+    console_put_hex(con, arch_id_code())
+    console_put_nl(con)
+    0 as UInt64
+}
+
+@target(os = "freestanding")
+@ffi.export
+@codegen.link_section(".text.boot")
+@codegen.used
+@mem.no_heap
+pub fn keel_bare_main(
+    cpu_id UInt64,
+    dtb_addr UInt64,
+    arena_addr UInt64,
+    arena_bytes UInt64,
+) UInt64 {
+    keel_bare_main_body(cpu_id, dtb_addr, arena_addr, arena_bytes)
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn keel_bare_main(
+    cpu_id UInt64,
+    dtb_addr UInt64,
+    arena_addr UInt64,
+    arena_bytes UInt64,
+) UInt64 {
+    keel_bare_main_body(cpu_id, dtb_addr, arena_addr, arena_bytes)
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn keel_bare_main(
+    cpu_id UInt64,
+    dtb_addr UInt64,
+    arena_addr UInt64,
+    arena_bytes UInt64,
+) UInt64 {
+    keel_bare_main_body(cpu_id, dtb_addr, arena_addr, arena_bytes)
+}

@@ -406,15 +406,85 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
     Ok(0)
 }
 
+fn build_arch_bare(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let build_dir = f"{cwd}/build"
+    discard fs.mkdir_all(build_dir)
+
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
+
+    let is_rv64 = arch == "riscv64"
+    let taut_target = if is_rv64 { "riscv64-freestanding" } else { "aarch64-freestanding" }
+    let kova_asm_target = if is_rv64 { "riscv64-elf" } else { "aarch64-elf" }
+    let e_machine = if is_rv64 { 243 } else { 183 }
+    let e_machine_name = if is_rv64 { "EM_RISCV" } else { "EM_AARCH64" }
+    let hal_s = f"{cwd}/arch/{arch}/hal_bare.S"
+    let linker_ld = f"{cwd}/arch/{arch}/linker_bare.ld"
+
+    // 1. Build Pure-Taut Tier-1 `keel-bare` (`profiles/bare/boot.taut` + `core/` ONLY — ZERO MMU/user/HAL imports!)
+    let bare_obj = f"{build_dir}/keel-bare-{arch}-{backend}.o"
+    let b_out = common.run_spawn_checked(
+        taut,
+        ["build", "profiles/bare/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", bare_obj],
+        f"taut build keel-bare ({arch}/{backend})",
+        true,
+    )?
+    if len(b_out.trim()) > 0 {
+        io.println(b_out.trim())
+    }
+    let b_audit = audit_freestanding_object(
+        bare_obj,
+        e_machine,
+        e_machine_name,
+        ["keel_bare_main", "keel_bare_magic"],
+        ".text.boot",
+        [],
+    )?
+    io.println(f"[gate] PASS bare   ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {b_audit.obj_bytes} B, {b_audit.defined_count} defined, hal_imports={len(b_audit.hal_undef)}, .text.boot={b_audit.req_sec_bytes} B")
+
+    if obj_only {
+        return Ok(0)
+    }
+
+    let kova = common.require_env_or_tool("KOVA_BIN", "kova", ["kova", f"{home}/.local/bin/kova"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "ld.lld"])?
+
+    let hal_obj = f"{build_dir}/hal-bare-{arch}.o"
+    let asm_out = common.run_spawn_checked(
+        kova,
+        ["as", hal_s, kova_asm_target, hal_obj],
+        f"kova as hal_bare.S ({arch})",
+        true,
+    )?
+    if len(asm_out.trim()) > 0 {
+        io.println(asm_out.trim())
+    }
+
+    let suffix = if backend == "kova" { "" } else { f"-{backend}" }
+    let elf_path = f"{build_dir}/keel-bare-{arch}{suffix}.elf"
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", elf_path, hal_obj, bare_obj],
+        f"link bare ELF64 ({arch}/{backend})",
+        true,
+    )?
+    let summary = audit_final_elf(elf_path)?
+    io.println(f"[elf]  build/keel-bare-{arch}{suffix}.elf: {summary}")
+    Ok(0)
+}
+
 pub fn main() Int {
     common.setup_tool_env()
-    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "opt"])
+    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "opt", "profile"])
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
     let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
     let default_opt = env.Env.get("KEEL_OPT").unwrap_or("O2")
+    let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
     let arch = parsed.get_opt_or("arch", default_arch)
     let backend = parsed.get_opt_or("backend", default_backend)
     let opt = parsed.get_opt_or("opt", default_opt)
+    let profile = parsed.get_opt_or("profile", default_profile)
     let obj_only = parsed.has_flag("obj-only") || env.Env.get("KEEL_OBJ_ONLY").unwrap_or("0") == "1"
 
     if arch != "riscv64" && arch != "aarch64" && arch != "all" {
@@ -423,6 +493,10 @@ pub fn main() Int {
     }
     if backend != "kova" && backend != "llvm" {
         io.eprintln(f"ERROR: invalid --backend `{backend}` (expected kova|llvm)")
+        return 1
+    }
+    if profile != "micro" && profile != "bare" && profile != "all" {
+        io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|all)")
         return 1
     }
 
@@ -436,11 +510,22 @@ pub fn main() Int {
 
     var i = 0
     while i < len(arches) {
-        match build_arch(arches[i], backend, opt, obj_only) {
-            Ok(_) => {}
-            Err(msg) => {
-                io.eprintln(f"ERROR: {msg}")
-                return 1
+        if profile == "micro" || profile == "all" {
+            match build_arch(arches[i], backend, opt, obj_only) {
+                Ok(_) => {}
+                Err(msg) => {
+                    io.eprintln(f"ERROR: {msg}")
+                    return 1
+                }
+            }
+        }
+        if profile == "bare" || profile == "all" {
+            match build_arch_bare(arches[i], backend, opt, obj_only) {
+                Ok(_) => {}
+                Err(msg) => {
+                    io.eprintln(f"ERROR: {msg}")
+                    return 1
+                }
             }
         }
         i = i + 1

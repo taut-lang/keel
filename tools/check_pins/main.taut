@@ -60,11 +60,12 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
     let tmp = f"{cwd}/build/pin_selftest_tmp"
     discard fs.remove_dir_all(tmp)
     discard fs.mkdir_all(tmp)
+    discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
     discard common.copy_dir_recursive(f"{cwd}/kernel", f"{tmp}/kernel")?
     discard common.copy_dir_recursive(f"{cwd}/proofs", f"{tmp}/proofs")?
     discard common.copy_dir_recursive(f"{cwd}/verify", f"{tmp}/verify")?
 
-    let cap_file = f"{tmp}/kernel/cap.taut"
+    let cap_file = f"{tmp}/core/cap.taut"
     let orig = match fs.read(cap_file) {
         Ok(s) => s
         Err(e) => {
@@ -138,51 +139,238 @@ fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
     Ok(count)
 }
 
-record ModelCheckCounts {
-    total  Int
-    safety Int
-    fault  Int
+record ModelCheckInventory {
+    total        Int
+    safety       Int
+    fault        Int
+    safety_names List[Text]
+    fault_names  List[Text]
 }
 
-fn count_model_check_inventory(mc_path Text) Result[ModelCheckCounts, Text] {
-    let src = match fs.read(mc_path) {
-        Ok(s) => s
-        Err(e) => { return Err(e.message()) }
-    }
-    let lines = src.lines()
-    var total = 0
-    var fault = 0
-    var in_attr = false
-    var cur_fault = false
+pure fn expected_safety_models() List[Text] {
+    [
+        "keel_cspace_monotonic_safe",
+        "keel_frame_alloc_safe",
+        "keel_ipc_rendezvous_safe",
+        "keel_ipc_lifecycle_detach_safe",
+        "keel_mmu_isolation_wx_safe",
+        "keel_syscall_cap_gate_safe",
+        "keel_ramfs_path_safety_safe",
+        "keel_shell_isolation_safe",
+        "keel_exit_owner_isolation_safe",
+        "keel_sched_ctx_safe",
+        "keel_shared_ring_safe",
+        "keel_mpsc_publish_torn_snapshot_safe",
+    ]
+}
+
+pure fn expected_fault_models() List[Text] {
+    [
+        "keel_cspace_fault_escalation",
+        "keel_frame_fault_double_free",
+        "keel_ipc_fault_lost_wakeup",
+        "keel_ipc_fault_dead_leak",
+        "keel_mmu_fault_wx_violation",
+        "keel_syscall_fault_cap_bypass",
+        "keel_ramfs_fault_traversal_bypass",
+        "keel_shell_fault_unauth_halt",
+        "keel_exit_fault_ambient_halt",
+        "keel_sched_ctx_fault_overrun",
+        "keel_shared_ring_fault_overwrite",
+        "keel_mpsc_publish_torn_snapshot_fault",
+    ]
+}
+
+pure fn list_has_text(xs List[Text], needle Text) Bool {
     var i = 0
-    while i < len(lines) {
-        let ln = lines[i].trim()
-        if ln.starts_with("@verify.model_check(") {
-            total = total + 1
-            in_attr = true
-            cur_fault = false
-        } else if in_attr {
-            if ln.contains("expect_violation") {
-                cur_fault = true
-            }
-            if ln == ")" {
-                if cur_fault {
-                    fault = fault + 1
-                }
-                in_attr = false
-            }
+    while i < len(xs) {
+        if xs[i] == needle {
+            return true
         }
         i = i + 1
     }
-    Ok(ModelCheckCounts { total = total, safety = total - fault, fault = fault })
+    false
+}
+
+pure fn extract_quoted_model_name(ln Text) Option[Text] {
+    let parts = ln.split("\"")
+    if len(parts) >= 3 && parts[0].contains("name") {
+        let nm = parts[1].trim()
+        if len(nm) > 0 {
+            return Some(nm)
+        }
+    }
+    None
+}
+
+fn collect_model_check_inventory(verify_dir Text) Result[ModelCheckInventory, Text] {
+    let required_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut"]
+    var ri = 0
+    while ri < len(required_files) {
+        let req_path = f"{verify_dir}/{required_files[ri]}"
+        if !fs.is_file(req_path) {
+            return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
+        }
+        ri = ri + 1
+    }
+
+    let entries = fs.read_dir(verify_dir)
+    var safety_names List[Text] = []
+    var fault_names List[Text] = []
+    var all_names List[Text] = []
+    var ei = 0
+    while ei < len(entries) {
+        let name = entries[ei]
+        if name.ends_with(".taut") {
+            let src = match fs.read(f"{verify_dir}/{name}") {
+                Ok(s) => s
+                Err(e) => { return Err(e.message()) }
+            }
+            let lines = src.lines()
+            var in_attr = false
+            var cur_fault = false
+            var cur_name = ""
+            var i = 0
+            while i < len(lines) {
+                let ln = lines[i].trim()
+                if ln.starts_with("@verify.model_check(") {
+                    in_attr = true
+                    cur_fault = false
+                    cur_name = ""
+                } else if in_attr {
+                    match extract_quoted_model_name(ln) {
+                        Some(nm) => { cur_name = nm }
+                        None => {}
+                    }
+                    if ln.contains("expect_violation") {
+                        cur_fault = true
+                    }
+                    if ln == ")" {
+                        if len(cur_name) == 0 {
+                            return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
+                        }
+                        if list_has_text(all_names, cur_name) {
+                            return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
+                        }
+                        all_names.push(cur_name)
+                        if cur_fault {
+                            fault_names.push(cur_name)
+                        } else {
+                            safety_names.push(cur_name)
+                        }
+                        in_attr = false
+                    }
+                }
+                i = i + 1
+            }
+        }
+        ei = ei + 1
+    }
+    let total = len(safety_names) + len(fault_names)
+    Ok(ModelCheckInventory {
+            total = total,
+            safety = len(safety_names),
+            fault = len(fault_names),
+            safety_names = safety_names,
+            fault_names = fault_names,
+    })
+}
+
+fn verify_model_check_bijection(inv ModelCheckInventory) Result[Int, Text] {
+    let exp_safety = expected_safety_models()
+    let exp_fault = expected_fault_models()
+    let exp_total = len(exp_safety) + len(exp_fault)
+    if inv.total != exp_total || inv.safety != len(exp_safety) || inv.fault != len(exp_fault) {
+        return Err(
+            f"FAIL-CLOSED: verify/*.taut inventory mismatch (got total={inv.total} safety={inv.safety} fault={inv.fault}, expected total={exp_total} safety={len(exp_safety)} fault={len(exp_fault)})"
+        )
+    }
+    var i = 0
+    while i < len(exp_safety) {
+        let nm = exp_safety[i]
+        if !list_has_text(inv.safety_names, nm) {
+            return Err(f"FAIL-CLOSED: missing expected safety model `{nm}` in verify/*.taut")
+        }
+        i = i + 1
+    }
+    var j = 0
+    while j < len(exp_fault) {
+        let nm = exp_fault[j]
+        if !list_has_text(inv.fault_names, nm) {
+            return Err(f"FAIL-CLOSED: missing expected fault-injected model `{nm}` in verify/*.taut")
+        }
+        j = j + 1
+    }
+    Ok(exp_total)
+}
+
+fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
+    let exp_safety = expected_safety_models()
+    let exp_fault = expected_fault_models()
+    let targets = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut"]
+    var ti = 0
+    while ti < len(targets) {
+        let rel = targets[ti]
+        let out = common.run_spawn_checked(
+            taut,
+            ["modelcheck", f"{cwd}/{rel}"],
+            f"taut modelcheck {rel}",
+            false
+        )?
+        if !out.contains("ALL 24 PROTOCOL CHECKS PASSED") {
+            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 24 PROTOCOL CHECKS PASSED`")
+        }
+        let lines = out.lines()
+        var si = 0
+        while si < len(exp_safety) {
+            let nm = exp_safety[si]
+            let marker = f":: {nm} (safety-proof)"
+            var found = false
+            var li = 0
+            while li < len(lines) {
+                let ln = lines[li]
+                if ln.contains("[PASS | ExhaustiveInModel]") && ln.contains(marker) {
+                    found = true
+                    break
+                }
+                li = li + 1
+            }
+            if !found {
+                return Err(f"FAIL-CLOSED: `{rel}` execution did not pass expected safety model `{nm}`")
+            }
+            si = si + 1
+        }
+        var fi = 0
+        while fi < len(exp_fault) {
+            let nm = exp_fault[fi]
+            let marker = f":: {nm} (negative-control, fault-traversed)"
+            var found = false
+            var li = 0
+            while li < len(lines) {
+                let ln = lines[li]
+                if ln.contains("[PASS | CounterexampleFound]") && ln.contains(marker) {
+                    found = true
+                    break
+                }
+                li = li + 1
+            }
+            if !found {
+                return Err(f"FAIL-CLOSED: `{rel}` execution did not pass expected fault model `{nm}`")
+            }
+            fi = fi + 1
+        }
+        ti = ti + 1
+    }
+    io.println("[pins]  modelcheck PASS: 24/24 exact models verified & executed (12 safety + 12 fault-injected across model_check{,_m2,_m3}.taut)")
+    Ok(24)
 }
 
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 55) {
+    let min_pins = match parsed.get_int_opt("min-pins", 71) {
         Ok(v) => v
-        Err(_) => 55
+        Err(_) => 71
     }
 
     let cwd = env.Env.cwd()
@@ -227,32 +415,31 @@ fn run_main() Result[Int, Text] {
         return Err(f"taut verify-proofs failed with exit code {res.exit_code}")
     }
     let verified_pins = validate_receipt(receipt, min_pins)?
-    let annotated_pins = count_kernel_pin_annotations(f"{cwd}/kernel")?
+    let core_pins = count_kernel_pin_annotations(f"{cwd}/core")?
+    let kern_pins = count_kernel_pin_annotations(f"{cwd}/kernel")?
+    let annotated_pins = core_pins + kern_pins
     if verified_pins != annotated_pins {
         return Err(
-            f"FAIL-CLOSED: kernel/@verify.pin inventory mismatch (pins.txt verified={verified_pins}, kernel/*.taut @verify.pin={annotated_pins})"
+            f"FAIL-CLOSED: core/+kernel/@verify.pin inventory mismatch (pins.txt verified={verified_pins}, core+kernel @verify.pin={annotated_pins})"
         )
     }
-    let ramfs_src = match fs.read(f"{cwd}/kernel/ramfs.taut") {
+    let ramfs_src = match fs.read(f"{cwd}/core/ramfs.taut") {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
     let expected_pins_banner = f"Native Pins: {verified_pins}/{verified_pins}"
     if !ramfs_src.contains(expected_pins_banner) {
         return Err(
-            f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)"
+            f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)"
         )
     }
-    let mc = count_model_check_inventory(f"{cwd}/verify/model_check.taut")?
-    if mc.total < 18 || mc.safety != mc.fault {
-        return Err(
-            f"FAIL-CLOSED: verify/model_check.taut inventory invalid (total={mc.total}, safety={mc.safety}, fault={mc.fault})"
-        )
-    }
+    let mc = collect_model_check_inventory(f"{cwd}/verify")?
+    discard verify_model_check_bijection(mc)?
+    discard verify_modelcheck_execution(taut, cwd)?
     let expected_mc_banner = f"Tier-2 ModelCheck: {mc.total}/{mc.total} exhaustive BFS ({mc.safety} safety + {mc.fault} fault-injected)"
     if !ramfs_src.contains(expected_mc_banner) {
         return Err(
-            f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` Tier-2 telemetry drifted (expected `{expected_mc_banner}`)"
+            f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` Tier-2 telemetry drifted (expected `{expected_mc_banner}`)"
         )
     }
     if self_test {
