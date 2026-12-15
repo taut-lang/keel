@@ -1,6 +1,10 @@
 // Keel Microkernel — Bounded Task Table, Deterministic Scheduler & Zero-Copy Register IPC
-// Zero kernel heap: 16 tasks + 16 synchronous endpoints with 4-register message transfer.
+// Zero kernel heap: 16 tasks + 16 endpoints supporting explicit blocking rendezvous AND
+// non-blocking endpoint-buffered transfers, with single-source verified transition decisions
+// shared between runtime (`kernel/ipc.taut`), Tier-2 ModelCheck (`verify/model_check.taut`),
+// and Tier-3 Lean 4 (`proofs/lean4/KeelMetatheory.lean`).
 
+import std.ffi
 import std.mem
 import std.verify
 
@@ -8,7 +12,36 @@ import std.verify
 pub const EP_IDLE UInt64 = 0 as UInt64
 pub const EP_RECV_WAIT UInt64 = 1 as UInt64
 pub const EP_SEND_WAIT UInt64 = 2 as UInt64
+pub const EP_BUFFERED UInt64 = 3 as UInt64
 pub const NO_TID UInt64 = 0xFFFFFFFF as UInt64
+pub const NO_EP UInt64 = 0xFFFFFFFF as UInt64
+
+// Single-source pure IPC state-machine transition decisions (P1-01, P1-02, P1-03, P1-06).
+@ffi.repr(UInt8)
+pub enum IpcSendDecision {
+    RejectInvalidTask = 0,
+    DirectRendezvous = 1,
+    RejectStaleWaiter = 2,
+    ParkBlockedSend = 3,
+    BufferInEndpoint = 4,
+    RejectWouldBlock = 5,
+}
+
+@ffi.repr(UInt8)
+pub enum IpcRecvDecision {
+    RejectInvalidTask = 0,
+    ConsumeBuffered = 1,
+    DirectRendezvous = 2,
+    RejectStaleSender = 3,
+    ParkBlockedRecv = 4,
+    RejectWouldBlock = 5,
+}
+
+@ffi.repr(UInt8)
+pub enum IpcReplyDecision {
+    RejectInvalidTask = 0,
+    DeliverAndWake = 1,
+}
 
 @mem.no_heap
 @verify.checkfree
@@ -33,6 +66,175 @@ pub pure fn ipc_msg_checksum(m0 UInt64, m1 UInt64, m2 UInt64, m3 UInt64) UInt64 
     wrapping { s01 ^ s23 }
 }
 
+// P1-02: Only a runnable (`Ready=1` or `Running=2`) task with NO outstanding blocked endpoint
+// (`pending_ep == NO_EP`) may initiate an IPC operation — enforces at most 1 pending op per TCB!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_task_can_initiate_sound")
+pub pure fn ipc_task_can_initiate(task_state UInt8, pending_ep UInt64) Bool
+    ensures result == ((task_state == (1 as UInt8) || task_state == (2 as UInt8)) && pending_ep == NO_EP)
+{
+    (task_state == (1 as UInt8) || task_state == (2 as UInt8)) && pending_ep == NO_EP
+}
+
+// KEEL-05 + P1-02 + P1-06: Strict endpoint-binding check for `ipc_reply` — a reply via `ep_id`
+// may ONLY wake `target_tid` when `target_tid` is `BlockedSend (3)` with `pending_ep == ep_id`
+// AND `ep_id` is in `EP_SEND_WAIT` pointing back to `target_tid`!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_reply_ep_match_sound")
+pub pure fn ipc_reply_endpoint_matches(
+    target_state UInt8,
+    target_pend_ep UInt64,
+    ep_state UInt64,
+    ep_sender_tid UInt64,
+    ep_id UInt64,
+    target_tid Int,
+) Bool
+    requires target_tid >= 0 && target_tid < 16
+    ensures !result
+    || (target_state == (3 as UInt8)
+    && target_pend_ep == ep_id
+    && ep_state == EP_SEND_WAIT
+    && ep_sender_tid == (target_tid as UInt64))
+{
+    target_state == (3 as UInt8)
+        && target_pend_ep == ep_id
+        && ep_state == EP_SEND_WAIT
+        && ep_sender_tid == (target_tid as UInt64)
+}
+
+// P1-03: Determines whether an endpoint holds a stale waiter/sender reference to a terminating task.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_ep_matches_terminated_sound")
+pub pure fn ipc_endpoint_matches_terminated_task(
+    ep_state UInt64,
+    ep_waiter_tid UInt64,
+    ep_sender_tid UInt64,
+    dead_tid UInt64,
+) Bool
+    ensures result == ((ep_state == EP_RECV_WAIT && ep_waiter_tid == dead_tid)
+    || (ep_state == EP_SEND_WAIT && ep_sender_tid == dead_tid))
+{
+    (ep_state == EP_RECV_WAIT && ep_waiter_tid == dead_tid)
+        || (ep_state == EP_SEND_WAIT && ep_sender_tid == dead_tid)
+}
+
+// Single-source pure Send transition classifier shared by `ipc_send_with_cap` & ModelCheck (P1-01..P1-03, P1-06).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_send_sound")
+pub pure fn ipc_decide_send(
+    sender_state UInt8,
+    sender_pend_ep UInt64,
+    ep_id UInt64,
+    ep_state UInt64,
+    ep_waiter_tid UInt64,
+    waiter_state UInt8,
+    waiter_pend_ep UInt64,
+    block_on_idle Bool,
+) IpcSendDecision
+    ensures result != IpcSendDecision.DirectRendezvous
+    || (ipc_task_can_initiate(sender_state, sender_pend_ep)
+    && ep_state == EP_RECV_WAIT
+    && ep_waiter_tid < (16 as UInt64)
+    && waiter_state == (4 as UInt8)
+    && waiter_pend_ep == ep_id)
+ensures result != IpcSendDecision.ParkBlockedSend
+    || (ipc_task_can_initiate(sender_state, sender_pend_ep) && ep_state == EP_IDLE && block_on_idle)
+ensures result != IpcSendDecision.BufferInEndpoint
+    || (ipc_task_can_initiate(sender_state, sender_pend_ep) && ep_state == EP_IDLE && !block_on_idle)
+{
+    if !ipc_task_can_initiate(sender_state, sender_pend_ep) {
+        IpcSendDecision.RejectInvalidTask
+    } else if ep_state == EP_RECV_WAIT {
+        if ep_waiter_tid < (16 as UInt64) && waiter_state == (4 as UInt8) && waiter_pend_ep == ep_id {
+            IpcSendDecision.DirectRendezvous
+        } else {
+            IpcSendDecision.RejectStaleWaiter
+        }
+    } else if ep_state == EP_IDLE {
+        if block_on_idle {
+            IpcSendDecision.ParkBlockedSend
+        } else {
+            IpcSendDecision.BufferInEndpoint
+        }
+    } else {
+        IpcSendDecision.RejectWouldBlock
+    }
+}
+
+// Single-source pure Recv transition classifier shared by `ipc_recv_with_cap` & ModelCheck (P1-01..P1-03, P1-06).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_recv_sound")
+pub pure fn ipc_decide_recv(
+    recv_state UInt8,
+    recv_pend_ep UInt64,
+    ep_id UInt64,
+    ep_state UInt64,
+    ep_sender_tid UInt64,
+    sender_state UInt8,
+    sender_pend_ep UInt64,
+    block_on_idle Bool,
+) IpcRecvDecision
+    ensures result != IpcRecvDecision.DirectRendezvous
+    || (ipc_task_can_initiate(recv_state, recv_pend_ep)
+    && ep_state == EP_SEND_WAIT
+    && ep_sender_tid < (16 as UInt64)
+    && sender_state == (3 as UInt8)
+    && sender_pend_ep == ep_id)
+ensures result != IpcRecvDecision.ConsumeBuffered
+    || (ipc_task_can_initiate(recv_state, recv_pend_ep) && ep_state == EP_BUFFERED)
+ensures result != IpcRecvDecision.ParkBlockedRecv
+    || (ipc_task_can_initiate(recv_state, recv_pend_ep) && ep_state == EP_IDLE && block_on_idle)
+{
+    if !ipc_task_can_initiate(recv_state, recv_pend_ep) {
+        IpcRecvDecision.RejectInvalidTask
+    } else if ep_state == EP_BUFFERED {
+        IpcRecvDecision.ConsumeBuffered
+    } else if ep_state == EP_SEND_WAIT {
+        if ep_sender_tid < (16 as UInt64) && sender_state == (3 as UInt8) && sender_pend_ep == ep_id {
+            IpcRecvDecision.DirectRendezvous
+        } else {
+            IpcRecvDecision.RejectStaleSender
+        }
+    } else if ep_state == EP_IDLE && block_on_idle {
+        IpcRecvDecision.ParkBlockedRecv
+    } else {
+        IpcRecvDecision.RejectWouldBlock
+    }
+}
+
+// Single-source pure Reply transition classifier shared by `ipc_reply` & ModelCheck (P1-06).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_reply_sound")
+pub pure fn ipc_decide_reply(
+    caller_state UInt8,
+    caller_pend_ep UInt64,
+    target_state UInt8,
+    target_pend_ep UInt64,
+    ep_id UInt64,
+    ep_state UInt64,
+    ep_sender_tid UInt64,
+    target_tid Int,
+) IpcReplyDecision
+    requires target_tid >= 0 && target_tid < 16
+    ensures result != IpcReplyDecision.DeliverAndWake
+    || (ipc_task_can_initiate(caller_state, caller_pend_ep)
+    && ipc_reply_endpoint_matches(target_state, target_pend_ep, ep_state, ep_sender_tid, ep_id, target_tid))
+{
+    if ipc_task_can_initiate(caller_state, caller_pend_ep)
+        && ipc_reply_endpoint_matches(target_state, target_pend_ep, ep_state, ep_sender_tid, ep_id, target_tid)
+    {
+        IpcReplyDecision.DeliverAndWake
+    } else {
+        IpcReplyDecision.RejectInvalidTask
+    }
+}
+
 @mem.no_heap
 pure fn task_word(tid Int, field Int) Int
     requires tid >= 0 && tid < 16 && field >= 0 && field < 8
@@ -43,10 +245,32 @@ pure fn task_word(tid Int, field Int) Int
 
 @mem.no_heap
 pure fn ep_word(ep_id Int, field Int) Int
-    requires ep_id >= 0 && ep_id < 16 && field >= 0 && field < 4
-    ensures result >= 392 && result < 456
+    requires ep_id >= 0 && ep_id < 16 && field >= 0 && field < 8
+    ensures result >= 392 && result < 520
 {
     EP_TABLE_OFF + ep_id * EP_STRIDE + field
+}
+
+@mem.no_heap
+pure fn task_pending_ep_word(tid Int) Int
+    requires tid >= 0 && tid < 16
+    ensures result >= 520 && result < 536
+{
+    TASK_PENDING_EP_OFF + tid
+}
+
+@mem.no_heap
+fn ep_reset(kmem MutPtr[UInt64], ep_id Int)
+    requires ep_id >= 0 && ep_id < 16
+{
+    kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
+    kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
+    kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+    kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+    kmem_store(kmem, ep_word(ep_id, 4), 0 as UInt64)
+    kmem_store(kmem, ep_word(ep_id, 5), 0 as UInt64)
+    kmem_store(kmem, ep_word(ep_id, 6), 0 as UInt64)
+    kmem_store(kmem, ep_word(ep_id, 7), 0 as UInt64)
 }
 
 @mem.no_heap
@@ -64,6 +288,7 @@ pub fn ipc_init(kmem MutPtr[UInt64]) {
             kmem_store(kmem, task_word(t, f), 0 as UInt64)
             f = f + 1
         }
+        kmem_store(kmem, task_pending_ep_word(t), NO_EP)
         t = t + 1
     }
     var e Int = 0
@@ -71,10 +296,7 @@ pub fn ipc_init(kmem MutPtr[UInt64]) {
         invariant e >= 0 && e <= 16
         decreases 16 - e
     {
-        kmem_store(kmem, ep_word(e, 0), EP_IDLE)
-        kmem_store(kmem, ep_word(e, 1), NO_TID)
-        kmem_store(kmem, ep_word(e, 2), NO_TID)
-        kmem_store(kmem, ep_word(e, 3), 0 as UInt64)
+        ep_reset(kmem, e)
         e = e + 1
     }
 }
@@ -96,6 +318,34 @@ pub fn keel_task_create(kmem MutPtr[UInt64], tid Int, prio Int, asid Asid) Kerne
     kmem_store(kmem, task_word(tid, 5), 0 as UInt64)
     kmem_store(kmem, task_word(tid, 6), 0 as UInt64)
     kmem_store(kmem, task_word(tid, 7), 0 as UInt64)
+    kmem_store(kmem, task_pending_ep_word(tid), NO_EP)
+    KernelErr.Ok
+}
+
+// P1-03: Centralized task termination — cancels any pending IPC, detaches ALL endpoint waiter/sender
+// references pointing to `tid`, wipes pending message words, and marks `tid` as `TaskState.Dead`!
+@mem.no_heap
+pub fn keel_task_terminate(kmem MutPtr[UInt64], tid Int) KernelErr {
+    if tid < 0 || tid >= 16 {
+        return KernelErr.InvalidTask
+    }
+    let dead_u = tid as UInt64
+    var e Int = 0
+    while e < 16
+        invariant e >= 0 && e <= 16
+        decreases 16 - e
+    {
+        let ep_st = kmem_load(kmem, ep_word(e, 0))
+        let ep_waiter = kmem_load(kmem, ep_word(e, 1))
+        let ep_sender = kmem_load(kmem, ep_word(e, 2))
+        if ipc_endpoint_matches_terminated_task(ep_st, ep_waiter, ep_sender, dead_u) {
+            ep_reset(kmem, e)
+        }
+        e = e + 1
+    }
+    kmem_store(kmem, task_pending_ep_word(tid), NO_EP)
+    task_store_regs(kmem, tid, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+    kmem_store(kmem, task_word(tid, 0), TaskState.Dead.tag() as UInt64)
     KernelErr.Ok
 }
 
@@ -103,6 +353,9 @@ pub fn keel_task_create(kmem MutPtr[UInt64], tid Int, prio Int, asid Asid) Kerne
 pub fn task_set_state(kmem MutPtr[UInt64], tid Int, state TaskState) KernelErr {
     if tid < 0 || tid >= 16 {
         return KernelErr.InvalidTask
+    }
+    if state.tag() == TaskState.Dead.tag() {
+        return keel_task_terminate(kmem, tid)
     }
     kmem_store(kmem, task_word(tid, 0), state.tag() as UInt64)
     KernelErr.Ok
@@ -123,6 +376,14 @@ pub fn task_get_state(kmem MutPtr[UInt64], tid Int) UInt8 {
         return TaskState.Free.tag()
     }
     (kmem_load(kmem, task_word(tid, 0)) & (255 as UInt64)) as UInt8
+}
+
+@mem.no_heap
+pub fn task_get_pending_ep(kmem MutPtr[UInt64], tid Int) UInt64 {
+    if tid < 0 || tid >= 16 {
+        return NO_EP
+    }
+    kmem_load(kmem, task_pending_ep_word(tid))
 }
 
 @mem.no_heap
@@ -209,7 +470,13 @@ pub fn sched_pick_next(kmem MutPtr[UInt64], cur_tid Int) Int {
     best_tid
 }
 
-// Capability-checked zero-copy 4-register synchronous IPC Send (per-task CSpace scoped).
+// Capability-checked zero-copy 4-register IPC Send (P1-01, P1-02, P1-03 hardened):
+//   - Only runnable tasks (`Ready`/`Running`) with `pending_ep == NO_EP` may send (rejects double-block!).
+//   - On `EP_RECV_WAIT`: validates waiter is genuinely `BlockedRecv` on `ep_id` before direct transfer + wake.
+//   - On `EP_IDLE`:
+//     - `block_on_idle == true`: parks sender in `BlockedSend`, records `pending_ep = ep_id`, returns `WouldBlock`!
+//     - `block_on_idle == false`: buffers `[badge, m0..m3]` independently in `ep_id` (`EP_BUFFERED`),
+//       keeping sender runnable (`Ready`, `pending_ep = NO_EP`), and returns `Ok`!
 @mem.no_heap
 pub fn ipc_send_with_cap(
     kmem MutPtr[UInt64],
@@ -219,12 +486,9 @@ pub fn ipc_send_with_cap(
     m1 UInt64,
     m2 UInt64,
     m3 UInt64,
+    block_on_idle Bool,
 ) KernelErr {
     if sender_tid < 0 || sender_tid >= 16 {
-        return KernelErr.InvalidTask
-    }
-    let sender_st = task_get_state(kmem, sender_tid)
-    if sender_st == TaskState.Free.tag() || sender_st == TaskState.Dead.tag() {
         return KernelErr.InvalidTask
     }
     let chk = cspace_check(kmem, sender_tid, cap_slot, CapKind.Endpoint, RIGHT_SEND)
@@ -237,40 +501,68 @@ pub fn ipc_send_with_cap(
     }
     let ep_id = ep_raw as Int
     let badge = cspace_get_badge(kmem, cap_slot)
+    let sender_st = task_get_state(kmem, sender_tid)
+    let sender_pend = task_get_pending_ep(kmem, sender_tid)
     let ep_st = kmem_load(kmem, ep_word(ep_id, 0))
-    if ep_st == EP_RECV_WAIT {
-        let waiter_raw = kmem_load(kmem, ep_word(ep_id, 1))
-        if waiter_raw >= (16 as UInt64) {
-            return KernelErr.InvalidTask
-        }
-        let recv_tid = waiter_raw as Int
-        // Zero-copy direct register transfer into receiver TCB and wake both tasks.
+    let ep_waiter = kmem_load(kmem, ep_word(ep_id, 1))
+    let waiter_st = if ep_waiter < (16 as UInt64) { task_get_state(kmem, ep_waiter as Int) } else { 0 as UInt8 }
+    let waiter_pend = if ep_waiter < (16 as UInt64) { task_get_pending_ep(kmem, ep_waiter as Int) } else { NO_EP }
+
+    let dec = ipc_decide_send(
+        sender_st,
+        sender_pend,
+        ep_raw,
+        ep_st,
+        ep_waiter,
+        waiter_st,
+        waiter_pend,
+        block_on_idle,
+    )
+    if dec == IpcSendDecision.DirectRendezvous {
+        let recv_tid = ep_waiter as Int
         task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
+        kmem_store(kmem, task_pending_ep_word(recv_tid), NO_EP)
         kmem_store(kmem, task_word(recv_tid, 0), TaskState.Ready.tag() as UInt64)
         kmem_store(kmem, task_word(sender_tid, 0), TaskState.Ready.tag() as UInt64)
-        kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
-        kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
-        kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
-        kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+        ep_reset(kmem, ep_id)
         return KernelErr.Ok
     }
-    if ep_st == EP_IDLE {
-        // Park sender message in its own TCB and mark endpoint waiting for receiver.
+    if dec == IpcSendDecision.RejectStaleWaiter {
+        ep_reset(kmem, ep_id)
+        return KernelErr.InvalidTask
+    }
+    if dec == IpcSendDecision.ParkBlockedSend {
         task_store_regs(kmem, sender_tid, badge, m0, m1, m2, m3)
         kmem_store(kmem, task_word(sender_tid, 0), TaskState.BlockedSend.tag() as UInt64)
+        kmem_store(kmem, task_pending_ep_word(sender_tid), ep_raw)
         kmem_store(kmem, ep_word(ep_id, 0), EP_SEND_WAIT)
+        kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
         kmem_store(kmem, ep_word(ep_id, 2), sender_tid as UInt64)
         kmem_store(kmem, ep_word(ep_id, 3), badge)
+        return KernelErr.WouldBlock
+    }
+    if dec == IpcSendDecision.BufferInEndpoint {
+        kmem_store(kmem, ep_word(ep_id, 0), EP_BUFFERED)
+        kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
+        kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+        kmem_store(kmem, ep_word(ep_id, 3), badge)
+        kmem_store(kmem, ep_word(ep_id, 4), m0)
+        kmem_store(kmem, ep_word(ep_id, 5), m1)
+        kmem_store(kmem, ep_word(ep_id, 6), m2)
+        kmem_store(kmem, ep_word(ep_id, 7), m3)
         return KernelErr.Ok
     }
-    KernelErr.WouldBlock
+    if dec == IpcSendDecision.RejectWouldBlock {
+        return KernelErr.WouldBlock
+    }
+    KernelErr.InvalidTask
 }
 
-// Capability-checked zero-copy 4-register synchronous IPC Receive (KEEL-05 hardened):
-//   - Returns `Ok` ONLY when a live message was actually transferred into `recv_tid`!
-//   - On `EP_IDLE`: if `block_on_idle`, parks `recv_tid` in `BlockedRecv` + `EP_RECV_WAIT`
-//     and returns `WouldBlock`; otherwise (`SYS_IPC_RECV` non-blocking) leaves `recv_tid`
-//     runnable and returns `WouldBlock` (never resumes a `BlockedRecv` task with stale regs!).
+// Capability-checked zero-copy 4-register IPC Receive (KEEL-05 + P1-01..P1-03 hardened):
+//   - Only runnable tasks (`Ready`/`Running`) with `pending_ep == NO_EP` may receive.
+//   - Returns `Ok` ONLY when a live message was transferred (either `EP_BUFFERED` or verified `EP_SEND_WAIT`).
+//   - On `EP_SEND_WAIT`: strictly verifies sender is `BlockedSend` on `ep_id` (NEVER revives `Dead`!).
+//   - On `EP_IDLE`: if `block_on_idle`, parks `recv_tid` in `BlockedRecv` + `pending_ep = ep_id` and returns `WouldBlock`.
 @mem.no_heap
 pub fn ipc_recv_with_cap(
     kmem MutPtr[UInt64],
@@ -279,10 +571,6 @@ pub fn ipc_recv_with_cap(
     block_on_idle Bool,
 ) KernelErr {
     if recv_tid < 0 || recv_tid >= 16 {
-        return KernelErr.InvalidTask
-    }
-    let recv_st = task_get_state(kmem, recv_tid)
-    if recv_st == TaskState.Free.tag() || recv_st == TaskState.Dead.tag() {
         return KernelErr.InvalidTask
     }
     let chk = cspace_check(kmem, recv_tid, cap_slot, CapKind.Endpoint, RIGHT_RECV)
@@ -294,60 +582,67 @@ pub fn ipc_recv_with_cap(
         return KernelErr.InvalidSlot
     }
     let ep_id = ep_raw as Int
+    let recv_st = task_get_state(kmem, recv_tid)
+    let recv_pend = task_get_pending_ep(kmem, recv_tid)
     let ep_st = kmem_load(kmem, ep_word(ep_id, 0))
-    if ep_st == EP_SEND_WAIT {
-        let sender_raw = kmem_load(kmem, ep_word(ep_id, 2))
-        if sender_raw >= (16 as UInt64) {
-            return KernelErr.InvalidTask
-        }
-        let sender_tid = sender_raw as Int
+    let ep_sender = kmem_load(kmem, ep_word(ep_id, 2))
+    let sender_st = if ep_sender < (16 as UInt64) { task_get_state(kmem, ep_sender as Int) } else { 0 as UInt8 }
+    let sender_pend = if ep_sender < (16 as UInt64) { task_get_pending_ep(kmem, ep_sender as Int) } else { NO_EP }
+
+    let dec = ipc_decide_recv(
+        recv_st,
+        recv_pend,
+        ep_raw,
+        ep_st,
+        ep_sender,
+        sender_st,
+        sender_pend,
+        block_on_idle,
+    )
+    if dec == IpcRecvDecision.ConsumeBuffered {
+        let badge = kmem_load(kmem, ep_word(ep_id, 3))
+        let m0 = kmem_load(kmem, ep_word(ep_id, 4))
+        let m1 = kmem_load(kmem, ep_word(ep_id, 5))
+        let m2 = kmem_load(kmem, ep_word(ep_id, 6))
+        let m3 = kmem_load(kmem, ep_word(ep_id, 7))
+        task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
+        ep_reset(kmem, ep_id)
+        return KernelErr.Ok
+    }
+    if dec == IpcRecvDecision.DirectRendezvous {
+        let sender_tid = ep_sender as Int
         let badge = kmem_load(kmem, ep_word(ep_id, 3))
         let m0 = kmem_load(kmem, task_word(sender_tid, 4))
         let m1 = kmem_load(kmem, task_word(sender_tid, 5))
         let m2 = kmem_load(kmem, task_word(sender_tid, 6))
         let m3 = kmem_load(kmem, task_word(sender_tid, 7))
         task_store_regs(kmem, recv_tid, badge, m0, m1, m2, m3)
+        kmem_store(kmem, task_pending_ep_word(sender_tid), NO_EP)
         kmem_store(kmem, task_word(sender_tid, 0), TaskState.Ready.tag() as UInt64)
         kmem_store(kmem, task_word(recv_tid, 0), TaskState.Ready.tag() as UInt64)
-        kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
-        kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
-        kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
-        kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+        ep_reset(kmem, ep_id)
         return KernelErr.Ok
     }
-    if ep_st == EP_IDLE && block_on_idle {
+    if dec == IpcRecvDecision.RejectStaleSender {
+        ep_reset(kmem, ep_id)
+        return KernelErr.InvalidTask
+    }
+    if dec == IpcRecvDecision.ParkBlockedRecv {
         kmem_store(kmem, task_word(recv_tid, 0), TaskState.BlockedRecv.tag() as UInt64)
+        kmem_store(kmem, task_pending_ep_word(recv_tid), ep_raw)
         kmem_store(kmem, ep_word(ep_id, 0), EP_RECV_WAIT)
         kmem_store(kmem, ep_word(ep_id, 1), recv_tid as UInt64)
+        kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
+        return KernelErr.WouldBlock
     }
-    KernelErr.WouldBlock
+    if dec == IpcRecvDecision.RejectWouldBlock {
+        return KernelErr.WouldBlock
+    }
+    KernelErr.InvalidTask
 }
 
-// KEEL-05: Strict endpoint-binding check for `ipc_reply` — a reply via `cap_slot` may ONLY
-// wake `target_tid` when `target_tid` is `TaskState.BlockedSend` on that EXACT endpoint!
-@mem.no_heap
-@verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_reply_ep_match_sound")
-pub pure fn ipc_reply_endpoint_matches(
-    target_state UInt8,
-    ep_state UInt64,
-    ep_sender_tid UInt64,
-    target_tid Int,
-) Bool
-    requires target_tid >= 0 && target_tid < 16
-    ensures !result
-    || (target_state == (3 as UInt8)
-    && ep_state == EP_SEND_WAIT
-    && ep_sender_tid == (target_tid as UInt64))
-{
-    target_state == (3 as UInt8)
-        && ep_state == EP_SEND_WAIT
-        && ep_sender_tid == (target_tid as UInt64)
-}
-
-// Capability-gated, endpoint-bound, state-checked reply (KEEL-05):
-// requires a valid `CapKind.Endpoint` + `RIGHT_SEND` capability owned by `caller_tid` AND
-// strictly verifies `target_tid` is `TaskState.BlockedSend` on that EXACT endpoint!
+// Capability-gated, endpoint-bound, state-checked reply (KEEL-05 + P1-06):
+// uses single-source `ipc_decide_reply` shared with `verify/model_check.taut`!
 @mem.no_heap
 pub fn ipc_reply(
     kmem MutPtr[UInt64],
@@ -372,17 +667,28 @@ pub fn ipc_reply(
         return KernelErr.InvalidSlot
     }
     let ep_id = ep_raw as Int
+    let caller_st = task_get_state(kmem, caller_tid)
+    let caller_pend = task_get_pending_ep(kmem, caller_tid)
     let target_st = task_get_state(kmem, target_tid)
+    let target_pend = task_get_pending_ep(kmem, target_tid)
     let ep_st = kmem_load(kmem, ep_word(ep_id, 0))
     let ep_sender = kmem_load(kmem, ep_word(ep_id, 2))
-    if !ipc_reply_endpoint_matches(target_st, ep_st, ep_sender, target_tid) {
+    let dec = ipc_decide_reply(
+        caller_st,
+        caller_pend,
+        target_st,
+        target_pend,
+        ep_raw,
+        ep_st,
+        ep_sender,
+        target_tid,
+    )
+    if dec != IpcReplyDecision.DeliverAndWake {
         return KernelErr.InvalidTask
     }
-    kmem_store(kmem, ep_word(ep_id, 0), EP_IDLE)
-    kmem_store(kmem, ep_word(ep_id, 1), NO_TID)
-    kmem_store(kmem, ep_word(ep_id, 2), NO_TID)
-    kmem_store(kmem, ep_word(ep_id, 3), 0 as UInt64)
+    ep_reset(kmem, ep_id)
     task_store_regs(kmem, target_tid, badge, m0, m1, m2, m3)
+    kmem_store(kmem, task_pending_ep_word(target_tid), NO_EP)
     kmem_store(kmem, task_word(target_tid, 0), TaskState.Ready.tag() as UInt64)
     KernelErr.Ok
 }

@@ -27,11 +27,11 @@ A classic criticism of formal OS proofs is **"model drift"** — proving theorem
 
 Keel closes this gap with **three interlocking compiler-enforced mechanisms**:
 
-1. **Direct Production Export (`--export-lean4`)**: `tools/verify_lean4/main.taut` invokes `taut check kernel/boot.taut --export-lean4` on every CI run to generate `TautSpecDefs.olean` directly from the exact `.taut` files compiled into `keel-{riscv64,aarch64}.elf`. `proofs/lean4/KeelMetatheory.lean` imports `TautSpecDefs` directly — **zero duplicated model definitions**.
-2. **Canonical Lexer-Token SHA-256 Pins (`38/38`, `D-58`)**: Every pinned kernel function carries `@verify.pin("proofs/lean4/KeelMetatheory.lean#<theorem>")` hashed over its canonical token stream in `verify/pins.txt`. `tools/check_pins/main.taut --self-test` verifies on every CI run that:
+1. **Direct Production Export (`--export-lean4`)**: `tools/verify_lean4/main.taut` invokes `taut check kernel/boot.taut --export-lean4` on every CI run for BOTH `riscv64-freestanding` and `aarch64-freestanding` to generate `TautSpecDefs.olean` + `TautSpecDefsA64.olean` directly from the exact `.taut` files compiled into `keel-{riscv64,aarch64}.elf`. Every manifest obligation (`75/75` per target, reconciled 1-to-1 against `lean4_manifest.json`, `0` stripped!) is preserved verbatim as `taut_obl_prop_*` and independently type-checked by Lean 4 for BOTH targets (`37` RV64 + `37` AArch64 `keel_discharge_*` proofs in `proofs/lean4/KeelMetatheory.lean`) — **zero duplicated model definitions and zero stripped obligations**.
+2. **Canonical Lexer-Token SHA-256 Pins (`55/55`, `D-58`)**: Every pinned kernel function carries `@verify.pin("proofs/lean4/KeelMetatheory.lean#<theorem>")` hashed over its canonical token stream in `verify/pins.txt`. `tools/check_pins/main.taut --self-test` verifies on every CI run that:
    - comments/formatting changes remain hash-invariant, while
    - flipping **even a single operator token** (`&` -> `|`) immediately fails CI closed!
-3. **Fault-Injected Negative Controls (`8` safety + `8` fault models = `16/16`)**: Every Tier-2 `@verify.model_check` safety proof is paired with an explicit `expect_violation` fault-injected twin (`FaultEscalateC1`, `FaultDoubleFree0`, `FaultLostWakeup`, `FaultMapWxPage`, `FaultBypassCapCheck`, `FaultAllowDotDot`, `FaultAllowUnauthHalt`, `FaultCrossTaskCapAccess`) proving that the model invariants are non-vacuous and actually catch real bugs!
+3. **Fault-Injected Negative Controls (`9` safety + `9` fault models = `18/18`)**: Every Tier-2 `@verify.model_check` safety proof is paired with an explicit `expect_violation` fault-injected twin (`FaultEscalateC1`, `FaultDoubleFree0`, `FaultLostWakeup`, `FaultExitWithoutDetach`, `FaultMapWxPage`, `FaultBypassCapCheck`, `FaultAllowDotDot`, `FaultAllowUnauthHalt`, `FaultSysExitTriggersHalt`) proving that the model invariants are non-vacuous and actually catch real bugs!
 
 ---
 
@@ -61,10 +61,10 @@ Building Keel end-to-end with strict formal verification, 0-undefined-symbol ELF
 ## 4. Honest Trust Boundary (`D-53` Transparency)
 
 Formal verification is only credible when its **Trusted Computing Base (TCB)** is explicit and minimized:
-- **Verified Pure-Taut Core**: `kernel/*.taut` (100% `@mem.no_heap`), `user/ksh.taut` (100% `@mem.no_heap`), verified across Tier 1 (`L0Fast` + `L1-Z3`, `0 Unknown`), Tier 2 (`16/16` exhaustive BFS), and Tier 3 (`106/106` Lean 4 `v4.36.0` theorems, `0 sorryAx`, allowlisted axioms `{propext, Classical.choice, Quot.sound}` only).
+- **Verified Pure-Taut Core**: `kernel/*.taut` (100% `@mem.no_heap`), `user/ksh.taut` (100% `@mem.no_heap`), verified across Tier 1 (`L0Fast` + `L1-Z3`, `0 Unknown`, `55/55` pins), Tier 2 (`18/18` exhaustive BFS sharing production `kernel.ipc_decide_*` with split pure-IPC `deadlock_free` + terminal-`Dead` lifecycle models), and Tier 3 (`75/75` manifest obligations/target [`0` stripped] & `251/251` unique audited Lean 4 `v4.36.0` theorems [`38` RV64 + `38` A64 + `175` `KeelMetatheory`], `0 sorryAx`, `0 trustCompiler`, allowlisted axioms `{propext, Classical.choice, Quot.sound}` only).
 - **Explicit TCB (Unverified by Lean 4, Audited by Gate/Hardware)**:
-  1. Minimal assembly HAL (`arch/riscv64/hal.S`: **278 LOC**; `arch/aarch64/hal.S`: **304 LOC**, assembled natively via Zero-LLVM `kova as` with zero `clang`!) for boot BSS zeroing, M->S PMP/`medeleg`, `satp`/`TTBR0_EL1` CSR writes, 32-register trap save/restore, `sret`/`eret`, and `keel_ecall`.
-  2. Linker scripts (`arch/{riscv64,aarch64}/linker.ld`: 107 LOC each) enforcing 4 KiB page separation between kernel and user sections.
+  1. Minimal assembly HAL (`arch/riscv64/hal.S`: **325 LOC**; `arch/aarch64/hal.S`: **384 LOC**, assembled natively via Zero-LLVM `kova as` with zero `clang`!) for boot BSS zeroing, M->S PMP/`medeleg`, `satp`/`TTBR0_EL1` CSR writes, 32-register trap save/restore + AAPCS64 `d8–d15`/`fpcr`/`fpsr` preservation, `sret`/`eret`, and `keel_ecall`.
+  2. Linker scripts (`arch/{riscv64,aarch64}/linker.ld`: 126 LOC each) enforcing 4 KiB page separation between kernel, user, and reserved 1 MiB physical frame pool sections.
   3. Compilers & linkers (`taut`, `kova` + `kova as`, `ld.lld`), QEMU hardware emulation, and the Lean 4 kernel checker.
 
 Every layer's metrics are reported independently per Taut **`D-53`** — we never sum heterogeneous proof layers into an inflated headline number.

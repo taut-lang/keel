@@ -101,6 +101,14 @@ extern "C" fn keel_arch_enable_mmu(root_pt_pa UInt64) UInt64
 extern "C" fn keel_arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) UInt64
 
 @target(os = "freestanding")
+extern "C" fn keel_arch_enter_user_check_abi(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    out_ok_ptr UInt64,
+) UInt64
+
+@target(os = "freestanding")
 extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
 
 @target(os = "freestanding")
@@ -117,7 +125,7 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub pure fn arch_syscall_pc_step() UInt64 {
+pub pure fn arch_syscall_pc_step_for_cause(_cause UInt64) UInt64 {
     4 as UInt64
 }
 
@@ -143,7 +151,7 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub pure fn arch_syscall_pc_step() UInt64 {
+pub pure fn arch_syscall_pc_step_for_cause(_cause UInt64) UInt64 {
     0 as UInt64
 }
 
@@ -169,6 +177,17 @@ pub fn arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) U
 
 @target(os = "freestanding")
 @mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    out_ok_ptr UInt64,
+) UInt64 {
+    unsafe { keel_arch_enter_user_check_abi(user_entry, user_sp, user_scratch, out_ok_ptr) }
+}
+
+@target(os = "freestanding")
+@mem.no_heap
 pub fn arch_read_user_u8(addr UInt64) UInt8 {
     let v = unsafe { keel_arch_read_user_u8(addr) }
     (v & (255 as UInt64)) as UInt8
@@ -187,6 +206,7 @@ pub fn arch_write_user_u8(addr UInt64, val UInt8) {
 }
 
 // Hosted unit-test target implementations (`unix` & `windows`)
+// P2-06: Parameterize PC advance by trap cause — AArch64 SVC (`EC == 0x15`) advances 0; RV64 ecall (`8`) advances 4!
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
@@ -195,8 +215,12 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_syscall_pc_step() UInt64 {
-    4 as UInt64
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    if ((cause >> (26 as UInt64)) & (63 as UInt64)) == (0x15 as UInt64) {
+        0 as UInt64
+    } else {
+        4 as UInt64
+    }
 }
 
 @target(os = "unix")
@@ -239,6 +263,25 @@ pub fn arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) U
 
 @target(os = "unix")
 @mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    out_ok_ptr UInt64,
+) UInt64 {
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    if out_ok_ptr != (0 as UInt64) {
+        unsafe {
+            (out_ok_ptr as MutPtr[UInt64]).write_volatile(1 as UInt64)
+        }
+    }
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "unix")
+@mem.no_heap
 pub fn arch_read_user_u8(addr UInt64) UInt8 {
     unsafe {
         let p = addr as Ptr[UInt8]
@@ -272,8 +315,12 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_syscall_pc_step() UInt64 {
-    4 as UInt64
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    if ((cause >> (26 as UInt64)) & (63 as UInt64)) == (0x15 as UInt64) {
+        0 as UInt64
+    } else {
+        4 as UInt64
+    }
 }
 
 @target(os = "windows")
@@ -293,6 +340,25 @@ pub fn arch_enter_user(user_entry UInt64, user_sp UInt64, user_scratch UInt64) U
     discard user_entry
     discard user_sp
     discard user_scratch
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    out_ok_ptr UInt64,
+) UInt64 {
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    if out_ok_ptr != (0 as UInt64) {
+        unsafe {
+            (out_ok_ptr as MutPtr[UInt64]).write_volatile(1 as UInt64)
+        }
+    }
     TRAP_RET_HALT_TAG
 }
 
@@ -329,7 +395,7 @@ pub fn arch_write_user_u8(addr UInt64, val UInt8) {
 
 @mem.no_heap
 fn stat_inc(kmem MutPtr[UInt64], slot Int)
-    requires slot >= 456 && slot < 464
+    requires slot >= 536 && slot < 544
 {
     let cur = kmem_load(kmem, slot)
     kmem_store(kmem, slot, wrapping { cur + (1 as UInt64) })
@@ -380,7 +446,7 @@ fn user_buf_avoids_guard(info_addr UInt64, ptr UInt64, len UInt64) Bool {
 }
 
 @mem.no_heap
-fn user_writable_buf_ok(info_addr UInt64, ptr UInt64, len UInt64, max_cap UInt64) Bool
+pub fn user_writable_buf_ok(info_addr UInt64, ptr UInt64, len UInt64, max_cap UInt64) Bool
     ensures !result || len <= max_cap
 {
     if len > max_cap {
@@ -404,6 +470,204 @@ fn user_readable_buf_ok(info_addr UInt64, ptr UInt64, len UInt64, max_cap UInt64
         return true
     }
     user_writable_buf_ok(info_addr, ptr, len, max_cap)
+}
+
+// P2-01: Pure verified console line-framing classifier (0 heap: `@ffi.repr(UInt8)` scalar enum).
+// Handles LF, CR, CRLF coalescing, backspace, and full oversized-line draining without splitting
+// leftover bytes into a second command.
+@ffi.repr(UInt8)
+pub enum ConsoleByteAction {
+    Ignore = 0,
+    SwallowCrLf = 1,
+    StoreEcho = 2,
+    Backspace = 3,
+    EndOfLineLf = 4,
+    EndOfLineCr = 5,
+    TruncatedDrop = 6,
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_discharge_console_line_classify_byte_ensures_0")
+pub pure fn console_line_classify_byte(
+    cur_len UInt64,
+    max_len UInt64,
+    cr_pending Bool,
+    truncated Bool,
+    ch UInt8,
+) ConsoleByteAction
+    requires max_len <= (128 as UInt64) && cur_len <= max_len
+    ensures result != ConsoleByteAction.StoreEcho || (!truncated && cur_len < max_len)
+    ensures result != ConsoleByteAction.Backspace || (!truncated && cur_len > (0 as UInt64))
+{
+    if cr_pending && ch == (10 as UInt8) {
+        ConsoleByteAction.SwallowCrLf
+    } else if ch == (10 as UInt8) {
+        ConsoleByteAction.EndOfLineLf
+    } else if ch == (13 as UInt8) {
+        ConsoleByteAction.EndOfLineCr
+    } else if ch == (8 as UInt8) || ch == (127 as UInt8) {
+        if !truncated && cur_len > (0 as UInt64) {
+            ConsoleByteAction.Backspace
+        } else {
+            ConsoleByteAction.Ignore
+        }
+    } else if ch >= (32 as UInt8) && ch <= (126 as UInt8) {
+        if !truncated && cur_len < max_len {
+            ConsoleByteAction.StoreEcho
+        } else {
+            ConsoleByteAction.TruncatedDrop
+        }
+    } else {
+        ConsoleByteAction.Ignore
+    }
+}
+
+// P2-01 + P2-02: Single-source bounded console line reader with persistent `STAT_CONSOLE_DISCARD_EOL`
+// across 4,096-step reads (so lines > 4,096 bytes NEVER split trailing suffixes into a fresh command)
+// and explicit UART TX timeout propagation (`KernelErr.WouldBlock` + `STAT_UART_TX_DROPS`).
+@mem.no_heap
+pub fn console_read_line_core[R ConsoleRx, C Console](
+    kmem MutPtr[UInt64],
+    rx R,
+    con C,
+    out_ptr UInt64,
+    eff_len UInt64,
+) UInt64
+    requires eff_len <= (128 as UInt64)
+{
+    var n UInt64 = 0 as UInt64
+    var cr_pending Bool = kmem_load(kmem, STAT_CONSOLE_CR_PENDING) != (0 as UInt64)
+    var discard_eol Bool = kmem_load(kmem, STAT_CONSOLE_DISCARD_EOL) != (0 as UInt64)
+    var truncated Bool = false
+    var got_eol Bool = false
+    var tx_failed Bool = false
+    var steps Int = 0
+
+    // Phase A: If a previous bounded read hit its 4,096-byte budget mid-oversized-line,
+    // drain the remaining tail strictly through its true EOL delimiter before reading a fresh line.
+    while discard_eol && steps < 4096
+        invariant steps >= 0 && steps <= 4096
+        decreases 4096 - steps
+    {
+        let ch = rx.next_byte()
+        steps = steps + 1
+        let act = console_line_classify_byte(0 as UInt64, eff_len, cr_pending, true, ch)
+        if act == ConsoleByteAction.SwallowCrLf {
+            cr_pending = false
+        } else if act == ConsoleByteAction.EndOfLineLf {
+            cr_pending = false
+            discard_eol = false
+        } else if act == ConsoleByteAction.EndOfLineCr {
+            cr_pending = true
+            discard_eol = false
+        } else {
+            cr_pending = false
+        }
+    }
+    if discard_eol {
+        kmem_store(kmem, STAT_CONSOLE_CR_PENDING, if cr_pending { 1 as UInt64 } else { 0 as UInt64 })
+        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 1 as UInt64)
+        return syscall_err_code(KernelErr.LineTooLong)
+    }
+    // Exact budget boundary (e.g. 8,191 bytes + '\n' or '\r' consumed on step 4,096):
+    // Phase A finished consuming the physical EOL delimiter cleanly, leaving 0 steps for Phase B.
+    // Clear `STAT_CONSOLE_DISCARD_EOL` (preserving `cr_pending`) and return `WouldBlock` so the
+    // caller retries cleanly on the brand-new physical line without re-arming discard!
+    if steps >= 4096 {
+        kmem_store(kmem, STAT_CONSOLE_CR_PENDING, if cr_pending { 1 as UInt64 } else { 0 as UInt64 })
+        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+        return syscall_err_code(KernelErr.WouldBlock)
+    }
+
+    // Phase B: Read one bounded physical line; if it exceeds `eff_len`, drain up to the 4,096-step
+    // budget and persist `STAT_CONSOLE_DISCARD_EOL = 1` if EOL has not yet arrived.
+    while steps < 4096
+        invariant n <= eff_len && eff_len <= (128 as UInt64) && steps >= 0 && steps <= 4096
+        decreases 4096 - steps
+    {
+        let ch = rx.next_byte()
+        steps = steps + 1
+        let act = console_line_classify_byte(n, eff_len, cr_pending, truncated, ch)
+        if act == ConsoleByteAction.SwallowCrLf {
+            cr_pending = false
+        } else if act == ConsoleByteAction.EndOfLineLf {
+            cr_pending = false
+            got_eol = true
+            if !con.put_byte(10 as UInt8) {
+                stat_inc(kmem, STAT_UART_TX_DROPS)
+                tx_failed = true
+            }
+            break
+        } else if act == ConsoleByteAction.EndOfLineCr {
+            cr_pending = true
+            got_eol = true
+            if !con.put_byte(10 as UInt8) {
+                stat_inc(kmem, STAT_UART_TX_DROPS)
+                tx_failed = true
+            }
+            break
+        } else if act == ConsoleByteAction.StoreEcho {
+            cr_pending = false
+            if !con.put_byte(ch) {
+                stat_inc(kmem, STAT_UART_TX_DROPS)
+                tx_failed = true
+                break
+            }
+            arch_write_user_u8(wrapping { out_ptr + n }, ch)
+            n = n + (1 as UInt64)
+        } else if act == ConsoleByteAction.Backspace {
+            cr_pending = false
+            n = n - (1 as UInt64)
+        } else if act == ConsoleByteAction.TruncatedDrop {
+            cr_pending = false
+            truncated = true
+        } else {
+            cr_pending = false
+        }
+    }
+    kmem_store(kmem, STAT_CONSOLE_CR_PENDING, if cr_pending { 1 as UInt64 } else { 0 as UInt64 })
+    if tx_failed {
+        // Persist discard whenever echo timed out mid-line (`!got_eol`, e.g. on `'x'` of `xhalt\n`)
+        // so the remaining physical line tail (`halt\n`) is drained and NEVER executed as a command!
+        let still_discard = !got_eol
+        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, if still_discard { 1 as UInt64 } else { 0 as UInt64 })
+        return syscall_err_code(KernelErr.WouldBlock)
+    }
+    if truncated || !got_eol {
+        let still_discard = !got_eol
+        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, if still_discard { 1 as UInt64 } else { 0 as UInt64 })
+        return syscall_err_code(KernelErr.LineTooLong)
+    }
+    kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    n
+}
+
+// P2-02: Single-source bounded console writer encoding exact partial byte count on TX timeout:
+// returns `KernelErr.Ok (0)` when all `len` bytes are delivered, or `(written << 16) | WouldBlock (8)`
+// so callers advance `addr += written; rem -= written` and NEVER duplicate already-sent bytes!
+@mem.no_heap
+pub fn console_write_core[C Console](
+    kmem MutPtr[UInt64],
+    con C,
+    buf_addr UInt64,
+    len UInt64,
+) UInt64
+    requires len <= (512 as UInt64)
+{
+    var i UInt64 = 0 as UInt64
+    while i < len && i < (512 as UInt64)
+        invariant i <= (512 as UInt64)
+        decreases 512 - (i as Int)
+    {
+        let b = arch_read_user_u8(wrapping { buf_addr + i })
+        if !con.put_byte(b) {
+            stat_inc(kmem, STAT_UART_TX_DROPS)
+            return (i << (16 as UInt64)) | (KernelErr.WouldBlock.tag() as UInt64)
+        }
+        i = i + (1 as UInt64)
+    }
+    KernelErr.Ok.tag() as UInt64
 }
 
 @mem.no_heap
@@ -432,33 +696,9 @@ fn handle_console_read(
         tf_store(tf_addr, TF_A0, syscall_err_code(KernelErr.BadUserPtr))
         return TRAP_RET_RESUME
     }
-    let uart_base = arch_uart_base()
-    let con = MmioUart.from(uart_base)
-    var n UInt64 = 0 as UInt64
-    var steps Int = 0
-    while n < eff_len && steps < 512
-        invariant n <= eff_len && eff_len <= (128 as UInt64) && steps >= 0 && steps <= 512
-        decreases 512 - steps
-    {
-        let ch = uart_hw_getc_blocking(uart_base)
-        steps = steps + 1
-        if ch == (10 as UInt8) || ch == (13 as UInt8) {
-            con.put_byte(10 as UInt8)
-            break
-        }
-        if ch == (8 as UInt8) || ch == (127 as UInt8) {
-            if n > (0 as UInt64) {
-                n = n - (1 as UInt64)
-            }
-            continue
-        }
-        if ch >= (32 as UInt8) && ch <= (126 as UInt8) {
-            con.put_byte(ch)
-            arch_write_user_u8(wrapping { out_ptr + n }, ch)
-            n = n + (1 as UInt64)
-        }
-    }
-    tf_store(tf_addr, TF_A0, n)
+    let con = MmioUart.from(arch_uart_base())
+    let res = console_read_line_core(kmem, con, con, out_ptr, eff_len)
+    tf_store(tf_addr, TF_A0, res)
     TRAP_RET_RESUME
 }
 
@@ -550,7 +790,7 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
     }
 
     let epc = tf_load(tf_addr, TF_EPC)
-    tf_store(tf_addr, TF_EPC, wrapping { epc + arch_syscall_pc_step() })
+    tf_store(tf_addr, TF_EPC, wrapping { epc + arch_syscall_pc_step_for_cause(cause) })
 
     let kmem_base = boot_info_load(info_addr, BOOT_KMEM_BASE)
     if kmem_base == (0 as UInt64) {
@@ -568,10 +808,11 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
     let tid_raw = boot_info_load(info_addr, BOOT_ACTIVE_TID)
     let active_tid = if tid_raw < (16 as UInt64) { tid_raw as Int } else { 0 }
 
-    // 1. SYS_EXIT(code): terminates ONLY `active_tid` (`TaskState.Dead`); NEVER returns `TRAP_RET_HALT_TAG` (KEEL-01)!
+    // 1. SYS_EXIT(code): centralized termination (`keel_task_terminate`) detaches any pending IPC
+    //    and marks ONLY `active_tid` Dead; NEVER returns `TRAP_RET_HALT_TAG` (KEEL-01 + P1-03)!
     if op == (SyscallOp.Exit.tag() as UInt64) {
         kmem_store(kmem, STAT_LAST_USER_EXIT, a0)
-        discard task_set_state(kmem, active_tid, TaskState.Dead)
+        discard keel_task_terminate(kmem, active_tid)
         return TRAP_RET_EXIT_TAG | (a0 & (0xFFFF as UInt64))
     }
 
@@ -620,22 +861,14 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
             tf_store(tf_addr, TF_A0, chk.tag() as UInt64)
             return TRAP_RET_RESUME
         }
-        if !user_readable_buf_ok(info_addr, a1, a2, 512 as UInt64) {
+        if a2 > (512 as UInt64) || !user_readable_buf_ok(info_addr, a1, a2, 512 as UInt64) {
             stat_inc(kmem, STAT_BAD_PTR_COUNT)
             tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
             return TRAP_RET_RESUME
         }
         let con = MmioUart.from(arch_uart_base())
-        var i UInt64 = 0 as UInt64
-        while i < a2 && i < (512 as UInt64)
-            invariant i <= (512 as UInt64)
-            decreases 512 - (i as Int)
-        {
-            let b = arch_read_user_u8(wrapping { a1 + i })
-            con.put_byte(b)
-            i = i + (1 as UInt64)
-        }
-        tf_store(tf_addr, TF_A0, KernelErr.Ok.tag() as UInt64)
+        let rc = console_write_core(kmem, con, a1, a2)
+        tf_store(tf_addr, TF_A0, rc)
         return TRAP_RET_RESUME
     }
 
@@ -734,7 +967,8 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
         return handle_ramfs_read(kmem, active_tid, tf_addr, info_addr, a0, a1, a2, a3, a4)
     }
 
-    // 12. SYS_IPC_SEND(cap_slot, m0, m1, m2, m3)
+    // 12. SYS_IPC_SEND(cap_slot, m0, m1, m2, m3): non-blocking endpoint-buffered send (P1-01/P1-02):
+    //     keeps caller runnable while storing message independently in the endpoint buffer!
     if op == (SyscallOp.IpcSend.tag() as UInt64) {
         let chk = trap_check_cap(kmem, active_tid, op, a0, CapKind.Endpoint)
         if chk.tag() != KernelErr.Ok.tag() {
@@ -742,7 +976,7 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
             tf_store(tf_addr, TF_A0, chk.tag() as UInt64)
             return TRAP_RET_RESUME
         }
-        let err = ipc_send_with_cap(kmem, a0 as Int, active_tid, a1, a2, a3, a4)
+        let err = ipc_send_with_cap(kmem, a0 as Int, active_tid, a1, a2, a3, a4, false)
         if err.tag() == KernelErr.PermDenied.tag() || err.tag() == KernelErr.InvalidCap.tag() {
             stat_inc(kmem, STAT_CAP_DENY_COUNT)
         }

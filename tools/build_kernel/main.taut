@@ -346,6 +346,7 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
         [
             "keel_arch_enable_mmu",
             "keel_arch_enter_user",
+            "keel_arch_enter_user_check_abi",
             "keel_arch_read_user_u8",
             "keel_arch_write_user_u64",
             "keel_arch_write_user_u8",

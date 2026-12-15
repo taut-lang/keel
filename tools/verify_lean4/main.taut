@@ -1,17 +1,53 @@
 // tools/verify_lean4/main.taut — Pure-Taut Tier-3 Direct-Production Lean 4 Auditor (0 Python!)
-// Exports live production definitions straight from `kernel/boot.taut` via `--export-lean4`,
-// builds `TautSpecDefs.olean` + `KeelMetatheory.olean` (`0 sorry`, `0 admit`, `0 native_decide`),
-// and executes an independent `#print axioms` audit asserting ONLY `{propext, Classical.choice, Quot.sound}`.
+// P1-07 + P2-06 Hardened:
+//   - Exports live production definitions straight from `kernel/boot.taut` for BOTH
+//     `riscv64-freestanding` (`TautSpecDefs.lean`) AND `aarch64-freestanding` (`TautSpecDefsA64.lean`).
+//   - ZERO stripped obligations: every generated `sorry` obligation is preserved verbatim as a
+//     typed `def taut_obl_prop_<suffix> : Prop := ∀ <binders>, <exact_prop>` and machine-checked
+//     by Lean 4 against an explicit replacement proof `keel_discharge_<suffix>` in `KeelMetatheory.lean`!
+//   - Compiles `TautSpecDefs.olean`, `TautSpecDefsA64.olean`, `KeelMetatheory.olean` (`0 sorry`,
+//     `0 admit`, `0 native_decide`, `0 implemented_by`, `0 Lean.trustCompiler`, `0 Lean.ofReduceBool`),
+//     verifies `lake build` + `lake setup-file KeelMetatheory.lean`, and executes an exact-set
+//     multi-line-aware `#print axioms` audit asserting ONLY `{propext, Classical.choice, Quot.sound}`.
 
+import std.crypto
+import std.encoding.json
+import std.os.args
 import std.os.env
 import std.os.fs
 import std.os.io
+import std.os.process
 import std.text
 import tools.common
 
-record StripResult {
+// P1-07: Independent expected obligation & theorem inventory floors (never derived solely from discovered decls!).
+const EXPECTED_OBLS_PER_TARGET Int = 75
+const EXPECTED_MIN_RV64_AUTO Int = 38
+const EXPECTED_MIN_A64_AUTO Int = 38
+const EXPECTED_MIN_METATHEORY_THMS Int = 175
+const EXPECTED_MIN_TOTAL_AUDITED Int = 251
+
+record ManifestObl {
+    obligation_id Text
+    kind          Text
+    name          Text
+    statement     Text
+    sha256        Text
+}
+
+record ParsedObl {
+    name         Text
+    header       Text
+    prev_comment Text
+    is_deferred  Bool
+    emitted_text Text
+}
+
+record PreserveResult {
     clean_src       Text
+    manifest_obls   List[ManifestObl]
     auto_proved     List[Text]
+    deferred_obls   List[Text]
     stripped_stubs  Int
 }
 
@@ -43,6 +79,17 @@ pure fn parse_theorem_name(line Text) Option[Text] {
         return None
     }
     Some(rest[..i])
+}
+
+pure fn list_contains(xs List[Text], target Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == target {
+            return true
+        }
+        i = i + 1
+    }
+    false
 }
 
 pure fn has_word(s Text, word Text) Bool {
@@ -99,16 +146,186 @@ pure fn strip_lean_comments(src Text) Text {
     text.join_text(out, "\n")
 }
 
-pure fn strip_sorry_stubs(src Text) StripResult {
-    let lines = src.lines()
+// Finds the index of the top-level `:` separating binders from the theorem proposition (depth == 0, not `:=`).
+pure fn find_top_level_colon(s Text) Option[Int] {
+    let n = len(s)
+    var depth = 0
+    var i = 0
+    while i < n {
+        let b = s.byte_at(i)
+        if b == 40 || b == 91 || b == 123 {
+            // '(', '[', '{'
+            depth = depth + 1
+        } else if b == 41 || b == 93 || b == 125 {
+            // ')', ']', '}'
+            if depth > 0 {
+                depth = depth - 1
+            }
+        } else if depth == 0 && b == 58 {
+            // ':' (ensure not ':=')
+            let is_assign = (i + 1 < n) && s.byte_at(i + 1) == 61
+            if !is_assign {
+                return Some(i)
+            }
+        }
+        i = i + 1
+    }
+    None
+}
+
+// Losslessly converts a `theorem taut_obl_<suffix> <binders> : <prop> := by` header into
+// `def taut_obl_prop_<suffix> : Prop := ∀ <binders>, <prop>` (ZERO stripped propositions!).
+fn convert_sorry_theorem_to_prop_def(header Text, thm_name Text) Result[Text, Text] {
+    if !thm_name.starts_with("taut_obl_") {
+        return Err(f"FAIL-CLOSED: unexpected non-obligation sorry theorem `{thm_name}`")
+    }
+    let prefix = f"theorem {thm_name}"
+    if !header.starts_with(prefix) {
+        return Err(f"FAIL-CLOSED: malformed theorem header for `{thm_name}`")
+    }
+    let after_name = header[len(prefix)..]
+    let colon_idx = match find_top_level_colon(after_name) {
+        Some(idx) => idx
+        None => { return Err(f"FAIL-CLOSED: missing top-level `:` in `{thm_name}` header: {header}") }
+    }
+    let binders = after_name[..colon_idx].trim()
+    let after_colon = after_name[colon_idx + 1..]
+    let assign_idx = match after_colon.find(":= by") {
+        Some(idx) => idx
+        None => { return Err(f"FAIL-CLOSED: missing `:= by` in `{thm_name}` header: {header}") }
+    }
+    let prop_expr = after_colon[..assign_idx].trim()
+    if len(prop_expr) == 0 {
+        return Err(f"FAIL-CLOSED: empty proposition body in `{thm_name}`")
+    }
+    let prop_name = thm_name.replace_first("taut_obl_", "taut_obl_prop_")
+    if len(binders) > 0 {
+        Ok(f"def {prop_name} : Prop :=\n  ∀ {binders}, {prop_expr}")
+    } else {
+        Ok(f"def {prop_name} : Prop :=\n  {prop_expr}")
+    }
+}
+
+pure fn manifest_contains_name(xs List[ManifestObl], target Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i].name == target {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn find_parsed_obl(xs List[ParsedObl], target Text) Option[ParsedObl] {
+    var i = 0
+    while i < len(xs) {
+        if xs[i].name == target {
+            return Some(xs[i])
+        }
+        i = i + 1
+    }
+    None
+}
+
+// Parses `lean4_manifest.json` text emitted by `taut check --export-lean4`, recomputes the FULL
+// 64-hex SHA-256 (`crypto_sha256_hex`) over each entry's canonical `lean_statement`, and rejects
+// ANY mismatch across all 64 hex characters fail-closed!
+fn parse_export_manifest_str(raw Text, label Text) Result[List[ManifestObl], Text] {
+    let doc = match json.parse(raw) {
+        Ok(v) => v
+        Err(_) => { return Err(f"FAIL-CLOSED: invalid JSON in `{label}`") }
+    }
+    let obls_val = match doc.get("obligations") {
+        Some(v) => v
+        None => { return Err(f"FAIL-CLOSED: missing `obligations` array in `{label}`") }
+    }
+    let n = obls_val.len()
+    var out List[ManifestObl] = []
+    var i = 0
+    while i < n {
+        let item = match obls_val.at(i) {
+            Some(v) => v
+            None => { return Err(f"FAIL-CLOSED: missing obligation entry {i} in `{label}`") }
+        }
+        let obl_id = match item.get_str("obligation_id") {
+            Some(s) => s.trim()
+            None => { return Err(f"FAIL-CLOSED: missing `obligation_id` at index {i} in `{label}`") }
+        }
+        let kind = match item.get_str("kind") {
+            Some(s) => s.trim()
+            None => { return Err(f"FAIL-CLOSED: missing `kind` at index {i} in `{label}`") }
+        }
+        let nm = match item.get_str("lean_theorem_name") {
+            Some(s) => s
+            None => { return Err(f"FAIL-CLOSED: missing `lean_theorem_name` at index {i} in `{label}`") }
+        }
+        let stmt = match item.get_str("lean_statement") {
+            Some(s) => s.trim()
+            None => { return Err(f"FAIL-CLOSED: missing `lean_statement` for `{nm}` in `{label}`") }
+        }
+        let sha = match item.get_str("statement_sha256") {
+            Some(s) => s.trim()
+            None => { return Err(f"FAIL-CLOSED: missing `statement_sha256` for `{nm}` in `{label}`") }
+        }
+        if len(obl_id) == 0 || len(kind) == 0 || len(stmt) == 0 || len(sha) != 64 {
+            return Err(f"FAIL-CLOSED: malformed manifest entry for `{nm}` in `{label}`")
+        }
+        let computed_sha = crypto.crypto_sha256_hex(stmt)
+        if computed_sha != sha {
+            return Err(
+                f"FAIL-CLOSED: manifest full 64-hex statement_sha256 mismatch for `{nm}` in `{label}` (computed={computed_sha}, manifest={sha})"
+            )
+        }
+        if manifest_contains_name(out, nm) {
+            return Err(f"FAIL-CLOSED: duplicate obligation `{nm}` in `{label}`")
+        }
+        out.push(ManifestObl {
+                obligation_id = obl_id,
+                kind = kind,
+                name = nm,
+                statement = stmt,
+                sha256 = sha,
+        })
+        i = i + 1
+    }
+    Ok(out)
+}
+
+fn parse_export_manifest(manifest_path Text) Result[List[ManifestObl], Text] {
+    let raw = match fs.read(manifest_path) {
+        Ok(s) => s
+        Err(e) => { return Err(f"FAIL-CLOSED: missing Lean 4 export manifest `{manifest_path}` ({e.message()})") }
+    }
+    parse_export_manifest_str(raw, manifest_path)
+}
+
+// Preserves EVERY generated obligation from `TautSpec.lean`, binds each parsed theorem header AND
+// its immediately preceding `-- Taut Obligation: <id> [<kind>] sha256=<prefix16>` tag 1-to-1
+// against `manifest_obls` (ZERO global substring searches!), and genuinely measures `stripped_stubs`.
+fn preserve_obligations(raw_src Text, target_ns Text, manifest_obls List[ManifestObl]) Result[PreserveResult, Text] {
+    let lines = raw_src.lines()
     var out List[Text] = []
     var auto_proved List[Text] = []
-    var stripped = 0
+    var deferred_obls List[Text] = []
+    var parsed_obls List[ParsedObl] = []
+    var dropped_sorry = 0
     var i = 0
     while i < len(lines) {
         let line = lines[i]
+        if target_ns != "boot" && line == "namespace boot" {
+            out.push(f"namespace {target_ns}")
+            i = i + 1
+            continue
+        }
+        if target_ns != "boot" && line == "end boot" {
+            out.push(f"end {target_ns}")
+            i = i + 1
+            continue
+        }
         match parse_theorem_name(line) {
             Some(thm_name) => {
+                let prev_comment = if i > 0 { lines[i - 1].trim() } else { "" }
                 var block List[Text] = [line]
                 i = i + 1
                 while i < len(lines) && !starts_decl(lines[i]) {
@@ -116,12 +333,42 @@ pure fn strip_sorry_stubs(src Text) StripResult {
                     i = i + 1
                 }
                 let body = text.join_text(block, "\n")
-                if has_word(body, "sorry") {
-                    stripped = stripped + 1
-                    out.push(f"-- [discharged in KeelMetatheory.lean] {thm_name}")
+                let body_code = strip_lean_comments(body)
+                if has_word(body_code, "sorry") {
+                    match convert_sorry_theorem_to_prop_def(line, thm_name) {
+                        Ok(prop_def) => {
+                            if find_parsed_obl(parsed_obls, thm_name).is_some() {
+                                return Err(f"FAIL-CLOSED: duplicate obligation declaration `{thm_name}` in TautSpec.lean")
+                            }
+                            deferred_obls.push(thm_name)
+                            parsed_obls.push(ParsedObl {
+                                    name = thm_name,
+                                    header = line,
+                                    prev_comment = prev_comment,
+                                    is_deferred = true,
+                                    emitted_text = prop_def,
+                            })
+                            out.push(prop_def)
+                            out.push("")
+                        }
+                        Err(err) => {
+                            dropped_sorry = dropped_sorry + 1
+                            return Err(err)
+                        }
+                    }
                 } else {
                     if thm_name.starts_with("taut_obl_") {
+                        if find_parsed_obl(parsed_obls, thm_name).is_some() {
+                            return Err(f"FAIL-CLOSED: duplicate obligation declaration `{thm_name}` in TautSpec.lean")
+                        }
                         auto_proved.push(thm_name)
+                        parsed_obls.push(ParsedObl {
+                                name = thm_name,
+                                header = line,
+                                prev_comment = prev_comment,
+                                is_deferred = false,
+                                emitted_text = line,
+                        })
                     }
                     var bi = 0
                     while bi < len(block) {
@@ -136,11 +383,125 @@ pure fn strip_sorry_stubs(src Text) StripResult {
             }
         }
     }
-    StripResult {
-        clean_src = text.join_text(out, "\n") ++ "\n",
-        auto_proved = auto_proved,
-        stripped_stubs = stripped,
+    let clean_src = text.join_text(out, "\n") ++ "\n"
+
+    // Strict 1-to-1 per-declaration reconciliation (no global substring scans!).
+    var missing_from_output = 0
+    var mi = 0
+    while mi < len(manifest_obls) {
+        let entry = manifest_obls[mi]
+        let obl = entry.name
+        let expected_hdr = f"{entry.statement} := by"
+        let expected_comment = f"-- Taut Obligation: {entry.obligation_id} [{entry.kind}] sha256={entry.sha256[..16]}"
+        let parsed_opt = find_parsed_obl(parsed_obls, obl)
+        match parsed_opt {
+            None => {
+                missing_from_output = missing_from_output + 1
+            }
+            Some(p) => {
+                if p.prev_comment != expected_comment {
+                    return Err(
+                        f"FAIL-CLOSED: adjacent digest tag mismatch for `{obl}`:\n  expected: {expected_comment}\n  actual:   {p.prev_comment}"
+                    )
+                }
+                if p.header != expected_hdr {
+                    return Err(
+                        f"FAIL-CLOSED: theorem header mismatch for `{obl}`:\n  expected: {expected_hdr}\n  actual:   {p.header}"
+                    )
+                }
+                if p.is_deferred {
+                    let expected_prop = convert_sorry_theorem_to_prop_def(expected_hdr, obl)?
+                    if p.emitted_text != expected_prop {
+                        missing_from_output = missing_from_output + 1
+                    }
+                } else {
+                    if p.emitted_text != expected_hdr {
+                        missing_from_output = missing_from_output + 1
+                    }
+                }
+            }
+        }
+        mi = mi + 1
     }
+    // Exact bijection: reject any parsed obligation not present in the export manifest.
+    var pi = 0
+    while pi < len(parsed_obls) {
+        if !manifest_contains_name(manifest_obls, parsed_obls[pi].name) {
+            return Err(f"FAIL-CLOSED: parsed obligation `{parsed_obls[pi].name}` absent from lean4_manifest.json")
+        }
+        pi = pi + 1
+    }
+    let stripped_stubs = dropped_sorry + missing_from_output
+    Ok(PreserveResult {
+            clean_src = clean_src,
+            manifest_obls = manifest_obls,
+            auto_proved = auto_proved,
+            deferred_obls = deferred_obls,
+            stripped_stubs = stripped_stubs,
+    })
+}
+
+// Fail-closed negative self-tests for manifest SHA-256 reconciliation:
+//   (a) Flipping 1 hex char in the last 48 chars of `statement_sha256` MUST fail closed;
+//   (b) Swapping `statement_sha256` between two manifest entries MUST fail closed;
+//   (c) Swapping adjacent `-- Taut Obligation: ... sha256=...` tags in `TautSpec.lean` MUST fail closed!
+fn run_manifest_tamper_self_test(
+    raw_manifest Text,
+    raw_spec Text,
+    manifest_obls List[ManifestObl],
+) Result[Int, Text] {
+    if len(manifest_obls) < 2 {
+        return Err("FAIL-CLOSED: self-test requires >= 2 manifest obligations")
+    }
+    let e0 = manifest_obls[0]
+    let e1 = manifest_obls[1]
+    if e0.sha256 == e1.sha256 {
+        return Err("FAIL-CLOSED: self-test expects distinct digests for obligations 0 and 1")
+    }
+
+    // (a) Corrupt the final hex char (inside the last 48 chars!) of obligation 0's `statement_sha256`.
+    let last_ch = e0.sha256[63..]
+    let flipped = if last_ch == "0" { "1" } else { "0" }
+    let bad_sha = e0.sha256[..63] ++ flipped
+    let tampered_suffix = raw_manifest.replace_first(e0.sha256, bad_sha)
+    if tampered_suffix == raw_manifest {
+        return Err("FAIL-CLOSED: self-test setup failed (could not corrupt digest suffix)")
+    }
+    match parse_export_manifest_str(tampered_suffix, "selftest_suffix_corrupt.json") {
+        Ok(_) => { return Err("FAIL-CLOSED: self-test FAILED — 1-char suffix corruption in last 48 hex chars was NOT rejected!") }
+        Err(_) => {}
+    }
+
+    // (b) Swap `statement_sha256` between obligations 0 and 1 in the manifest JSON.
+    let tmp_tok = "__KEEL_SELFTEST_SWAP_SHA__"
+    let swapped_manifest = raw_manifest
+    .replace_first(e0.sha256, tmp_tok)
+    .replace_first(e1.sha256, e0.sha256)
+    .replace_first(tmp_tok, e1.sha256)
+    if swapped_manifest == raw_manifest {
+        return Err("FAIL-CLOSED: self-test setup failed (could not swap manifest digests)")
+    }
+    match parse_export_manifest_str(swapped_manifest, "selftest_swap_manifest.json") {
+        Ok(_) => { return Err("FAIL-CLOSED: self-test FAILED — swapped manifest digests were NOT rejected!") }
+        Err(_) => {}
+    }
+
+    // (c) Swap the adjacent `-- Taut Obligation: ... sha256=<prefix16>` comments between obligations 0 and 1.
+    let tag0 = f"-- Taut Obligation: {e0.obligation_id} [{e0.kind}] sha256={e0.sha256[..16]}"
+    let tag1 = f"-- Taut Obligation: {e1.obligation_id} [{e1.kind}] sha256={e1.sha256[..16]}"
+    let tmp_tag = "__KEEL_SELFTEST_SWAP_TAG__"
+    let swapped_spec = raw_spec
+    .replace_first(tag0, tmp_tag)
+    .replace_first(tag1, tag0)
+    .replace_first(tmp_tag, tag1)
+    if swapped_spec == raw_spec {
+        return Err("FAIL-CLOSED: self-test setup failed (could not swap adjacent spec tags)")
+    }
+    match preserve_obligations(swapped_spec, "boot", manifest_obls) {
+        Ok(_) => { return Err("FAIL-CLOSED: self-test FAILED — swapped adjacent obligation digest tags were NOT rejected!") }
+        Err(_) => {}
+    }
+    Ok(0)
 }
 
 pure fn extract_public_theorems(src Text) List[Text] {
@@ -161,64 +522,203 @@ pure fn axiom_allowed(ax Text) Bool {
     ax == "propext" || ax == "Classical.choice" || ax == "Quot.sound"
 }
 
-fn audit_axioms_output(output Text, expected List[Text]) Result[Int, Text] {
-    if output.contains("uses `sorry`") || output.contains("sorryAx") {
-        return Err(f"FAIL-CLOSED: Lean 4 output contains sorry/sorryAx:\n{output}")
+fn check_forbidden_source(label Text, src Text) Result[Int, Text] {
+    let code_only = strip_lean_comments(src)
+    let forbidden = [
+        "sorry",
+        "admit",
+        "axiom",
+        "unsafe",
+        "native_decide",
+        "implemented_by",
+        "Lean.trustCompiler",
+        "Lean.ofReduceBool",
+    ]
+    var fi = 0
+    while fi < len(forbidden) {
+        if has_word(code_only, forbidden[fi]) {
+            return Err(f"FAIL-CLOSED: forbidden construct `{forbidden[fi]}` in {label}")
+        }
+        fi = fi + 1
     }
-    let lines = output.lines()
+    Ok(0)
+}
+
+// P1-07 hardened axiom auditor:
+//   - Joins multi-line `#print axioms` continuations before parsing so wrapped `sorryAx` / disallowed axioms
+//     can NEVER evade line-based parsing.
+//   - Rejects `sorryAx`, `Lean.trustCompiler`, `Lean.ofReduceBool`, and any axiom outside the 3 core Lean axioms.
+//   - Enforces EXACT unique bijection between `expected` and audited `#print axioms` records (0 missing, 0 duplicates, 0 extra).
+fn audit_axioms_output(output Text, expected List[Text]) Result[Int, Text] {
+    if output.contains("uses `sorry`")
+        || output.contains("sorryAx")
+        || output.contains("Lean.trustCompiler")
+        || output.contains("Lean.ofReduceBool")
+    {
+        return Err(f"FAIL-CLOSED: Lean 4 output contains disallowed trust/sorry axiom:\n{output}")
+    }
+
+    // Verify expected list has no duplicate entries.
+    var ui = 0
+    while ui < len(expected) {
+        var uj = ui + 1
+        while uj < len(expected) {
+            if expected[ui] == expected[uj] {
+                return Err(f"FAIL-CLOSED: duplicate theorem `{expected[ui]}` in audit target list")
+            }
+            uj = uj + 1
+        }
+        ui = ui + 1
+    }
+
+    // Merge multi-line `#print axioms` continuations into logical records.
+    let raw_lines = output.lines()
+    var records List[Text] = []
+    var ri = 0
+    while ri < len(raw_lines) {
+        let ln = raw_lines[ri].trim()
+        if len(ln) == 0 {
+            ri = ri + 1
+            continue
+        }
+        if ln.starts_with("'") {
+            records.push(ln)
+        } else if len(records) > 0 {
+            let last_idx = len(records) - 1
+            let merged = f"{records[last_idx]} {ln}"
+            records[last_idx] = merged
+        } else {
+            return Err(f"FAIL-CLOSED: unexpected non-axiom output from Lean 4 audit: `{ln}`")
+        }
+        ri = ri + 1
+    }
+
     var seen_ok List[Text] = []
     var li = 0
-    while li < len(lines) {
-        let ln = lines[li].trim()
-        if ln.starts_with("'") {
-            let no_l = ln[1..]
-            match no_l.find("'") {
-                Some(q_end) => {
-                    let name = no_l[..q_end]
-                    let rest = no_l[q_end + 1..].trim()
-                    if rest == "does not depend on any axioms" {
-                        seen_ok.push(name)
-                    } else if rest.starts_with("depends on axioms: [") && rest.ends_with("]") {
-                        let inner = rest[20..len(rest) - 1]
-                        let parts = inner.split(",")
-                        var pi = 0
-                        while pi < len(parts) {
-                            let ax = parts[pi].trim()
-                            if len(ax) > 0 && !axiom_allowed(ax) {
-                                return Err(f"FAIL-CLOSED: theorem `{name}` depends on disallowed axiom `{ax}`")
-                            }
-                            pi = pi + 1
-                        }
-                        seen_ok.push(name)
-                    }
+    while li < len(records) {
+        let ln = records[li]
+        let no_l = ln[1..]
+        match no_l.find("'") {
+            Some(q_end) => {
+                let name = no_l[..q_end]
+                let rest = no_l[q_end + 1..].trim()
+                if list_contains(seen_ok, name) {
+                    return Err(f"FAIL-CLOSED: duplicate `#print axioms` record for `{name}`")
                 }
-                None => {}
+                if rest == "does not depend on any axioms" {
+                    seen_ok.push(name)
+                } else if rest.starts_with("depends on axioms: [") && rest.ends_with("]") {
+                    let inner = rest[20..len(rest) - 1]
+                    let parts = inner.split(",")
+                    var pi = 0
+                    while pi < len(parts) {
+                        let ax = parts[pi].trim()
+                        if len(ax) > 0 && !axiom_allowed(ax) {
+                            return Err(f"FAIL-CLOSED: theorem `{name}` depends on disallowed axiom `{ax}`")
+                        }
+                        pi = pi + 1
+                    }
+                    seen_ok.push(name)
+                } else {
+                    return Err(f"FAIL-CLOSED: unrecognized `#print axioms` record for `{name}`: `{rest}`")
+                }
+            }
+            None => {
+                return Err(f"FAIL-CLOSED: malformed `#print axioms` record: `{ln}`")
             }
         }
         li = li + 1
     }
 
+    // Exact bijection check: every expected theorem audited AND no unexpected extra record.
     var ei = 0
     while ei < len(expected) {
         let target = expected[ei]
-        var found = false
-        var si = 0
-        while si < len(seen_ok) {
-            if seen_ok[si] == target {
-                found = true
-                break
-            }
-            si = si + 1
-        }
-        if !found {
+        if !list_contains(seen_ok, target) {
             return Err(f"FAIL-CLOSED: missing `#print axioms` audit confirmation for `{target}`")
         }
         ei = ei + 1
     }
+    var si = 0
+    while si < len(seen_ok) {
+        let actual = seen_ok[si]
+        if !list_contains(expected, actual) {
+            return Err(f"FAIL-CLOSED: unexpected `#print axioms` record `{actual}` not in expected set")
+        }
+        si = si + 1
+    }
+    if len(seen_ok) != len(expected) {
+        return Err(f"FAIL-CLOSED: theorem count mismatch (audited={len(seen_ok)}, expected={len(expected)})")
+    }
     Ok(len(expected))
 }
 
-fn run_audit() Result[Int, Text] {
+// Verifies that RV64 (`TautSpecDefs.lean`) and AArch64 (`TautSpecDefsA64.lean`) differ ONLY in
+// the explicit target-specific `arch_*` constants/helpers (and namespace name), so discharging all
+// `boot.taut_obl_prop_*` propositions plus target-specific `boot_a64.arch_*` proofs covers BOTH arches!
+fn verify_arch_spec_correspondence(rv_src Text, a64_src Text) Result[Int, Text] {
+    let rv_lines = rv_src.lines()
+    let a64_lines = a64_src.lines()
+    if len(rv_lines) != len(a64_lines) {
+        return Err(f"FAIL-CLOSED: RV64 ({len(rv_lines)} lines) vs AArch64 ({len(a64_lines)} lines) Lean spec structure mismatch")
+    }
+    var diff_count = 0
+    var i = 0
+    while i < len(rv_lines) {
+        let rl = rv_lines[i]
+        let al = a64_lines[i]
+        if rl != al {
+            let prev = if i > 0 { rv_lines[i - 1] } else { "" }
+            let ok_ns = (rl == "namespace boot" && al == "namespace boot_a64")
+                || (rl == "end boot" && al == "end boot_a64")
+            let ok_arch = prev.starts_with("def arch_is_user_syscall_cause ")
+                || prev.starts_with("def arch_syscall_pc_step_for_cause ")
+                || prev.starts_with("def arch_uart_base ")
+                || prev.starts_with("def arch_ram_base ")
+                || prev.starts_with("def arch_ram_end ")
+                || prev.starts_with("def arch_default_frame_pool_base ")
+                || prev.starts_with("def arch_id_code ")
+            if !ok_ns && !ok_arch {
+                return Err(
+                    f"FAIL-CLOSED: unexpected non-arch divergence between RV64 and AArch64 specs at line {i + 1}:\n  RV64: {rl}\n  A64:  {al}"
+                )
+            }
+            diff_count = diff_count + 1
+        }
+        i = i + 1
+    }
+    Ok(diff_count)
+}
+
+fn export_and_preserve(
+    taut Text,
+    target Text,
+    target_ns Text,
+    tmp_dir Text,
+    out_lean Text,
+) Result[PreserveResult, Text] {
+    discard fs.mkdir_all(tmp_dir)
+    discard common.run_spawn_checked(
+        taut,
+        ["check", "kernel/boot.taut", "--target", target, "--export-lean4", tmp_dir],
+        f"taut check --export-lean4 ({target})",
+        false,
+    )?
+    let raw_spec = match fs.read(f"{tmp_dir}/TautSpec.lean") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let manifest_obls = parse_export_manifest(f"{tmp_dir}/lean4_manifest.json")?
+    let res = preserve_obligations(raw_spec, target_ns, manifest_obls)?
+    discard check_forbidden_source(out_lean, res.clean_src)?
+    match fs.write(out_lean, res.clean_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    Ok(res)
+}
+
+fn run_audit(sync_mode Bool) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let export_dir = f"{cwd}/build/lean4_export"
     let metatheory = f"{cwd}/proofs/lean4/KeelMetatheory.lean"
@@ -227,81 +727,124 @@ fn run_audit() Result[Int, Text] {
     let lean = common.require_tool("lean", ["lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"])?
 
     discard fs.mkdir_all(export_dir)
-    discard common.run_spawn_checked(
+    let defs_rv_lean = f"{export_dir}/TautSpecDefs.lean"
+    let defs_a64_lean = f"{export_dir}/TautSpecDefsA64.lean"
+
+    // 0. Dual-target live export (`riscv64-freestanding` + `aarch64-freestanding`), 0 stripped obligations!
+    let rv_res = export_and_preserve(
         taut,
-        ["check", "kernel/boot.taut", "--target", "riscv64-freestanding", "--export-lean4", export_dir],
-        "taut check --export-lean4",
-        false,
+        "riscv64-freestanding",
+        "boot",
+        f"{export_dir}/raw_rv64",
+        defs_rv_lean,
     )?
-
-    let raw_spec = match fs.read(f"{export_dir}/TautSpec.lean") {
-        Ok(s) => s
-        Err(e) => { return Err(e.message()) }
-    }
-    let stripped = strip_sorry_stubs(raw_spec)
-    let defs_lean = f"{export_dir}/TautSpecDefs.lean"
-    let defs_olean = f"{export_dir}/TautSpecDefs.olean"
-    match fs.write(defs_lean, stripped.clean_src) {
-        Ok(_) => {}
-        Err(e) => { return Err(e.message()) }
-    }
-
-    // 0. Zero-drift gate: committed `proofs/lean4/TautSpecDefs.lean` must match live export verbatim
-    let committed_defs = f"{cwd}/proofs/lean4/TautSpecDefs.lean"
-    let committed_src = match fs.read(committed_defs) {
-        Ok(s) => s
-        Err(e) => {
-            return Err(
-                f"FAIL-CLOSED: missing `{committed_defs}` ({e.message()}); regenerate via `./build/tools/verify_lean4` and copy `build/lean4_export/TautSpecDefs.lean`"
-            )
-        }
-    }
-    if committed_src != stripped.clean_src {
+    let a64_res = export_and_preserve(
+        taut,
+        "aarch64-freestanding",
+        "boot_a64",
+        f"{export_dir}/raw_a64",
+        defs_a64_lean,
+    )?
+    if rv_res.stripped_stubs != 0 || a64_res.stripped_stubs != 0 {
         return Err(
-            f"FAIL-CLOSED: `{committed_defs}` drifted from live `kernel/boot.taut` export; sync via `cp build/lean4_export/TautSpecDefs.lean proofs/lean4/TautSpecDefs.lean`"
+            f"FAIL-CLOSED: stripped obligations must be 0 (rv64={rv_res.stripped_stubs}, a64={a64_res.stripped_stubs})"
         )
     }
+    let rv_manifest_n = len(rv_res.manifest_obls)
+    let a64_manifest_n = len(a64_res.manifest_obls)
+    let rv_accounted = len(rv_res.auto_proved) + len(rv_res.deferred_obls)
+    let a64_accounted = len(a64_res.auto_proved) + len(a64_res.deferred_obls)
+    if rv_manifest_n < EXPECTED_OBLS_PER_TARGET || a64_manifest_n < EXPECTED_OBLS_PER_TARGET {
+        return Err(
+            f"FAIL-CLOSED: exported manifest obligations below expected floor {EXPECTED_OBLS_PER_TARGET} (rv64={rv_manifest_n}, a64={a64_manifest_n})"
+        )
+    }
+    if rv_manifest_n != a64_manifest_n || rv_accounted != rv_manifest_n || a64_accounted != a64_manifest_n {
+        return Err(
+            f"FAIL-CLOSED: manifest reconciliation mismatch (rv64={rv_accounted}/{rv_manifest_n}, a64={a64_accounted}/{a64_manifest_n})"
+        )
+    }
+    if len(rv_res.auto_proved) < EXPECTED_MIN_RV64_AUTO || len(a64_res.auto_proved) < EXPECTED_MIN_A64_AUTO {
+        return Err(
+            f"FAIL-CLOSED: auto-proved obligations below floor (rv64={len(rv_res.auto_proved)}<{EXPECTED_MIN_RV64_AUTO}, a64={len(a64_res.auto_proved)}<{EXPECTED_MIN_A64_AUTO})"
+        )
+    }
+    let rv_raw_manifest = match fs.read(f"{export_dir}/raw_rv64/lean4_manifest.json") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let rv_raw_spec = match fs.read(f"{export_dir}/raw_rv64/TautSpec.lean") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    discard run_manifest_tamper_self_test(rv_raw_manifest, rv_raw_spec, rv_res.manifest_obls)?
 
-    // 0b. Refresh/verify Lake IDE workspace (`proofs/lean4/.lake/`) when `lake` is available
-    var lake_status = "skipped (lake not in PATH)"
-    match common.find_tool(["lake", f"{home}/.elan/bin/lake", "/opt/homebrew/bin/lake"]) {
-        Some(lake) => {
-            let lake_dir = f"{cwd}/proofs/lean4"
-            discard common.run_spawn_checked(lake, ["-d", lake_dir, "build"], "lake build proofs/lean4", false)?
-            lake_status = "verified (`lake -d proofs/lean4 build` OK)"
+    let arch_diffs = verify_arch_spec_correspondence(rv_res.clean_src, a64_res.clean_src)?
+
+    let committed_rv = f"{cwd}/proofs/lean4/TautSpecDefs.lean"
+    let committed_a64 = f"{cwd}/proofs/lean4/TautSpecDefsA64.lean"
+    if sync_mode {
+        match fs.write(committed_rv, rv_res.clean_src) {
+            Ok(_) => {}
+            Err(e) => { return Err(e.message()) }
         }
-        None => {}
+        match fs.write(committed_a64, a64_res.clean_src) {
+            Ok(_) => {}
+            Err(e) => { return Err(e.message()) }
+        }
     }
 
+    // 0b. Zero-drift gate: committed RV64 & AArch64 specs must match live export verbatim!
+    let committed_rv_src = match fs.read(committed_rv) {
+        Ok(s) => s
+        Err(e) => {
+            return Err(f"FAIL-CLOSED: missing `{committed_rv}` ({e.message()}); sync via `--sync`")
+        }
+    }
+    if committed_rv_src != rv_res.clean_src {
+        return Err(f"FAIL-CLOSED: `{committed_rv}` drifted from live RV64 `kernel/boot.taut` export")
+    }
+    let committed_a64_src = match fs.read(committed_a64) {
+        Ok(s) => s
+        Err(e) => {
+            return Err(f"FAIL-CLOSED: missing `{committed_a64}` ({e.message()}); sync via `--sync`")
+        }
+    }
+    if committed_a64_src != a64_res.clean_src {
+        return Err(f"FAIL-CLOSED: `{committed_a64}` drifted from live AArch64 `kernel/boot.taut` export")
+    }
+
+    // 0c. Forbidden-construct audit on KeelMetatheory.lean
     let meta_src = match fs.read(metatheory) {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
-    let code_only = strip_lean_comments(meta_src)
-    let forbidden = ["sorry", "admit", "axiom", "unsafe", "native_decide"]
-    var fi = 0
-    while fi < len(forbidden) {
-        if has_word(code_only, forbidden[fi]) {
-            return Err(f"FAIL-CLOSED: forbidden construct `{forbidden[fi]}` in {metatheory}")
-        }
-        fi = fi + 1
-    }
+    discard check_forbidden_source(metatheory, meta_src)?
 
+    // 1. Compile TautSpecDefs.lean, TautSpecDefsA64.lean, KeelMetatheory.lean
     discard env.Env.set("LEAN_PATH", export_dir)
+    let defs_rv_olean = f"{export_dir}/TautSpecDefs.olean"
+    let defs_a64_olean = f"{export_dir}/TautSpecDefsA64.olean"
+    let meta_olean = f"{export_dir}/KeelMetatheory.olean"
 
-    // 1. Compile TautSpecDefs.lean -> TautSpecDefs.olean
-    let defs_out = common.run_spawn_checked(
+    let rv_out = common.run_spawn_checked(
         lean,
-        ["-o", defs_olean, defs_lean],
+        ["-o", defs_rv_olean, defs_rv_lean],
         "lean compile TautSpecDefs.lean",
         false
     )?
-    if defs_out.contains("uses `sorry`") {
-        return Err(f"FAIL-CLOSED: TautSpecDefs.lean uses sorry:\n{defs_out}")
+    if rv_out.contains("uses `sorry`") {
+        return Err(f"FAIL-CLOSED: TautSpecDefs.lean uses sorry:\n{rv_out}")
     }
-
-    // 2. Compile KeelMetatheory.lean -> KeelMetatheory.olean
-    let meta_olean = f"{export_dir}/KeelMetatheory.olean"
+    let a64_out = common.run_spawn_checked(
+        lean,
+        ["-o", defs_a64_olean, defs_a64_lean],
+        "lean compile TautSpecDefsA64.lean",
+        false
+    )?
+    if a64_out.contains("uses `sorry`") {
+        return Err(f"FAIL-CLOSED: TautSpecDefsA64.lean uses sorry:\n{a64_out}")
+    }
     let meta_out = common.run_spawn_checked(
         lean,
         ["-o", meta_olean, metatheory],
@@ -312,16 +855,71 @@ fn run_audit() Result[Int, Text] {
         return Err(f"FAIL-CLOSED: KeelMetatheory.lean uses sorry:\n{meta_out}")
     }
 
-    // 3. Independent `#print axioms` audit for every auto-proved + metatheory theorem
+    // 2. Refresh/verify Lake IDE workspace (`lake build` + `lake setup-file KeelMetatheory.lean`)
+    var lake_status = "skipped (lake not in PATH)"
+    match common.find_tool(["lake", f"{home}/.elan/bin/lake", "/opt/homebrew/bin/lake"]) {
+        Some(lake) => {
+            let lake_dir = f"{cwd}/proofs/lean4"
+            discard common.run_spawn_checked(lake, ["-d", lake_dir, "build"], "lake build proofs/lean4", false)?
+            discard common.run_spawn_checked(
+                lake,
+                ["-d", lake_dir, "setup-file", f"{lake_dir}/KeelMetatheory.lean"],
+                "lake setup-file KeelMetatheory.lean",
+                false,
+            )?
+            lake_status = "verified (`lake build` + `lake setup-file KeelMetatheory.lean` OK)"
+        }
+        None => {}
+    }
+
+    // 3. Machine-checked exact-type discharge check for BOTH RV64 and AArch64 + independent `#print axioms` audit!
     let meta_thms = extract_public_theorems(meta_src)
-    var audit_lines List[Text] = ["import TautSpecDefs", "import KeelMetatheory", ""]
+    if len(meta_thms) < EXPECTED_MIN_METATHEORY_THMS {
+        return Err(
+            f"FAIL-CLOSED: KeelMetatheory theorem inventory below independent floor ({len(meta_thms)} < {EXPECTED_MIN_METATHEORY_THMS})"
+        )
+    }
+    var audit_lines List[Text] = [
+        "import TautSpecDefs",
+        "import TautSpecDefsA64",
+        "import KeelMetatheory",
+        "",
+        "-- Machine-checked exact-type correspondence for EVERY RV64 deferred exported obligation (P1-07):",
+    ]
+    var di = 0
+    while di < len(rv_res.deferred_obls) {
+        let obl = rv_res.deferred_obls[di]
+        let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
+        let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_")
+        audit_lines.push(f"example : boot.{prop_nm} := {dis_nm}")
+        di = di + 1
+    }
+    audit_lines.push("")
+    audit_lines.push("-- Machine-checked exact-type correspondence for EVERY AArch64 deferred exported obligation (P1-07):")
+    var a64_di = 0
+    while a64_di < len(a64_res.deferred_obls) {
+        let obl = a64_res.deferred_obls[a64_di]
+        let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
+        let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_a64_")
+        audit_lines.push(f"example : boot_a64.{prop_nm} := {dis_nm}")
+        a64_di = a64_di + 1
+    }
+    audit_lines.push("")
+
     var expected List[Text] = []
     var ai = 0
-    while ai < len(stripped.auto_proved) {
-        let fq = f"boot.{stripped.auto_proved[ai]}"
+    while ai < len(rv_res.auto_proved) {
+        let fq = f"boot.{rv_res.auto_proved[ai]}"
         audit_lines.push(f"#print axioms {fq}")
         expected.push(fq)
         ai = ai + 1
+    }
+    var a64_i = 0
+    while a64_i < len(a64_res.auto_proved) {
+        let fq = f"boot_a64.{a64_res.auto_proved[a64_i]}"
+        audit_lines.push(f"#print axioms {fq}")
+        expected.push(fq)
+        a64_i = a64_i + 1
     }
     var mi = 0
     while mi < len(meta_thms) {
@@ -336,26 +934,80 @@ fn run_audit() Result[Int, Text] {
         Ok(_) => {}
         Err(e) => { return Err(e.message()) }
     }
-    let audit_out = common.run_spawn_checked(lean, [audit_lean], "lean #print axioms audit", false)?
-    let total = audit_axioms_output(audit_out, expected)?
+    let audit_proc = process.Process.spawn_capture(lean, [audit_lean])
+    if !audit_proc.is_ok() {
+        return Err(f"FAIL-CLOSED: lean exact-type + #print axioms audit failed:\n{audit_proc.stdout}\n{audit_proc.stderr}")
+    }
+    if audit_proc.stderr.contains("uses `sorry`")
+        || audit_proc.stderr.contains("sorryAx")
+        || audit_proc.stderr.contains("Lean.trustCompiler")
+        || audit_proc.stderr.contains("Lean.ofReduceBool")
+    {
+        return Err(f"FAIL-CLOSED: Lean 4 audit stderr contains disallowed sorry/trust output:\n{audit_proc.stderr}")
+    }
+    let total = audit_axioms_output(audit_proc.stdout, expected)?
+    let expected_sum = len(rv_res.auto_proved) + len(a64_res.auto_proved) + len(meta_thms)
+    if total != expected_sum || total < EXPECTED_MIN_TOTAL_AUDITED {
+        return Err(
+            f"FAIL-CLOSED: total audited unique theorems mismatch (audited={total}, sum={expected_sum}, floor={EXPECTED_MIN_TOTAL_AUDITED})"
+        )
+    }
 
-    let ver_raw = common.run_spawn_checked(lean, ["--version"], "lean --version", false)?
-    let ver_lines = ver_raw.lines()
+    // 4. Write structured JSON receipt & verify `/proc/proofs` telemetry in `kernel/ramfs.taut` matches live numbers (P2-08)!
+    let receipt_path = f"{cwd}/build/lean4_receipt.json"
+    let receipt_json = "{\n"
+        ++ "  \"ok\": true,\n"
+        ++ f"  \"rv64_manifest_obligations\": {rv_manifest_n},\n"
+        ++ f"  \"rv64_auto_proved\": {len(rv_res.auto_proved)},\n"
+        ++ f"  \"rv64_exact_discharged\": {len(rv_res.deferred_obls)},\n"
+        ++ f"  \"rv64_stripped_stubs\": {rv_res.stripped_stubs},\n"
+        ++ f"  \"a64_manifest_obligations\": {a64_manifest_n},\n"
+        ++ f"  \"a64_auto_proved\": {len(a64_res.auto_proved)},\n"
+        ++ f"  \"a64_exact_discharged\": {len(a64_res.deferred_obls)},\n"
+        ++ f"  \"a64_stripped_stubs\": {a64_res.stripped_stubs},\n"
+        ++ f"  \"metatheory_theorems\": {len(meta_thms)},\n"
+        ++ f"  \"total_audited_unique_theorems\": {total}\n"
+        ++ "}\n"
+    match fs.write(receipt_path, receipt_json) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0: {rv_manifest_n}/{rv_manifest_n} obls/target (0 stripped), {len(rv_res.auto_proved)} RV64 + {len(a64_res.auto_proved)} A64 + {len(meta_thms)} metatheory = {total} clean"
+    if !sync_mode {
+        let ramfs_src = match fs.read(f"{cwd}/kernel/ramfs.taut") {
+            Ok(s) => s
+            Err(e) => { return Err(e.message()) }
+        }
+        if !ramfs_src.contains(expected_proc_line) {
+            return Err(
+                f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` Tier-3 telemetry drifted!\n  expected substring: {expected_proc_line}"
+            )
+        }
+    }
+
+    let ver_proc = process.Process.spawn_capture(lean, ["--version"])
+    let ver_lines = ver_proc.stdout.lines()
     let lean_ver = if len(ver_lines) > 0 { ver_lines[0].trim() } else { "lean4" }
 
     io.println(f"[lean4] PASS ({lean_ver})")
-    io.println("        Direct production defs exported from: kernel/boot.taut -> TautSpecDefs.olean")
-    io.println(f"        Direct auto-discharged obligations:   {len(stripped.auto_proved)} (bitvector obligations discharged in KeelMetatheory: {stripped.stripped_stubs})")
+    io.println("        Direct production defs exported from: kernel/boot.taut -> TautSpecDefs.olean + TautSpecDefsA64.olean")
+    io.println(f"        RV64 manifest obligations:            {rv_accounted}/{rv_manifest_n} ({len(rv_res.auto_proved)} auto + {len(rv_res.deferred_obls)} exact-type Lean discharges, stripped={rv_res.stripped_stubs})")
+    io.println(f"        AArch64 manifest obligations:         {a64_accounted}/{a64_manifest_n} ({len(a64_res.auto_proved)} auto + {len(a64_res.deferred_obls)} exact-type Lean discharges, stripped={a64_res.stripped_stubs})")
+    io.println(f"        Dual-target RV64/AArch64 spec check:  PASS ({arch_diffs} arch-only diffs)")
     io.println(f"        KeelMetatheory theorems proved:       {len(meta_thms)}")
-    io.println(f"        Committed TautSpecDefs drift check:   PASS (exact match with kernel/boot.taut)")
+    io.println(f"        Committed spec drift check:           PASS (exact RV64 + AArch64 match)")
     io.println(f"        Lake IDE/LSP workspace:               {lake_status}")
-    io.println(f"        Axiom audit:                          {total}/{total} CLEAN (0 sorryAx, 0 custom axioms)")
+    io.println(f"        Axiom audit (exact unique set):       {total}/{total} CLEAN ({len(rv_res.auto_proved)} RV64 + {len(a64_res.auto_proved)} A64 + {len(meta_thms)} metatheory; 0 sorryAx, 0 custom axioms)")
+    io.println("        Manifest SHA-256 tamper self-test:    PASS (full 64-hex recompute + 1-to-1 adjacent tag binding; suffix-corrupt & swap rejected)")
     Ok(0)
 }
 
 pub fn main() Int {
     common.setup_tool_env()
-    match run_audit() {
+    let parsed = args.parse_args(common.cli_tail_args(), [])
+    let sync_mode = parsed.has_flag("sync")
+    discard parsed.has_flag("self-test")
+    match run_audit(sync_mode) {
         Ok(_) => 0
         Err(msg) => {
             io.eprintln(f"ERROR: {msg}")

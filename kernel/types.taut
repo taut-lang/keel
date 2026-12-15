@@ -95,6 +95,7 @@ pub enum KernelErr {
     BadUserPtr = 11,
     InvalidPath = 12,
     NotFound = 13,
+    LineTooLong = 14,
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).
@@ -118,15 +119,17 @@ pub const MAX_CAPS Int = 64
 pub const MAX_TASKS Int = 16
 pub const MAX_ENDPOINTS Int = 16
 
-// Static 4 KiB (512 x UInt64 words) kernel state arena layout in `.bss`:
+// Static 8 KiB (1024 x UInt64 words) kernel state arena layout in `.bss` (16 KiB reserved in linker.ld):
 //   [0..8)     Frame allocator header + 4-word bitmap (256 frames)
 //   [8..264)   CSpace table: 64 slots x 4 words (meta, obj_id, badge, parent_slot)
 //   [264..392) Task table:   16 tasks x 8 words (state, prio, asid, badge_rx, msg0..msg3)
-//   [392..456) Endpoint tbl: 16 eps   x 4 words (state, waiter_tid, sender_tid, pending_badge)
-//   [456..464) M1/M2 Trap/Syscall telemetry counters (syscalls, cap_denies, bad_ptrs, exit, bad_paths)
-//   [464..512) Reserved for future M3 timer/IRQ counters
-pub const KMEM_MIN_WORDS Int = 512
-pub const KMEM_MIN_BYTES UInt64 = 4096 as UInt64
+//   [392..520) Endpoint tbl: 16 eps   x 8 words (state, waiter_tid, sender_tid, pending_badge, buf0..buf3)
+//   [520..536) Task pending endpoint table: 16 tasks x 1 word (`NO_EP` or `0..15`)
+//   [536..544) M1/M2 Trap/Syscall telemetry & UART framing state (syscalls, cap_denies, bad_ptrs, exit, bad_paths, cr_pending, discard_eol, uart_tx_drops)
+//   [544..552) Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer (KEEL-06 TOCTOU guard)
+//   [552..1024) Reserved for future M3 timer/IRQ counters
+pub const KMEM_MIN_WORDS Int = 1024
+pub const KMEM_MIN_BYTES UInt64 = 8192 as UInt64
 
 pub const FRAME_OFF_BASE_PHYS Int = 0
 pub const FRAME_OFF_TOTAL Int = 1
@@ -141,18 +144,23 @@ pub const TASK_TABLE_OFF Int = 264
 pub const TASK_STRIDE Int = 8
 
 pub const EP_TABLE_OFF Int = 392
-pub const EP_STRIDE Int = 4
+pub const EP_STRIDE Int = 8
 
-pub const STAT_SYSCALL_COUNT Int = 456
-pub const STAT_CAP_DENY_COUNT Int = 457
-pub const STAT_BAD_PTR_COUNT Int = 458
-pub const STAT_LAST_USER_EXIT Int = 459
-pub const STAT_BAD_PATH_COUNT Int = 460
+pub const TASK_PENDING_EP_OFF Int = 520
+
+pub const STAT_SYSCALL_COUNT Int = 536
+pub const STAT_CAP_DENY_COUNT Int = 537
+pub const STAT_BAD_PTR_COUNT Int = 538
+pub const STAT_LAST_USER_EXIT Int = 539
+pub const STAT_BAD_PATH_COUNT Int = 540
+pub const STAT_CONSOLE_CR_PENDING Int = 541
+pub const STAT_CONSOLE_DISCARD_EOL Int = 542
+pub const STAT_UART_TX_DROPS Int = 543
 // Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer in `.bss` (KEEL-06 TOCTOU guard).
-pub const RAMFS_KPATH_OFF Int = 464
+pub const RAMFS_KPATH_OFF Int = 544
 
-// Static BootInfo descriptor layout (20 x UInt64 words in `.bss`, populated by `hal.S`).
-pub const BOOT_INFO_WORDS Int = 20
+// Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
+pub const BOOT_INFO_WORDS Int = 24
 pub const BOOT_KMEM_BASE Int = 0
 pub const BOOT_KMEM_BYTES Int = 1
 pub const BOOT_PT_BASE Int = 2
@@ -173,6 +181,10 @@ pub const BOOT_USER_SP Int = 16
 pub const BOOT_ACTIVE_TID Int = 17
 pub const BOOT_KSTACK_GUARD Int = 18
 pub const BOOT_USTACK_GUARD Int = 19
+pub const BOOT_USER_SCRATCH Int = 20
+pub const BOOT_FRAME_POOL_START Int = 21
+pub const BOOT_FRAME_POOL_END Int = 22
+pub const BOOT_USER_SCRATCH_END Int = 23
 
 // Unified cross-architecture TrapFrame prefix (first 10 words of 32-word 256B stack frame).
 pub const TRAP_FRAME_WORDS Int = 10
@@ -206,7 +218,7 @@ pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000 as UInt64
 // Safe bounded word accessors into the statically reserved `.bss` kernel arena.
 @mem.no_heap
 pub fn kmem_load(kmem MutPtr[UInt64], word_idx Int) UInt64
-    requires word_idx >= 0 && word_idx < 512
+    requires word_idx >= 0 && word_idx < 1024
 {
     unsafe {
         let base_addr = kmem as UInt64
@@ -218,7 +230,7 @@ pub fn kmem_load(kmem MutPtr[UInt64], word_idx Int) UInt64
 
 @mem.no_heap
 pub fn kmem_store(kmem MutPtr[UInt64], word_idx Int, val UInt64)
-    requires word_idx >= 0 && word_idx < 512
+    requires word_idx >= 0 && word_idx < 1024
 {
     unsafe {
         let base_addr = kmem as UInt64
@@ -228,10 +240,10 @@ pub fn kmem_store(kmem MutPtr[UInt64], word_idx Int, val UInt64)
     }
 }
 
-// Bounded accessors for `BootInfo` (20 words) and `TrapFrame` prefix (10 words).
+// Bounded accessors for `BootInfo` (24 words) and `TrapFrame` prefix (10 words).
 @mem.no_heap
 pub fn boot_info_load(info_addr UInt64, idx Int) UInt64
-    requires idx >= 0 && idx < 20
+    requires idx >= 0 && idx < 24
 {
     unsafe {
         let byte_off = (idx as UInt64) * (8 as UInt64)
@@ -242,7 +254,7 @@ pub fn boot_info_load(info_addr UInt64, idx Int) UInt64
 
 @mem.no_heap
 pub fn boot_info_store(info_addr UInt64, idx Int, val UInt64)
-    requires idx >= 0 && idx < 20
+    requires idx >= 0 && idx < 24
 {
     unsafe {
         let byte_off = (idx as UInt64) * (8 as UInt64)
