@@ -67,10 +67,10 @@ Keel scales from **low-end 8–20 KiB SRAM / 32–64 KB Flash 32-bit MCUs (`keel
 
 All **10** freestanding ELF images below are freshly built via `./build/tools/build_kernel` (`--profile mcu32` + `--profile all --backend {kova,llvm}`), audited with **0 undefined symbols**, **0 RamFS bytes on `keel-mcu32`**, and booted live on QEMU:
 
-| Target Architecture | Backend | Profile | `.text` | `.rodata` | Flash (`.text`+`.rodata`) | `.user.text` / `.user.rodata` | Static RAM (`.data`+`.bss`+stack) | `.frame.pool` | Final ELF Undef | Budget / Reduction |
+| Target Architecture | Backend | Profile | `.text` | `.rodata` | Flash (`.text`+`.rodata`+pad) | `.user.text` / `.user.rodata` | Static RAM (`.data`+`.bss`+stack) | `.frame.pool` | Final ELF Undef | Budget / Reduction |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | **ARM Cortex-M4 (`thumbv7em`)** | LLVM `-Oz` | **`keel-mcu32`** | **4,076 B** | **604 B** | **4,680 B (4.57 KB)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
-| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **4,802 B** | **672 B** | **5,476 B (5.35 KB)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
+| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **4,802 B** | **672 B** | **5,476 B (5.35 KB, +2 B `.rodata` pad)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
 | **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **30,758 B** | **928 B** | 31,686 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-68.4%** code vs `keel-micro` |
 | **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 84,726 B | 2,638 B | 87,364 B | 12,628 B / 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | 64-bit Kova baseline |
 | **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **24,964 B** | **928 B** | 25,892 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-67.0%** code vs `keel-micro` |
@@ -93,9 +93,9 @@ All **10** freestanding ELF images below are freshly built via `./build/tools/bu
 | **Tier 1 (`keel-micro` L0 + L1)** | `taut check kernel/boot.taut --strict-overflow` (`rv64` & `a64`) | **2,782** L0-fast + **204** L1-Z3 (`0 Unknown`) | Includes all `core/` + `kernel/` + bounded `@distinct where` |
 | **Tier 1 (`ksh` Shell L0 + L1)** | `taut check user/ksh.taut --strict-overflow` (`rv64` & `a64`) | **336** L0-fast + **25** L1-Z3 (`0 Unknown`) | Independent `@mem.no_heap` U-mode/EL0 shell |
 | **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --min-pins 77 --self-test` (`verify/pins.txt`) | **77/77** wired pins (`0` drifted, `0` unwired) + **28/28** exact model bijection & execution | Canonical lexer-token SHA-256 + 1-token tamper reject |
-| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check{,_m2,_m3,_m4}.taut` | **28/28** exhaustive BFS (**14** safety + **14** fault-injected) | Includes Model 12 full 57-byte ROMFS bounds/lookup/checksum (3,776 states safe + 34 states OOB fault, 0 `oob_bug` flag) & Model 13 non-vacuous Flash XIP zero-SRAM-write isolation (16 states safe + 4 states SRAM-copy fault) |
+| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check{,_m2,_m3,_m4}.taut` | **28/28** exhaustive BFS (**14** safety + **14** fault-injected) | Includes Model 12 full 72-byte (15 name + 57 payload) ROMFS bounds/lookup/checksum (3,776 states safe + 34 states OOB fault, 0 `oob_bug` flag) & Model 13 shared Harvard memory-bus Flash XIP zero-SRAM-write isolation (65 states safe + 4 states SRAM-copy fault) |
 | **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`Lean v4.36.0`) | **107/107** manifest obls/target (**61** auto + **46** exact-type discharges, **0 stripped**); **343/343** unique audited theorems (**61** RV64 + **61** A64 + **221** `KeelMetatheory`) | `lake build` + `lake setup-file`, `0 sorryAx`, `0` custom axioms, 32-bit modular checksum + exact 4-asset golden digest proofs, 64-hex SHA-256 manifest tamper self-test |
-| **Dynamic Tests & Live QEMU** | `taut test` (`kova` & `aot`) + `./build/tools/boot_qemu` | **23/23** hosted tests (`live=0`, kernel/ROMFS/MCU32 `allocs=0`) + **10/10** live QEMU images PASS | `keel-mcu32` (RV32 + Cortex-M4, 4/4 exact ordered lines) + `keel-bare` (5/5) + `keel-micro` (10/10 + 15 `ksh` cmds + 8/8 `audit`) |
+| **Dynamic Tests & Live QEMU** | `taut test` (`kova` & `aot`) + `./build/tools/boot_qemu` | **23/23** hosted tests (`live=0`, kernel/ROMFS/MCU32 `allocs=0`) + **10/10** live QEMU images PASS | `keel-mcu32` (RV32 + Cortex-M4, 4/4 tests across 6 exact ordered lines) + `keel-bare` (5/5) + `keel-micro` (10/10 + 15 `ksh` cmds + 8/8 `audit`) |
 
 ---
 

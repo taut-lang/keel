@@ -1,7 +1,7 @@
 /* Keel MCU32 Profile (`keel-mcu32`) — RISC-V 32-Bit (RV32IMAC) Ultra-Tiny Flash/SRAM Linker Script
- * Hard Footprint Budgets Enforced by Linker ASSERTs:
- *   - Complete Flash load image (.text + .rodata + .data LMA + alignment): <= 6,144 bytes (6 KB)
- *   - Complete SRAM extent (.data + .bss + alignment + 512 B arena + 2 KiB stack): <= 4,096 bytes (4 KiB)
+ * Hard Footprint Budgets Enforced by BOTH MEMORY Region Ceilings AND Linker ASSERTs:
+ *   - FLASH MEMORY region capped at 6,144 bytes (6 KB): even orphan sections cannot exceed 6 KB!
+ *   - SRAM  MEMORY region capped at 4,096 bytes (4 KiB): even orphan `.noinit` sections cannot exceed 4 KiB!
  *   - RISC-V ILP32 psABI §2.1: 16-byte stack alignment guaranteed regardless of extra static storage!
  */
 OUTPUT_ARCH(riscv)
@@ -9,8 +9,8 @@ ENTRY(_start)
 
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x80000000, LENGTH = 64K
-    SRAM  (rwx) : ORIGIN = 0x80010000, LENGTH = 16K
+    FLASH (rx)  : ORIGIN = 0x80000000, LENGTH = 6144
+    SRAM  (rwx) : ORIGIN = 0x80010000, LENGTH = 4096
 }
 
 SECTIONS

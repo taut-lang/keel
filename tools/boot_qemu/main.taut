@@ -216,25 +216,25 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
 }
 
 fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text] {
-    let norm = raw.replace_all("\r\n", "\n").replace_all("\r", "\n")
-    let raw_lines = norm.split("\n")
-    var lines List[Text] = []
-    var li = 0
-    while li < len(raw_lines) {
-        let trimmed = raw_lines[li].trim()
-        if len(trimmed) > 0 {
-            if trimmed.contains("[KEEL-MCU32] FAIL") || trimmed.contains("[KEEL-MCU32] TRAP") {
-                return Err(f"QEMU keel-mcu32 {arch} emitted forbidden marker line: `{trimmed}`")
-            }
-            lines.push(trimmed)
+    let norm = raw.replace_all("\r\n", "\n")
+    if !norm.ends_with("\n") {
+        return Err(f"QEMU keel-mcu32 {arch} transcript missing mandatory single trailing newline")
+    }
+    let body = norm[..len(norm) - 1]
+    let lines = body.split("\n")
+    let markers = mcu32_required_markers(arch)
+
+    var fi = 0
+    while fi < len(lines) {
+        if lines[fi].contains("[KEEL-MCU32] FAIL") || lines[fi].contains("[KEEL-MCU32] TRAP") {
+            return Err(f"QEMU keel-mcu32 {arch} emitted forbidden marker line: `{lines[fi]}`")
         }
-        li = li + 1
+        fi = fi + 1
     }
 
-    let markers = mcu32_required_markers(arch)
     if len(lines) != len(markers) {
         return Err(
-            f"QEMU keel-mcu32 {arch} transcript line count mismatch: expected exactly {len(markers)} ordered lines, got {len(lines)}"
+            f"QEMU keel-mcu32 {arch} transcript line count mismatch: expected exactly {len(markers)} non-blank ordered lines (no extra blank lines), got {len(lines)}"
         )
     }
     var all_pass_count = 0
@@ -245,7 +245,7 @@ fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text] {
         }
         if lines[mi] != markers[mi] {
             return Err(
-                f"QEMU keel-mcu32 {arch} line {mi + 1} mismatch: expected `{markers[mi]}`, got `{lines[mi]}`"
+                f"QEMU keel-mcu32 {arch} line {mi + 1} exact mismatch: expected `{markers[mi]}`, got `{lines[mi]}`"
             )
         }
         mi = mi + 1
@@ -285,7 +285,31 @@ fn run_boot_qemu_self_test() Result[Int, Text] {
         Err(_) => {}
     }
 
-    io.println("[gate] PASS boot_qemu self-test: exact ordered MCU32 transcript validation rejects forged hex, duplicates, and reordered lines!")
+    // Reject leading/trailing whitespace on marker lines
+    let lead_ws = f" {m[0]}\n{m[1]}\n{m[2]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", lead_ws) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted leading whitespace") }
+        Err(_) => {}
+    }
+    let trail_ws = f"{m[0]}\n{m[1]} \n{m[2]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", trail_ws) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted trailing whitespace") }
+        Err(_) => {}
+    }
+
+    // Reject inserted interior blank line and extra trailing blank line
+    let blank_mid = f"{m[0]}\n\n{m[1]}\n{m[2]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
+    match validate_mcu32_transcript("riscv32", blank_mid) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted interior blank line") }
+        Err(_) => {}
+    }
+    let blank_end = good_m4 ++ "\n"
+    match validate_mcu32_transcript("armv7em", blank_end) {
+        Ok(_) => { return Err("boot_qemu self-test FAILED: accepted extra trailing blank line") }
+        Err(_) => {}
+    }
+
+    io.println("[gate] PASS boot_qemu self-test: strict 6-line MCU32 validation rejects forged hex, duplicates, reordered lines, whitespace, and blank lines!")
     Ok(0)
 }
 

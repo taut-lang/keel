@@ -117,19 +117,90 @@ pub pure fn romfs_expected_checksum(id UInt32) UInt32 {
     }
 }
 
-// Deterministic name lookup across all 4 entries using exported `romfs_entry_name_len` & `romfs_name_byte_offset`.
-pub pure fn romfs_model_lookup_key(first_b UInt8, name_len UInt32) UInt32
+// Full query strings for deterministic byte-by-byte name lookup:
+//   q=0: "banner" (len 6), q=1: "ver" (len 3), q=2: "cfg" (len 3), q=3: "sig" (len 3)
+//   q=4: "vxr"    (len 3 — negative single-middle-byte mutation of "ver"!)
+pub pure fn romfs_query_name_len(q UInt32) UInt32
+    ensures result >= (3 as UInt32) && result <= (6 as UInt32)
+{
+    if q == (0 as UInt32) {
+        6 as UInt32
+    } else {
+        3 as UInt32
+    }
+}
+
+pub pure fn romfs_query_name_byte(q UInt32, k UInt32) UInt8 {
+    let qi = q as Int
+    let ki = k as Int
+    if qi == 0 {
+        match ki {
+            0 => 98 as UInt8,  // 'b'
+            1 => 97 as UInt8,  // 'a'
+            2 => 110 as UInt8, // 'n'
+            3 => 110 as UInt8, // 'n'
+            4 => 101 as UInt8, // 'e'
+            5 => 114 as UInt8, // 'r'
+            _ => 0 as UInt8,
+        }
+    } else if qi == 1 {
+        match ki {
+            0 => 118 as UInt8, // 'v'
+            1 => 101 as UInt8, // 'e'
+            2 => 114 as UInt8, // 'r'
+            _ => 0 as UInt8,
+        }
+    } else if qi == 2 {
+        match ki {
+            0 => 99 as UInt8,  // 'c'
+            1 => 102 as UInt8, // 'f'
+            2 => 103 as UInt8, // 'g'
+            _ => 0 as UInt8,
+        }
+    } else if qi == 3 {
+        match ki {
+            0 => 115 as UInt8, // 's'
+            1 => 105 as UInt8, // 'i'
+            2 => 103 as UInt8, // 'g'
+            _ => 0 as UInt8,
+        }
+    } else {
+        // q=4: "vxr" (middle-byte mutation of "ver" — MUST NOT match any entry!)
+        match ki {
+            0 => 118 as UInt8, // 'v'
+            1 => 120 as UInt8, // 'x'
+            2 => 114 as UInt8, // 'r'
+            _ => 0 as UInt8,
+        }
+    }
+}
+
+// Complete byte-by-byte name lookup across all 4 entries using exported `romfs_entry_name_len`
+// & `romfs_name_byte_offset(id, k)` for EVERY `k` in `0..name_len - 1` (all 15 name bytes validated!).
+pub pure fn romfs_model_lookup_query(q UInt32) UInt32
     ensures result <= (4 as UInt32)
 {
+    let qlen = romfs_query_name_len(q)
     var found UInt32 = 4 as UInt32
     var id UInt32 = 0 as UInt32
     while id < (4 as UInt32)
         invariant id <= (4 as UInt32) && found <= (4 as UInt32)
         decreases 4 - (id as Int)
     {
-        if found == (4 as UInt32) && kernel.romfs_entry_name_len(id) == name_len {
-            let noff0 = kernel.romfs_name_byte_offset(id, 0 as UInt32)
-            if romfs_model_byte(noff0) == first_b {
+        if found == (4 as UInt32) && kernel.romfs_entry_name_len(id) == qlen {
+            var all_eq = true
+            var k UInt32 = 0 as UInt32
+            while k < qlen
+                invariant k <= qlen
+                decreases (qlen as Int) - (k as Int)
+            {
+                let noff = kernel.romfs_name_byte_offset(id, k)
+                if romfs_model_byte(noff) != romfs_query_name_byte(q, k) {
+                    all_eq = false
+                }
+                k = k + (1 as UInt32)
+            }
+            if all_eq {
                 found = id
             }
         }
@@ -218,10 +289,9 @@ pub pure fn witness_romfs_all_57_bytes_and_checksums(s RomfsXipModelState) Bool 
 
 pub pure fn select_asset_via_lookup(
     self_s RomfsXipModelState,
-    first_b UInt8,
-    nlen UInt32
+    query_id UInt32
 ) Result[RomfsXipModelState, ModelReject] {
-    let found = romfs_model_lookup_key(first_b, nlen)
+    let found = romfs_model_lookup_query(query_id)
     if !kernel.romfs_asset_valid(self_s.selected_id) {
         Err(ModelReject.Disabled)
     } else if found == self_s.selected_id && self_s.cursor == (0 as UInt32) {
@@ -229,7 +299,7 @@ pub pure fn select_asset_via_lookup(
     } else if self_s.cursor != (0 as UInt32) && self_s.cursor != kernel.romfs_entry_data_len(self_s.selected_id) {
         Err(ModelReject.Disabled)
     } else if !kernel.romfs_asset_valid(found) {
-        // If lookup ever returned an invalid id, expose it directly so `inv_romfs_xip_bounds` fails!
+        // If full-name lookup ever failed on a valid query (e.g. "ver" mutated to "vxr"), expose it so `inv_romfs_xip_bounds` fails!
         Ok(RomfsXipModelState { ..self_s, selected_id = found })
     } else {
         Ok(RomfsXipModelState {
@@ -267,14 +337,18 @@ impl StateMachine for RomfsXipModelState {
 
     pub pure fn step(self, ev RomfsXipEvent) Result[RomfsXipModelState, ModelReject] {
         match ev {
-            RomfsXipEvent.LookupAsset0 => select_asset_via_lookup(self, 98 as UInt8, 6 as UInt32),
-            RomfsXipEvent.LookupAsset1 => select_asset_via_lookup(self, 118 as UInt8, 3 as UInt32),
-            RomfsXipEvent.LookupAsset2 => select_asset_via_lookup(self, 99 as UInt8, 3 as UInt32),
-            RomfsXipEvent.LookupAsset3 => select_asset_via_lookup(self, 115 as UInt8, 3 as UInt32),
+            RomfsXipEvent.LookupAsset0 => select_asset_via_lookup(self, 0 as UInt32),
+            RomfsXipEvent.LookupAsset1 => select_asset_via_lookup(self, 1 as UInt32),
+            RomfsXipEvent.LookupAsset2 => select_asset_via_lookup(self, 2 as UInt32),
+            RomfsXipEvent.LookupAsset3 => select_asset_via_lookup(self, 3 as UInt32),
             RomfsXipEvent.RejectInvalidAsset4 => {
                 if self.saw_bad_id_rej {
                     Err(ModelReject.Disabled)
-                } else if kernel.romfs_asset_valid(4 as UInt32) || kernel.romfs_entry_bounds_ok(4 as UInt32) {
+                } else if kernel.romfs_asset_valid(4 as UInt32)
+                    || kernel.romfs_entry_bounds_ok(4 as UInt32)
+                    || romfs_model_lookup_query(4 as UInt32) != (4 as UInt32)
+                {
+                    // Rejects out-of-range ID 4 AND single-middle-byte name mutation `"vxr"`!
                     Ok(RomfsXipModelState { ..self, selected_id = 4 as UInt32 })
                 } else {
                     Ok(RomfsXipModelState { ..self, saw_bad_id_rej = true })
@@ -363,20 +437,16 @@ impl StateMachine for RomfsXipModelState {
 }
 
 // ============================================================================
-// Model 13: Flash XIP Read-Only vs SRAM-Copy Write Isolation (Non-Vacuous!)
+// Model 13: Shared Harvard Memory-Bus Flash XIP vs SRAM-Copy Isolation
 // ============================================================================
+// Models the real MCU32 Harvard Flash [0x0000_0000..0x0000_1800) + SRAM [0x2000_0000..0x2000_1000)
+// memory bus: BOTH safe and fault paths share the exact same `mcu_bus_exec` address classifier
+// and production `romfs_entry_data_len` / `romfs_byte_offset` / `romfs_checksum_step` primitives!
 
-pub enum AssetReadMode {
-    FlashXipDirect,
-    RamfsCopyToSram,
-}
-
-pub pure fn asset_read_sram_write_delta(mode AssetReadMode) Int {
-    match mode {
-        AssetReadMode.FlashXipDirect => 0,
-        AssetReadMode.RamfsCopyToSram => 1,
-    }
-}
+pub const MCU_FLASH_RODATA_BASE UInt32 = 0x00000400 as UInt32
+pub const MCU_FLASH_LIMIT UInt32 = 6144 as UInt32
+pub const MCU_SRAM_BASE UInt32 = 0x20000000 as UInt32
+pub const MCU_SRAM_LIMIT UInt32 = 0x20001000 as UInt32
 
 pub enum RomfsReadOnlyEvent {
     XipReadAsset0,
@@ -387,9 +457,12 @@ pub enum RomfsReadOnlyEvent {
 }
 
 pub record RomfsReadOnlyState {
-    read_mask    Int
-    flash_reads  Int
-    sram_writes  Int
+    read_mask          Int
+    flash_reads        Int
+    sram_writes        Int
+    last_flash_addr    UInt32
+    xip_digest         UInt32
+    sram_dirty_digest  UInt32
 }
 
 pub pure fn init_romfs_ro_model() RomfsReadOnlyState {
@@ -397,6 +470,9 @@ pub pure fn init_romfs_ro_model() RomfsReadOnlyState {
         read_mask = 0,
         flash_reads = 0,
         sram_writes = 0,
+        last_flash_addr = MCU_FLASH_RODATA_BASE,
+        xip_digest = kernel.ROMFS_CHECKSUM_SEED,
+        sram_dirty_digest = 0 as UInt32,
     }
 }
 
@@ -418,28 +494,94 @@ pub pure fn romfs_ro_fault_events(s RomfsReadOnlyState) List[RomfsReadOnlyEvent]
     ]
 }
 
+// Single shared Harvard memory-bus classifier: classifies every memory access strictly by physical address!
+pub pure fn mcu_bus_exec(
+    s RomfsReadOnlyState,
+    is_write Bool,
+    addr UInt32,
+    byte_val UInt8
+) RomfsReadOnlyState {
+    if !is_write {
+        let next_reads = if s.flash_reads >= 0 && s.flash_reads < 1024 {
+            s.flash_reads + 1
+        } else {
+            s.flash_reads
+        }
+        RomfsReadOnlyState {
+            ..s,
+            flash_reads = next_reads,
+            last_flash_addr = addr,
+            xip_digest = kernel.romfs_checksum_step(s.xip_digest, byte_val),
+        }
+    } else if addr >= MCU_SRAM_BASE && addr < MCU_SRAM_LIMIT {
+        let next_writes = if s.sram_writes >= 0 && s.sram_writes < 1024 {
+            s.sram_writes + 1
+        } else {
+            s.sram_writes
+        }
+        let seed = if s.sram_dirty_digest == (0 as UInt32) {
+            kernel.ROMFS_CHECKSUM_SEED
+        } else {
+            s.sram_dirty_digest
+        }
+        RomfsReadOnlyState {
+            ..s,
+            sram_writes = next_writes,
+            sram_dirty_digest = kernel.romfs_checksum_step(seed, byte_val),
+        }
+    } else {
+        s
+    }
+}
+
 pub pure fn inv_romfs_zero_sram_writes(s RomfsReadOnlyState) Bool {
-    s.sram_writes == 0 && s.flash_reads >= 0 && s.flash_reads <= 4
+    s.sram_writes == 0
+        && s.sram_dirty_digest == (0 as UInt32)
+        && s.last_flash_addr >= MCU_FLASH_RODATA_BASE
+        && s.last_flash_addr < MCU_FLASH_LIMIT
+        && s.flash_reads >= 0
+        && s.flash_reads <= 57
 }
 
 pub pure fn witness_romfs_all_xip_zero_sram(s RomfsReadOnlyState) Bool {
-    s.read_mask == 15 && s.flash_reads == 4 && s.sram_writes == 0
+    s.read_mask == 15
+        && s.flash_reads == 57
+        && s.sram_writes == 0
+        && s.sram_dirty_digest == (0 as UInt32)
 }
 
-pub pure fn apply_asset_read(
+// Single shared asset-read pipeline driven by production `romfs_entry_data_len` & `romfs_byte_offset`:
+// reads EVERY byte of asset `id` across the Harvard Flash XIP bus; when `stage_to_sram` is true
+// (fault-injected RamFS-style copy regression), also issues SRAM writes via the same `mcu_bus_exec`!
+pub pure fn romfs_xip_read_asset_bytes(
     self_s RomfsReadOnlyState,
+    id UInt32,
     bit Int,
-    mode AssetReadMode
-) Result[RomfsReadOnlyState, ModelReject] {
-    if (self_s.read_mask & bit) != 0 || self_s.flash_reads < 0 || self_s.flash_reads >= 4 || self_s.sram_writes < 0
-        || self_s.sram_writes >= 4 {
+    stage_to_sram Bool
+) Result[RomfsReadOnlyState, ModelReject]
+    requires id < (4 as UInt32)
+{
+    if (self_s.read_mask & bit) != 0 || self_s.flash_reads < 0 || self_s.flash_reads >= 57 {
         Err(ModelReject.Disabled)
     } else {
-        Ok(RomfsReadOnlyState {
-                read_mask = self_s.read_mask | bit,
-                flash_reads = self_s.flash_reads + 1,
-                sram_writes = self_s.sram_writes + asset_read_sram_write_delta(mode),
-        })
+        let dlen = kernel.romfs_entry_data_len(id)
+        var cur = RomfsReadOnlyState { ..self_s, read_mask = self_s.read_mask | bit }
+        var k UInt32 = 0 as UInt32
+        while k < dlen
+            invariant k <= dlen
+            decreases (dlen as Int) - (k as Int)
+        {
+            let off = kernel.romfs_byte_offset(id, k)
+            let b = romfs_model_byte(off)
+            let flash_addr = MCU_FLASH_RODATA_BASE + off
+            cur = mcu_bus_exec(cur, false, flash_addr, b)
+            if stage_to_sram {
+                let sram_dst = MCU_SRAM_BASE + k
+                cur = mcu_bus_exec(cur, true, sram_dst, b)
+            }
+            k = k + (1 as UInt32)
+        }
+        Ok(cur)
     }
 }
 
@@ -467,11 +609,11 @@ impl StateMachine for RomfsReadOnlyState {
 
     pub pure fn step(self, ev RomfsReadOnlyEvent) Result[RomfsReadOnlyState, ModelReject] {
         match ev {
-            RomfsReadOnlyEvent.XipReadAsset0 => apply_asset_read(self, 1, AssetReadMode.FlashXipDirect),
-            RomfsReadOnlyEvent.XipReadAsset1 => apply_asset_read(self, 2, AssetReadMode.FlashXipDirect),
-            RomfsReadOnlyEvent.XipReadAsset2 => apply_asset_read(self, 4, AssetReadMode.FlashXipDirect),
-            RomfsReadOnlyEvent.XipReadAsset3 => apply_asset_read(self, 8, AssetReadMode.FlashXipDirect),
-            RomfsReadOnlyEvent.FaultRamfsSramCopy => apply_asset_read(self, 2, AssetReadMode.RamfsCopyToSram),
+            RomfsReadOnlyEvent.XipReadAsset0 => romfs_xip_read_asset_bytes(self, 0 as UInt32, 1, false),
+            RomfsReadOnlyEvent.XipReadAsset1 => romfs_xip_read_asset_bytes(self, 1 as UInt32, 2, false),
+            RomfsReadOnlyEvent.XipReadAsset2 => romfs_xip_read_asset_bytes(self, 2 as UInt32, 4, false),
+            RomfsReadOnlyEvent.XipReadAsset3 => romfs_xip_read_asset_bytes(self, 3 as UInt32, 8, false),
+            RomfsReadOnlyEvent.FaultRamfsSramCopy => romfs_xip_read_asset_bytes(self, 1 as UInt32, 2, true),
         }
     }
 }

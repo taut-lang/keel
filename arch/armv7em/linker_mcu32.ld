@@ -1,16 +1,15 @@
 /* Keel MCU32 Profile (`keel-mcu32`) — ARM Cortex-M4 (Thumb-2 / ARMv7E-M) Harvard Flash/SRAM Linker Script
- * Genuine Flash XIP @ 0x0000_0000 (64 KB) + SRAM @ 0x2000_0000 (16 KB).
- * Hard Footprint Budgets Enforced by Linker ASSERTs:
- *   - Complete Flash load image (.vectors + .text + .rodata + .data LMA + alignment): <= 6,144 bytes (6 KB)
- *   - Complete SRAM extent (.data + .bss + alignment + 512 B arena + 2 KiB stack): <= 4,096 bytes (4 KiB)
+ * Genuine Flash XIP @ 0x0000_0000 + SRAM @ 0x2000_0000 with hard MEMORY ceilings + ASSERTs:
+ *   - FLASH MEMORY region capped at 6,144 bytes (6 KB): even orphan sections cannot exceed 6 KB!
+ *   - SRAM  MEMORY region capped at 4,096 bytes (4 KiB): even orphan `.noinit` sections cannot exceed 4 KiB!
  *   - ARMv7-M VTOR 256-byte vector alignment & AAPCS32 8-byte stack alignment enforced!
  */
 ENTRY(Reset_Handler)
 
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 64K
-    SRAM  (rwx) : ORIGIN = 0x20000000, LENGTH = 16K
+    FLASH (rx)  : ORIGIN = 0x00000000, LENGTH = 6144
+    SRAM  (rwx) : ORIGIN = 0x20000000, LENGTH = 4096
 }
 
 SECTIONS

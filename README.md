@@ -148,6 +148,12 @@ keel> cat /etc/../kernel
 [ksh] cat error: InvalidPath (traversal rejected)
 keel> ipc
 [IPC] PASS 4-reg zero-copy roundtrip badge=0x1337
+keel> sched
+sched ctx=1 ksh budget=100 period=1000 consumed=10 refills=0
+sched ctx=2 ipc-echo budget=50 period=1000 consumed=0 refills=0
+sched ctx=3 exit-probe budget=25 period=1000 consumed=0 refills=0
+keel> ring
+[RING] PASS zero-copy SQ->CQ roundtrip tag=0x4b33 res=0x486e sq=1/1 cq=1/1
 keel> audit
 [AUDIT] 1/8 PASS cap_escalation -> PermDenied
 [AUDIT] 2/8 PASS kernel_ptr_forgery -> BadUserPtr
@@ -160,8 +166,8 @@ keel> audit
 [AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants
 keel> halt
 [KSH] halting cleanly via CAP_POWER (SYS_HALT)
-[KEEL] PASS m2_umode_shell syscalls=0x0000000000000100 cap_denies=0x0000000000000006 bad_ptrs=0x0000000000000002 bad_paths=0x0000000000000003
-[KEEL] ALL_PASS tests=8/8 arch_id=0x00000000000000f3
+[KEEL] PASS m2_umode_shell syscalls=0x000000000000014e cap_denies=0x0000000000000006 bad_ptrs=0x0000000000000002 bad_paths=0x0000000000000003
+[KEEL] ALL_PASS tests=10/10 arch_id=0x00000000000000f3
 ```
 
 **AArch64 Kova — Zero LLVM (`qemu-system-aarch64 -machine virt -cpu cortex-a72 -nographic -m 128M`)**:
@@ -186,8 +192,8 @@ keel> audit
 [AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants
 keel> halt
 [KSH] halting cleanly via CAP_POWER (SYS_HALT)
-[KEEL] PASS m2_umode_shell syscalls=0x0000000000000100 cap_denies=0x0000000000000006 bad_ptrs=0x0000000000000002 bad_paths=0x0000000000000003
-[KEEL] ALL_PASS tests=8/8 arch_id=0x00000000000000b7
+[KEEL] PASS m2_umode_shell syscalls=0x000000000000014e cap_denies=0x0000000000000006 bad_ptrs=0x0000000000000002 bad_paths=0x0000000000000003
+[KEEL] ALL_PASS tests=10/10 arch_id=0x00000000000000b7
 ```
 
 ---
@@ -221,7 +227,7 @@ Prerequisites:
 
 ```bash
 # Auto-build & boot BOTH RISC-V 64 (Sv39 U-mode) + AArch64 (EL1-Stage1 EL0) via Zero-LLVM Kova (`kova as`, 0 clang!)
-# Runs all 8 boot self-tests + 13 interactive `ksh` commands + 8/8 live exploit-rejection `audit`!
+# Runs all 10 boot self-tests + 15 interactive `ksh` commands + 8/8 live exploit-rejection `audit`!
 taut run tools/boot_qemu/main.taut
 
 # Single architecture (RISC-V 64 or AArch64):

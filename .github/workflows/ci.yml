@@ -40,8 +40,10 @@ jobs:
 
       - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
+          command -v clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64
           clang --version | head -n 1
           ld.lld --version | head -n 1
           qemu-system-riscv32 --version | head -n 1
@@ -144,8 +146,10 @@ jobs:
 
       - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
+          command -v clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64
           clang --version | head -n 1
           ld.lld --version | head -n 1
           qemu-system-riscv32 --version | head -n 1
