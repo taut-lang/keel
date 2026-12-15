@@ -1,6 +1,6 @@
-# Keel 3-Tier Static OS Architecture (`docs/OS_TIERS.md`)
+# Keel Static Tiered OS Architecture (`docs/OS_TIERS.md`)
 
-Keel scales from bare-metal no-MMU microcontrollers to hardware-isolated capability microkernels and future kernel-bypass multi-personality servers from a **single formally verified, zero-heap (`@mem.no_heap`) Tier-0 foundation (`core/`)**, selected cleanly at **compile time** via static OS profiles (`--profile bare|micro|all`) — with **zero runtime feature flags, zero dynamic kernel allocation, zero Python, and zero Clang (`kova as`)**.
+Keel scales from **low-end 8–20 KiB SRAM / 32–64 KB Flash 32-bit MCUs (`keel-mcu32`)** and **64-bit bare-metal controllers (`keel-bare`)** up to **hardware-isolated capability microkernels (`keel-micro`)** and future kernel-bypass multi-personality servers from a **single formally verified, zero-heap (`@mem.no_heap`) Tier-0 foundation (`core/`)**, selected cleanly at **compile time** via static OS profiles (`--profile mcu32|bare|micro|all`) — with **zero runtime feature flags, zero dynamic kernel allocation, zero Python/Shell/C tooling, and zero kernel-logic duplication**.
 
 ---
 
@@ -15,65 +15,72 @@ Keel scales from bare-metal no-MMU microcontrollers to hardware-isolated capabil
 │ Tier 2 (Live): `keel-micro` (`kernel/` + `user/ksh.taut` + `hal.S`)       │
 │   Hardware MMU (`Sv39` / `EL1 Stage-1` 4 KiB W^X + PXN/UXN), 256-frame    │
 │   bitmap allocator, 4-reg sync IPC + deterministic prio/RR scheduler,     │
-│   17 capability-gated syscalls (`ecall` / `svc #0`), MCS `SchedContext`   │
-│   budgeting, zero-copy `SharedRing` SQ/CQ stubs, interactive `ksh` shell  │
+│   20 capability-gated syscalls (`ecall` / `svc #0`), MCS `SchedContext`   │
+│   budgeting, zero-copy `SharedRing` SQ/CQ, optional RamFS + `ksh` shell   │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ Tier 1 (Live): `keel-bare` (`profiles/bare/boot.taut` + `hal_bare.S`)     │
-│   No-MMU, single-core, zero-thread flat-physical image for MCUs/RTOSes:   │
+│   No-MMU, single-core, zero-thread 64-bit flat-physical image:            │
 │   ZERO page tables, ZERO virtual-address translation, ZERO IPC/trap/user  │
 │   sections, `hal_imports = 0`, 24 KiB static `.bss` (`0` heap allocs)     │
 ├───────────────────────────────────────────────────────────────────────────┤
+│ Tier 0.5 (Live, M4): `keel-mcu32` (`profiles/mcu32/` + `arch/{rv32,m4}`)  │
+│   Ultra-tiny 32-bit low-end MCU profile (RV32IMAC & ARM Cortex-M4):       │
+│   ZERO RamFS (`0 B` RamFS RAM/Flash/symbols!), static `.rodata` XIP       │
+│   `core/romfs.taut`, compact 512 B 32-bit state + 2 KiB stack = 2,560 B   │
+│   SRAM (<= 4 KiB budget), 4.05–5.06 KB Flash (<= 6 KB budget), 0 undef!   │
+├───────────────────────────────────────────────────────────────────────────┤
 │ Tier 0 (Shared Foundation): `keel-core` (`core/` — `@mem.no_heap`)        │
-│   • `core/types.taut`     @distinct PhysAddr/VirtAddr/Ppn/CapId/TaskId/   │
-│                           EndpointId/Asid/SchedCtxId/RingIdx + D-60 enums │
-│   • `core/cap.taut`       64-slot CSpace monotonic attenuation & revoke   │
-│   • `core/uart.taut`      Wave-3 `trait Console`/`ConsoleRx` (16550/PL011)│
-│   • `core/ramfs.taut`     `.rodata` RamFS + Lean 4 CWE-22 path safety     │
+│   • `core/types.taut`     Bounded `@distinct ... where` + `T.try_from`    │
+│                           (Ppn/CapId/CapSlot/FrameIdx/TaskId/EndpointId/  │
+│                            Asid/SchedCtxId/RingIdx/RingSlot/IrqNum)       │
+│   • `core/cap.taut`       CSpace monotonic attenuation & revoke           │
+│   • `core/romfs.taut`     Zero-SRAM `.rodata` XIP asset table (`@embed`   │
+│                           1-line swap seam) + Lean 4 injectivity proofs   │
 │   • `core/sched_ctx.taut` MCS `SchedContext` budget/period/attenuation    │
 │   • `core/ring.taut`      Zero-copy `SharedRing` SPSC/MPSC 32b rollover   │
+│   • `core/uart.taut`      Wave-3 `trait Console`/`ConsoleRx` (16550/PL011)│
+│   • `core/ramfs.taut`     [Optional] `.rodata` RamFS + CWE-22 path safety │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Key Design Properties of `keel-core`
-1. **Strict Zero-Heap Discipline (`@mem.no_heap`)**: Every Tier-0 module operates exclusively over caller-provided static `.bss` state (`8 KiB` `KMEM_MIN_BYTES`, words `[0..704)` populated, `[704..1024)` reserved for Tier-3) and `.rodata` `c"..."`/`b"..."` literals.
-2. **MCS-Style `SchedContext` Capability (`core/sched_ctx.taut`)**: Separates CPU execution authority from thread identity for deterministic real-time / robotics / AR-VR workloads:
-   - Bounds invariant: `0 < budget_ticks <= period_ticks <= SCHED_MAX_TICKS` (`2^30 - 1`, guaranteeing overflow-free integer cross-multiplication).
-   - Fail-closed preemption: `sched_ctx_decide_charge` enforces `consumed + delta <= budget` and returns `BudgetExhausted` immediately on overrun (`keel_sched_ctx_charge_exhausted_preempts`).
-   - Period-gated replenishment: `sched_ctx_can_refill` refuses early refill when `elapsed < period`, preventing bandwidth amplification (`keel_sched_ctx_refill_requires_full_period`).
-   - Monotonic utilization attenuation: deriving a child `SchedContext` clamps `child_budget <= parent_budget` and requires `child_period >= parent_period`, proving exact integer CPU-share monotonicity `child_budget * parent_period <= parent_budget * child_period` transitively across arbitrary delegation chains (`keel_sched_ctx_attenuate_monotonic_utilization`, `keel_sched_ctx_derive_chain_monotonic`).
-3. **Zero-Copy `SharedRing` SPSC/MPSC Channel (`core/ring.taut`)**: io_uring-style kernel-bypass submission/completion ring (`RING_CAP = 16`, `RING_MASK = 15`, nominal `@distinct RingIdx`) using 32-bit modular free-running indices (`0..=0xFFFFFFFF`, mod `2^32`, exact multiple of 16):
-   - Native hardware ABA-free 64-bit monotonic `(gen32 << 32) | pos32` MPSC cursors (`ring_mpsc_try_claim` via `atomic_cas_raw` `AcqRel/Acquire` on `claim_tail` -> exclusive `ring_mpsc_write_slot` -> non-blocking ordered Release publication `ring_mpsc_try_publish` via `AcqRel` CAS on `tail`), paired symmetrically with consumer `Acquire` loads of `tail` before payload reads and `Release` stores of `head` after reads (`core/types.taut` `kmem_load_acq` / `kmem_store_rel` / `kmem_cas_acq_rel`). Synchronous `ring_push` claims strictly when `claim == tail` (zero abandoned reservations) and `ring_process_sq_to_cq_one` publishes CQ before popping SQ (lossless backpressure).
-   - Wrap-safe occupancy conservation across exact `0xFFFFFFFF -> 0` rollover (`keel_ring_count_wrap_conservation`, `keel_ring_pop_wrap_conservation`).
-   - Full/empty fail-closed boundaries (`RingFull` / `RingEmpty`) and MPSC two-phase `claim_tail` slot non-aliasing (`keel_ring_mpsc_claim_disjoint` proving `ring_slot_raw claim_tail ≠ ring_slot_raw ((head + k) % 2^32)` for every unread or already-claimed entry `k`).
+### Key Design Properties of `keel-core` & `keel-mcu32`
+1. **Strict Zero-Heap Discipline (`@mem.no_heap`)**: Every Tier-0 module operates exclusively over caller-provided static `.bss` state (`512 B` compact 32-bit arena on `keel-mcu32`, `8 KiB` 64-bit `KMEM_MIN_BYTES` on `keel-bare`/`keel-micro`) and `.rodata` `c"..."`/`b"..."` literals.
+2. **Optional `RamFS` + Zero-SRAM Flash XIP `ROMFS` (`core/romfs.taut`)**: `core/ramfs.taut` is 100% decoupled and optional — `profiles/mcu32/boot.taut` omits it completely (verified byte-for-byte identical even when `core/ramfs.taut` is removed, with fail-closed ELF32 checks asserting `0` `ramfs_*` symbols and `0` RamFS `.rodata` bytes!). Instead, `core/romfs.taut` serves 4 packed static assets straight from Flash `.rodata` XIP (`b"..."`, `72 B` total, `0 B` SRAM!) via a single 1-line `@embed(...)` swap seam, backed by Lean 4 bounds, pairwise-disjointness, and name-injectivity proofs.
+3. **Bounded `@distinct ... where` Types & Auto `T.try_from` (`D-54` / `D-64`)**: All 12 domain-bounded kernel/MCU identifier types in `core/types.taut` & `core/romfs.taut` (`Ppn`, `CapId`, `CapSlot`, `FrameIdx`, `TaskId`, `EndpointId`, `Asid`, `SchedCtxId`, `RingIdx`, `RingSlot`, `IrqNum`, `RomAssetId`) enforce tight domain bounds at compile time (`0 B` runtime overhead), eliminating 9 redundant runtime checks in `core/sched_ctx.taut` and `core/ring.taut` while synthesizing safe `T.try_from(...)` boundary constructors automatically.
+4. **MCS-Style `SchedContext` Capability (`core/sched_ctx.taut`)**: Shared directly by `keel-mcu32`, `keel-bare`, and `keel-micro` with overflow-free `0 < budget <= period <= 2^30 - 1`, fail-closed `BudgetExhausted` preemption, period-gated refill, and transitive utilization monotonicity (`child_budget * parent_period <= parent_budget * child_period`).
+5. **Zero-Copy `SharedRing` SPSC/MPSC Channel (`core/ring.taut`)**: Shared wrap-safe 32-bit modular rollover (`0xFFFFFFFF -> 0`) and slot non-aliasing logic across 32-bit MCU (`keel-mcu32`) and 64-bit ABA-free `(gen32 << 32) | pos32` MPSC (`keel-bare`/`keel-micro`).
 
 ---
 
 ## 2. Hardware Privilege-Level & Memory-Protection Mapping
 
-| Static Profile | Target Class | RISC-V 64 Privilege & Protection | AArch64 Privilege & Protection | Isolation / TCB Surface |
+| Static Profile | Target Class | RISC-V Privilege & Protection | ARM Privilege & Protection | Isolation / TCB Surface |
 |---|---|---|---|---|
-| **`keel-bare`** *(Tier 1, Live)* | MCUs, bare-metal controllers, safety-critical sensors, bootloaders | **M-mode** flat physical (`hal_bare.S`, 68 LOC); MMU OFF (`satp=0`); optional **PMP** regions (`pmpcfg*`/`pmpaddr*`) for static SRAM/MMIO write-protection | **EL1** flat physical (`hal_bare.S`, 76 LOC); MMU OFF (`SCTLR_EL1.M=0`); optional Cortex-R **PMSAv8 MPU** regions on no-MMU silicon | Zero MMU, zero page tables, zero scheduler/IPC, zero userspace sections (`hal_imports = 0`) |
-| **`keel-micro`** *(Tier 2, Live)* | Hardened real-time / edge / robotics / AR-VR microkernel | **M -> S -> U-mode** (`hal.S`, 325 LOC); PMP0 + `medeleg` + 3-level 4 KiB **Sv39** W^X + stack guard pages + `ecall`/`sret` + `SUM` bracketed user access | **EL1 -> EL0** (`hal.S`, 384 LOC); 3-level 4 KiB **Stage-1 TTBR0** (`T0SZ=25`) + `SCTLR_EL1.WXN` + PXN/UXN SMEP + stack guard pages + `svc #0`/`eret` + `ldtrb`/`sttr` + 176B AAPCS64 `d8–d15` save + full FP/SIMD scrub | Capability-gated syscalls, per-task CSpace ownership, MCS `SchedContext`, zero-copy `SharedRing` SQ/CQ |
-| **`keel-server`** *(Tier 3, Planned)* | Multi-personality OS, isolated drivers, container/AI sandboxes | **HS/VS/VU (H-extension)** optional hypervisor boundary + userspace servers over `SharedRing` SQ/CQ + capability-gated IOMMU/DMA | **EL2 (Stage-2)** optional hypervisor boundary + **EL1/EL0** servers over `SharedRing` SQ/CQ + SMMU DMA domains | Unprivileged userspace personalities (POSIX/WASI/FS/Net/GPU) with zero kernel bloat |
+| **`keel-mcu32`** *(Tier 0.5, Live — M4)* | Low-end 8–20 KiB SRAM / 32–64 KB Flash 32-bit MCUs (`RV32IMAC`, `Cortex-M4`) | **RV32IMAC M-mode** flat Flash/SRAM (`hal_mcu32.S`, 65 LOC); MMU OFF; `512 B` arena + `2 KiB` stack (`2,560 B` SRAM) | **Cortex-M4 Thumb-2** Harvard Flash XIP @ `0x0000_0000` + SRAM @ `0x2000_0000` (`hal_mcu32.S`, 89 LOC, NVIC vector table); optional Cortex-M MPU | Zero RamFS (`0 B`), zero MMU, zero page tables, zero threads, `hal_imports = 0`, Flash XIP ROMFS |
+| **`keel-bare`** *(Tier 1, Live)* | 64-bit bare-metal controllers, safety-critical sensors, bootloaders | **RV64 M-mode** flat physical (`hal_bare.S`, 68 LOC); MMU OFF (`satp=0`); optional **PMP** regions | **AArch64 EL1** flat physical (`hal_bare.S`, 76 LOC); MMU OFF (`SCTLR_EL1.M=0`) | Zero MMU, zero page tables, zero scheduler/IPC, zero userspace (`hal_imports = 0`, `24 KiB` `.bss`) |
+| **`keel-micro`** *(Tier 2, Live)* | Hardened real-time / edge / robotics / AR-VR microkernel | **M -> S -> U-mode** (`hal.S`, 325 LOC); PMP0 + `medeleg` + 3-level 4 KiB **Sv39** W^X + stack guards + `ecall`/`sret` | **EL1 -> EL0** (`hal.S`, 384 LOC); 3-level 4 KiB **Stage-1 TTBR0** (`T0SZ=25`) + `WXN` + PXN/UXN + stack guards + `svc #0`/`eret` | Capability-gated syscalls, per-task CSpace ownership, MCS `SchedContext`, `SharedRing` SQ/CQ, `ksh` shell |
+| **`keel-server`** *(Tier 3, Planned)* | Multi-personality OS, isolated drivers, container/AI sandboxes | **HS/VS/VU (H-extension)** optional hypervisor + userspace servers over `SharedRing` + IOMMU | **EL2 (Stage-2)** optional hypervisor + **EL1/EL0** servers over `SharedRing` + SMMU | Unprivileged userspace personalities (POSIX/WASI/FS/Net/GPU) with zero kernel bloat |
 
 ---
 
-## 3. Measured Binary & Static-RAM Footprint (`keel-bare` vs `keel-micro`)
+## 3. Measured Binary & Static-RAM Footprint (`keel-mcu32` vs `keel-bare` vs `keel-micro`)
 
-All 8 ELF64 images below are freshly built via `./build/tools/build_kernel --profile all --arch all --backend {kova,llvm}` using Zero-Clang `kova as`, audited with **0 undefined symbols** and **0 `R_RISCV_HI20`**, and booted live on QEMU `virt`:
+All **10** freestanding ELF images below are freshly built via `./build/tools/build_kernel` (`--profile mcu32` + `--profile all --backend {kova,llvm}`), audited with **0 undefined symbols**, **0 RamFS bytes on `keel-mcu32`**, and booted live on QEMU:
 
-| Target Architecture | Backend | Profile | `.text` | `.rodata` | `.user.text` | `.user.rodata` | `.bss` (+ `.user.bss`) | `.frame.pool` | Final ELF Undef | Code Size Delta (`.text` + `.user.text`) |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **31,078 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-66.4%** (`-61.1%` kernel `.text`) |
-| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 79,846 B | 2,638 B | 12,628 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **25,108 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-65.6%** (`-59.3%` kernel `.text`) |
-| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | 61,620 B | 2,638 B | 11,264 B | 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **RISC-V 64** | LLVM `-O2` | **`keel-bare`** | **16,382 B** | **830 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-75.9%** (`-70.3%` kernel `.text`) |
-| **RISC-V 64** | LLVM `-O2` | `keel-micro` | 55,100 B | 3,090 B | 12,818 B | 2,872 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
-| **AArch64** | LLVM `-O2` | **`keel-bare`** | **14,452 B** | **816 B** | **0 B** | **0 B** | **24,576 B** | **0 B** | **0** | **-67.6%** (`-51.9%` kernel `.text`) |
-| **AArch64** | LLVM `-O2` | `keel-micro` | 30,072 B | 2,488 B | 14,476 B | 2,925 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | baseline |
+| Target Architecture | Backend | Profile | `.text` | `.rodata` | Flash (`.text`+`.rodata`) | `.user.text` / `.user.rodata` | Static RAM (`.data`+`.bss`+stack) | `.frame.pool` | Final ELF Undef | Budget / Reduction |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **ARM Cortex-M4 (`thumbv7em`)** | LLVM `-Oz` | **`keel-mcu32`** | **3,588 B** | **559 B** | **4,147 B (4.05 KB)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
+| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **4,554 B** | **628 B** | **5,182 B (5.06 KB)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **30,758 B** | **928 B** | 31,686 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-66.7%** code vs `keel-micro` |
+| **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 79,718 B | 2,638 B | 82,356 B | 12,628 B / 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | 64-bit Kova baseline |
+| **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **24,964 B** | **928 B** | 25,892 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-65.7%** code vs `keel-micro` |
+| **AArch64** | **Kova (Zero-LLVM)** | `keel-micro` | 61,556 B | 2,638 B | 64,194 B | 11,264 B / 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | 64-bit Kova baseline |
+| **RISC-V 64** | LLVM `-O2` | **`keel-bare`** | **16,382 B** | **830 B** | 17,212 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-75.9%** code vs `keel-micro` |
+| **RISC-V 64** | LLVM `-O2` | `keel-micro` | 55,148 B | 3,092 B | 58,240 B | 12,818 B / 2,872 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | 64-bit LLVM baseline |
+| **AArch64** | LLVM `-O2` | **`keel-bare`** | **14,452 B** | **816 B** | 15,268 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-67.6%** code vs `keel-micro` |
+| **AArch64** | LLVM `-O2` | `keel-micro` | 30,112 B | 2,490 B | 32,602 B | 14,476 B / 2,925 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | 64-bit LLVM baseline |
 
-**Static RAM reduction**: `keel-bare` uses **24 KiB** total static RAM (`8 KiB` state arena + `16 KiB` stack) vs `keel-micro`'s **1,172 KiB** (`124 KiB` kernel `.bss` incl. 32 KiB page tables + `24 KiB` `.user.bss` + `1,024 KiB` `.frame.pool`) — a **98.0% static RAM reduction**.
+**Static RAM scaling**: `keel-mcu32` uses **2.50 KiB (`2,560 B`)** total static SRAM (`512 B` 32-bit state arena + `2,048 B` stack, **0 B** RamFS) — **-89.6% vs `keel-bare` (24 KiB)** and **-99.8% vs `keel-micro` (1,172 KiB)**, fitting comfortably inside an **8 KiB SRAM / 32 KB Flash** low-end MCU with >5.5 KiB SRAM and >26 KB Flash free for application firmware!
 
 ---
 
@@ -81,24 +88,29 @@ All 8 ELF64 images below are freshly built via `./build/tools/build_kernel --pro
 
 | Verification Tier | Engine / Scope | Measured Results | Audit Gate |
 |---|---|---|---|
-| **Tier 1 (`keel-bare` L0 + L1)** | `taut check profiles/bare/boot.taut --strict-overflow` (`rv64` & `a64`) | **800** L0-fast + **80** L1-Z3 (`0 Unknown`) | Zero-dep interval/range + Z3 `QF_BV`/LIA + C11 atomic ordering |
-| **Tier 1 (`keel-micro` L0 + L1)** | `taut check kernel/boot.taut --strict-overflow` (`rv64` & `a64`) | **2,498** L0-fast + **162** L1-Z3 (`0 Unknown`) | Includes all `core/` + `kernel/` contracts |
+| **Tier 1 (`keel-mcu32` L0 + L1)** | `taut check profiles/mcu32/boot.taut --strict-overflow` (`rv32` & `thumbv7em`) | **1,268–1,272** L0-fast + **169** L1-Z3 (`0 Unknown`) | Zero-RamFS static XIP ROMFS + compact 32b MCS/Ring/Cap |
+| **Tier 1 (`keel-bare` L0 + L1)** | `taut check profiles/bare/boot.taut --strict-overflow` (`rv64` & `a64`) | **1,059** L0-fast + **119** L1-Z3 (`0 Unknown`) | Tier-0 `core/` + Tier-1 flat no-MMU profile |
+| **Tier 1 (`keel-micro` L0 + L1)** | `taut check kernel/boot.taut --strict-overflow` (`rv64` & `a64`) | **2,780** L0-fast + **202** L1-Z3 (`0 Unknown`) | Includes all `core/` + `kernel/` + bounded `@distinct where` |
 | **Tier 1 (`ksh` Shell L0 + L1)** | `taut check user/ksh.taut --strict-overflow` (`rv64` & `a64`) | **336** L0-fast + **25** L1-Z3 (`0 Unknown`) | Independent `@mem.no_heap` U-mode/EL0 shell |
-| **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --self-test` (`verify/pins.txt`) | **71/71** wired pins (`0` drifted, `0` unwired) + **24/24** exact model bijection & execution | Canonical lexer-token SHA-256 + 1-token tamper reject |
-| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check{,_m2,_m3}.taut` | **24/24** exhaustive BFS (**12** safety + **12** fault-injected) | Includes MCS `SchedContext` (54 states), `SharedRing` full-cap-16 rollover/MPSC (856 states), AND concurrent MPSC publish torn-snapshot interleaving (Model 11: 151 states safe + 65 states R4 fault) |
-| **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`Lean v4.36.0`) | **98/98** manifest obls/target (**54** auto + **44** exact-type discharges, **0 stripped**); **317/317** unique audited theorems (**54** RV64 + **54** A64 + **209** `KeelMetatheory`) | `lake build` + `lake setup-file`, `0 sorryAx`, `0` custom axioms, 64-hex SHA-256 manifest tamper self-test |
-| **Dynamic Tests & Live QEMU** | `taut test` (`kova` & `aot`) + `./build/tools/boot_qemu --profile all` | **20/20** hosted tests (`allocs=0, live=0`) + **8/8** live QEMU images PASS | `keel-bare` (5/5 core tests) + `keel-micro` (10/10 boot + 15 `ksh` cmds + 8/8 hostile `audit`) |
+| **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --min-pins 77 --self-test` (`verify/pins.txt`) | **77/77** wired pins (`0` drifted, `0` unwired) + **26/26** exact model bijection & execution | Canonical lexer-token SHA-256 + 1-token tamper reject |
+| **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check{,_m2,_m3,_m4}.taut` | **26/26** exhaustive BFS (**13** safety + **13** fault-injected) | Includes M4 Flash XIP ROMFS bounds/zero-SRAM model (1,160 states safe + 9 states OOB fault) |
+| **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`Lean v4.36.0`) | **107/107** manifest obls/target (**61** auto + **46** exact-type discharges, **0 stripped**); **342/342** unique audited theorems (**61** RV64 + **61** A64 + **220** `KeelMetatheory`) | `lake build` + `lake setup-file`, `0 sorryAx`, `0` custom axioms, 64-hex SHA-256 manifest tamper self-test |
+| **Dynamic Tests & Live QEMU** | `taut test` (`kova` & `aot`) + `./build/tools/boot_qemu` | **23/23** hosted tests (`live=0`, kernel/ROMFS/MCU32 `allocs=0`) + **10/10** live QEMU images PASS | `keel-mcu32` (RV32 + Cortex-M4, 4/4) + `keel-bare` (5/5) + `keel-micro` (10/10 + 15 `ksh` cmds + 8/8 `audit`) |
 
 ---
 
 ## 5. Quick Commands
 
 ```bash
-# Build & boot Tier-1 keel-bare (no-MMU, flat HAL, RV64 + AArch64, Zero-LLVM Kova):
+# Build & boot Tier-0.5 keel-mcu32 (32-bit RV32IMAC & ARM Cortex-M4, <= 6 KB Flash, 2,560 B SRAM, 0 B RamFS):
+./build/tools/build_kernel --profile mcu32 --arch all
+./build/tools/boot_qemu    --profile mcu32 --arch all
+
+# Build & boot Tier-1 keel-bare (64-bit no-MMU, flat HAL, RV64 + AArch64, Zero-LLVM Kova):
 ./build/tools/build_kernel --profile bare --arch all --backend kova
 ./build/tools/boot_qemu    --profile bare --arch all --backend kova
 
-# Build & boot BOTH profiles (keel-bare + keel-micro) on BOTH architectures:
+# Build & boot BOTH 64-bit profiles (keel-bare + keel-micro) on RV64 + AArch64:
 ./build/tools/build_kernel --profile all --arch all --backend kova
 ./build/tools/boot_qemu    --profile all --arch all --backend kova
 ```

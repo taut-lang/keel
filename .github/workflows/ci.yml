@@ -8,21 +8,21 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 3-Tier OS bare+micro, Lean 4 317 Thms / 0 Stripped, Pins 71/71, ModelCheck 24/24, Live QEMU RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 4-Profile OS mcu32+bare+micro, Lean 4 342 Thms / 0 Stripped, Pins 77/77, ModelCheck 26/26, Live QEMU RV32+CM4+RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
-      - name: Enforce Zero-Python Policy (`0 .py` files in repo)
+      - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files in repo)
         run: |
-          PY_FILES=$(find . -name '*.py' -not -path './.git/*')
-          if [ -n "$PY_FILES" ]; then
-            echo "FAIL-CLOSED: Python files forbidden in keel:"
-            echo "$PY_FILES"
+          FORBIDDEN=$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')
+          if [ -n "$FORBIDDEN" ]; then
+            echo "FAIL-CLOSED: Python/Shell/C files forbidden in keel:"
+            echo "$FORBIDDEN"
             exit 1
           fi
-          echo "PASS: 0 .py files in keel (100% Pure-Taut tooling!)"
+          echo "PASS: 0 .py/.sh/.c files in keel (100% Pure-Taut tooling!)"
 
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
@@ -38,10 +38,12 @@ jobs:
         with:
           install-lean: 'true'
 
-      - name: Install QEMU (RISC-V 64 + AArch64)
+      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
+          qemu-system-riscv32 --version | head -n 1
+          qemu-system-arm --version | head -n 1
           qemu-system-riscv64 --version | head -n 1
           qemu-system-aarch64 --version | head -n 1
 
@@ -53,9 +55,11 @@ jobs:
           taut build tools/verify_lean4/main.taut --opt O2 -o build/tools/verify_lean4
           taut build tools/check_pins/main.taut --opt O2 -o build/tools/check_pins
 
-      - name: Check Formatting & Tier-1 Formal Verification (`--strict-overflow`, Bare + Micro + Shell, RV64 + A64)
+      - name: Check Formatting & Tier-1 Formal Verification (`--strict-overflow`, MCU32 + Bare + Micro + Shell)
         run: |
           taut fmt --check .
+          taut check profiles/mcu32/boot.taut --strict-overflow --target riscv32-unknown-none-elf
+          taut check profiles/mcu32/boot.taut --strict-overflow --target thumbv7em-none-eabi
           taut check profiles/bare/boot.taut --strict-overflow --target riscv64-freestanding
           taut check profiles/bare/boot.taut --strict-overflow --target aarch64-freestanding
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding
@@ -63,36 +67,42 @@ jobs:
           taut check user/ksh.taut --strict-overflow --target riscv64-freestanding
           taut check user/ksh.taut --strict-overflow --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (24/24 Models + Fault Injection across split verify/ suites)
+      - name: Tier-2 Exhaustive State-Space Model Checking (26/26 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --strict-overflow verify/model_check.taut
           taut check --strict-overflow verify/model_check_m2.taut
           taut check --strict-overflow verify/model_check_m3.taut
+          taut check --strict-overflow verify/model_check_m4.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
+          taut modelcheck verify/model_check_m4.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (98/98 Obls/Target 0 Stripped, 317/317 Axioms, 0 sorry) & Native Pins (71/71 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (107/107 Obls/Target 0 Stripped, 342/342 Axioms, 0 sorry) & Native Pins (77/77 + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 71 --self-test
+          ./build/tools/check_pins --min-pins 77 --self-test
 
-      - name: Build Freestanding ELF64 Bare + Micro Images via Zero-Clang `kova as` & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
+      - name: Build Freestanding ELF64 Bare + Micro (Kova + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS)
         run: |
           ./build/tools/build_kernel --profile all --arch all --backend kova
           ./build/tools/build_kernel --profile all --arch all --backend llvm
+          ./build/tools/build_kernel --profile mcu32 --arch all
 
-      - name: Live Bare-Metal QEMU Boot Matrix (keel-bare + keel-micro Interactive Shell + 8/8 Audit, RV64 + A64, Kova + LLVM)
+      - name: Live Bare-Metal QEMU Boot Matrix (10/10 Images — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
         run: |
           ./build/tools/boot_qemu --profile all --arch all --backend kova
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
+          ./build/tools/boot_qemu --profile mcu32 --arch all
 
-      - name: Hosted Kernel & Tiered OS Unit Tests (Kova + LLVM AOT, 20/20 allocs=0 live=0)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 23/23 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
           taut test tests/tiered_os_test.taut --backend kova
           taut test tests/tiered_os_test.taut --backend aot
+          taut test tests/mcu32_test.taut --backend kova
+          taut test tests/mcu32_test.taut --backend aot
 
       - name: 4-Layer Dynamic + D-53 Formal Coverage (LCOV + SARIF + Markdown, 0 Unknown)
         run: |
@@ -106,15 +116,15 @@ jobs:
           cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   linux-arm64:
-    name: Linux AArch64 (0 Python, Tier 1+2 Verify, ELF64 0-Undef Gate, Live QEMU Shell RV64+A64 Kova+LLVM, Unit Tests)
+    name: Linux AArch64 (0 Python, Tier 1+2 Verify 26/26, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 23/23)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: Enforce Zero-Python Policy (`0 .py` files)
+      - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files)
         run: |
-          test -z "$(find . -name '*.py' -not -path './.git/*')"
+          test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
 
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
@@ -128,7 +138,7 @@ jobs:
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
         uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3b6bcd7ee007671fafa01ce2fe7fb4e50c5da166
 
-      - name: Install QEMU (RISC-V 64 + AArch64)
+      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
@@ -139,9 +149,11 @@ jobs:
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
 
-      - name: Tier-1 & Tier-2 Verification (Bare + Micro + Shell, 24/24 ModelCheck)
+      - name: Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 26/26 ModelCheck)
         run: |
           taut fmt --check .
+          taut check profiles/mcu32/boot.taut --strict-overflow --target riscv32-unknown-none-elf
+          taut check profiles/mcu32/boot.taut --strict-overflow --target thumbv7em-none-eabi
           taut check profiles/bare/boot.taut --strict-overflow --target riscv64-freestanding
           taut check profiles/bare/boot.taut --strict-overflow --target aarch64-freestanding
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding
@@ -151,34 +163,40 @@ jobs:
           taut check --strict-overflow verify/model_check.taut
           taut check --strict-overflow verify/model_check_m2.taut
           taut check --strict-overflow verify/model_check_m3.taut
+          taut check --strict-overflow verify/model_check_m4.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
+          taut modelcheck verify/model_check_m4.taut
 
-      - name: Build Freestanding ELF64 & Live QEMU Boot Matrix (keel-bare + keel-micro, Zero-LLVM Kova + LLVM, RV64 + A64)
+      - name: Build Freestanding ELF64 + ELF32 & Live QEMU Boot Matrix (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
         run: |
           ./build/tools/build_kernel --profile all --arch all --backend kova
           ./build/tools/build_kernel --profile all --arch all --backend llvm
+          ./build/tools/build_kernel --profile mcu32 --arch all
           ./build/tools/boot_qemu --profile all --arch all --backend kova
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
+          ./build/tools/boot_qemu --profile mcu32 --arch all
 
-      - name: Hosted Kernel & Tiered OS Unit Tests (Kova + LLVM AOT, 20/20)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 23/23)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
           taut test tests/tiered_os_test.taut --backend kova
           taut test tests/tiered_os_test.taut --backend aot
+          taut test tests/mcu32_test.taut --backend kova
+          taut test tests/mcu32_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 20/20 allocs=0 live=0)
+    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify 26/26, Kova Cross-ELF64 0-Undef Gate, Unit Tests 23/23)
     runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
-      - name: Enforce Zero-Python Policy (`0 .py` files)
+      - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files)
         run: |
-          test -z "$(find . -name '*.py' -not -path './.git/*')"
+          test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
 
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
@@ -197,9 +215,11 @@ jobs:
           mkdir -p build/tools
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
 
-      - name: Formatting, Tier-1 & Tier-2 Verification
+      - name: Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 26/26 ModelCheck)
         run: |
           taut fmt --check .
+          taut check profiles/mcu32/boot.taut --strict-overflow --target riscv32-unknown-none-elf
+          taut check profiles/mcu32/boot.taut --strict-overflow --target thumbv7em-none-eabi
           taut check profiles/bare/boot.taut --strict-overflow --target riscv64-freestanding
           taut check profiles/bare/boot.taut --strict-overflow --target aarch64-freestanding
           taut check kernel/boot.taut --strict-overflow --target riscv64-freestanding
@@ -209,17 +229,21 @@ jobs:
           taut check --strict-overflow verify/model_check.taut
           taut check --strict-overflow verify/model_check_m2.taut
           taut check --strict-overflow verify/model_check_m3.taut
+          taut check --strict-overflow verify/model_check_m4.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
+          taut modelcheck verify/model_check_m4.taut
 
       - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol Gate (Bare + Micro + Shell, RV64 + A64)
         run: |
           ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only
 
-      - name: Hosted Kernel & Tiered OS Unit Tests (Kova + LLVM AOT, 20/20 allocs=0 live=0)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 23/23)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
           taut test tests/tiered_os_test.taut --backend kova
           taut test tests/tiered_os_test.taut --backend aot
+          taut test tests/mcu32_test.taut --backend kova
+          taut test tests/mcu32_test.taut --backend aot

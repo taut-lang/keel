@@ -1,0 +1,179 @@
+// Keel M4 — Ultra-Tiny 32-Bit Low-End MCU (`keel-mcu32`), Static `.rodata` XIP ROMFS (`core/romfs.taut`),
+// and `@distinct ... where` + Auto-Synthesized `T.try_from(...)` Hosted Unit Tests (`allocs=0, live=0`).
+
+import core
+import profiles.mcu32
+import std.mem
+
+extern "C" fn calloc(nmemb UInt64, size UInt64) UInt64
+extern "C" fn free(ptr UInt64)
+
+fn alloc_u32_words(n UInt64) UInt64 {
+    unsafe {
+        calloc(n, 4 as UInt64)
+    }
+}
+
+fn free_buf(base UInt64) {
+    unsafe {
+        free(base)
+    }
+}
+
+@test
+fn test_m4_romfs_xip_lookup_bounds_and_checksum() {
+    // 1. All 4 static XIP assets satisfy strict non-overlapping bounds; out-of-range IDs fail closed
+    var id UInt32 = 0 as UInt32
+    while id < (4 as UInt32)
+        invariant id <= (4 as UInt32)
+        decreases 4 - (id as Int)
+    {
+        assert core.romfs_asset_valid(id)
+        assert core.romfs_entry_bounds_ok(id)
+        id = id + (1 as UInt32)
+    }
+    assert !core.romfs_asset_valid(4 as UInt32)
+    assert !core.romfs_entry_bounds_ok(4 as UInt32)
+    assert !core.romfs_entry_bounds_ok(99 as UInt32)
+
+    // 2. Overflow-free 32-bit slice range check rejects wraparound (`0xFFFFFFFF + 1`)
+    assert core.romfs_slice_in_bounds(0 as UInt32, 72 as UInt32, 72 as UInt32)
+    assert !core.romfs_slice_in_bounds(72 as UInt32, 1 as UInt32, 72 as UInt32)
+    assert !core.romfs_slice_in_bounds(0xFFFFFFFF as UInt32, 1 as UInt32, 72 as UInt32)
+    assert !core.romfs_slice_in_bounds(10 as UInt32, 0xFFFFFFFF as UInt32, 72 as UInt32)
+
+    // 3. Deterministic zero-SRAM lookup directly against `.rodata` Flash XIP bytes
+    assert core.romfs_lookup_ptr(c"banner", 6 as UInt32) == 0
+    assert core.romfs_lookup_ptr(c"ver", 3 as UInt32) == 1
+    assert core.romfs_lookup_ptr(c"cfg", 3 as UInt32) == 2
+    assert core.romfs_lookup_ptr(c"sig", 3 as UInt32) == 3
+    assert core.romfs_lookup_ptr(c"missing", 7 as UInt32) == -1
+    assert core.romfs_lookup_ptr(c"ban", 3 as UInt32) == -1
+    assert core.romfs_lookup_ptr(c"", 0 as UInt32) == -1
+    assert core.romfs_lookup_ptr(c"way_too_long_asset_name", 23 as UInt32) == -1
+
+    // 4. Direct XIP byte access & deterministic checksum match live RV32 + Cortex-M4 QEMU boots (`0x258abad9`)
+    let a0 = core.RomAssetId.from(0 as UInt32)
+    let a1 = core.RomAssetId.from(1 as UInt32)
+    let a2 = core.RomAssetId.from(2 as UInt32)
+    let a3 = core.RomAssetId.from(3 as UInt32)
+    assert core.romfs_entry_data_len(0 as UInt32) == (14 as UInt32)
+    assert core.romfs_asset_byte(a0, 0 as UInt32) == (75 as UInt8)  // 'K' in "Keel MCU32 XIP"
+    assert core.romfs_asset_byte(a0, 13 as UInt32) == (80 as UInt8) // 'P' in "Keel MCU32 XIP"
+    assert core.romfs_asset_name_byte(a0, 0 as UInt32) == (98 as UInt8) // 'b' in "banner"
+    assert core.romfs_asset_byte(a1, 0 as UInt32) == (48 as UInt8)  // '0' in "0.4.0-mcu32"
+    assert core.romfs_asset_byte(a2, 0 as UInt32) == (115 as UInt8) // 's' in "sram=2560B;ramfs=0B"
+    assert core.romfs_asset_byte(a3, 0 as UInt32) == (75 as UInt8)  // 'K' in "KEEL-ROMFS-V1"
+    assert core.romfs_asset_checksum(a0) == (0x258abad9 as UInt32)
+    assert core.romfs_asset_checksum(a0) != core.romfs_asset_checksum(a1)
+    assert core.romfs_asset_checksum(a2) != core.romfs_asset_checksum(a3)
+}
+
+@test
+fn test_m4_distinct_where_try_from_boundaries() {
+    // Auto-synthesized `T.try_from(...)` (D-64) across all upgraded bounded `@distinct ... where` types!
+    assert core.Ppn.try_from(0 as UInt64).is_some()
+    assert core.Ppn.try_from(0x000FFFFFFFFFFFFF as UInt64).is_some()
+    assert core.Ppn.try_from(0x0010000000000000 as UInt64).is_none()
+
+    assert core.CapId.try_from(0 as UInt64).is_some()
+    assert core.CapId.try_from(63 as UInt64).is_some()
+    assert core.CapId.try_from(64 as UInt64).is_none()
+
+    assert core.CapSlot.try_from(0).is_some()
+    assert core.CapSlot.try_from(63).is_some()
+    assert core.CapSlot.try_from(-1).is_none()
+    assert core.CapSlot.try_from(64).is_none()
+
+    assert core.FrameIdx.try_from(0).is_some()
+    assert core.FrameIdx.try_from(255).is_some()
+    assert core.FrameIdx.try_from(-1).is_none()
+    assert core.FrameIdx.try_from(256).is_none()
+
+    assert core.TaskId.try_from(0 as UInt64).is_some()
+    assert core.TaskId.try_from(15 as UInt64).is_some()
+    assert core.TaskId.try_from(16 as UInt64).is_none()
+
+    assert core.EndpointId.try_from(0 as UInt64).is_some()
+    assert core.EndpointId.try_from(15 as UInt64).is_some()
+    assert core.EndpointId.try_from(16 as UInt64).is_none()
+
+    assert core.Asid.try_from(0 as UInt64).is_some()
+    assert core.Asid.try_from(65535 as UInt64).is_some()
+    assert core.Asid.try_from(65536 as UInt64).is_none()
+
+    assert core.SchedCtxId.try_from(0 as UInt64).is_some()
+    assert core.SchedCtxId.try_from(15 as UInt64).is_some()
+    assert core.SchedCtxId.try_from(16 as UInt64).is_none()
+
+    assert core.RingIdx.try_from(0 as UInt64).is_some()
+    assert core.RingIdx.try_from(core.RING_CURSOR_MAX).is_some()
+    assert core.RingIdx.try_from(core.RING_CURSOR_MAX + (1 as UInt64)).is_none()
+
+    assert core.RingSlot.try_from(0 as UInt64).is_some()
+    assert core.RingSlot.try_from(15 as UInt64).is_some()
+    assert core.RingSlot.try_from(16 as UInt64).is_none()
+    assert core.ring_slot_typed(core.RingIdx.from(0xFFFFFFFF as UInt64)).raw() == (15 as UInt64)
+
+    assert core.IrqNum.try_from(0 as UInt32).is_some()
+    assert core.IrqNum.try_from(255 as UInt32).is_some()
+    assert core.IrqNum.try_from(256 as UInt32).is_none()
+
+    assert core.RomAssetId.try_from(0 as UInt32).is_some()
+    assert core.RomAssetId.try_from(3 as UInt32).is_some()
+    assert core.RomAssetId.try_from(4 as UInt32).is_none()
+
+    assert mcu32.McuCapSlot.try_from(0 as UInt32).is_some()
+    assert mcu32.McuCapSlot.try_from(3 as UInt32).is_some()
+    assert mcu32.McuCapSlot.try_from(4 as UInt32).is_none()
+
+    assert mcu32.McuSchedId.try_from(0 as UInt32).is_some()
+    assert mcu32.McuSchedId.try_from(3 as UInt32).is_some()
+    assert mcu32.McuSchedId.try_from(4 as UInt32).is_none()
+}
+
+@test
+fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
+    assert mcu32.keel_mcu32_magic() == (0x4B4D3332 as UInt32)
+
+    // Reject null arena and undersized (< 512 B) arena fail-closed
+    assert mcu32.keel_mcu32_main(
+        mcu32.MCU32_ARCH_HOST,
+        0 as UInt32,
+        0 as UInt32,
+        512 as UInt32
+    ) == (1 as UInt32)
+    assert mcu32.keel_mcu32_main(
+        mcu32.MCU32_ARCH_HOST,
+        0 as UInt32,
+        0x20000000 as UInt32,
+        256 as UInt32
+    ) == (1 as UInt32)
+
+    // Run full MCU32 profile self-test suite over an exact 512-byte (128 x UInt32) compact arena
+    let arena_raw = alloc_u32_words(128 as UInt64)
+    let arena = arena_raw as MutPtr[UInt32]
+    assert mcu32.keel_mcu32_run_arena(
+        mcu32.MCU32_ARCH_HOST,
+        0 as UInt32,
+        arena,
+        mcu32.MCU32_ARENA_BYTES
+    ) == (0 as UInt32)
+
+    // Verify compact 32-bit MCS SchedContext & SharedRing APIs directly on the 512 B arena
+    let s2 = mcu32.McuSchedId.from(2 as UInt32)
+    let s3 = mcu32.McuSchedId.from(3 as UInt32)
+    assert mcu32.mcu32_sched_create(arena, s2, 50 as UInt32, 500 as UInt32).tag() == core.KernelErr.Ok.tag()
+    assert mcu32.mcu32_sched_charge(arena, s2, 50 as UInt32).tag() == core.KernelErr.Ok.tag()
+    assert mcu32.mcu32_sched_charge(arena, s2, 1 as UInt32).tag() == core.KernelErr.BudgetExhausted.tag()
+    assert mcu32.mcu32_sched_refill(arena, s2, 499 as UInt32).tag() == core.KernelErr.WouldBlock.tag()
+    assert mcu32.mcu32_sched_refill(arena, s2, 500 as UInt32).tag() == core.KernelErr.Ok.tag()
+    assert mcu32.mcu32_sched_derive(arena, s2, s3, 80 as UInt32, 1000 as UInt32).tag() == core.KernelErr.Ok.tag()
+
+    // Invalid ring offsets fail closed cleanly
+    assert mcu32.mcu32_ring_init_at(arena, 0, 0 as UInt32).tag() == core.KernelErr.InvalidSlot.tag()
+    assert mcu32.mcu32_ring_push(arena, 0, 1 as UInt32, 2 as UInt32).tag() == core.KernelErr.InvalidSlot.tag()
+    assert mcu32.mcu32_ring_pop(arena, 0).tag() == core.KernelErr.InvalidSlot.tag()
+
+    free_buf(arena_raw)
+}

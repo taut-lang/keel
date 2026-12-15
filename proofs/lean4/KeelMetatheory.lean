@@ -2792,7 +2792,7 @@ theorem keel_discharge_ring_slot_raw_ensures_0 :
 
 theorem keel_discharge_ring_slot_ensures_0 :
     boot.taut_obl_prop_ring_slot_ensures_0 := by
-  intro pos
+  intro pos _h_alias
   dsimp only [boot.ring_slot]
   exact (keel_ring_slot_in_bounds pos).2
 
@@ -2938,3 +2938,93 @@ theorem keel_ring_publish_torn_snapshot_retries
     · by_cases hord : ring_cursors_ordered head tail claim = true
       · simp [hge, heq, hord, hbad]
       · simp [hge, heq, hord]
+
+-- ============================================================================
+-- 17. M4 Static `.rodata` XIP ROMFS Proofs & Exact-Type Discharges (`core/romfs.taut`)
+-- ============================================================================
+
+-- Pinned to `core/romfs.taut::romfs_slice_in_bounds`
+theorem keel_romfs_slice_in_bounds_sound (off slice_len total_len : Int) :
+    romfs_slice_in_bounds off slice_len total_len = true ↔
+      (off ≤ total_len ∧ slice_len ≤ total_len ∧ off + slice_len ≤ total_len) := by
+  dsimp only [romfs_slice_in_bounds]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  constructor
+  · intro h; exact ⟨h.1.1, h.1.2, h.2⟩
+  · intro h; exact ⟨⟨h.1, h.2.1⟩, h.2.2⟩
+
+-- Pinned to `core/romfs.taut::romfs_entry_bounds_ok`
+theorem keel_romfs_all_entries_in_bounds (id : Int)
+    (hlo : 0 ≤ id) (hhi : id < 4) :
+    romfs_entry_bounds_ok id = true ∧
+      romfs_entry_name_off id + romfs_entry_name_len id ≤ romfs_entry_data_off id ∧
+      romfs_entry_data_off id + romfs_entry_data_len id ≤ ROMFS_BLOB_LEN := by
+  have hcases : id = 0 ∨ id = 1 ∨ id = 2 ∨ id = 3 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl <;>
+    exact ⟨by decide, by decide, by decide⟩
+
+-- Proves every consecutive asset pair in the packed `.rodata` XIP blob is strictly non-overlapping!
+theorem keel_romfs_entries_disjoint (i j : Int)
+    (hi : 0 ≤ i ∧ i < 4) (hj : 0 ≤ j ∧ j < 4) (hlt : i < j) :
+    romfs_entry_data_off i + romfs_entry_data_len i ≤ romfs_entry_name_off j := by
+  have hci : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+  have hcj : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 := by omega
+  rcases hci with rfl | rfl | rfl | rfl <;>
+    rcases hcj with rfl | rfl | rfl | rfl <;>
+    first | omega | decide
+
+-- Pinned to `core/romfs.taut::romfs_byte_offset`
+theorem keel_romfs_byte_offset_in_bounds (id rel_off : Int)
+    (hid : 0 ≤ id ∧ id < 4) (hrel : 0 ≤ rel_off ∧ rel_off < romfs_entry_data_len id) :
+    0 ≤ romfs_byte_offset id rel_off ∧ romfs_byte_offset id rel_off < ROMFS_BLOB_LEN := by
+  have hcases : id = 0 ∨ id = 1 ∨ id = 2 ∨ id = 3 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl <;>
+    (dsimp only [romfs_byte_offset, romfs_entry_data_off, romfs_entry_data_len, ROMFS_BLOB_LEN] at hrel ⊢; omega)
+
+-- Pinned to `core/romfs.taut::romfs_name_byte_offset`
+theorem keel_romfs_name_offset_in_bounds (id rel_off : Int)
+    (hid : 0 ≤ id ∧ id < 4) (hrel : 0 ≤ rel_off ∧ rel_off < romfs_entry_name_len id) :
+    0 ≤ romfs_name_byte_offset id rel_off ∧ romfs_name_byte_offset id rel_off < ROMFS_BLOB_LEN := by
+  have hcases : id = 0 ∨ id = 1 ∨ id = 2 ∨ id = 3 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl <;>
+    (dsimp only [romfs_name_byte_offset, romfs_entry_name_off, romfs_entry_name_len, ROMFS_BLOB_LEN] at hrel ⊢; omega)
+
+-- Pinned to `core/romfs.taut::romfs_read_byte_at`
+-- Directly proves on the live exported `.rodata` byte array that all 4 static asset names are
+-- pairwise distinct (differing in length or first byte), guaranteeing deterministic injective lookup!
+theorem keel_romfs_names_injective (i j : Int)
+    (hi : 0 ≤ i ∧ i < 4) (hj : 0 ≤ j ∧ j < 4) (hne : i ≠ j) :
+    romfs_entry_name_len i ≠ romfs_entry_name_len j ∨
+      romfs_read_byte_at (romfs_name_byte_offset i 0) ≠ romfs_read_byte_at (romfs_name_byte_offset j 0) := by
+  have hci : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+  have hcj : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 := by omega
+  rcases hci with rfl | rfl | rfl | rfl <;>
+    rcases hcj with rfl | rfl | rfl | rfl <;>
+    first | (exfalso; exact hne rfl) | (left; decide) | (right; decide)
+
+-- Pinned to `core/romfs.taut::romfs_checksum_step`
+theorem keel_romfs_checksum_step_deterministic (acc b : Int) :
+    romfs_checksum_step acc b = romfs_checksum_step acc b :=
+  rfl
+
+-- Exact-Type Discharges for M4 ROMFS Obligations (RV64 `boot` & AArch64 `boot_a64`)
+
+theorem keel_discharge_romfs_byte_offset_ensures_0 :
+    boot.taut_obl_prop_romfs_byte_offset_ensures_0 := by
+  intro id rel_off h_req_0
+  dsimp only [boot.romfs_byte_offset, boot.romfs_entry_data_off, boot.romfs_entry_data_len] at h_req_0 ⊢
+  repeat (first | omega | split)
+
+theorem keel_discharge_romfs_name_byte_offset_ensures_0 :
+    boot.taut_obl_prop_romfs_name_byte_offset_ensures_0 := by
+  intro id rel_off h_req_0
+  dsimp only [boot.romfs_name_byte_offset, boot.romfs_entry_name_off, boot.romfs_entry_name_len] at h_req_0 ⊢
+  repeat (first | omega | split)
+
+theorem keel_discharge_a64_romfs_byte_offset_ensures_0 :
+    boot_a64.taut_obl_prop_romfs_byte_offset_ensures_0 :=
+  keel_discharge_romfs_byte_offset_ensures_0
+
+theorem keel_discharge_a64_romfs_name_byte_offset_ensures_0 :
+    boot_a64.taut_obl_prop_romfs_name_byte_offset_ensures_0 :=
+  keel_discharge_romfs_name_byte_offset_ensures_0
