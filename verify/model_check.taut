@@ -363,7 +363,6 @@ pub enum IpcEvent {
     T1ReplyEp0
     T1ReplyWrongEp1
     T0ExitDetach
-    T0AttemptCreateWhileDead
     FaultLostWakeup
     FaultExitWithoutDetach
 }
@@ -434,8 +433,8 @@ pub pure fn ipc_fault_events(s IpcModelState) List[IpcEvent] {
     ]
 }
 
-// Production-faithful lifecycle events: `Free -> Ready` creation (`ipc_task_create`), IPC ops,
-// terminal `Active/Blocked -> Dead` exit detach (`keel_task_terminate`), and rejection of `Dead -> Ready`.
+// Production-faithful lifecycle events: `Free -> Ready` creation (`ipc_task_create`, which also
+// rejects `Dead` slots in every reachable state), IPC ops, and terminal `Active/Blocked -> Dead` detach.
 pub pure fn ipc_lifecycle_events(s IpcModelState) List[IpcEvent] {
     discard s
     [
@@ -447,7 +446,6 @@ pub pure fn ipc_lifecycle_events(s IpcModelState) List[IpcEvent] {
         IpcEvent.T1ReplyEp0,
         IpcEvent.T1ReplyWrongEp1,
         IpcEvent.T0ExitDetach,
-        IpcEvent.T0AttemptCreateWhileDead,
     ]
 }
 
@@ -785,16 +783,6 @@ impl StateMachine for IpcModelState {
                             t0_state = 5 as UInt8,
                             t0_pend_ep = kernel.NO_EP,
                     })
-                }
-            },
-            IpcEvent.T0AttemptCreateWhileDead => {
-                // Production `ipc_task_create` rejects non-Free (`Dead`) slots — verify zero `Dead -> Ready` revival.
-                if self.t0_state != (5 as UInt8) {
-                    Err(ModelReject.Disabled)
-                } else if self.t0_state == (0 as UInt8) {
-                    Ok(IpcModelState { ..self, dead_revived = true })
-                } else {
-                    Err(ModelReject.Disabled)
                 }
             },
             IpcEvent.FaultLostWakeup => {

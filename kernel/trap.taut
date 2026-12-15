@@ -570,6 +570,15 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
         kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 1 as UInt64)
         return syscall_err_code(KernelErr.LineTooLong)
     }
+    // Exact budget boundary (e.g. 8,191 bytes + '\n' or '\r' consumed on step 4,096):
+    // Phase A finished consuming the physical EOL delimiter cleanly, leaving 0 steps for Phase B.
+    // Clear `STAT_CONSOLE_DISCARD_EOL` (preserving `cr_pending`) and return `WouldBlock` so the
+    // caller retries cleanly on the brand-new physical line without re-arming discard!
+    if steps >= 4096 {
+        kmem_store(kmem, STAT_CONSOLE_CR_PENDING, if cr_pending { 1 as UInt64 } else { 0 as UInt64 })
+        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+        return syscall_err_code(KernelErr.WouldBlock)
+    }
 
     // Phase B: Read one bounded physical line; if it exceeds `eff_len`, drain up to the 4,096-step
     // budget and persist `STAT_CONSOLE_DISCARD_EOL = 1` if EOL has not yet arrived.
@@ -619,7 +628,10 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     }
     kmem_store(kmem, STAT_CONSOLE_CR_PENDING, if cr_pending { 1 as UInt64 } else { 0 as UInt64 })
     if tx_failed {
-        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+        // Persist discard whenever echo timed out mid-line (`!got_eol`, e.g. on `'x'` of `xhalt\n`)
+        // so the remaining physical line tail (`halt\n`) is drained and NEVER executed as a command!
+        let still_discard = !got_eol
+        kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, if still_discard { 1 as UInt64 } else { 0 as UInt64 })
         return syscall_err_code(KernelErr.WouldBlock)
     }
     if truncated || !got_eol {
@@ -629,6 +641,33 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     }
     kmem_store(kmem, STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
     n
+}
+
+// P2-02: Single-source bounded console writer encoding exact partial byte count on TX timeout:
+// returns `KernelErr.Ok (0)` when all `len` bytes are delivered, or `(written << 16) | WouldBlock (8)`
+// so callers advance `addr += written; rem -= written` and NEVER duplicate already-sent bytes!
+@mem.no_heap
+pub fn console_write_core[C Console](
+    kmem MutPtr[UInt64],
+    con C,
+    buf_addr UInt64,
+    len UInt64,
+) UInt64
+    requires len <= (512 as UInt64)
+{
+    var i UInt64 = 0 as UInt64
+    while i < len && i < (512 as UInt64)
+        invariant i <= (512 as UInt64)
+        decreases 512 - (i as Int)
+    {
+        let b = arch_read_user_u8(wrapping { buf_addr + i })
+        if !con.put_byte(b) {
+            stat_inc(kmem, STAT_UART_TX_DROPS)
+            return (i << (16 as UInt64)) | (KernelErr.WouldBlock.tag() as UInt64)
+        }
+        i = i + (1 as UInt64)
+    }
+    KernelErr.Ok.tag() as UInt64
 }
 
 @mem.no_heap
@@ -822,26 +861,14 @@ pub fn keel_trap_dispatch(tf_addr UInt64, info_addr UInt64) UInt64 {
             tf_store(tf_addr, TF_A0, chk.tag() as UInt64)
             return TRAP_RET_RESUME
         }
-        if !user_readable_buf_ok(info_addr, a1, a2, 512 as UInt64) {
+        if a2 > (512 as UInt64) || !user_readable_buf_ok(info_addr, a1, a2, 512 as UInt64) {
             stat_inc(kmem, STAT_BAD_PTR_COUNT)
             tf_store(tf_addr, TF_A0, KernelErr.BadUserPtr.tag() as UInt64)
             return TRAP_RET_RESUME
         }
         let con = MmioUart.from(arch_uart_base())
-        var i UInt64 = 0 as UInt64
-        while i < a2 && i < (512 as UInt64)
-            invariant i <= (512 as UInt64)
-            decreases 512 - (i as Int)
-        {
-            let b = arch_read_user_u8(wrapping { a1 + i })
-            if !con.put_byte(b) {
-                stat_inc(kmem, STAT_UART_TX_DROPS)
-                tf_store(tf_addr, TF_A0, KernelErr.WouldBlock.tag() as UInt64)
-                return TRAP_RET_RESUME
-            }
-            i = i + (1 as UInt64)
-        }
-        tf_store(tf_addr, TF_A0, KernelErr.Ok.tag() as UInt64)
+        let rc = console_write_core(kmem, con, a1, a2)
+        tf_store(tf_addr, TF_A0, rc)
         return TRAP_RET_RESUME
     }
 

@@ -146,30 +146,48 @@ fn ksh_cstr_len(s Ptr[UInt8]) UInt64
     i
 }
 
-// P2-02: Bounded retry on UART TX `ERR_WOULD_BLOCK` (yielding between attempts), returning exact syscall status.
+// P2-02: Bounded retry on UART TX `ERR_WOULD_BLOCK` advancing strictly past already-transmitted
+// bytes `(rc >> 16)` so partial writes NEVER duplicate previously sent prefix bytes!
 @mem.no_heap
 fn sys_write_bytes(addr UInt64, len UInt64) UInt64 {
     if len == (0 as UInt64) {
         return ERR_OK
     }
-    var attempt Int = 0
-    var rc UInt64 = ERR_WOULD_BLOCK
-    while attempt < 4
-        invariant attempt >= 0 && attempt <= 4
-        decreases 4 - attempt
+    var cur_addr UInt64 = addr
+    var rem UInt64 = len
+    var retries Int = 0
+    var steps Int = 0
+    while rem > (0 as UInt64) && retries < 4 && steps < 16
+        invariant retries >= 0 && retries <= 4 && steps >= 0 && steps <= 16
+        decreases 16 - steps
     {
-        rc = unsafe {
-            keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, addr, len, 0 as UInt64, 0 as UInt64)
+        steps = steps + 1
+        let chunk = if rem > (512 as UInt64) { 512 as UInt64 } else { rem }
+        let rc = unsafe {
+            keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, cur_addr, chunk, 0 as UInt64, 0 as UInt64)
         }
-        if rc != ERR_WOULD_BLOCK {
+        if rc == ERR_OK {
+            cur_addr = wrapping { cur_addr + chunk }
+            rem = rem - chunk
+        } else if (rc & (0xFFFF as UInt64)) == ERR_WOULD_BLOCK {
+            let sent = rc >> (16 as UInt64)
+            if sent > (0 as UInt64) && sent < chunk {
+                cur_addr = wrapping { cur_addr + sent }
+                rem = rem - sent
+            }
+            discard unsafe {
+                keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+            }
+            retries = retries + 1
+        } else {
             return rc
         }
-        discard unsafe {
-            keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
-        }
-        attempt = attempt + 1
     }
-    rc
+    if rem == (0 as UInt64) {
+        ERR_OK
+    } else {
+        ERR_WOULD_BLOCK
+    }
 }
 
 // Fallible console string write returning `true` iff delivered without persistent UART TX timeout.
@@ -632,15 +650,20 @@ pub fn user_main(user_scratch UInt64) UInt64 {
     let line_addr = user_scratch
     let io_buf_addr = wrapping { user_scratch + (128 as UInt64) }
 
-    // P1-05: Persistent interactive loop with independently bounded per-line parsing.
+    // P1-05 + P2-02: Persistent interactive loop with independently bounded per-line parsing.
     // Submitting arbitrary blank lines NEVER triggers `SYS_HALT` — only explicit `halt` does!
+    // Prompt delivery is strictly bounded inside `ksh_try_puts` (4 retries) so a stuck TX never
+    // starves input reading; `need_prompt` suppresses duplicate prompts on silent drain retries.
+    var need_prompt Bool = true
     while true {
-        if !ksh_try_puts(c"keel> ") {
-            discard unsafe {
-                keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+        if need_prompt {
+            if !ksh_try_puts(c"keel> ") {
+                discard unsafe {
+                    keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+                }
             }
-            continue
         }
+        need_prompt = true
         let raw_len = unsafe {
             keel_ecall(SYS_CONSOLE_READ, CAP_CONSOLE, line_addr, 128 as UInt64, 0 as UInt64, 0 as UInt64)
         }
@@ -654,6 +677,7 @@ pub fn user_main(user_scratch UInt64) UInt64 {
                 discard unsafe {
                     keel_ecall(SYS_YIELD, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
                 }
+                need_prompt = false
                 continue
             }
             return unsafe { keel_ecall(SYS_EXIT, 2 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64) }

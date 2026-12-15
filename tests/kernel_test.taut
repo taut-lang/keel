@@ -1102,7 +1102,8 @@ impl kernel.ConsoleRx for ScriptedRx {
         let pos = kernel.kmem_load(ctl, 1)
         let cap = kernel.kmem_load(ctl, 2)
         if pos >= cap {
-            return 10 as UInt8
+            // Genuine non-EOL EOF: return NUL (0), never a synthetic newline!
+            return 0 as UInt8
         }
         kernel.kmem_store(ctl, 1, wrapping { pos + (1 as UInt64) })
         kernel.arch_read_user_u8(wrapping { buf + pos })
@@ -1223,4 +1224,182 @@ fn test_p1_04_p2_01_p2_02_p2_07_missing_pool_long_line_tx_fail_and_bitmap() {
     free_buf(pt_alloc)
     free_buf(kmem_raw)
     free_buf(info_raw)
+}
+
+// Budgeted TX harness (`[remaining_budget, cap_buf, written_len]`) testing partial `console_write_core` retries!
+@distinct
+type BudgetTx = UInt64
+
+impl kernel.Console for BudgetTx {
+    @mem.no_heap
+    fn put_byte(self, b UInt8) Bool {
+        let ctl = self.raw() as MutPtr[UInt64]
+        let rem = kernel.kmem_load(ctl, 0)
+        if rem == (0 as UInt64) {
+            return false
+        }
+        let out_buf = kernel.kmem_load(ctl, 1)
+        let out_len = kernel.kmem_load(ctl, 2)
+        kernel.arch_write_user_u8(wrapping { out_buf + out_len }, b)
+        kernel.kmem_store(ctl, 0, rem - (1 as UInt64))
+        kernel.kmem_store(ctl, 2, wrapping { out_len + (1 as UInt64) })
+        true
+    }
+}
+
+@test
+fn test_r2_console_echo_timeout_8191_boundaries_and_partial_tx_write() {
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let kmem = kmem_raw as MutPtr[UInt64]
+    let rx_buf = alloc_words(1200 as UInt64)
+    let ctl_raw = alloc_words(4 as UInt64)
+    let out_buf = alloc_words(32 as UInt64)
+    let ctl = ctl_raw as MutPtr[UInt64]
+    let rx = ScriptedRx.from(ctl_raw)
+    let ok_tx = TestTx.from(0 as UInt64)
+    let bad_tx = TestTx.from(1 as UInt64)
+
+    // 1. P1 regression: mid-line echo TX timeout on 'x' of "xhalt\nps\n" MUST persist discard
+    //    so "halt\n" is drained and NEVER executed; the following "ps\n" executes cleanly!
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_CR_PENDING, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_UART_TX_DROPS, 0 as UInt64)
+    // "xhalt\nps\n"
+    kernel.arch_write_user_u8(wrapping { rx_buf + (0 as UInt64) }, 120 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (1 as UInt64) }, 104 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (2 as UInt64) }, 97 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (3 as UInt64) }, 108 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (4 as UInt64) }, 116 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (5 as UInt64) }, 10 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (6 as UInt64) }, 112 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (7 as UInt64) }, 115 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8 as UInt64) }, 10 as UInt8)
+    kernel.kmem_store(ctl, 0, rx_buf)
+    kernel.kmem_store(ctl, 1, 0 as UInt64)
+    kernel.kmem_store(ctl, 2, 9 as UInt64)
+
+    let r_mid = kernel.console_read_line_core(kmem, rx, bad_tx, out_buf, 128 as UInt64)
+    assert r_mid == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.WouldBlock.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (1 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_UART_TX_DROPS) == (1 as UInt64)
+
+    // Recovery read with healthy TX drains "halt\n" and returns ONLY "ps" (2 bytes)!
+    let r_rec = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert r_rec == (2 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (0 as UInt64)
+    assert kernel.arch_read_user_u8(out_buf) == (112 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { out_buf + (1 as UInt64) }) == (115 as UInt8)
+
+    // 2. P2 exact LF budget boundary: 8,191 'a' bytes + "\nps\n" -> Phase A hits '\n' on exact step 4,096!
+    //    MUST clear `STAT_CONSOLE_DISCARD_EOL = 0` so Call #3 cleanly delivers "ps" (NEVER dropped)!
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_CR_PENDING, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    var i UInt64 = 0 as UInt64
+    while i < (8191 as UInt64)
+        invariant i <= (8191 as UInt64)
+        decreases 8191 - (i as Int)
+    {
+        kernel.arch_write_user_u8(wrapping { rx_buf + i }, 97 as UInt8)
+        i = i + (1 as UInt64)
+    }
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8191 as UInt64) }, 10 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8192 as UInt64) }, 112 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8193 as UInt64) }, 115 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8194 as UInt64) }, 10 as UInt8)
+    kernel.kmem_store(ctl, 1, 0 as UInt64)
+    kernel.kmem_store(ctl, 2, 8195 as UInt64)
+
+    let lf1 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert lf1 == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.LineTooLong.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (1 as UInt64)
+
+    let lf2 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert lf2 == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.WouldBlock.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (0 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_CR_PENDING) == (0 as UInt64)
+    assert kernel.kmem_load(ctl, 1) == (8192 as UInt64)
+
+    let lf3 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert lf3 == (2 as UInt64)
+    assert kernel.arch_read_user_u8(out_buf) == (112 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { out_buf + (1 as UInt64) }) == (115 as UInt8)
+
+    // 3. P2 exact CRLF budget boundary: 8,191 'a' bytes + "\r\nps\n" -> Phase A hits '\r' on exact step 4,096!
+    //    MUST clear `STAT_CONSOLE_DISCARD_EOL = 0` AND set `STAT_CONSOLE_CR_PENDING = 1`, so Call #3
+    //    swallows '\n' and cleanly delivers "ps"!
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_CR_PENDING, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8191 as UInt64) }, 13 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8192 as UInt64) }, 10 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8193 as UInt64) }, 112 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8194 as UInt64) }, 115 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (8195 as UInt64) }, 10 as UInt8)
+    kernel.kmem_store(ctl, 1, 0 as UInt64)
+    kernel.kmem_store(ctl, 2, 8196 as UInt64)
+
+    let cr1 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert cr1 == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.LineTooLong.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (1 as UInt64)
+
+    let cr2 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert cr2 == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.WouldBlock.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (0 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_CR_PENDING) == (1 as UInt64)
+
+    let cr3 = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert cr3 == (2 as UInt64)
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_CR_PENDING) == (0 as UInt64)
+    assert kernel.arch_read_user_u8(out_buf) == (112 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { out_buf + (1 as UInt64) }) == (115 as UInt8)
+
+    // 4. Genuine non-EOL EOF ("abc" with no newline): MUST fail closed with LineTooLong + discard=1!
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_CR_PENDING, 0 as UInt64)
+    kernel.kmem_store(kmem, kernel.STAT_CONSOLE_DISCARD_EOL, 0 as UInt64)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (0 as UInt64) }, 97 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (1 as UInt64) }, 98 as UInt8)
+    kernel.arch_write_user_u8(wrapping { rx_buf + (2 as UInt64) }, 99 as UInt8)
+    kernel.kmem_store(ctl, 1, 0 as UInt64)
+    kernel.kmem_store(ctl, 2, 3 as UInt64)
+    let r_eof = kernel.console_read_line_core(kmem, rx, ok_tx, out_buf, 128 as UInt64)
+    assert r_eof == (kernel.SYSCALL_ERR_TAG | (kernel.KernelErr.LineTooLong.tag() as UInt64))
+    assert kernel.kmem_load(kmem, kernel.STAT_CONSOLE_DISCARD_EOL) == (1 as UInt64)
+
+    // 5. P2 partial `console_write_core` TX timeout: returns `(sent << 16) | WouldBlock` so retrying
+    //    only unsent suffix bytes produces exact 5-byte "abcde" with ZERO prefix duplication!
+    let tx_ctl_raw = alloc_words(4 as UInt64)
+    let tx_cap = alloc_words(16 as UInt64)
+    let tx_ctl = tx_ctl_raw as MutPtr[UInt64]
+    kernel.arch_write_user_u8(wrapping { out_buf + (0 as UInt64) }, 97 as UInt8)
+    kernel.arch_write_user_u8(wrapping { out_buf + (1 as UInt64) }, 98 as UInt8)
+    kernel.arch_write_user_u8(wrapping { out_buf + (2 as UInt64) }, 99 as UInt8)
+    kernel.arch_write_user_u8(wrapping { out_buf + (3 as UInt64) }, 100 as UInt8)
+    kernel.arch_write_user_u8(wrapping { out_buf + (4 as UInt64) }, 101 as UInt8)
+    kernel.kmem_store(tx_ctl, 0, 2 as UInt64)
+    kernel.kmem_store(tx_ctl, 1, tx_cap)
+    kernel.kmem_store(tx_ctl, 2, 0 as UInt64)
+    let btx = BudgetTx.from(tx_ctl_raw)
+
+    let w1 = kernel.console_write_core(kmem, btx, out_buf, 5 as UInt64)
+    assert (w1 & (0xFFFF as UInt64)) == (kernel.KernelErr.WouldBlock.tag() as UInt64)
+    let sent1 = w1 >> (16 as UInt64)
+    assert sent1 == (2 as UInt64)
+    assert kernel.kmem_load(tx_ctl, 2) == (2 as UInt64)
+
+    // Retry ONLY unsent suffix `[out_buf + sent1, 5 - sent1)` -> total output is exact 5 bytes "abcde"!
+    kernel.kmem_store(tx_ctl, 0, 10 as UInt64)
+    let w2 = kernel.console_write_core(kmem, btx, wrapping { out_buf + sent1 }, (5 as UInt64) - sent1)
+    assert w2 == (kernel.KernelErr.Ok.tag() as UInt64)
+    assert kernel.kmem_load(tx_ctl, 2) == (5 as UInt64)
+    assert kernel.arch_read_user_u8(wrapping { tx_cap + (0 as UInt64) }) == (97 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { tx_cap + (1 as UInt64) }) == (98 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { tx_cap + (2 as UInt64) }) == (99 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { tx_cap + (3 as UInt64) }) == (100 as UInt8)
+    assert kernel.arch_read_user_u8(wrapping { tx_cap + (4 as UInt64) }) == (101 as UInt8)
+
+    free_buf(tx_cap)
+    free_buf(tx_ctl_raw)
+    free_buf(out_buf)
+    free_buf(ctl_raw)
+    free_buf(rx_buf)
+    free_buf(kmem_raw)
 }

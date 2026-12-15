@@ -138,6 +138,45 @@ fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
     Ok(count)
 }
 
+record ModelCheckCounts {
+    total  Int
+    safety Int
+    fault  Int
+}
+
+fn count_model_check_inventory(mc_path Text) Result[ModelCheckCounts, Text] {
+    let src = match fs.read(mc_path) {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let lines = src.lines()
+    var total = 0
+    var fault = 0
+    var in_attr = false
+    var cur_fault = false
+    var i = 0
+    while i < len(lines) {
+        let ln = lines[i].trim()
+        if ln.starts_with("@verify.model_check(") {
+            total = total + 1
+            in_attr = true
+            cur_fault = false
+        } else if in_attr {
+            if ln.contains("expect_violation") {
+                cur_fault = true
+            }
+            if ln == ")" {
+                if cur_fault {
+                    fault = fault + 1
+                }
+                in_attr = false
+            }
+        }
+        i = i + 1
+    }
+    Ok(ModelCheckCounts { total = total, safety = total - fault, fault = fault })
+}
+
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
@@ -202,6 +241,18 @@ fn run_main() Result[Int, Text] {
     if !ramfs_src.contains(expected_pins_banner) {
         return Err(
             f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)"
+        )
+    }
+    let mc = count_model_check_inventory(f"{cwd}/verify/model_check.taut")?
+    if mc.total < 18 || mc.safety != mc.fault {
+        return Err(
+            f"FAIL-CLOSED: verify/model_check.taut inventory invalid (total={mc.total}, safety={mc.safety}, fault={mc.fault})"
+        )
+    }
+    let expected_mc_banner = f"Tier-2 ModelCheck: {mc.total}/{mc.total} exhaustive BFS ({mc.safety} safety + {mc.fault} fault-injected)"
+    if !ramfs_src.contains(expected_mc_banner) {
+        return Err(
+            f"FAIL-CLOSED: kernel/ramfs.taut `/proc/proofs` Tier-2 telemetry drifted (expected `{expected_mc_banner}`)"
         )
     }
     if self_test {

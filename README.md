@@ -176,7 +176,7 @@ Per Taut `D-53`, Keel reports each verification tier and trust boundary independ
 | **Tier 1 (Native Source Pins)** | `./build/tools/check_pins --self-test` (`verify/pins.txt`) | **55/55** pinned fns (0 drifted, 100% inventory) | Canonical lexer-token SHA-256; 1-token tamper & `/proc/proofs` drift fail closed |
 | **Tier 2 (Model Checking)** | `taut modelcheck verify/model_check.taut` | **9** safety + **9** fault-injected negative controls (**18/18 PASS**) | Exhaustive BFS sharing production `kernel.ipc_decide_*` (split pure-IPC `deadlock_free` + terminal-`Dead` lifecycle), CSpace, Frame, MMU W^X, Syscall Cap-Gate, RamFS CWE-22, Shell/Power Isolation, CSpace Owner Scoping |
 | **Tier 3 (Direct Lean 4)** | `./build/tools/verify_lean4` (`TautSpecDefs{,A64}.olean` + `proofs/lean4/KeelMetatheory.lean`) | **75/75** manifest obls/target (**38** auto + **37** exact-type discharges/target, **0 stripped**); **251/251** unique audited theorems (**38** RV64 + **38** A64 + **175** `KeelMetatheory`) | Live Lean 4 `v4.36.0` + `lake build`/`lake setup-file` + `build/lean4_receipt.json`; `0 sorryAx`, `0 admit`, `0 native_decide`, `0 trustCompiler`, exact unique `#print axioms` allowlist `{propext, Classical.choice, Quot.sound}` only |
-| **Dynamic Tests & Coverage** | `taut test tests/kernel_test.taut` (Kova + LLVM) | **15/15** tests (`allocs=0, live=0`), **0** Unknown | Real production `kernel/*.taut` executed on host & live RV64/AArch64 QEMU |
+| **Dynamic Tests & Coverage** | `taut test tests/kernel_test.taut` (Kova + LLVM) | **16/16** tests (`allocs=0, live=0`), **0** Unknown | Real production `kernel/*.taut` executed on host & live RV64/AArch64 QEMU |
 
 ---
 
