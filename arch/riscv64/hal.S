@@ -64,7 +64,7 @@ _keel_smode_entry:
     csrw    stvec, t0
     csrw    sscratch, zero
 
-    /* Populate 20-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    /* Populate 24-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
     la      t0, __keel_boot_info
     RV_STORE_BOOT   0, __keel_state_start
     la      t2, __keel_state_end
@@ -87,6 +87,10 @@ _keel_smode_entry:
     RV_STORE_BOOT 128, __user_stack_top
     RV_STORE_BOOT 144, __kstack_guard_start
     RV_STORE_BOOT 152, __ustack_guard_start
+    RV_STORE_BOOT 160, __user_scratch_start
+    RV_STORE_BOOT 168, __frame_pool_start
+    RV_STORE_BOOT 176, __frame_pool_end
+    RV_STORE_BOOT 184, __user_scratch_end
 
     mv      a0, s0
     mv      a1, s1
@@ -170,6 +174,49 @@ keel_arch_enter_user:
     li      \r, 0
     .endr
     sret
+
+    .global keel_arch_enter_user_check_abi
+keel_arch_enter_user_check_abi:
+    /* RV64 Live Boot ABI Self-Test: verifies callee-saved s2..s11 preservation across `keel_arch_enter_user` */
+    addi    sp, sp, -112
+    .set _co, 0
+    .irp r, ra, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
+    sd      \r, _co(sp)
+    .set _co, _co + 8
+    .endr
+    mv      s0, a3
+    li      s2, 0x11223344
+    addi    s3, s2, 1
+    addi    s4, s2, 2
+    addi    s5, s2, 3
+    addi    s6, s2, 4
+    addi    s7, s2, 5
+    addi    s8, s2, 6
+    addi    s9, s2, 7
+    addi    s10, s2, 8
+    addi    s11, s2, 9
+    call    keel_arch_enter_user
+    li      t0, 0x11223344
+    li      t1, 0
+    .irp r, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
+    xor     t2, \r, t0
+    or      t1, t1, t2
+    addi    t0, t0, 1
+    .endr
+    bnez    t1, _keel_rv_abi_fail
+    li      t1, 1
+    j       _keel_rv_abi_done
+_keel_rv_abi_fail:
+    li      t1, 0
+_keel_rv_abi_done:
+    sd      t1, 0(s0)
+    .set _co, 0
+    .irp r, ra, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
+    ld      \r, _co(sp)
+    .set _co, _co + 8
+    .endr
+    addi    sp, sp, 112
+    ret
 
     .balign 4
 _keel_s_trap_entry:

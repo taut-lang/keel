@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 3-Tier Verify, Lean 4 106 Thms, Pins 38/38, ModelCheck 16/16, Live QEMU Shell RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 3-Tier Verify, Lean 4 212 Thms / 0 Stripped, Pins 50/50, ModelCheck 16/16, Live QEMU Shell RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -66,10 +66,10 @@ jobs:
           taut check verify/model_check.taut
           taut modelcheck verify/model_check.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (106/106, 0 sorry) & Native Pins (38/38 + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (73/73 Obls 0 Stripped, 212/212 Axioms, 0 sorry) & Native Pins (50/50 + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --self-test
+          ./build/tools/check_pins --min-pins 50 --self-test
 
       - name: Build Freestanding ELF64 Kernel + Shell Images via Zero-Clang `kova as` & Enforce 0-Undef-Runtime Gate (Kova + LLVM)
         run: |
@@ -81,7 +81,7 @@ jobs:
           ./build/tools/boot_qemu --arch all --backend kova
           ./build/tools/boot_qemu --arch all --backend llvm
 
-      - name: Hosted Kernel Unit & Integration Tests (Kova + LLVM AOT, 10/10 allocs=0 live=0)
+      - name: Hosted Kernel Unit & Integration Tests (Kova + LLVM AOT, 14/14 allocs=0 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -147,13 +147,13 @@ jobs:
           ./build/tools/boot_qemu --arch all --backend kova
           ./build/tools/boot_qemu --arch all --backend llvm
 
-      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 10/10)
+      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 14/14)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 10/10 live=0)
+    name: macOS ARM64 (0 Python, Fmt, Tier 1+2 Verify, Kova Cross-ELF64 0-Undef Gate, Unit Tests 14/14 live=0)
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -193,7 +193,7 @@ jobs:
         run: |
           ./build/tools/build_kernel --arch all --backend kova --obj-only
 
-      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 10/10 allocs=0 live=0)
+      - name: Hosted Kernel Unit Tests (Kova + LLVM AOT, 14/14 allocs=0 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot

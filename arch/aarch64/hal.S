@@ -51,7 +51,7 @@ _start:
     add     x1, x1, :lo12:__stack_top
     mov     sp, x1
 
-    /* Populate 20-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    /* Populate 24-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
     adrp    x0, __keel_boot_info
     add     x0, x0, :lo12:__keel_boot_info
     A64_STORE_BOOT   0, __keel_state_start
@@ -76,6 +76,10 @@ _start:
     A64_STORE_BOOT 128, __user_stack_top
     A64_STORE_BOOT 144, __kstack_guard_start
     A64_STORE_BOOT 152, __ustack_guard_start
+    A64_STORE_BOOT 160, __user_scratch_start
+    A64_STORE_BOOT 168, __frame_pool_start
+    A64_STORE_BOOT 176, __frame_pool_end
+    A64_STORE_BOOT 184, __user_scratch_end
 
     mov     x2, x0
     mov     x0, x20
@@ -143,13 +147,21 @@ keel_arch_write_user_u8:
 
     .global keel_arch_enter_user
 keel_arch_enter_user:
-    sub     sp, sp, #96
+    /* P0-01 (AAPCS64): 176B 16-byte-aligned save frame preserving x19-x30, d8-d15, fpcr, fpsr */
+    sub     sp, sp, #176
     stp     x19, x20, [sp, #0]
     stp     x21, x22, [sp, #16]
     stp     x23, x24, [sp, #32]
     stp     x25, x26, [sp, #48]
     stp     x27, x28, [sp, #64]
     stp     x29, x30, [sp, #80]
+    stp     d8, d9, [sp, #96]
+    stp     d10, d11, [sp, #112]
+    stp     d12, d13, [sp, #128]
+    stp     d14, d15, [sp, #144]
+    mrs     x3, fpcr
+    mrs     x4, fpsr
+    stp     x3, x4, [sp, #160]
     adrp    x4, _keel_saved_ksp
     add     x4, x4, :lo12:_keel_saved_ksp
     mov     x3, sp
@@ -169,6 +181,66 @@ keel_arch_enter_user:
     mov     \r, xzr
     .endr
     eret
+
+    /* P0-01 Live Boot Self-Test: seeds distinct 64-bit canaries in d8..d15 across `keel_arch_enter_user`
+     * and writes 1 to `[x3]` iff all 8 callee-saved FP/SIMD registers return bit-for-bit intact! */
+    .global keel_arch_enter_user_check_abi
+keel_arch_enter_user_check_abi:
+    sub     sp, sp, #160
+    stp     x19, x20, [sp, #0]
+    stp     x29, x30, [sp, #16]
+    stp     d8, d9, [sp, #32]
+    stp     d10, d11, [sp, #48]
+    stp     d12, d13, [sp, #64]
+    stp     d14, d15, [sp, #80]
+    mov     x19, x3
+    movz    x9, #0x4408
+    movk    x9, #0x3333, lsl #16
+    movk    x9, #0x2222, lsl #32
+    movk    x9, #0x1111, lsl #48
+    .set _co, 96
+    .rept 8
+    str     x9, [sp, #_co]
+    add     x9, x9, #1
+    .set _co, _co + 8
+    .endr
+    ldp     d8, d9, [sp, #96]
+    ldp     d10, d11, [sp, #112]
+    ldp     d12, d13, [sp, #128]
+    ldp     d14, d15, [sp, #144]
+    bl      keel_arch_enter_user
+    stp     d8, d9, [sp, #96]
+    stp     d10, d11, [sp, #112]
+    stp     d12, d13, [sp, #128]
+    stp     d14, d15, [sp, #144]
+    movz    x9, #0x4408
+    movk    x9, #0x3333, lsl #16
+    movk    x9, #0x2222, lsl #32
+    movk    x9, #0x1111, lsl #48
+    mov     x20, #0
+    .set _co, 96
+    .rept 8
+    ldr     x10, [sp, #_co]
+    eor     x10, x10, x9
+    orr     x20, x20, x10
+    add     x9, x9, #1
+    .set _co, _co + 8
+    .endr
+    cbnz    x20, _keel_abi_fail
+    mov     x20, #1
+    b       _keel_abi_done
+_keel_abi_fail:
+    mov     x20, #0
+_keel_abi_done:
+    str     x20, [x19]
+    ldp     d8, d9, [sp, #32]
+    ldp     d10, d11, [sp, #48]
+    ldp     d12, d13, [sp, #64]
+    ldp     d14, d15, [sp, #80]
+    ldp     x19, x20, [sp, #0]
+    ldp     x29, x30, [sp, #16]
+    add     sp, sp, #160
+    ret
 
     /* Lower-EL AArch64 synchronous trap entry (`svc #0` from EL0) */
 _keel_el0_sync_entry:
@@ -239,23 +311,31 @@ _keel_el0_sync_entry:
     eret
 
 _keel_user_exit_to_kernel:
-    /* Scrub user FP/SIMD registers before returning to EL1 kernel */
+    /* Step 1 (KEEL-07): Scrub ALL user FP/SIMD registers independently before kernel restoration */
     msr     fpcr, xzr
     msr     fpsr, xzr
     .irp v, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31
     movi    \v\().16b, #0
     .endr
+    /* Step 2 (P0-01): Restore kernel SP and AAPCS64 callee-saved fpcr/fpsr, d8-d15, x19-x30 */
     adrp    x1, _keel_saved_ksp
     add     x1, x1, :lo12:_keel_saved_ksp
     ldr     x2, [x1]
     mov     sp, x2
+    ldp     x2, x3, [sp, #160]
+    msr     fpcr, x2
+    msr     fpsr, x3
+    ldp     d8, d9, [sp, #96]
+    ldp     d10, d11, [sp, #112]
+    ldp     d12, d13, [sp, #128]
+    ldp     d14, d15, [sp, #144]
     ldp     x19, x20, [sp, #0]
     ldp     x21, x22, [sp, #16]
     ldp     x23, x24, [sp, #32]
     ldp     x25, x26, [sp, #48]
     ldp     x27, x28, [sp, #64]
     ldp     x29, x30, [sp, #80]
-    add     sp, sp, #96
+    add     sp, sp, #176
     ret
 
 _keel_trap_fatal:

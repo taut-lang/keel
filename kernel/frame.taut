@@ -85,12 +85,59 @@ pub pure fn frame_bit_clear(word UInt64, bit Int) UInt64
     word & (~mask)
 }
 
+pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFF as UInt64
+
+// P2-03: Validates that `[base_phys, base_phys + total * 4096)` is non-zero, 4 KiB-aligned,
+// bounded (`1..=256`), and strictly overflow-free inside the 48-bit physical address space.
 @mem.no_heap
-pub fn frame_init(kmem MutPtr[UInt64], base_phys PhysAddr, total Int) KernelErr
-    requires total > 0 && total <= 256
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_range_valid_sound")
+pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
+    ensures !result
+    || (total > 0 && total <= 256 && is_page_aligned(base_phys) && base_phys > (0 as UInt64)
+    && base_phys <= FRAME_MAX_PHYS_END
+    && ((total as UInt64) * (4096 as UInt64)) <= (FRAME_MAX_PHYS_END - base_phys))
 {
+    if total <= 0 || total > 256 || !is_page_aligned(base_phys) || base_phys <= (0 as UInt64)
+        || base_phys > FRAME_MAX_PHYS_END
+    {
+        false
+    } else {
+        let pool_bytes = (total as UInt64) * (4096 as UInt64)
+        pool_bytes <= (FRAME_MAX_PHYS_END - base_phys)
+    }
+}
+
+// P1-04: Validates that the full frame pool `[base_phys, base_phys + total * 4096)` lies inside
+// the configured platform physical RAM range `[ram_lo, ram_hi]` without wraparound.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_pool_in_ram_sound")
+pub pure fn frame_pool_in_ram(base_phys UInt64, total Int, ram_lo UInt64, ram_hi UInt64) Bool
+    ensures !result
+    || (frame_range_valid(base_phys, total) && ram_lo <= ram_hi && ram_hi <= FRAME_MAX_PHYS_END
+    && base_phys >= ram_lo && (base_phys + ((total as UInt64) * (4096 as UInt64))) <= ram_hi)
+{
+    if total <= 0 || total > 256 || base_phys > FRAME_MAX_PHYS_END || !frame_range_valid(base_phys, total)
+        || ram_lo > ram_hi || ram_hi > FRAME_MAX_PHYS_END || base_phys < ram_lo
+    {
+        false
+    } else {
+        let pool_bytes = (total as UInt64) * (4096 as UInt64)
+        (base_phys + pool_bytes) <= ram_hi
+    }
+}
+
+@mem.no_heap
+pub fn frame_init(kmem MutPtr[UInt64], base_phys PhysAddr, total Int) KernelErr {
+    if total <= 0 || total > 256 {
+        return KernelErr.InvalidSlot
+    }
     if !is_page_aligned(base_phys.raw()) {
         return KernelErr.Unaligned
+    }
+    if !frame_range_valid(base_phys.raw(), total) {
+        return KernelErr.InvalidSlot
     }
     kmem_store(kmem, FRAME_OFF_BASE_PHYS, base_phys.raw())
     kmem_store(kmem, FRAME_OFF_TOTAL, total as UInt64)
@@ -143,13 +190,19 @@ pub fn frame_used_count(kmem MutPtr[UInt64]) Int
     }
 }
 
+// P2-03: Enforces `0 <= idx < total` and non-wrapping pool range; returns `PhysAddr(0)` on invalid index.
 @mem.no_heap
-pub fn frame_to_phys(kmem MutPtr[UInt64], idx Int) PhysAddr
-    requires idx >= 0 && idx < 256
-{
+pub fn frame_to_phys(kmem MutPtr[UInt64], idx Int) PhysAddr {
+    let total = frame_total_count(kmem)
+    if idx < 0 || idx >= total {
+        return PhysAddr.from(0 as UInt64)
+    }
     let base = kmem_load(kmem, FRAME_OFF_BASE_PHYS)
-    let off = (idx as UInt64) << (12 as UInt64)
-    PhysAddr.from(wrapping { base + off })
+    if !frame_range_valid(base, total) {
+        return PhysAddr.from(0 as UInt64)
+    }
+    let off = (idx as UInt64) * (4096 as UInt64)
+    PhysAddr.from(base + off)
 }
 
 // Allocates the lowest free frame index in [0..total), or returns -1 on OOM.

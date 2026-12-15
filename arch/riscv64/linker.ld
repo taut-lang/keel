@@ -85,6 +85,7 @@ SECTIONS
         __ubss_start = .;
         __user_scratch_start = .;
         . += 4096;
+        __user_scratch_end = .;
         *user-*.o(.bss .bss.* .sbss .sbss.*)
         . = ALIGN(4096);
         /* KEEL-07: 4 KiB unmapped user stack guard page below __user_stack_bottom */
@@ -99,9 +100,27 @@ SECTIONS
     }
     __user_data_end = .;
 
+    /* P1-04: Linker-reserved 1 MiB (256 x 4 KiB) physical frame pool inside RV64 QEMU `virt` RAM
+     * [0x8000_0000, 0x8800_0000) and strictly inside the boot L0 2 MiB window [0x8000_0000, 0x8020_0000). */
+    . = 0x80100000;
+    .frame.pool (NOLOAD) : ALIGN(4096) {
+        __frame_pool_start = .;
+        . += 1048576;
+        __frame_pool_end = .;
+    }
+
     /DISCARD/ : {
         *(.comment)
         *(.eh_frame*)
         *(.note*)
     }
 }
+
+ASSERT(__user_data_end <= 0x80100000, "Keel RV64 image exceeds frame pool base 0x80100000");
+ASSERT((__kernel_text_start & 4095) == 0, "RV64 __kernel_text_start not 4 KiB aligned");
+ASSERT((__user_text_start & 4095) == 0, "RV64 __user_text_start not 4 KiB aligned");
+ASSERT((__user_scratch_start & 4095) == 0, "RV64 __user_scratch_start not 4 KiB aligned");
+ASSERT((__user_scratch_end - __user_scratch_start) >= 4096, "RV64 user scratch < 4 KiB");
+ASSERT((__frame_pool_start & 4095) == 0, "RV64 __frame_pool_start not 4 KiB aligned");
+ASSERT(__frame_pool_start == 0x80100000, "RV64 frame pool base mismatch");
+ASSERT(__frame_pool_end == 0x80200000, "RV64 frame pool end exceeds 2 MiB L0 window");

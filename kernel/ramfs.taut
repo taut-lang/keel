@@ -139,7 +139,7 @@ pub pure fn ramfs_entry_body(idx Int) Ptr[UInt8]
     } else if idx == 1 {
         c"Keel OS 0.2.0 (M2) | Targets: riscv64 Sv39 U-mode & aarch64 EL1-Stage1 EL0 | Heap: 0 B (@mem.no_heap)\n"
     } else if idx == 2 {
-        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 38/38\nTier-2 ModelCheck: 16/16 exhaustive BFS (8 safety + 8 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 106/106 theorems, 0 sorryAx, 0 custom axioms\n"
+        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 50/50\nTier-2 ModelCheck: 16/16 exhaustive BFS (8 safety + 8 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 73/73 obls (0 stripped) + 136 metatheory = 212/212 clean\n"
     } else {
         c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: --strict-overflow + wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass: Sv39 & AArch64 PXN/UXN PTE proofs\n"
     }

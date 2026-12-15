@@ -113,12 +113,37 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
     Ok(0)
 }
 
+fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
+    let entries = fs.read_dir(kernel_dir)
+    var count = 0
+    var i = 0
+    while i < len(entries) {
+        let name = entries[i]
+        if name.ends_with(".taut") {
+            let src = match fs.read(f"{kernel_dir}/{name}") {
+                Ok(s) => s
+                Err(e) => { return Err(e.message()) }
+            }
+            let lines = src.lines()
+            var li = 0
+            while li < len(lines) {
+                if lines[li].trim().starts_with("@verify.pin(") {
+                    count = count + 1
+                }
+                li = li + 1
+            }
+        }
+        i = i + 1
+    }
+    Ok(count)
+}
+
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 38) {
+    let min_pins = match parsed.get_int_opt("min-pins", 50) {
         Ok(v) => v
-        Err(_) => 38
+        Err(_) => 50
     }
 
     let cwd = env.Env.cwd()
@@ -132,7 +157,8 @@ fn run_main() Result[Int, Text] {
     match common.find_tool(["lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"]) {
         Some(_) => {
             let olean = f"{export_dir}/TautSpecDefs.olean"
-            if !fs.is_file(olean) {
+            let olean_a64 = f"{export_dir}/TautSpecDefsA64.olean"
+            if !fs.is_file(olean) || !fs.is_file(olean_a64) {
                 let vl_bin = f"{build_dir}/tools/verify_lean4"
                 if fs.is_file(vl_bin) {
                     discard common.run_spawn_checked(vl_bin, [], "verify_lean4 (prepare TautSpecDefs.olean)", false)?
@@ -161,7 +187,13 @@ fn run_main() Result[Int, Text] {
         }
         return Err(f"taut verify-proofs failed with exit code {res.exit_code}")
     }
-    discard validate_receipt(receipt, min_pins)?
+    let verified_pins = validate_receipt(receipt, min_pins)?
+    let annotated_pins = count_kernel_pin_annotations(f"{cwd}/kernel")?
+    if verified_pins != annotated_pins {
+        return Err(
+            f"FAIL-CLOSED: kernel/@verify.pin inventory mismatch (pins.txt verified={verified_pins}, kernel/*.taut @verify.pin={annotated_pins})"
+        )
+    }
     if self_test {
         discard run_self_test(taut, cwd)?
     }

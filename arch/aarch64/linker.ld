@@ -85,6 +85,7 @@ SECTIONS
         __ubss_start = .;
         __user_scratch_start = .;
         . += 4096;
+        __user_scratch_end = .;
         *user-*.o(.bss .bss.*)
         . = ALIGN(4096);
         /* KEEL-07: 4 KiB unmapped user stack guard page below __user_stack_bottom */
@@ -99,9 +100,27 @@ SECTIONS
     }
     __user_data_end = .;
 
+    /* P1-04: Linker-reserved 1 MiB (256 x 4 KiB) physical frame pool inside AArch64 QEMU `virt` RAM
+     * [0x4000_0000, 0x4800_0000) and strictly inside the boot L3 2 MiB window [0x4000_0000, 0x4020_0000). */
+    . = 0x40100000;
+    .frame.pool (NOLOAD) : ALIGN(4096) {
+        __frame_pool_start = .;
+        . += 1048576;
+        __frame_pool_end = .;
+    }
+
     /DISCARD/ : {
         *(.comment)
         *(.eh_frame*)
         *(.note*)
     }
 }
+
+ASSERT(__user_data_end <= 0x40100000, "Keel AArch64 image exceeds frame pool base 0x40100000");
+ASSERT((__kernel_text_start & 4095) == 0, "AArch64 __kernel_text_start not 4 KiB aligned");
+ASSERT((__user_text_start & 4095) == 0, "AArch64 __user_text_start not 4 KiB aligned");
+ASSERT((__user_scratch_start & 4095) == 0, "AArch64 __user_scratch_start not 4 KiB aligned");
+ASSERT((__user_scratch_end - __user_scratch_start) >= 4096, "AArch64 user scratch < 4 KiB");
+ASSERT((__frame_pool_start & 4095) == 0, "AArch64 __frame_pool_start not 4 KiB aligned");
+ASSERT(__frame_pool_start == 0x40100000, "AArch64 frame pool base mismatch");
+ASSERT(__frame_pool_end == 0x40200000, "AArch64 frame pool end exceeds 2 MiB L3 window");

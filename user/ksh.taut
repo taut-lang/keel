@@ -39,6 +39,7 @@ const ERR_WOULD_BLOCK UInt64 = 8 as UInt64
 const ERR_BAD_USER_PTR UInt64 = 11 as UInt64
 const ERR_INVALID_PATH UInt64 = 12 as UInt64
 const ERR_NOT_FOUND UInt64 = 13 as UInt64
+const ERR_LINE_TOO_LONG UInt64 = 14 as UInt64
 const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000 as UInt64
 
 // Least-privilege per-task capability slots minted for `ksh` (tid=1):
@@ -440,11 +441,22 @@ fn cmd_ipc() {
         ksh_puts(c"[IPC] FAIL send\n")
         return
     }
+    // P1-01 live verification: non-blocking buffered send MUST keep tid=1 runnable (`Ready=1`), NEVER `BlockedSend(3)`!
+    var ps [UInt64; 4] = [0 as UInt64; 4]
+    let ps_addr = unsafe { MutPtr.of(ps) as UInt64 }
+    let ps_rc = unsafe { keel_ecall(SYS_PS_INFO, CAP_INTROSPECT, 1 as UInt64, ps_addr, 0 as UInt64, 0 as UInt64) }
+    if ps_rc != ERR_OK || ps[0] != (1 as UInt64) {
+        ksh_puts(c"[IPC] FAIL sender blocked while running\n")
+        return
+    }
+    // P1-01/P1-02 live verification: 2nd send to already-buffered EP 1 returns WouldBlock without overwriting msg!
+    let s2_rc = unsafe { keel_ecall(SYS_IPC_SEND, CAP_EP_SEND, 1 as UInt64, 2 as UInt64, 3 as UInt64, 4 as UInt64) }
     var rx [UInt64; 5] = [0 as UInt64; 5]
     let rx_addr = unsafe { MutPtr.of(rx) as UInt64 }
     let r_rc = unsafe { keel_ecall(SYS_IPC_RECV, CAP_EP_RECV, rx_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64) }
     let idle_rc = unsafe { keel_ecall(SYS_IPC_RECV, CAP_EP_RECV, rx_addr, 0 as UInt64, 0 as UInt64, 0 as UInt64) }
-    if r_rc == ERR_OK
+    if s2_rc == ERR_WOULD_BLOCK
+        && r_rc == ERR_OK
         && rx[0] == m0
         && rx[1] == m1
         && rx[2] == m2
@@ -589,21 +601,23 @@ pub fn user_main(user_scratch UInt64) UInt64 {
     // Static zeroed `.user.bss` I/O arena (`[0..128)` line buffer, `[128..640)` RamFS I/O buffer).
     let line_addr = user_scratch
     let io_buf_addr = wrapping { user_scratch + (128 as UInt64) }
-    var cmds Int = 0
 
-    while cmds < 1024
-        invariant cmds >= 0 && cmds <= 1024
-        decreases 1024 - cmds
-    {
+    // P1-05: Persistent interactive loop with independently bounded per-line parsing.
+    // Submitting arbitrary blank lines NEVER triggers `SYS_HALT` — only explicit `halt` does!
+    while true {
         ksh_puts(c"keel> ")
         let raw_len = unsafe {
             keel_ecall(SYS_CONSOLE_READ, CAP_CONSOLE, line_addr, 128 as UInt64, 0 as UInt64, 0 as UInt64)
         }
         if raw_len >= SYSCALL_ERR_TAG {
+            let err = raw_len & (0xFFFF as UInt64)
+            if err == ERR_LINE_TOO_LONG {
+                ksh_puts(c"[ksh] error: line too long (max 128 chars)\n")
+                continue
+            }
             return unsafe { keel_ecall(SYS_EXIT, 2 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64) }
         }
         let n = ksh_clamp_line(raw_len)
-        cmds = cmds + 1
 
         // Skip leading spaces
         var start UInt64 = 0 as UInt64
@@ -703,6 +717,6 @@ pub fn user_main(user_scratch UInt64) UInt64 {
     }
 
     unsafe {
-        keel_ecall(SYS_HALT, CAP_POWER, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
+        keel_ecall(SYS_EXIT, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64)
     }
 }

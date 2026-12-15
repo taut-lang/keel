@@ -54,6 +54,10 @@ fn populate_synth_boot_info(
     kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 3 as UInt64)
     kernel.boot_info_store(info, kernel.BOOT_KSTACK_GUARD, 0 as UInt64)
     kernel.boot_info_store(info, kernel.BOOT_USTACK_GUARD, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USER_SCRATCH, user_data_start)
+    kernel.boot_info_store(info, kernel.BOOT_FRAME_POOL_START, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_FRAME_POOL_END, 0 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_USER_SCRATCH_END, user_data_end)
 }
 
 @test
@@ -82,7 +86,8 @@ fn test_types_distinct_and_native_enum_tags() {
     assert kernel.CapKind.Introspect.tag() == (8 as UInt8)
     assert kernel.SyscallOp.COUNT == 16
     assert kernel.TaskState.COUNT == 6
-    assert kernel.KernelErr.COUNT == 14
+    assert kernel.KernelErr.COUNT == 15
+    assert kernel.KernelErr.LineTooLong.tag() == (14 as UInt8)
     assert kernel.CapKind.Ramfs.tag() == (6 as UInt8)
     assert kernel.CapKind.Power.tag() == (7 as UInt8)
     assert kernel.SyscallOp.ConsoleRead.tag() == (7 as UInt8)
@@ -168,15 +173,15 @@ fn test_mmu_aarch64_wx_pxn_uxn_and_device_leaf() {
 @test
 fn test_mmu_boot_table_builders_and_isolation() {
     let info_raw = alloc_words(32 as UInt64)
-    let kmem_raw = alloc_words(512 as UInt64)
+    let kmem_raw = alloc_words(1024 as UInt64)
     let pt_alloc = alloc_words(4608 as UInt64)
     let pt_aligned = align_up_4k(pt_alloc)
 
-    // 1. RISC-V Sv39 3-level boot table build + isolation check
+    // 1. RISC-V Sv39 3-level boot table build + isolation check (including mapped 1 MiB frame pool!)
     populate_synth_boot_info(
         info_raw,
         kmem_raw,
-        4096 as UInt64,
+        8192 as UInt64,
         pt_aligned,
         0x80000000 as UInt64,
         0x80006000 as UInt64,
@@ -184,15 +189,17 @@ fn test_mmu_boot_table_builders_and_isolation() {
         0x80010000 as UInt64,
         0x80014000 as UInt64,
     )
+    kernel.boot_info_store(info_raw, kernel.BOOT_FRAME_POOL_START, 0x80100000 as UInt64)
+    kernel.boot_info_store(info_raw, kernel.BOOT_FRAME_POOL_END, 0x80200000 as UInt64)
     assert kernel.boot_layout_isolated(info_raw)
     let sv_root = kernel.sv39_build_boot_tables(info_raw)
     assert sv_root == pt_aligned
 
-    // 2. AArch64 EL1 Stage-1 3-level boot table build
+    // 2. AArch64 EL1 Stage-1 3-level boot table build (including mapped 1 MiB frame pool!)
     populate_synth_boot_info(
         info_raw,
         kmem_raw,
-        4096 as UInt64,
+        8192 as UInt64,
         pt_aligned,
         0x40080000 as UInt64,
         0x40086000 as UInt64,
@@ -200,6 +207,8 @@ fn test_mmu_boot_table_builders_and_isolation() {
         0x40090000 as UInt64,
         0x40094000 as UInt64,
     )
+    kernel.boot_info_store(info_raw, kernel.BOOT_FRAME_POOL_START, 0x40100000 as UInt64)
+    kernel.boot_info_store(info_raw, kernel.BOOT_FRAME_POOL_END, 0x40200000 as UInt64)
     assert kernel.boot_layout_isolated(info_raw)
     let a64_root = kernel.a64_build_boot_tables(info_raw)
     assert a64_root == pt_aligned
@@ -224,7 +233,7 @@ fn test_mmu_boot_table_builders_and_isolation() {
 
 @test
 fn test_frame_allocator_full_256_stress_and_conservation() {
-    let base = alloc_words(512 as UInt64)
+    let base = alloc_words(1024 as UInt64)
     assert base != (0 as UInt64)
     let kmem = base as MutPtr[UInt64]
 
@@ -258,7 +267,7 @@ fn test_frame_allocator_full_256_stress_and_conservation() {
 
 @test
 fn test_cspace_monotonic_attenuation_and_transitive_revoke() {
-    let base = alloc_words(512 as UInt64)
+    let base = alloc_words(1024 as UInt64)
     let kmem = base as MutPtr[UInt64]
     kernel.cspace_init(kmem)
 
@@ -298,7 +307,7 @@ fn test_cspace_monotonic_attenuation_and_transitive_revoke() {
 
 @test
 fn test_ipc_rendezvous_and_scheduler_determinism() {
-    let base = alloc_words(512 as UInt64)
+    let base = alloc_words(1024 as UInt64)
     let kmem = base as MutPtr[UInt64]
     kernel.cspace_init(kmem)
     kernel.ipc_init(kmem)
@@ -337,11 +346,13 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         1 as UInt64,
         2 as UInt64,
         3 as UInt64,
-        4 as UInt64
+        4 as UInt64,
+        true
     ).tag() == (3 as UInt8)
     // KEEL-05: non-blocking recv on idle EP returns WouldBlock (8) without parking task 1!
     assert kernel.ipc_recv_with_cap(kmem, 6, 1, false).tag() == kernel.KernelErr.WouldBlock.tag()
     assert kernel.task_get_state(kmem, 1) == kernel.TaskState.Ready.tag()
+    // P1-01: blocking send on idle EP parks task 0 in BlockedSend and returns WouldBlock (never Ok)!
     assert kernel.ipc_send_with_cap(
         kmem,
         5,
@@ -349,9 +360,14 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         0x10 as UInt64,
         0x20 as UInt64,
         0x30 as UInt64,
-        0x40 as UInt64
-    ).tag() == (0 as UInt8)
+        0x40 as UInt64,
+        true
+    ).tag() == kernel.KernelErr.WouldBlock.tag()
+    assert kernel.task_get_state(kmem, 0) == kernel.TaskState.BlockedSend.tag()
+    assert kernel.task_get_pending_ep(kmem, 0) == (2 as UInt64)
     assert kernel.ipc_recv_with_cap(kmem, 6, 1, false).tag() == (0 as UInt8)
+    assert kernel.task_get_state(kmem, 0) == kernel.TaskState.Ready.tag()
+    assert kernel.task_get_pending_ep(kmem, 0) == kernel.NO_EP
     assert kernel.task_get_badge(kmem, 1) == (0x777 as UInt64)
     assert kernel.task_get_msg(kmem, 1, 3) == (0x40 as UInt64)
     // KEEL-05: ipc_reply rejects Ready target (task 0 is Ready after rendezvous) and foreign cap!
@@ -394,8 +410,9 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         1 as UInt64,
         2 as UInt64,
         3 as UInt64,
-        4 as UInt64
-    ).tag() == (0 as UInt8)
+        4 as UInt64,
+        true
+    ).tag() == kernel.KernelErr.WouldBlock.tag()
     assert kernel.task_get_state(kmem, 0) == kernel.TaskState.BlockedSend.tag()
     // KEEL-05: replying with a valid RIGHT_SEND cap to UNRELATED EP 3 MUST fail closed!
     assert kernel.ipc_reply(
@@ -423,6 +440,7 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         0xDD as UInt64
     ).tag() == (0 as UInt8)
     assert kernel.task_get_state(kmem, 0) == kernel.TaskState.Ready.tag()
+    assert kernel.task_get_pending_ep(kmem, 0) == kernel.NO_EP
     assert kernel.task_get_msg(kmem, 0, 3) == (0xDD as UInt64)
 
     free_buf(base)
@@ -431,7 +449,7 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
 @test
 fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     let info = alloc_words(32 as UInt64)
-    let kmem_raw = alloc_words(512 as UInt64)
+    let kmem_raw = alloc_words(1024 as UInt64)
     let tf = alloc_words(16 as UInt64)
     let ubuf_alloc = alloc_words(1024 as UInt64)
     let ubuf = align_up_4k(ubuf_alloc)
@@ -457,7 +475,7 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     populate_synth_boot_info(
         info,
         kmem_raw,
-        4096 as UInt64,
+        8192 as UInt64,
         0 as UInt64,
         0x80000000 as UInt64,
         ubuf,
@@ -572,13 +590,13 @@ fn test_uart_hex_nibble_and_keel_main_e2e() {
     assert kernel.keel_boot_magic() == (0x4B45454C00000002 as UInt64)
 
     let info = alloc_words(32 as UInt64)
-    let kmem = alloc_words(512 as UInt64)
+    let kmem = alloc_words(1024 as UInt64)
     let pt_alloc = alloc_words(4608 as UInt64)
     let pt_aligned = align_up_4k(pt_alloc)
     populate_synth_boot_info(
         info,
         kmem,
-        4096 as UInt64,
+        8192 as UInt64,
         pt_aligned,
         0x80000000 as UInt64,
         0x80006000 as UInt64,
@@ -586,6 +604,8 @@ fn test_uart_hex_nibble_and_keel_main_e2e() {
         0x80010000 as UInt64,
         0x80014000 as UInt64,
     )
+    kernel.boot_info_store(info, kernel.BOOT_FRAME_POOL_START, 0x80100000 as UInt64)
+    kernel.boot_info_store(info, kernel.BOOT_FRAME_POOL_END, 0x80200000 as UInt64)
 
     // Full end-to-end M1 `keel_main` boot self-test on hosted zeroed arena + page tables
     assert kernel.keel_main(0 as UInt64, 0 as UInt64, info) == (0 as UInt64)
@@ -606,7 +626,7 @@ fn test_uart_hex_nibble_and_keel_main_e2e() {
 @test
 fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     let info = alloc_words(32 as UInt64)
-    let kmem_raw = alloc_words(512 as UInt64)
+    let kmem_raw = alloc_words(1024 as UInt64)
     let tf = alloc_words(16 as UInt64)
     let ubuf_alloc = alloc_words(1024 as UInt64)
     let ubuf = align_up_4k(ubuf_alloc)
@@ -684,7 +704,7 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     populate_synth_boot_info(
         info,
         kmem_raw,
-        4096 as UInt64,
+        8192 as UInt64,
         0 as UInt64,
         0x80000000 as UInt64,
         ubuf,
@@ -841,6 +861,223 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
     assert kernel.classify_user_exit_action(0 as UInt64) == kernel.KEEL_RET_PARK
     assert kernel.classify_user_exit_action(halt_ret) == (0 as UInt64)
     assert kernel.classify_user_exit_action(kernel.TRAP_RET_HALT_TAG | (5 as UInt64)) == (85 as UInt64)
+
+    free_buf(ubuf_alloc)
+    free_buf(tf)
+    free_buf(kmem_raw)
+    free_buf(info)
+}
+
+@test
+fn test_p0_02_exit_probe_classifier_never_powers_off() {
+    // Expected successful TID 3 probe: TRAP_RET_EXIT_TAG | 42 + TaskState.Dead(5) -> 0 (proceed to shell)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | (42 as UInt64), 5 as UInt8) == (0 as UInt64)
+    // Synchronous fault during 1st probe (32-bit cause payload) MUST park cleanly, NEVER return 75 or poweroff!
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | (13 as UInt64), 1 as UInt8)
+    == kernel.KEEL_RET_PARK
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | (0x54000000 as UInt64), 5 as UInt8)
+    == kernel.KEEL_RET_PARK
+    // Wrong exit code, non-Dead task, or unexpected HALT tag MUST park cleanly!
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | (99 as UInt64), 5 as UInt8)
+    == kernel.KEEL_RET_PARK
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | (42 as UInt64), 1 as UInt8)
+    == kernel.KEEL_RET_PARK
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_HALT_TAG, 5 as UInt8) == kernel.KEEL_RET_PARK
+}
+
+@test
+fn test_p1_01_02_03_ipc_semantics_isolation_and_termination() {
+    let info = alloc_words(32 as UInt64)
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let tf = alloc_words(16 as UInt64)
+    let ubuf_alloc = alloc_words(1024 as UInt64)
+    let ubuf = align_up_4k(ubuf_alloc)
+    let kmem = kmem_raw as MutPtr[UInt64]
+
+    kernel.cspace_init(kmem)
+    kernel.ipc_init(kmem)
+    discard kernel.keel_task_create(kmem, 1, 8, kernel.Asid.from(1 as UInt64))
+    discard kernel.keel_task_create(kmem, 2, 5, kernel.Asid.from(2 as UInt64))
+
+    // Mint EP 0 and EP 1 caps for task 1 (sender) and task 2 (receiver)
+    discard kernel.cspace_mint_root(
+        kmem,
+        1,
+        10,
+        kernel.CapKind.Endpoint,
+        0 as UInt64,
+        kernel.RIGHT_SEND,
+        0xA0 as UInt64
+    )
+    discard kernel.cspace_mint_root(
+        kmem,
+        1,
+        11,
+        kernel.CapKind.Endpoint,
+        1 as UInt64,
+        kernel.RIGHT_SEND,
+        0xB1 as UInt64
+    )
+    discard kernel.cspace_mint_root(kmem, 2, 12, kernel.CapKind.Endpoint, 0 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
+    discard kernel.cspace_mint_root(kmem, 2, 13, kernel.CapKind.Endpoint, 1 as UInt64, kernel.RIGHT_RECV, 0 as UInt64)
+
+    // P1-01 + P1-02 (Non-blocking buffered mode): send A to EP 0 and B to EP 1;
+    // sender stays Ready (`pending_ep == NO_EP`), and both endpoints retain independent messages!
+    assert kernel.ipc_send_with_cap(kmem, 10, 1, 0xAA01 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, false).tag()
+    == kernel.KernelErr.Ok.tag()
+    assert kernel.task_get_state(kmem, 1) == kernel.TaskState.Ready.tag()
+    assert kernel.task_get_pending_ep(kmem, 1) == kernel.NO_EP
+    assert kernel.ipc_send_with_cap(kmem, 11, 1, 0xBB02 as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, false).tag()
+    == kernel.KernelErr.Ok.tag()
+    assert kernel.task_get_state(kmem, 1) == kernel.TaskState.Ready.tag()
+    // 2nd send to already-occupied EP 0 returns WouldBlock without overwriting 0xAA01!
+    assert kernel.ipc_send_with_cap(kmem, 10, 1, 0xDEAD as UInt64, 0 as UInt64, 0 as UInt64, 0 as UInt64, false).tag()
+    == kernel.KernelErr.WouldBlock.tag()
+    assert kernel.ipc_recv_with_cap(kmem, 12, 2, false).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.task_get_msg(kmem, 2, 0) == (0xAA01 as UInt64)
+    assert kernel.task_get_badge(kmem, 2) == (0xA0 as UInt64)
+    assert kernel.ipc_recv_with_cap(kmem, 13, 2, false).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.task_get_msg(kmem, 2, 0) == (0xBB02 as UInt64)
+    assert kernel.task_get_badge(kmem, 2) == (0xB1 as UInt64)
+
+    // P1-02 (Blocking mode): park task 1 in BlockedSend on EP 0 with msg A;
+    // attempting a 2nd send on EP 1 MUST fail with InvalidTask and MUST NOT overwrite msg A!
+    assert kernel.ipc_send_with_cap(kmem, 10, 1, 0x1111 as UInt64, 0x2222 as UInt64, 0 as UInt64, 0 as UInt64, true)
+    .tag() == kernel.KernelErr.WouldBlock.tag()
+    assert kernel.task_get_state(kmem, 1) == kernel.TaskState.BlockedSend.tag()
+    assert kernel.task_get_pending_ep(kmem, 1) == (0 as UInt64)
+    assert kernel.ipc_send_with_cap(kmem, 11, 1, 0x9999 as UInt64, 0x8888 as UInt64, 0 as UInt64, 0 as UInt64, true)
+    .tag() == kernel.KernelErr.InvalidTask.tag()
+    assert kernel.ipc_send_with_cap(kmem, 11, 1, 0x9999 as UInt64, 0x8888 as UInt64, 0 as UInt64, 0 as UInt64, false)
+    .tag() == kernel.KernelErr.InvalidTask.tag()
+    assert kernel.task_get_msg(kmem, 1, 0) == (0x1111 as UInt64)
+    assert kernel.task_get_pending_ep(kmem, 1) == (0 as UInt64)
+
+    // P1-03: Task 1 terminates via SYS_EXIT while blocked on EP 0 -> EP 0 detaches to EP_IDLE,
+    // task 1 becomes Dead with cleared regs, and task 2's recv NEVER revives Dead task 1!
+    populate_synth_boot_info(
+        info,
+        kmem_raw,
+        8192 as UInt64,
+        0 as UInt64,
+        0x80000000 as UInt64,
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+    )
+    kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_CAUSE, 8 as UInt64)
+    kernel.tf_store(tf, kernel.TF_EPC, 0x3000 as UInt64)
+    kernel.tf_store(tf, kernel.TF_OP, kernel.SyscallOp.Exit.tag() as UInt64)
+    kernel.tf_store(tf, kernel.TF_A0, 7 as UInt64)
+    let ex = kernel.keel_trap_dispatch(tf, info)
+    assert ex == (kernel.TRAP_RET_EXIT_TAG | (7 as UInt64))
+    assert kernel.task_get_state(kmem, 1) == kernel.TaskState.Dead.tag()
+    assert kernel.task_get_pending_ep(kmem, 1) == kernel.NO_EP
+    assert kernel.task_get_msg(kmem, 1, 0) == (0 as UInt64)
+    assert kernel.ipc_recv_with_cap(kmem, 12, 2, false).tag() == kernel.KernelErr.WouldBlock.tag()
+    assert kernel.task_get_state(kmem, 1) == kernel.TaskState.Dead.tag()
+
+    free_buf(ubuf_alloc)
+    free_buf(tf)
+    free_buf(kmem_raw)
+    free_buf(info)
+}
+
+@test
+fn test_p1_04_p2_03_frame_ram_bounds_and_wraparound() {
+    let base = alloc_words(1024 as UInt64)
+    let kmem = base as MutPtr[UInt64]
+
+    // P1-04: AArch64 virt RAM is [0x4000_0000, 0x4800_0000); RV64 base 0x8020_0000 MUST be rejected!
+    assert !kernel.frame_pool_in_ram(0x80200000 as UInt64, 256, 0x40000000 as UInt64, 0x48000000 as UInt64)
+    assert kernel.frame_pool_in_ram(0x40100000 as UInt64, 256, 0x40000000 as UInt64, 0x48000000 as UInt64)
+    assert kernel.frame_pool_in_ram(0x80100000 as UInt64, 256, 0x80000000 as UInt64, 0x88000000 as UInt64)
+
+    // P2-03: Wrapping physical base addresses MUST be rejected by `frame_range_valid` and `frame_init`!
+    assert !kernel.frame_range_valid(0xFFFFFFFFFFFFF000 as UInt64, 2)
+    assert !kernel.frame_range_valid(0x0000FFFFFFFFF000 as UInt64, 2)
+    assert !kernel.frame_range_valid(0 as UInt64, 4)
+    assert kernel.frame_init(kmem, kernel.PhysAddr.from(0xFFFFFFFFFFFFF000 as UInt64), 2).tag()
+    == kernel.KernelErr.InvalidSlot.tag()
+    assert kernel.frame_init(kmem, kernel.PhysAddr.from(0x80100001 as UInt64), 4).tag()
+    == kernel.KernelErr.Unaligned.tag()
+
+    // P2-03: `frame_to_phys` MUST reject `idx < 0` and `idx >= total` with `PhysAddr(0)`!
+    assert kernel.frame_init(kmem, kernel.PhysAddr.from(0x80100000 as UInt64), 4).tag() == kernel.KernelErr.Ok.tag()
+    assert kernel.frame_to_phys(kmem, 0).raw() == (0x80100000 as UInt64)
+    assert kernel.frame_to_phys(kmem, 3).raw() == (0x80103000 as UInt64)
+    assert kernel.frame_to_phys(kmem, 4).raw() == (0 as UInt64)
+    assert kernel.frame_to_phys(kmem, -1).raw() == (0 as UInt64)
+    assert kernel.frame_to_phys(kmem, 255).raw() == (0 as UInt64)
+
+    free_buf(base)
+}
+
+@test
+fn test_p2_01_p2_05_p2_06_console_framing_sv39_leaf_and_a64_svc_pc() {
+    // P2-01: CRLF coalescing (CR sets cr_pending -> following LF swallowed cleanly, no phantom empty line!)
+    let cr_act = kernel.console_line_classify_byte(4 as UInt64, 128 as UInt64, false, false, 13 as UInt8)
+    assert cr_act == kernel.ConsoleByteAction.EndOfLineCr
+    let lf_after_cr = kernel.console_line_classify_byte(0 as UInt64, 128 as UInt64, true, false, 10 as UInt8)
+    assert lf_after_cr == kernel.ConsoleByteAction.SwallowCrLf
+    let bare_lf = kernel.console_line_classify_byte(0 as UInt64, 128 as UInt64, false, false, 10 as UInt8)
+    assert bare_lf == kernel.ConsoleByteAction.EndOfLineLf
+    // P2-01: Reaching max_len marks truncated & drains excess bytes until EOL!
+    let full_drop = kernel.console_line_classify_byte(128 as UInt64, 128 as UInt64, false, false, 65 as UInt8)
+    assert full_drop == kernel.ConsoleByteAction.TruncatedDrop
+    let drain_bs = kernel.console_line_classify_byte(128 as UInt64, 128 as UInt64, false, true, 8 as UInt8)
+    assert drain_bs == kernel.ConsoleByteAction.Ignore
+    let normal_bs = kernel.console_line_classify_byte(3 as UInt64, 128 as UInt64, false, false, 8 as UInt8)
+    assert normal_bs == kernel.ConsoleByteAction.Backspace
+
+    // P2-05: Sv39 leaf validity check distinguishes real leaves from R=W=X=0 branch pointers & reserved W=1,R=0!
+    let branch_pte = kernel.sv39_make_branch_raw(0x80020000 as UInt64)
+    assert !kernel.sv39_raw_is_valid_leaf(branch_pte)
+    let reserved_wr = (1 as UInt64) | (4 as UInt64)
+    assert !kernel.sv39_raw_is_valid_leaf(reserved_wr)
+    let ro_leaf = kernel.sv39_make_leaf_raw(0x80020 as UInt64, true, false, false, false)
+    let xo_leaf = kernel.sv39_make_leaf_raw(0x80020 as UInt64, false, false, true, true)
+    assert kernel.sv39_raw_is_valid_leaf(ro_leaf) && kernel.sv39_raw_is_wx_safe(ro_leaf)
+    assert kernel.sv39_raw_is_valid_leaf(xo_leaf) && kernel.sv39_raw_is_wx_safe(xo_leaf)
+
+    // P2-06: Hosted trap dispatch advances PC +4 for RV64 ecall (cause=8) and +0 for AArch64 svc #0 (EC=0x15)!
+    let info = alloc_words(32 as UInt64)
+    let kmem_raw = alloc_words(1024 as UInt64)
+    let tf = alloc_words(16 as UInt64)
+    let ubuf_alloc = alloc_words(1024 as UInt64)
+    let ubuf = align_up_4k(ubuf_alloc)
+    let kmem = kmem_raw as MutPtr[UInt64]
+    kernel.cspace_init(kmem)
+    kernel.ipc_init(kmem)
+    discard kernel.keel_task_create(kmem, 1, 8, kernel.Asid.from(1 as UInt64))
+    populate_synth_boot_info(
+        info,
+        kmem_raw,
+        8192 as UInt64,
+        0 as UInt64,
+        0x80000000 as UInt64,
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+        ubuf,
+        wrapping { ubuf + (4096 as UInt64) },
+    )
+    kernel.boot_info_store(info, kernel.BOOT_ACTIVE_TID, 1 as UInt64)
+    kernel.tf_store(tf, kernel.TF_OP, kernel.SyscallOp.GetTaskId.tag() as UInt64)
+
+    // RV64 ecall (cause = 8): EPC advances +4
+    kernel.tf_store(tf, kernel.TF_CAUSE, 8 as UInt64)
+    kernel.tf_store(tf, kernel.TF_EPC, 0x1000 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_EPC) == (0x1004 as UInt64)
+
+    // AArch64 svc #0 (EC = 0x15 << 26 = 0x54000000): ELR_EL1 already points past svc -> advances +0!
+    kernel.tf_store(tf, kernel.TF_CAUSE, (0x15 as UInt64) << (26 as UInt64))
+    kernel.tf_store(tf, kernel.TF_EPC, 0x2000 as UInt64)
+    assert kernel.keel_trap_dispatch(tf, info) == kernel.TRAP_RET_RESUME
+    assert kernel.tf_load(tf, kernel.TF_EPC) == (0x2000 as UInt64)
+    assert kernel.tf_load(tf, kernel.TF_A0) == (1 as UInt64)
 
     free_buf(ubuf_alloc)
     free_buf(tf)

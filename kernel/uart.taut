@@ -7,7 +7,7 @@ import std.mem
 
 pub trait Console {
     @mem.no_heap
-    fn put_byte(self, b UInt8)
+    fn put_byte(self, b UInt8) Bool
 }
 
 // Nominal zero-cost UART handle (`@distinct`, 100% `@mem.no_heap`, zero allocation).
@@ -22,6 +22,24 @@ pub pure fn arch_uart_base() UInt64 {
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
+pub pure fn arch_ram_base() UInt64 {
+    0x80000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_ram_end() UInt64 {
+    0x88000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() UInt64 {
+    0x80100000 as UInt64
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
     c"riscv64"
 }
@@ -32,9 +50,10 @@ pub pure fn arch_id_code() UInt64 {
     243 as UInt64
 }
 
+// P2-02: Never write blindly to THR after TX-readiness timeout; return `false` so caller can propagate failure.
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) {
+pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
     unsafe {
         let thr = base as MutPtr[UInt8]
         let lsr = wrapping { base + (5 as UInt64) } as MutPtr[UInt8]
@@ -45,12 +64,13 @@ pub fn uart_hw_putc(base UInt64, b UInt8) {
         {
             let st = lsr.read_volatile()
             if (st & (0x20 as UInt8)) != (0 as UInt8) {
-                break
+                thr.write_volatile(b)
+                atomic_fence(4)
+                return true
             }
             spin = spin + 1
         }
-        thr.write_volatile(b)
-        atomic_fence(4)
+        false
     }
 }
 
@@ -98,6 +118,24 @@ pub pure fn arch_uart_base() UInt64 {
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
+pub pure fn arch_ram_base() UInt64 {
+    0x40000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_ram_end() UInt64 {
+    0x48000000 as UInt64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() UInt64 {
+    0x40100000 as UInt64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
     c"aarch64"
 }
@@ -108,9 +146,10 @@ pub pure fn arch_id_code() UInt64 {
     183 as UInt64
 }
 
+// P2-02: Never write blindly to PL011 UARTDR after TXFF timeout; return `false` on timeout.
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) {
+pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
     unsafe {
         let dr = base as MutPtr[UInt32]
         let fr = wrapping { base + (0x18 as UInt64) } as MutPtr[UInt32]
@@ -121,12 +160,13 @@ pub fn uart_hw_putc(base UInt64, b UInt8) {
         {
             let st = fr.read_volatile()
             if (st & (0x20 as UInt32)) == (0 as UInt32) {
-                break
+                dr.write_volatile(b as UInt32)
+                atomic_fence(4)
+                return true
             }
             spin = spin + 1
         }
-        dr.write_volatile(b as UInt32)
-        atomic_fence(4)
+        false
     }
 }
 
@@ -174,6 +214,24 @@ pub pure fn arch_uart_base() UInt64 {
 
 @target(os = "unix")
 @mem.no_heap
+pub pure fn arch_ram_base() UInt64 {
+    0x80000000 as UInt64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_ram_end() UInt64 {
+    0x88000000 as UInt64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() UInt64 {
+    0x80100000 as UInt64
+}
+
+@target(os = "unix")
+@mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
     c"host-unix"
 }
@@ -186,9 +244,10 @@ pub pure fn arch_id_code() UInt64 {
 
 @target(os = "unix")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) {
+pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
     discard base
     discard b
+    true
 }
 
 @target(os = "unix")
@@ -213,6 +272,24 @@ pub pure fn arch_uart_base() UInt64 {
 
 @target(os = "windows")
 @mem.no_heap
+pub pure fn arch_ram_base() UInt64 {
+    0x80000000 as UInt64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_ram_end() UInt64 {
+    0x88000000 as UInt64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() UInt64 {
+    0x80100000 as UInt64
+}
+
+@target(os = "windows")
+@mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
     c"host-windows"
 }
@@ -225,9 +302,10 @@ pub pure fn arch_id_code() UInt64 {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) {
+pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
     discard base
     discard b
+    true
 }
 
 @target(os = "windows")
@@ -246,7 +324,7 @@ pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
 
 impl Console for MmioUart {
     @mem.no_heap
-    fn put_byte(self, b UInt8) {
+    fn put_byte(self, b UInt8) Bool {
         uart_hw_putc(self.raw(), b)
     }
 }
@@ -263,7 +341,7 @@ pub pure fn hex_nibble_ascii(n UInt64) UInt8 {
 
 // Generic static `trait Console` writers (monomorphized; zero vtable, zero heap).
 @mem.no_heap
-pub fn console_puts[C Console](con C, s Ptr[UInt8]) {
+pub fn console_try_puts[C Console](con C, s Ptr[UInt8]) Bool {
     var i UInt64 = 0 as UInt64
     let base = s as UInt64
     while i < (1024 as UInt64)
@@ -276,29 +354,43 @@ pub fn console_puts[C Console](con C, s Ptr[UInt8]) {
             ch = p.read()
         }
         if ch == (0 as UInt8) {
-            break
+            return true
         }
-        con.put_byte(ch)
+        if !con.put_byte(ch) {
+            return false
+        }
         i = i + (1 as UInt64)
     }
+    true
+}
+
+@mem.no_heap
+pub fn console_puts[C Console](con C, s Ptr[UInt8]) {
+    discard console_try_puts(con, s)
 }
 
 @mem.no_heap
 pub fn console_put_nl[C Console](con C) {
-    con.put_byte(10 as UInt8)
+    discard con.put_byte(10 as UInt8)
 }
 
 @mem.no_heap
 pub fn console_put_hex[C Console](con C, val UInt64) {
-    con.put_byte(48 as UInt8)
-    con.put_byte(120 as UInt8)
+    if !con.put_byte(48 as UInt8) {
+        return
+    }
+    if !con.put_byte(120 as UInt8) {
+        return
+    }
     var shift Int = 60
     while shift >= 0
         invariant shift >= -4 && shift <= 60
         decreases shift + 4
     {
         let nib = (val >> (shift as UInt64)) & (15 as UInt64)
-        con.put_byte(hex_nibble_ascii(nib))
+        if !con.put_byte(hex_nibble_ascii(nib)) {
+            return
+        }
         shift = shift - 4
     }
 }

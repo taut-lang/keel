@@ -1,8 +1,12 @@
 name = "keel_proofs"
-defaultTargets = ["TautSpecDefs", "KeelMetatheory"]
+defaultTargets = ["TautSpecDefs", "TautSpecDefsA64", "KeelMetatheory"]
 
 [[lean_lib]]
 name = "TautSpecDefs"
+srcDir = "."
+
+[[lean_lib]]
+name = "TautSpecDefsA64"
 srcDir = "."
 
 [[lean_lib]]

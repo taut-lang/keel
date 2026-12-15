@@ -58,7 +58,11 @@ fn run_test_mmu_wx() UInt64 {
 
 @mem.no_heap
 fn run_test_frame_alloc(kmem MutPtr[UInt64]) UInt64 {
-    let base = PhysAddr.from(0x80200000 as UInt64)
+    let base_raw = arch_default_frame_pool_base()
+    if !frame_pool_in_ram(base_raw, 64, arch_ram_base(), arch_ram_end()) {
+        return 20 as UInt64
+    }
+    let base = PhysAddr.from(base_raw)
     let init_err = frame_init(kmem, base, 64)
     if init_err.tag() != KernelErr.Ok.tag() {
         return 21 as UInt64
@@ -73,8 +77,12 @@ fn run_test_frame_alloc(kmem MutPtr[UInt64]) UInt64 {
         return 23 as UInt64
     }
     let p1 = frame_to_phys(kmem, f1)
-    if p1.raw() != (0x80201000 as UInt64) {
+    if p1.raw() != wrapping { base_raw + (4096 as UInt64) } {
         return 24 as UInt64
+    }
+    // P2-03: out-of-range frame index (`idx >= total`) must fail closed (`PhysAddr(0)`).
+    if frame_to_phys(kmem, 64).raw() != (0 as UInt64) {
+        return 28 as UInt64
     }
     let free_err = frame_free(kmem, f1)
     if free_err.tag() != KernelErr.Ok.tag() {
@@ -161,7 +169,7 @@ fn run_test_ipc_and_sched(kmem MutPtr[UInt64]) UInt64 {
     let m1 = 0x5555666677778888 as UInt64
     let m2 = 0x9999AAAABBBBCCCC as UInt64
     let m3 = 0xDDDDEEEEFFFF0001 as UInt64
-    let s_ok = ipc_send_with_cap(kmem, 10, 1, m0, m1, m2, m3)
+    let s_ok = ipc_send_with_cap(kmem, 10, 1, m0, m1, m2, m3, true)
     if s_ok.tag() != KernelErr.Ok.tag() || task_get_state(kmem, 2) != TaskState.Ready.tag() {
         return 46 as UInt64
     }
@@ -173,14 +181,15 @@ fn run_test_ipc_and_sched(kmem MutPtr[UInt64]) UInt64 {
     {
         return 47 as UInt64
     }
-    // KEEL-05: ipc_reply rejects Ready target (must be BlockedSend!), then succeeds once tid=1 parks BlockedSend!
+    // KEEL-05 + P1-01: blocking send on idle EP parks tid=1 in BlockedSend and returns WouldBlock;
+    // ipc_reply rejects Ready target, then succeeds once tid=1 parks BlockedSend on EP 0!
     let csum = ipc_msg_checksum(m0, m1, m2, m3)
     let bad_rep = ipc_reply(kmem, 2, 12, 1, 0x99 as UInt64, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
     if bad_rep.tag() != KernelErr.InvalidTask.tag() {
         return 48 as UInt64
     }
-    let s_park = ipc_send_with_cap(kmem, 10, 1, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
-    if s_park.tag() != KernelErr.Ok.tag() || task_get_state(kmem, 1) != TaskState.BlockedSend.tag() {
+    let s_park = ipc_send_with_cap(kmem, 10, 1, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64, true)
+    if s_park.tag() != KernelErr.WouldBlock.tag() || task_get_state(kmem, 1) != TaskState.BlockedSend.tag() {
         return 48 as UInt64
     }
     let rep = ipc_reply(kmem, 2, 12, 1, 0x99 as UInt64, csum, 0 as UInt64, 0 as UInt64, 0 as UInt64)
@@ -229,18 +238,81 @@ pub pure fn classify_user_exit_action(ret UInt64) UInt64
     }
 }
 
-// Provisions live kernel state (256-frame pool, `ksh` + `ipc-echo` tasks, least-privilege CSpace)
+// P0-02: Verified exit-probe disposition routing the 1st `arch_enter_user` launch through
+// `classify_user_exit_action` so a synchronous fault or unexpected exit NEVER returns `75`
+// to `keel_main_body` and powers off the machine — returns ONLY `0` (proceed) or `KEEL_RET_PARK`!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_exit_probe_action_never_powers_off")
+pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
+    ensures result == (0 as UInt64) || result == KEEL_RET_PARK
+    ensures ((ret & TRAP_RET_FAULT_TAG) == (0 as UInt64)) || result == KEEL_RET_PARK
+{
+    let disp = classify_user_exit_action(ret)
+    if disp != KEEL_RET_PARK {
+        KEEL_RET_PARK
+    } else if (ret & TRAP_RET_EXIT_TAG) != (0 as UInt64)
+        && (ret & TRAP_RET_FAULT_TAG) == (0 as UInt64)
+        && (ret & (0xFFFF as UInt64)) == (42 as UInt64)
+        && task_state == (5 as UInt8)
+    {
+        0 as UInt64
+    } else {
+        KEEL_RET_PARK
+    }
+}
+
+// Provisions live kernel state (arch-validated 256-frame pool, `ksh` + `ipc-echo` tasks, least-privilege CSpace)
 // and launches the interactive Pure-Taut userspace shell (`user/ksh.taut`) in real U-mode / EL0!
 @mem.no_heap
 fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
-    let f_init = frame_init(kmem, PhysAddr.from(0x80200000 as UInt64), 256)
+    // P1-04: Derive physical frame pool from linker-reserved BootInfo (falling back to arch RAM default)
+    // and strictly validate `[fp_base, fp_base + 256 * 4096)` against platform physical RAM!
+    let boot_fp_start = boot_info_load(info_addr, BOOT_FRAME_POOL_START)
+    let boot_fp_end = boot_info_load(info_addr, BOOT_FRAME_POOL_END)
+    let fp_base = if boot_fp_start != (0 as UInt64) {
+        boot_fp_start
+    } else {
+        arch_default_frame_pool_base()
+    }
+    if boot_fp_start != (0 as UInt64) {
+        if boot_fp_end < boot_fp_start
+            || (boot_fp_end - boot_fp_start) < ((256 as UInt64) * (4096 as UInt64))
+        {
+            return 70 as UInt64
+        }
+    }
+    if !frame_pool_in_ram(fp_base, 256, arch_ram_base(), arch_ram_end()) {
+        return 70 as UInt64
+    }
+    let f_init = frame_init(kmem, PhysAddr.from(fp_base), 256)
     if f_init.tag() != KernelErr.Ok.tag() {
         return 70 as UInt64
     }
     // Reserve 3 live boot frames so `mem` shows `total=256 used=3 free=253 invariant=OK`!
-    discard frame_alloc(kmem)
-    discard frame_alloc(kmem)
-    discard frame_alloc(kmem)
+    let bf0 = frame_alloc(kmem)
+    let bf1 = frame_alloc(kmem)
+    let bf2 = frame_alloc(kmem)
+    if bf0 != 0 || bf1 != 1 || bf2 != 2 {
+        return 70 as UInt64
+    }
+    // P1-04 live hardware proof: on freestanding boot (after MMU ON), read/write allocated frame 0
+    // to confirm the frame pool is genuinely backed by guest RAM and mapped kernel RW!
+    let bf0_pa = frame_to_phys(kmem, bf0)
+    if bf0_pa.raw() != fp_base {
+        return 70 as UInt64
+    }
+    if arch_is_freestanding() {
+        unsafe {
+            let p = bf0_pa.raw() as MutPtr[UInt64]
+            p.write_volatile(0x4B45454C46524D30 as UInt64)
+            let rd = p.read_volatile()
+            p.write_volatile(0 as UInt64)
+            if rd != (0x4B45454C46524D30 as UInt64) {
+                return 70 as UInt64
+            }
+        }
+    }
 
     cspace_init(kmem)
     ipc_init(kmem)
@@ -249,6 +321,7 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
     kmem_store(kmem, STAT_BAD_PTR_COUNT, 0 as UInt64)
     kmem_store(kmem, STAT_LAST_USER_EXIT, 0 as UInt64)
     kmem_store(kmem, STAT_BAD_PATH_COUNT, 0 as UInt64)
+    kmem_store(kmem, STAT_CONSOLE_CR_PENDING, 0 as UInt64)
 
     let t1 = keel_task_create(kmem, 1, 8, Asid.from(1 as UInt64))
     let t2 = keel_task_create(kmem, 2, 5, Asid.from(2 as UInt64))
@@ -292,24 +365,42 @@ fn run_m2_userspace_shell(kmem MutPtr[UInt64], info_addr UInt64) UInt64 {
 
     let user_entry = boot_info_load(info_addr, BOOT_USER_ENTRY)
     let user_sp = boot_info_load(info_addr, BOOT_USER_SP)
-    let user_scratch = boot_info_load(info_addr, BOOT_UDATA_START)
-    if user_entry == (0 as UInt64) || user_sp == (0 as UInt64) || user_scratch == (0 as UInt64) {
+    // P2-04: Read explicit `__user_scratch_start` / `__user_scratch_end` from BootInfo and validate 640B extent!
+    let user_scratch = boot_info_load(info_addr, BOOT_USER_SCRATCH)
+    let user_scratch_end = boot_info_load(info_addr, BOOT_USER_SCRATCH_END)
+    if user_entry == (0 as UInt64)
+        || user_sp == (0 as UInt64)
+        || user_scratch == (0 as UInt64)
+        || user_scratch_end < user_scratch
+        || (user_scratch_end - user_scratch) < (640 as UInt64)
+        || !user_writable_buf_ok(info_addr, user_scratch, 640 as UInt64, 4096 as UInt64)
+    {
         return 73 as UInt64
     }
 
-    // KEEL-01 live U-mode/EL0 negative probe: launch unprivileged `exit-probe` (tid=3, 0 caps)
-    // which invokes `SYS_EXIT(42)`; MUST mark only tid=3 Dead and MUST NOT trigger machine halt!
+    // KEEL-01 + P0-01 + P0-02 live U-mode/EL0 negative probe: launch unprivileged `exit-probe` (tid=3, 0 caps)
+    // via `arch_enter_user_check_abi` (verifies AAPCS64 d8..d15 / RV64 s2..s11 preservation across ring switch)
+    // and route its return through `classify_exit_probe_action` so ANY fault parks cleanly (NEVER poweroff!).
     if arch_is_freestanding() {
         boot_info_store(info_addr, BOOT_ACTIVE_TID, 3 as UInt64)
-        let r_exit = arch_enter_user(user_entry, user_sp, user_scratch)
-        if trap_ret_is_machine_halt(r_exit)
-            || (r_exit & TRAP_RET_EXIT_TAG) == (0 as UInt64)
-            || (r_exit & (0xFFFF as UInt64)) != (42 as UInt64)
-            || task_get_state(kmem, 3) != TaskState.Dead.tag()
-        {
-            return 75 as UInt64
-        }
+        var abi_ok UInt64 = 0 as UInt64
+        let abi_ptr = unsafe { MutPtr.of(abi_ok) as UInt64 }
+        let r_exit = arch_enter_user_check_abi(user_entry, user_sp, user_scratch, abi_ptr)
         let con = MmioUart.from(arch_uart_base())
+        if abi_ok != (1 as UInt64) {
+            console_puts(con, c"[KEEL] FAIL hal_callee_saved_abi (callee-saved regs clobbered across ring switch)")
+            console_put_nl(con)
+            return KEEL_RET_PARK
+        }
+        let probe_action = classify_exit_probe_action(r_exit, task_get_state(kmem, 3))
+        if probe_action != (0 as UInt64) {
+            console_puts(con, c"[KEEL] FAIL sys_exit_probe ret=")
+            console_put_hex(con, r_exit)
+            console_put_nl(con)
+            return probe_action
+        }
+        console_puts(con, c"[KEEL] PASS hal_callee_saved_abi (AAPCS64 d8-d15 / RV64 s2-s11 preserved across EL0/U-mode)")
+        console_put_nl(con)
         console_puts(con, c"[KEEL] PASS sys_exit_no_halt (tid=3 Dead via SYS_EXIT, machine UP)")
         console_put_nl(con)
     }
@@ -426,7 +517,7 @@ pub fn keel_main_body(
         console_put_nl(con)
         return r5
     }
-    console_puts(con, c"[KEEL] PASS zero_heap (0 allocs, .rodata c/b literals, 4 KiB static .bss)")
+    console_puts(con, c"[KEEL] PASS zero_heap (0 allocs, .rodata c/b literals, 8 KiB static .bss)")
     console_put_nl(con)
 
     // M1 Test 7: Build 3-level 4 KiB W^X + U/K-isolated page tables & enable hardware MMU!
