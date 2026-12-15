@@ -186,7 +186,7 @@ pub pure fn ring_gen32(cursor UInt64) UInt64 {
 
 @mem.no_heap
 pure fn ring_cursor_next(cursor UInt64) UInt64
-    requires cursor <= (0x7FFFFFFFFFFFFFE0 as UInt64)
+    requires cursor < (0x7FFFFFFFFFFFFFE0 as UInt64)
 {
     discard ring_next_pos(cursor & RING_POS_MAX)
     cursor + (1 as UInt64)
@@ -306,7 +306,10 @@ pub fn ring_mpsc_try_claim(kmem MutPtr[UInt64], ring_off Int) UInt64 {
         let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
         let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
         let claim = kmem_load_acq(kmem, ring_hdr_word(ring_off, 3))
-        if !ring_cursors_ordered(head, tail, claim) || !(claim < (head + (16 as UInt64))) {
+        if !ring_cursors_ordered(head, tail, claim)
+            || claim >= RING_CURSOR_MAX
+            || !(claim < (head + (16 as UInt64)))
+        {
             return RING_CLAIM_NONE
         }
         let h32 = ring_pos32(head)
@@ -336,7 +339,7 @@ pub fn ring_mpsc_write_slot(
     w0 UInt64,
     w1 UInt64,
 ) KernelErr {
-    if !ring_base_ok(ring_off) || claimed_ticket > RING_CURSOR_MAX {
+    if !ring_base_ok(ring_off) || claimed_ticket >= RING_CURSOR_MAX {
         return KernelErr.InvalidSlot
     }
     let slot = ring_slot(RingIdx.from(ring_pos32(claimed_ticket))) as Int
@@ -351,8 +354,17 @@ pub fn ring_mpsc_write_slot(
 // Returns `WouldBlock` without discarding ticket ownership if an earlier claim is unpublished.
 @mem.no_heap
 pub fn ring_mpsc_try_publish(kmem MutPtr[UInt64], ring_off Int, claimed_ticket UInt64) KernelErr {
-    if !ring_base_ok(ring_off) || claimed_ticket > RING_CURSOR_MAX {
+    if !ring_base_ok(ring_off) || claimed_ticket >= RING_CURSOR_MAX {
         return KernelErr.InvalidSlot
+    }
+    let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
+    let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
+    let claim = kmem_load_acq(kmem, ring_hdr_word(ring_off, 3))
+    if !ring_cursors_ordered(head, tail, claim) || claimed_ticket >= claim || claimed_ticket < tail {
+        return KernelErr.InvalidSlot
+    }
+    if tail != claimed_ticket {
+        return KernelErr.WouldBlock
     }
     let next_t = ring_cursor_next(claimed_ticket)
     if kmem_cas_acq_rel(kmem, ring_hdr_word(ring_off, 1), claimed_ticket, next_t) {
@@ -381,7 +393,7 @@ pub fn ring_push(kmem MutPtr[UInt64], ring_off Int, w0 UInt64, w1 UInt64) Kernel
         let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
         let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
         let claim = kmem_load_acq(kmem, ring_hdr_word(ring_off, 3))
-        if !ring_cursors_ordered(head, tail, claim) {
+        if !ring_cursors_ordered(head, tail, claim) || claim >= RING_CURSOR_MAX || tail >= RING_CURSOR_MAX {
             return KernelErr.RingFull
         }
         let h32 = ring_pos32(head)
@@ -447,7 +459,7 @@ pub fn ring_pop_advance(kmem MutPtr[UInt64], ring_off Int) KernelErr {
     }
     let head = kmem_load_acq(kmem, ring_hdr_word(ring_off, 0))
     let tail = kmem_load_acq(kmem, ring_hdr_word(ring_off, 1))
-    if !ring_ht_ordered(head, tail) {
+    if !ring_ht_ordered(head, tail) || head >= tail || head >= RING_CURSOR_MAX {
         return KernelErr.RingEmpty
     }
     let h32 = ring_pos32(head)

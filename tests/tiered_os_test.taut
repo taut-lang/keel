@@ -340,6 +340,29 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert core.ring_peek(kmem, core.RING_CQ_OFF, 1) == ((0x1234 as UInt64) ^ (0x5A5A as UInt64))
     assert core.ring_pop_advance(kmem, core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
 
+    // R3 boundary checks:
+    //   1) Publishing an unreserved ticket (`0`) on a freshly initialized ring MUST return `InvalidSlot`
+    //      and leave `tail == 0` and `claim_tail == 0`!
+    assert core.ring_init(kmem, core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_mpsc_try_publish(kmem, core.RING_SQ_OFF, 0 as UInt64).tag()
+    == core.KernelErr.InvalidSlot.tag()
+    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == (0 as UInt64)
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == (0 as UInt64)
+
+    //   2) A ring at `RING_CURSOR_MAX` rejects both `ring_push` (`RingFull`) and `ring_mpsc_try_claim`
+    //      (`RING_CLAIM_NONE`), leaving all cursors intact at `RING_CURSOR_MAX`!
+    assert core.ring_init_at(
+        kmem,
+        core.RING_SQ_OFF,
+        core.RingIdx.from(core.RING_CURSOR_MAX)
+    ).tag() == core.KernelErr.Ok.tag()
+    assert core.ring_push(kmem, core.RING_SQ_OFF, 1 as UInt64, 2 as UInt64).tag()
+    == core.KernelErr.RingFull.tag()
+    assert core.ring_mpsc_try_claim(kmem, core.RING_SQ_OFF) == core.RING_CLAIM_NONE
+    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
+    assert core.ring_get_tail(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
+    assert core.ring_get_claim_tail(kmem, core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
+
     free_buf(kmem_raw)
 }
 
