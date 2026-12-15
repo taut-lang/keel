@@ -1,6 +1,6 @@
-// Keel Microkernel — Formally Verified Read-Only `.rodata` RamFS & Shell Parser Bounds (M2)
-// Zero kernel heap (`@mem.no_heap`), strict path-traversal rejection (`..`, non-leading `/`,
-// control bytes, oversized paths -> `KernelErr.InvalidPath`), and Lean 4 verified bounds.
+// Keel Core (Tier 0) — Formally Verified Read-Only `.rodata` RamFS & Shell Parser Bounds
+// Zero kernel heap (`@mem.no_heap`), static-profile agnostic (`keel-bare` & `keel-micro`),
+// strict path-traversal rejection (`..`, non-leading `/`, `/.`, `//`, control bytes -> `KernelErr.InvalidPath`).
 
 import std.mem
 import std.verify
@@ -11,7 +11,7 @@ pub const RAMFS_MAX_READ_LEN UInt64 = 512 as UInt64
 pub const SHELL_MAX_LINE_LEN UInt64 = 128 as UInt64
 
 // ============================================================================
-// Pure Formally Verified RamFS Path & User-Copy Bounds (`@verify.checkfree` + Lean 4)
+// Pure Formally Verified RamFS Path & Shell Bounds (`@verify.checkfree` + Lean 4)
 // ============================================================================
 
 @mem.no_heap
@@ -56,17 +56,6 @@ pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
         && !(prev == (46 as UInt8) && cur == (46 as UInt8))
         && !(prev == (47 as UInt8) && cur == (47 as UInt8))
         && !(prev == (47 as UInt8) && cur == (46 as UInt8))
-}
-
-// Combined user-buffer copy safety predicate (CWE-119/190/787):
-// requires non-zero bounded `len <= max_cap`, zero 48-bit VA wrap, and containment in `[u_lo, u_hi)`.
-@mem.no_heap
-@verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_copy_user_bounds_sound")
-pub pure fn copy_user_bounds_ok(ptr UInt64, len UInt64, max_cap UInt64, u_lo UInt64, u_hi UInt64) Bool
-    ensures !result || (len <= max_cap && user_buf_in_range(ptr, len, u_lo, u_hi))
-{
-    len <= max_cap && user_buf_in_range(ptr, len, u_lo, u_hi)
 }
 
 // Pure verified shell line-buffer parser bounds (`user/ksh.taut` 128-byte fixed stack line):
@@ -135,18 +124,18 @@ pub pure fn ramfs_entry_body(idx Int) Ptr[UInt8]
     requires idx >= 0 && idx < 4
 {
     if idx == 0 {
-        c"Welcome to Keel M2 — Formally Verified Zero-Heap Capability Microkernel (Pure Taut + Zero-LLVM Kova).\nType `help`, `cat /proc/proofs`, or `audit` to test live exploit rejection!\n"
+        c"Welcome to Keel M2/M3 — Formally Verified Zero-Heap 3-Tier OS (keel-core + keel-bare + keel-micro).\nType `help`, `cat /proc/proofs`, `sched`, `ring`, or `audit` to test live exploit rejection!\n"
     } else if idx == 1 {
-        c"Keel OS 0.2.0 (M2) | Targets: riscv64 Sv39 U-mode & aarch64 EL1-Stage1 EL0 | Heap: 0 B (@mem.no_heap)\n"
+        c"Keel OS 0.3.0 (M3-Tiered) | Profiles: keel-bare (no-MMU) & keel-micro (Sv39/EL1-Stage1) | Heap: 0 B\n"
     } else if idx == 2 {
-        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 55/55\nTier-2 ModelCheck: 18/18 exhaustive BFS (9 safety + 9 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 75/75 obls/target (0 stripped), 38 RV64 + 38 A64 + 175 metatheory = 251 clean\n"
+        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 69/69\nTier-2 ModelCheck: 22/22 exhaustive BFS (11 safety + 11 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 97/97 obls/target (0 stripped), 53 RV64 + 53 A64 + 207 metatheory = 313 clean\n"
     } else {
-        c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: --strict-overflow + wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass: Sv39 & AArch64 PXN/UXN PTE proofs\n"
+        c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: --strict-overflow + wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + SchedContext + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass & Ring Wrap Corruption: Sv39/A64 PTE + SharedRing proofs\n"
     }
 }
 
 @mem.no_heap
-fn cstr_len_bounded(s Ptr[UInt8], cap UInt64) UInt64
+pub fn cstr_len_bounded(s Ptr[UInt8], cap UInt64) UInt64
     requires cap <= (512 as UInt64)
     ensures result <= cap
 {
@@ -170,7 +159,7 @@ fn cstr_len_bounded(s Ptr[UInt8], cap UInt64) UInt64
 }
 
 @mem.no_heap
-fn ramfs_kbuf_matches_entry(kbuf_addr UInt64, path_len UInt64, idx Int) Bool
+pub fn ramfs_kbuf_matches_entry(kbuf_addr UInt64, path_len UInt64, idx Int) Bool
     requires idx >= 0 && idx < 4
     requires path_len >= (2 as UInt64) && path_len <= (64 as UInt64)
 {
@@ -200,32 +189,17 @@ fn ramfs_kbuf_matches_entry(kbuf_addr UInt64, path_len UInt64, idx Int) Bool
     true
 }
 
-// Single-copy TOCTOU-free user path validation & lookup (KEEL-06 / CWE-367):
-// copies the `<= 64`-byte path from user memory ONCE into the static kernel-private
-// `.bss` scratch buffer (`kmem[RAMFS_KPATH_OFF..+8]`), then validates (`..`, `//`, `/.`,
-// non-leading `/`, bad chars) and looks up strictly from that kernel-owned copy (zero double-fetch!).
+// Flat-address profile-agnostic path validator & lookup (used directly by `keel-bare` and by
+// `kernel/ramfs_user.taut` after single-copying user path bytes into kernel-private `.bss`!).
 //   `0..3` -> matched entry index
 //   `-1`   -> valid path, file not found (`KernelErr.NotFound`)
 //   `-2`   -> invalid / traversal path (`KernelErr.InvalidPath`)
 @mem.no_heap
-pub fn ramfs_validate_and_lookup_user(kmem MutPtr[UInt64], path_ptr UInt64, path_len UInt64) Int
+pub fn ramfs_validate_and_lookup_flat(kbuf_addr UInt64, path_len UInt64) Int
     ensures result >= -2 && result < 4
 {
     if !ramfs_path_len_ok(path_len) {
         return -2
-    }
-    let kbuf_addr = wrapping { (kmem as UInt64) + ((RAMFS_KPATH_OFF as UInt64) * (8 as UInt64)) }
-    var c UInt64 = 0 as UInt64
-    while c < path_len && c < (64 as UInt64)
-        invariant c <= (64 as UInt64)
-        decreases 64 - (c as Int)
-    {
-        let ub = arch_read_user_u8(wrapping { path_ptr + c })
-        unsafe {
-            let dst = wrapping { kbuf_addr + c } as MutPtr[UInt8]
-            dst.write_volatile(ub)
-        }
-        c = c + (1 as UInt64)
     }
     var prev UInt8 = 0 as UInt8
     var i UInt64 = 0 as UInt64
@@ -259,57 +233,4 @@ pub fn ramfs_validate_and_lookup_user(kmem MutPtr[UInt64], path_ptr UInt64, path
         idx = idx + 1
     }
     -1
-}
-
-// Copies RamFS entry `idx` into a pre-validated writable user buffer `[dst_user, dst_user + max_len)`.
-@mem.no_heap
-pub fn ramfs_copy_entry_to_user(idx Int, dst_user UInt64, max_len UInt64) UInt64
-    requires idx >= 0 && idx < 4
-    requires max_len <= (512 as UInt64)
-    ensures result <= max_len
-{
-    let body = ramfs_entry_body(idx)
-    let body_len = cstr_len_bounded(body, 512 as UInt64)
-    let to_copy = if body_len < max_len { body_len } else { max_len }
-    let body_base = body as UInt64
-    var i UInt64 = 0 as UInt64
-    while i < to_copy && i < (512 as UInt64)
-        invariant i <= to_copy && i <= (512 as UInt64)
-        decreases 512 - (i as Int)
-    {
-        var ch UInt8 = 0 as UInt8
-        unsafe {
-            let p = wrapping { body_base + i } as Ptr[UInt8]
-            ch = p.read()
-        }
-        arch_write_user_u8(wrapping { dst_user + i }, ch)
-        i = i + (1 as UInt64)
-    }
-    i
-}
-
-// Writes newline-separated list of all RamFS paths into a pre-validated writable user buffer.
-@mem.no_heap
-pub fn ramfs_list_to_user(dst_user UInt64, max_len UInt64) UInt64
-    requires max_len <= (512 as UInt64)
-    ensures result <= max_len
-{
-    let listing = c"/etc/motd\n/etc/version\n/proc/proofs\n/proc/cve_shield\n"
-    let list_len = cstr_len_bounded(listing, 512 as UInt64)
-    let to_copy = if list_len < max_len { list_len } else { max_len }
-    let base = listing as UInt64
-    var i UInt64 = 0 as UInt64
-    while i < to_copy && i < (512 as UInt64)
-        invariant i <= to_copy && i <= (512 as UInt64)
-        decreases 512 - (i as Int)
-    {
-        var ch UInt8 = 0 as UInt8
-        unsafe {
-            let p = wrapping { base + i } as Ptr[UInt8]
-            ch = p.read()
-        }
-        arch_write_user_u8(wrapping { dst_user + i }, ch)
-        i = i + (1 as UInt64)
-    }
-    i
 }

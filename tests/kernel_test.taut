@@ -83,12 +83,21 @@ fn test_types_distinct_and_native_enum_tags() {
     assert kernel.SyscallOp.IpcRecv.tag() == (3 as UInt8)
     assert kernel.SyscallOp.GetTaskId.tag() == (5 as UInt8)
     assert kernel.SyscallOp.Exit.tag() == (6 as UInt8)
-    assert kernel.CapKind.COUNT == 9
+    assert kernel.CapKind.COUNT == 11
     assert kernel.CapKind.Introspect.tag() == (8 as UInt8)
-    assert kernel.SyscallOp.COUNT == 16
+    assert kernel.CapKind.SchedContext.tag() == (9 as UInt8)
+    assert kernel.CapKind.SharedRing.tag() == (10 as UInt8)
+    assert kernel.SyscallOp.COUNT == 20
+    assert kernel.SyscallOp.SchedInfo.tag() == (16 as UInt8)
+    assert kernel.SyscallOp.RingStats.tag() == (17 as UInt8)
+    assert kernel.SyscallOp.RingSubmit.tag() == (18 as UInt8)
+    assert kernel.SyscallOp.RingComplete.tag() == (19 as UInt8)
     assert kernel.TaskState.COUNT == 6
-    assert kernel.KernelErr.COUNT == 15
+    assert kernel.KernelErr.COUNT == 18
     assert kernel.KernelErr.LineTooLong.tag() == (14 as UInt8)
+    assert kernel.KernelErr.BudgetExhausted.tag() == (15 as UInt8)
+    assert kernel.KernelErr.RingFull.tag() == (16 as UInt8)
+    assert kernel.KernelErr.RingEmpty.tag() == (17 as UInt8)
     assert kernel.CapKind.Ramfs.tag() == (6 as UInt8)
     assert kernel.CapKind.Power.tag() == (7 as UInt8)
     assert kernel.SyscallOp.ConsoleRead.tag() == (7 as UInt8)

@@ -1,0 +1,437 @@
+// Keel Core & Microkernel — Tier 2 Exhaustive State-Space Model Checking (M3 Tiered OS Models 9..10)
+//
+// Models 2 new Tier-0/Tier-2 safety protocols + 2 fault-injected negative controls (4/4 models):
+//   9.  MCS `SchedContext` Capability Protocol (budget<=period, fail-closed BudgetExhausted,
+//       period-gated refill, monotonic bandwidth attenuation + overrun fault)
+//   10. Zero-Copy `SharedRing` SPSC/MPSC Channel across 32-bit `0xFFFFFFFF -> 0` Wraparound
+//       (wrap-safe count conservation, MPSC two-phase claim disjointness, full/empty non-corruption
+//       + full-overwrite fault)
+
+import std.verify
+import kernel
+
+// ============================================================================
+// Model 9 (M3): MCS `SchedContext` Time-Budget, Refill & Monotonic Delegation
+// ============================================================================
+
+pub enum SchedCtxEvent {
+    Charge25,
+    Charge50,
+    ChargeOverrunAttempt,
+    RefillEarlyAttempt,
+    RefillFullPeriod,
+    DeriveChildMono,
+    DeriveChildShorterPeriodAttempt,
+    FaultChargePastBudget,
+}
+
+pub record SchedCtxModelState {
+    parent_budget UInt64
+    parent_period UInt64
+    consumed      UInt64
+    refills       Int
+    saw_exhaust   Bool
+    child_live    Bool
+    child_budget  UInt64
+    child_period  UInt64
+    overrun_bug   Bool
+}
+
+pub pure fn init_sched_ctx_model() SchedCtxModelState {
+    SchedCtxModelState {
+        parent_budget = 100 as UInt64,
+        parent_period = 1000 as UInt64,
+        consumed = 0 as UInt64,
+        refills = 0,
+        saw_exhaust = false,
+        child_live = false,
+        child_budget = 0 as UInt64,
+        child_period = 0 as UInt64,
+        overrun_bug = false,
+    }
+}
+
+pub pure fn sched_ctx_safe_events(s SchedCtxModelState) List[SchedCtxEvent] {
+    discard s
+    [
+        SchedCtxEvent.Charge25,
+        SchedCtxEvent.Charge50,
+        SchedCtxEvent.ChargeOverrunAttempt,
+        SchedCtxEvent.RefillEarlyAttempt,
+        SchedCtxEvent.RefillFullPeriod,
+        SchedCtxEvent.DeriveChildMono,
+        SchedCtxEvent.DeriveChildShorterPeriodAttempt,
+    ]
+}
+
+pub pure fn sched_ctx_fault_events(s SchedCtxModelState) List[SchedCtxEvent] {
+    discard s
+    [
+        SchedCtxEvent.Charge50,
+        SchedCtxEvent.RefillFullPeriod,
+        SchedCtxEvent.FaultChargePastBudget,
+    ]
+}
+
+pub pure fn inv_sched_budget_bound(s SchedCtxModelState) Bool {
+    kernel.sched_ctx_state_valid(s.parent_budget, s.parent_period, s.consumed) && !s.overrun_bug
+}
+
+pub pure fn inv_sched_child_utilization_mono(s SchedCtxModelState) Bool {
+    if !s.child_live {
+        true
+    } else {
+        kernel.sched_ctx_attenuated_ok(s.parent_budget, s.parent_period, s.child_budget, s.child_period)
+    }
+}
+
+pub pure fn witness_sched_exhaust_refill_derive(s SchedCtxModelState) Bool {
+    s.saw_exhaust && s.refills >= 1 && s.child_live && s.consumed == (0 as UInt64)
+}
+
+@verify.model_check(
+    name = "keel_sched_ctx_safe",
+    init = init_sched_ctx_model,
+    events = sched_ctx_safe_events,
+    invariants = [inv_sched_budget_bound, inv_sched_child_utilization_mono],
+    witnesses = [witness_sched_exhaust_refill_derive],
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_sched_ctx_fault_overrun",
+    baseline = keel_sched_ctx_safe,
+    fault_action = FaultChargePastBudget,
+    init = init_sched_ctx_model,
+    events = sched_ctx_fault_events,
+    invariants = [inv_sched_budget_bound, inv_sched_child_utilization_mono],
+    expect_violation = "inv_sched_budget_bound",
+    max_states = 512
+)
+impl StateMachine for SchedCtxModelState {
+    type Event = SchedCtxEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev SchedCtxEvent) Result[SchedCtxModelState, ModelReject] {
+        match ev {
+            SchedCtxEvent.Charge25 => {
+                let dec = kernel.sched_ctx_decide_charge(
+                    self.parent_budget,
+                    self.parent_period,
+                    self.consumed,
+                    25 as UInt64
+                )
+                if dec == kernel.SchedChargeDecision.Charged {
+                    let next_c = kernel.sched_ctx_next_consumed(
+                        self.parent_budget,
+                        self.parent_period,
+                        self.consumed,
+                        25 as UInt64
+                    )
+                    Ok(SchedCtxModelState { ..self, consumed = next_c })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SchedCtxEvent.Charge50 => {
+                let dec = kernel.sched_ctx_decide_charge(
+                    self.parent_budget,
+                    self.parent_period,
+                    self.consumed,
+                    50 as UInt64
+                )
+                if dec == kernel.SchedChargeDecision.Charged {
+                    let next_c = kernel.sched_ctx_next_consumed(
+                        self.parent_budget,
+                        self.parent_period,
+                        self.consumed,
+                        50 as UInt64
+                    )
+                    Ok(SchedCtxModelState { ..self, consumed = next_c })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SchedCtxEvent.ChargeOverrunAttempt => {
+                if self.saw_exhaust {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let dec = kernel.sched_ctx_decide_charge(
+                        self.parent_budget,
+                        self.parent_period,
+                        self.consumed,
+                        50 as UInt64
+                    )
+                    if dec == kernel.SchedChargeDecision.BudgetExhausted {
+                        Ok(SchedCtxModelState { ..self, saw_exhaust = true })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            SchedCtxEvent.RefillEarlyAttempt => {
+                // Elapsed 999 < period 1000 MUST be rejected by `sched_ctx_can_refill`!
+                if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 999 as UInt64) {
+                    Ok(SchedCtxModelState { ..self, overrun_bug = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SchedCtxEvent.RefillFullPeriod => {
+                if self.refills >= 2 || self.consumed == (0 as UInt64) {
+                    Err(ModelReject.Disabled)
+                } else if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 1000 as UInt64) {
+                    Ok(SchedCtxModelState { ..self, consumed = 0 as UInt64, refills = self.refills + 1 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SchedCtxEvent.DeriveChildMono => {
+                if self.child_live || !kernel.sched_ctx_params_valid(self.parent_budget, self.parent_period) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Request budget=150 (> parent 100) over period=2000 -> monotonically clamped to 100/2000!
+                    let cb = kernel.sched_ctx_attenuate_budget(
+                        self.parent_budget,
+                        self.parent_period,
+                        150 as UInt64,
+                        2000 as UInt64
+                    )
+                    if cb > (0 as UInt64) {
+                        Ok(SchedCtxModelState { ..self, child_live = true, child_budget = cb, child_period = 2000 as UInt64 })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            SchedCtxEvent.DeriveChildShorterPeriodAttempt => {
+                if !kernel.sched_ctx_params_valid(self.parent_budget, self.parent_period) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Requesting shorter period (500 < 1000) MUST return 0 (denied)!
+                    let cb = kernel.sched_ctx_attenuate_budget(
+                        self.parent_budget,
+                        self.parent_period,
+                        50 as UInt64,
+                        500 as UInt64
+                    )
+                    if cb != (0 as UInt64) {
+                        Ok(SchedCtxModelState { ..self, overrun_bug = true })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            SchedCtxEvent.FaultChargePastBudget => {
+                // Negative-control bug: bypass `sched_ctx_decide_charge` and charge past budget!
+                Ok(SchedCtxModelState { ..self, consumed = 125 as UInt64, overrun_bug = true })
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 10 (M3): Zero-Copy `SharedRing` SPSC/MPSC Wraparound Channel Protocol
+// ============================================================================
+
+pub enum SharedRingEvent {
+    PushEntry,
+    MpscClaimSlot,
+    MpscCommitClaim,
+    PopEntry,
+    RejectPushWhenFull,
+    RejectPopWhenEmpty,
+    FaultPushWhenFull,
+}
+
+pub record SharedRingModelState {
+    head        UInt64
+    tail        UInt64
+    claim_tail  UInt64
+    model_count UInt64
+    in_flight   UInt64
+    total_ops   Int
+    wrapped     Bool
+    mpsc_used   Bool
+    corrupted   Bool
+}
+
+// Seeds ring right before the 32-bit `0xFFFFFFFF -> 0` rollover boundary!
+pub pure fn init_shared_ring_model() SharedRingModelState {
+    SharedRingModelState {
+        head = 0xFFFFFFFE as UInt64,
+        tail = 0xFFFFFFFE as UInt64,
+        claim_tail = 0xFFFFFFFE as UInt64,
+        model_count = 0 as UInt64,
+        in_flight = 0 as UInt64,
+        total_ops = 0,
+        wrapped = false,
+        mpsc_used = false,
+        corrupted = false,
+    }
+}
+
+pub pure fn shared_ring_safe_events(s SharedRingModelState) List[SharedRingEvent] {
+    discard s
+    [
+        SharedRingEvent.PushEntry,
+        SharedRingEvent.MpscClaimSlot,
+        SharedRingEvent.MpscCommitClaim,
+        SharedRingEvent.PopEntry,
+        SharedRingEvent.RejectPushWhenFull,
+        SharedRingEvent.RejectPopWhenEmpty,
+    ]
+}
+
+pub pure fn shared_ring_fault_events(s SharedRingModelState) List[SharedRingEvent] {
+    discard s
+    [
+        SharedRingEvent.PushEntry,
+        SharedRingEvent.PopEntry,
+        SharedRingEvent.FaultPushWhenFull,
+    ]
+}
+
+pub pure fn inv_ring_count_conservation(s SharedRingModelState) Bool {
+    kernel.ring_state_valid(s.head, s.tail)
+        && kernel.ring_count_raw(s.head, s.tail) == s.model_count
+        && !s.corrupted
+}
+
+pub pure fn inv_ring_mpsc_bounded(s SharedRingModelState) Bool {
+    s.model_count <= (16 as UInt64)
+        && s.in_flight <= (16 as UInt64)
+        && kernel.ring_count_raw(s.tail, s.claim_tail) == s.in_flight
+        && (s.model_count + s.in_flight) <= (16 as UInt64)
+}
+
+pub pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
+    s.wrapped && s.mpsc_used && s.model_count == (0 as UInt64) && s.in_flight == (0 as UInt64)
+}
+
+@verify.model_check(
+    name = "keel_shared_ring_safe",
+    init = init_shared_ring_model,
+    events = shared_ring_safe_events,
+    invariants = [inv_ring_count_conservation, inv_ring_mpsc_bounded],
+    witnesses = [witness_ring_wraparound_and_mpsc],
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_shared_ring_fault_overwrite",
+    baseline = keel_shared_ring_safe,
+    fault_action = FaultPushWhenFull,
+    init = init_shared_ring_model,
+    events = shared_ring_fault_events,
+    invariants = [inv_ring_count_conservation, inv_ring_mpsc_bounded],
+    expect_violation = "inv_ring_count_conservation",
+    max_states = 512
+)
+impl StateMachine for SharedRingModelState {
+    type Event = SharedRingEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev SharedRingEvent) Result[SharedRingModelState, ModelReject] {
+        match ev {
+            SharedRingEvent.PushEntry => {
+                // Single-step SPSC push (requires no uncommitted MPSC claims ahead of tail)
+                if self.total_ops >= 8 || self.in_flight != (0 as UInt64) || self.model_count >= (16 as UInt64) {
+                    Err(ModelReject.Disabled)
+                } else if kernel.ring_can_push(self.head, self.tail)
+                    && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
+                {
+                    let slot = kernel.ring_slot_raw(self.tail)
+                    let next_t = kernel.ring_next_pos(self.tail)
+                    let did_wrap = self.wrapped || next_t == (0 as UInt64)
+                    if slot >= (16 as UInt64) {
+                        Ok(SharedRingModelState { ..self, corrupted = true })
+                    } else {
+                        Ok(SharedRingModelState {
+                                ..self,
+                                tail = next_t,
+                                claim_tail = next_t,
+                                model_count = self.model_count + (1 as UInt64),
+                                total_ops = self.total_ops + 1,
+                                wrapped = did_wrap,
+                        })
+                    }
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SharedRingEvent.MpscClaimSlot => {
+                if self.total_ops >= 8 || self.in_flight >= (2 as UInt64) {
+                    Err(ModelReject.Disabled)
+                } else if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
+                    let next_c = kernel.ring_next_pos(self.claim_tail)
+                    let did_wrap = self.wrapped || next_c == (0 as UInt64)
+                    Ok(SharedRingModelState {
+                            ..self,
+                            claim_tail = next_c,
+                            in_flight = self.in_flight + (1 as UInt64),
+                            total_ops = self.total_ops + 1,
+                            wrapped = did_wrap,
+                            mpsc_used = true,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SharedRingEvent.MpscCommitClaim => {
+                if self.in_flight == (0 as UInt64) || self.model_count >= (16 as UInt64)
+                    || !kernel.ring_can_push(self.head, self.tail) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let next_t = kernel.ring_next_pos(self.tail)
+                    let did_wrap = self.wrapped || next_t == (0 as UInt64)
+                    Ok(SharedRingModelState {
+                            ..self,
+                            tail = next_t,
+                            model_count = self.model_count + (1 as UInt64),
+                            in_flight = self.in_flight - (1 as UInt64),
+                            wrapped = did_wrap,
+                    })
+                }
+            },
+            SharedRingEvent.PopEntry => {
+                if self.model_count > (0 as UInt64) && kernel.ring_can_pop(self.head, self.tail) {
+                    let next_h = kernel.ring_next_pos(self.head)
+                    let did_wrap = self.wrapped || next_h == (0 as UInt64)
+                    Ok(SharedRingModelState {
+                            ..self,
+                            head = next_h,
+                            model_count = self.model_count - (1 as UInt64),
+                            wrapped = did_wrap,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SharedRingEvent.RejectPushWhenFull => {
+                // Full boundary check: if distance == 16 across wraparound (`head=0xFFFFFFF0, tail=0`), push MUST be rejected!
+                if kernel.ring_can_push(0xFFFFFFF0 as UInt64, 0 as UInt64) {
+                    Ok(SharedRingModelState { ..self, corrupted = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SharedRingEvent.RejectPopWhenEmpty => {
+                if self.model_count == (0 as UInt64) && kernel.ring_can_pop(self.head, self.tail) {
+                    Ok(SharedRingModelState { ..self, corrupted = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            SharedRingEvent.FaultPushWhenFull => {
+                // Negative-control bug: push past capacity 16 overwriting unread head slot!
+                Ok(SharedRingModelState {
+                        ..self,
+                        head = 0xFFFFFFF0 as UInt64,
+                        tail = 1 as UInt64,
+                        claim_tail = 1 as UInt64,
+                        model_count = 17 as UInt64,
+                        corrupted = true,
+                })
+            },
+        }
+    }
+}

@@ -1,11 +1,11 @@
-// Keel Microkernel — Core Nominal Types, Compact Tag Enums & Static Arena Layout (M2)
-// Strictly zero kernel heap (`@mem.no_heap`) across RISC-V 64 and AArch64.
+// Keel Core (Tier 0) — Shared Nominal Types, Compact Tag Enums & Static Arena Layout
+// Strictly zero kernel heap (`@mem.no_heap`) and static-profile agnostic (shared by `keel-bare` & `keel-micro`).
 // Uses native D-60 `@ffi.repr` `.tag()` directly inside `@mem.no_heap` (DEF-63/DEF-64 closed).
 
 import std.ffi
 import std.mem
 
-// Nominal zero-cost kernel identifiers and address spaces (D-54).
+// Nominal zero-cost kernel identifiers, address spaces, MCS contexts, and ring indices (D-54).
 @distinct
 @derive(Eq, Ord)
 pub type PhysAddr = UInt64
@@ -34,6 +34,14 @@ pub type EndpointId = UInt64
 @derive(Eq, Ord)
 pub type Asid = UInt64
 
+@distinct
+@derive(Eq, Ord)
+pub type SchedCtxId = UInt64
+
+@distinct
+@derive(Eq, Ord)
+pub type RingIdx = UInt64
+
 // Compact 1-byte kernel enumerations (D-60: auto-synthesized `@mem.no_heap` `.tag()`,
 // with uncalled `from_tag`/`name` derives cleanly pruned under `--lib obj --no-runtime`).
 @ffi.repr(UInt8)
@@ -47,6 +55,8 @@ pub enum CapKind {
     Ramfs = 6,
     Power = 7,
     Introspect = 8,
+    SchedContext = 9,
+    SharedRing = 10,
 }
 
 @ffi.repr(UInt8)
@@ -67,6 +77,10 @@ pub enum SyscallOp {
     Halt = 13,
     CapDerive = 14,
     CapRevoke = 15,
+    SchedInfo = 16,
+    RingStats = 17,
+    RingSubmit = 18,
+    RingComplete = 19,
 }
 
 @ffi.repr(UInt8)
@@ -96,6 +110,9 @@ pub enum KernelErr {
     InvalidPath = 12,
     NotFound = 13,
     LineTooLong = 14,
+    BudgetExhausted = 15,
+    RingFull = 16,
+    RingEmpty = 17,
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).
@@ -118,16 +135,22 @@ pub const FRAME_BITMAP_WORDS Int = 4
 pub const MAX_CAPS Int = 64
 pub const MAX_TASKS Int = 16
 pub const MAX_ENDPOINTS Int = 16
+pub const MAX_SCHED_CTXS Int = 16
+pub const RING_CAP UInt64 = 16 as UInt64
+pub const RING_MASK UInt64 = 15 as UInt64
 
-// Static 8 KiB (1024 x UInt64 words) kernel state arena layout in `.bss` (16 KiB reserved in linker.ld):
-//   [0..8)     Frame allocator header + 4-word bitmap (256 frames)
-//   [8..264)   CSpace table: 64 slots x 4 words (meta, obj_id, badge, parent_slot)
-//   [264..392) Task table:   16 tasks x 8 words (state, prio, asid, badge_rx, msg0..msg3)
-//   [392..520) Endpoint tbl: 16 eps   x 8 words (state, waiter_tid, sender_tid, pending_badge, buf0..buf3)
-//   [520..536) Task pending endpoint table: 16 tasks x 1 word (`NO_EP` or `0..15`)
-//   [536..544) M1/M2 Trap/Syscall telemetry & UART framing state (syscalls, cap_denies, bad_ptrs, exit, bad_paths, cr_pending, discard_eol, uart_tx_drops)
-//   [544..552) Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer (KEEL-06 TOCTOU guard)
-//   [552..1024) Reserved for future M3 timer/IRQ counters
+// Static 8 KiB (1024 x UInt64 words) kernel state arena layout in `.bss`:
+//   [0..8)      Frame allocator header + 4-word bitmap (256 frames)
+//   [8..264)    CSpace table: 64 slots x 4 words (meta, obj_id, badge, link[owner|parent])
+//   [264..392)  Task table:   16 tasks x 8 words (state, prio, asid, badge_rx, msg0..msg3)
+//   [392..520)  Endpoint tbl: 16 eps   x 8 words (state, waiter_tid, sender_tid, pending_badge, buf0..buf3)
+//   [520..536)  Task pending endpoint table: 16 tasks x 1 word (`NO_EP` or `0..15`)
+//   [536..544)  M1/M2 Trap/Syscall telemetry & UART framing state
+//   [544..552)  Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer (KEEL-06 TOCTOU guard)
+//   [552..632)  M3 MCS SchedContext table: 16 contexts x 5 words (valid, budget, period, consumed, refills)
+//   [632..668)  M3 Zero-copy SharedRing SQ: 4 header words (head, tail, flags, claim_tail) + 16x2 entry words
+//   [668..704)  M3 Zero-copy SharedRing CQ: 4 header words (head, tail, flags, claim_tail) + 16x2 entry words
+//   [704..1024) Reserved for Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES UInt64 = 8192 as UInt64
 
@@ -158,6 +181,15 @@ pub const STAT_CONSOLE_DISCARD_EOL Int = 542
 pub const STAT_UART_TX_DROPS Int = 543
 // Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer in `.bss` (KEEL-06 TOCTOU guard).
 pub const RAMFS_KPATH_OFF Int = 544
+
+// M3 MCS SchedContext static table layout in `.bss` (words [552..632)).
+pub const SCHED_CTX_TABLE_OFF Int = 552
+pub const SCHED_CTX_STRIDE Int = 5
+
+// M3 Zero-Copy SharedRing Submission & Completion channel layout in `.bss` (words [632..704)).
+pub const RING_SQ_OFF Int = 632
+pub const RING_CQ_OFF Int = 668
+pub const RING_STRIDE Int = 36
 
 // Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
 pub const BOOT_INFO_WORDS Int = 24

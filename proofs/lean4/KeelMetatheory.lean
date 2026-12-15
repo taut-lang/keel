@@ -2520,3 +2520,362 @@ theorem keel_discharge_a64_console_line_classify_byte_ensures_1 :
         · split
           · split <;> (left; decide)
           · left; decide
+
+
+-- ============================================================================
+-- 14. M3 Tiered OS: MCS `SchedContext` & Zero-Copy `SharedRing` Metatheory
+-- ============================================================================
+
+theorem keel_sched_ctx_params_valid_sound (budget period : Int) :
+    sched_ctx_params_valid budget period = true ↔
+      (period > 0 ∧ period ≤ SCHED_MAX_TICKS ∧ budget > 0 ∧ budget ≤ period) := by
+  dsimp only [sched_ctx_params_valid]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  constructor
+  · intro h; exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+  · intro h; exact ⟨⟨⟨h.1, h.2.1⟩, h.2.2.1⟩, h.2.2.2⟩
+
+theorem keel_sched_ctx_state_valid_sound (budget period consumed : Int) :
+    sched_ctx_state_valid budget period consumed = true ↔
+      (sched_ctx_params_valid budget period = true ∧ consumed ≤ budget) := by
+  dsimp only [sched_ctx_state_valid]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+
+theorem keel_sched_ctx_charge_preserves_budget_bound (budget period consumed delta : Int)
+    (h : sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.Charged) :
+    sched_ctx_state_valid budget period consumed = true ∧
+      delta > 0 ∧ delta ≤ SCHED_MAX_TICKS ∧ consumed + delta ≤ budget := by
+  dsimp only [sched_ctx_decide_charge] at h
+  split at h
+  · cases h
+  · next h1 =>
+    split at h
+    · cases h
+    · next h2 =>
+      have hsv : sched_ctx_state_valid budget period consumed = true := by
+        cases hc : sched_ctx_state_valid budget period consumed <;> simp_all
+      have hdpos : delta > 0 := by
+        cases Decidable.em (delta > 0) with
+        | inl hp => exact hp
+        | inr hnp => exact False.elim (h1 (Or.inr hnp))
+      exact ⟨hsv, hdpos, by omega, by omega⟩
+
+theorem keel_sched_ctx_charge_exhausted_preempts (budget period consumed delta : Int)
+    (hsv : sched_ctx_state_valid budget period consumed = true)
+    (hexh : consumed = budget)
+    (hd : delta > 0) :
+    sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.BudgetExhausted := by
+  have hp := (keel_sched_ctx_params_valid_sound budget period).mp
+    ((keel_sched_ctx_state_valid_sound budget period consumed).mp hsv).1
+  dsimp only [sched_ctx_decide_charge]
+  split
+  · next hbad =>
+    exfalso
+    rcases hbad with (((hbad | hbad) | hbad) | hbad)
+    · exact hbad hsv
+    · omega
+    · omega
+    · exact hbad hd
+  · split
+    · rfl
+    · next h2 =>
+      exfalso
+      exact h2 (Or.inr (by omega))
+
+theorem keel_sched_ctx_next_consumed_bound (budget period consumed delta : Int)
+    (_h_req_0 : sched_ctx_state_valid budget period consumed = true)
+    (h_req_1 : (delta > 0 ∧ delta ≤ SCHED_MAX_TICKS) ∧ consumed + delta ≤ budget) :
+    sched_ctx_next_consumed budget period consumed delta ≤ budget ∧
+      sched_ctx_next_consumed budget period consumed delta = consumed + delta := by
+  dsimp only [sched_ctx_next_consumed]
+  exact ⟨h_req_1.2, rfl⟩
+
+theorem keel_sched_ctx_refill_requires_full_period (budget period elapsed : Int) :
+    sched_ctx_can_refill budget period elapsed = true ↔
+      (sched_ctx_params_valid budget period = true ∧ elapsed ≥ period) := by
+  dsimp only [sched_ctx_can_refill]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+
+theorem keel_sched_ctx_attenuate_monotonic_utilization
+    (parent_budget parent_period req_budget req_period : Int)
+    (hp : sched_ctx_params_valid parent_budget parent_period = true)
+    (hnonzero : sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period ≠ 0) :
+    let cb := sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period
+    cb > 0 ∧ cb ≤ parent_budget ∧ req_period ≥ parent_period ∧ req_period ≤ SCHED_MAX_TICKS ∧
+      cb ≤ req_budget ∧ cb ≤ req_period ∧ cb * parent_period ≤ parent_budget * req_period := by
+  have hpv := (keel_sched_ctx_params_valid_sound parent_budget parent_period).mp hp
+  dsimp only [sched_ctx_attenuate_budget] at hnonzero ⊢
+  split at hnonzero
+  · exact False.elim (hnonzero rfl)
+  · next hrej =>
+    simp only [hrej, ite_false]
+    have hrb : req_budget > 0 := by
+      cases Decidable.em (req_budget > 0) with
+      | inl hpos => exact hpos
+      | inr hnp => exact False.elim (hrej (Or.inl (Or.inl hnp)))
+    have hrp_ge : req_period ≥ parent_period := by
+      cases Decidable.em (req_period < parent_period) with
+      | inl hlt => exact False.elim (hrej (Or.inl (Or.inr hlt)))
+      | inr hge => omega
+    have hrp_le : req_period ≤ SCHED_MAX_TICKS := by
+      cases Decidable.em (req_period > SCHED_MAX_TICKS) with
+      | inl hgt => exact False.elim (hrej (Or.inr hgt))
+      | inr hle => omega
+    split
+    · next hle =>
+      have h1 : req_budget * parent_period ≤ parent_budget * parent_period :=
+        Int.mul_le_mul_of_nonneg_right hle (by omega)
+      have h2 : parent_budget * parent_period ≤ parent_budget * req_period :=
+        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+      exact ⟨hrb, hle, hrp_ge, hrp_le, Int.le_refl _, by omega, Int.le_trans h1 h2⟩
+    · next hgt =>
+      have h2 : parent_budget * parent_period ≤ parent_budget * req_period :=
+        Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+      exact ⟨hpv.2.2.1, Int.le_refl _, hrp_ge, hrp_le, by omega, by omega, h2⟩
+
+theorem keel_sched_ctx_attenuated_ok_sound
+    (parent_budget parent_period child_budget child_period : Int) :
+    sched_ctx_attenuated_ok parent_budget parent_period child_budget child_period = true →
+      sched_ctx_params_valid parent_budget parent_period = true ∧
+        sched_ctx_params_valid child_budget child_period = true ∧
+        child_budget ≤ parent_budget ∧
+        child_period ≥ parent_period ∧
+        child_budget * parent_period ≤ parent_budget * child_period := by
+  intro h
+  dsimp only [sched_ctx_attenuated_ok] at h
+  split at h
+  · simp at h
+  · next hok =>
+    have hmul : child_budget * parent_period ≤ parent_budget * child_period := by
+      simpa [decide_eq_true_eq] using h
+    have hp : sched_ctx_params_valid parent_budget parent_period = true := by
+      cases hc : sched_ctx_params_valid parent_budget parent_period <;> simp_all
+    have hch : sched_ctx_params_valid child_budget child_period = true := by
+      cases hc : sched_ctx_params_valid child_budget child_period <;> simp_all
+    have hcb : child_budget ≤ parent_budget := by
+      cases Decidable.em (child_budget > parent_budget) with
+      | inl hgt => exact False.elim (hok (Or.inl (Or.inr hgt)))
+      | inr hle => omega
+    have hcp : child_period ≥ parent_period := by
+      cases Decidable.em (child_period < parent_period) with
+      | inl hlt => exact False.elim (hok (Or.inr hlt))
+      | inr hge => omega
+    exact ⟨hp, hch, hcb, hcp, hmul⟩
+
+theorem keel_sched_ctx_derive_chain_monotonic
+    (b0 p0 b1 p1 b2 p2 : Int)
+    (h01 : sched_ctx_attenuated_ok b0 p0 b1 p1 = true)
+    (h12 : sched_ctx_attenuated_ok b1 p1 b2 p2 = true) :
+    sched_ctx_attenuated_ok b0 p0 b2 p2 = true := by
+  have a01 := keel_sched_ctx_attenuated_ok_sound b0 p0 b1 p1 h01
+  have a12 := keel_sched_ctx_attenuated_ok_sound b1 p1 b2 p2 h12
+  have hp0 := (keel_sched_ctx_params_valid_sound b0 p0).mp a01.1
+  have hp2 := (keel_sched_ctx_params_valid_sound b2 p2).mp a12.2.1
+  have hmul1 : b2 * p0 ≤ b0 * p0 := Int.mul_le_mul_of_nonneg_right (by omega) (by omega)
+  have hmul2 : b0 * p0 ≤ b0 * p2 := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+  have hmul : b2 * p0 ≤ b0 * p2 := Int.le_trans hmul1 hmul2
+  dsimp only [sched_ctx_attenuated_ok]
+  split
+  · next hbad =>
+    exfalso
+    rcases hbad with (((((((hbad | hbad) | hbad) | hbad) | hbad) | hbad) | hbad) | hbad)
+    · exact hbad a01.1
+    · exact hbad a12.2.1
+    · omega
+    · omega
+    · omega
+    · omega
+    · omega
+    · omega
+  · simp [hmul]
+
+-- Zero-Copy `SharedRing` Metatheory (32-bit io_uring Rollover & Slot Disjointness)
+
+theorem keel_ring_slot_in_bounds (pos : Int) :
+    0 ≤ ring_slot_raw pos ∧ ring_slot_raw pos < 16 := by
+  dsimp only [ring_slot_raw]
+  have h := tautBand_nonneg_mask_le pos 15 (by omega)
+  omega
+
+theorem keel_ring_slot_eq_emod16 (pos : Int)
+    (hlo : 0 ≤ pos) (hhi : pos ≤ RING_POS_MAX) :
+    ring_slot_raw pos = pos % 16 := by
+  dsimp only [ring_slot_raw, tautBand, RING_POS_MAX] at hhi ⊢
+  have hpos_nat : (BitVec.ofInt 64 pos).toNat = pos.toNat := by
+    rw [BitVec.toNat_ofInt]
+    omega
+  have hm_nat : (BitVec.ofInt 64 15).toNat = 15 := by decide
+  have hand : (BitVec.ofInt 64 pos &&& BitVec.ofInt 64 15).toNat = pos.toNat % 16 := by
+    rw [BitVec.toNat_and, hpos_nat, hm_nat]
+    simpa using (Nat.and_two_pow_sub_one_eq_mod pos.toNat 4)
+  have hlt16 : pos.toNat % 16 < 16 := Nat.mod_lt _ (by decide)
+  rw [BitVec.toInt_eq_toNat_cond, hand]
+  have hcond : 2 * (pos.toNat % 16) < 2^64 := by omega
+  simp only [hcond, ite_true]
+  omega
+
+theorem keel_ring_next_pos_wrap (pos : Int)
+    (hlo : 0 ≤ pos) (hhi : pos ≤ RING_POS_MAX) :
+    0 ≤ ring_next_pos pos ∧ ring_next_pos pos ≤ RING_POS_MAX ∧
+      ring_next_pos pos = (pos + 1) % RING_POS_MOD := by
+  dsimp only [ring_next_pos, RING_POS_MAX, RING_POS_MOD] at hhi ⊢
+  by_cases h : pos = 4294967295 <;> simp [h] <;> omega
+
+theorem keel_ring_state_valid_sound (head tail : Int) :
+    ring_state_valid head tail = true ↔
+      (head ≤ RING_POS_MAX ∧ tail ≤ RING_POS_MAX ∧ ring_count_raw head tail ≤ 16) := by
+  dsimp only [ring_state_valid]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  constructor
+  · intro h; exact ⟨h.1.1, h.1.2, h.2⟩
+  · intro h; exact ⟨⟨h.1, h.2.1⟩, h.2.2⟩
+
+theorem keel_ring_full_rejects_push (head tail : Int)
+    (hfull : ring_count_raw head tail = 16) :
+    ring_can_push head tail = false := by
+  dsimp only [ring_can_push]
+  rw [hfull]
+  simp
+
+theorem keel_ring_empty_rejects_pop (head : Int)
+    (hlo : 0 ≤ head) (hhi : head ≤ RING_POS_MAX) :
+    ring_can_pop head head = false := by
+  dsimp only [ring_can_pop, ring_count_raw, RING_POS_MAX, RING_POS_MOD] at hhi ⊢
+  have h1 : ¬ (head > 4294967295) := by omega
+  simp [h1]
+
+theorem keel_ring_count_wrap_conservation (head tail : Int)
+    (hh0 : 0 ≤ head) (ht0 : 0 ≤ tail)
+    (hpush : ring_can_push head tail = true) :
+    ring_count_raw head (ring_next_pos tail) = ring_count_raw head tail + 1 := by
+  dsimp only [ring_can_push] at hpush
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hpush
+  dsimp only [ring_count_raw, ring_next_pos, RING_POS_MAX, RING_POS_MOD] at hpush ⊢
+  repeat (first | omega | split)
+
+theorem keel_ring_pop_wrap_conservation (head tail : Int)
+    (hh0 : 0 ≤ head) (ht0 : 0 ≤ tail)
+    (hpop : ring_can_pop head tail = true) :
+    ring_count_raw (ring_next_pos head) tail = ring_count_raw head tail - 1 := by
+  dsimp only [ring_can_pop] at hpop
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hpop
+  dsimp only [ring_count_raw, ring_next_pos, RING_POS_MAX, RING_POS_MOD] at hpop ⊢
+  repeat (first | omega | split)
+
+theorem keel_ring_mpsc_claim_disjoint (head tail claim_tail k : Int)
+    (hh0 : 0 ≤ head) (_ht0 : 0 ≤ tail) (hc0 : 0 ≤ claim_tail)
+    (hclaim : ring_mpsc_can_claim head tail claim_tail = true)
+    (hk0 : 0 ≤ k) (hklt : k < ring_count_raw head claim_tail) :
+    ring_slot_raw claim_tail ≠ ring_slot_raw ((head + k) % RING_POS_MOD) := by
+  dsimp only [ring_mpsc_can_claim] at hclaim
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hclaim
+  have h_hmax : head ≤ RING_POS_MAX := hclaim.1.1.1.1.1
+  have h_cmax : claim_tail ≤ RING_POS_MAX := hclaim.1.1.1.2
+  have h_clt : ring_count_raw head claim_tail < 16 := hclaim.2
+  have hslot_c := keel_ring_slot_eq_emod16 claim_tail hc0 h_cmax
+  have hmod_bounds : 0 ≤ (head + k) % RING_POS_MOD ∧ (head + k) % RING_POS_MOD ≤ RING_POS_MAX := by
+    dsimp only [RING_POS_MOD, RING_POS_MAX]
+    omega
+  have hslot_k := keel_ring_slot_eq_emod16 ((head + k) % RING_POS_MOD) hmod_bounds.1 hmod_bounds.2
+  rw [hslot_c, hslot_k]
+  dsimp only [ring_count_raw, RING_POS_MAX, RING_POS_MOD] at hklt h_clt h_hmax h_cmax ⊢
+  omega
+
+-- ============================================================================
+-- 15. M3 Exact-Type Lean 4 Discharges (RV64 `boot` & AArch64 `boot_a64`)
+-- ============================================================================
+
+theorem keel_discharge_ring_slot_raw_ensures_0 :
+    boot.taut_obl_prop_ring_slot_raw_ensures_0 := by
+  intro pos
+  exact (keel_ring_slot_in_bounds pos).2
+
+theorem keel_discharge_ring_slot_ensures_0 :
+    boot.taut_obl_prop_ring_slot_ensures_0 := by
+  intro pos
+  dsimp only [boot.ring_slot]
+  exact (keel_ring_slot_in_bounds pos).2
+
+theorem keel_discharge_sched_ctx_decide_charge_ensures_0 :
+    boot.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
+  intro budget period consumed delta
+  by_cases h : boot.sched_ctx_decide_charge budget period consumed delta = boot.SchedChargeDecision.Charged
+  · right
+    have res := keel_sched_ctx_charge_preserves_budget_bound budget period consumed delta h
+    exact ⟨⟨⟨res.1, res.2.1⟩, res.2.2.1⟩, res.2.2.2⟩
+  · left; exact h
+
+theorem keel_discharge_sched_ctx_next_consumed_ensures_0 :
+    boot.taut_obl_prop_sched_ctx_next_consumed_ensures_0 := by
+  intro budget period consumed delta h_req_0 h_req_1
+  exact keel_sched_ctx_next_consumed_bound budget period consumed delta h_req_0 h_req_1
+
+theorem keel_discharge_sched_ctx_attenuate_budget_ensures_0 :
+    boot.taut_obl_prop_sched_ctx_attenuate_budget_ensures_0 := by
+  intro parent_budget parent_period req_budget req_period h_req_0
+  have hpv := (keel_sched_ctx_params_valid_sound parent_budget parent_period).mp h_req_0
+  dsimp only [boot.sched_ctx_attenuate_budget]
+  split
+  · omega
+  · split <;> omega
+
+theorem keel_discharge_sched_ctx_attenuate_budget_ensures_1 :
+    boot.taut_obl_prop_sched_ctx_attenuate_budget_ensures_1 := by
+  intro parent_budget parent_period req_budget req_period h_req_0
+  by_cases hz : boot.sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period = 0
+  · left; exact hz
+  · right
+    have hm := keel_sched_ctx_attenuate_monotonic_utilization parent_budget parent_period req_budget req_period h_req_0 hz
+    exact ⟨⟨⟨hm.2.2.1, hm.2.2.2.1⟩, hm.2.2.2.2.1⟩, hm.2.2.2.2.2.1⟩
+
+theorem keel_discharge_sched_ctx_attenuated_ok_ensures_0 :
+    boot.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 := by
+  intro parent_budget parent_period child_budget child_period
+  by_cases h : boot.sched_ctx_attenuated_ok parent_budget parent_period child_budget child_period = true
+  · right
+    have hs := keel_sched_ctx_attenuated_ok_sound parent_budget parent_period child_budget child_period h
+    exact ⟨⟨⟨⟨hs.1, hs.2.1⟩, hs.2.2.1⟩, hs.2.2.2.1⟩, hs.2.2.2.2⟩
+  · left; exact h
+
+theorem keel_discharge_a64_ring_slot_raw_ensures_0 :
+    boot_a64.taut_obl_prop_ring_slot_raw_ensures_0 :=
+  keel_discharge_ring_slot_raw_ensures_0
+
+theorem keel_discharge_a64_ring_slot_ensures_0 :
+    boot_a64.taut_obl_prop_ring_slot_ensures_0 :=
+  keel_discharge_ring_slot_ensures_0
+
+theorem keel_discharge_a64_sched_ctx_decide_charge_ensures_0 :
+    boot_a64.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
+  intro budget period consumed delta
+  dsimp only [boot_a64.sched_ctx_decide_charge]
+  split
+  · left; decide
+  · next h1 =>
+    split
+    · left; decide
+    · next h2 =>
+      right
+      have hsv : boot_a64.sched_ctx_state_valid budget period consumed = true := by
+        cases hc : boot_a64.sched_ctx_state_valid budget period consumed <;> simp_all
+      have hdpos : delta > 0 := by
+        cases Decidable.em (delta > 0) with
+        | inl hp => exact hp
+        | inr hnp => exact False.elim (h1 (Or.inr hnp))
+      exact ⟨⟨⟨hsv, hdpos⟩, by omega⟩, by omega⟩
+
+theorem keel_discharge_a64_sched_ctx_next_consumed_ensures_0 :
+    boot_a64.taut_obl_prop_sched_ctx_next_consumed_ensures_0 :=
+  keel_discharge_sched_ctx_next_consumed_ensures_0
+
+theorem keel_discharge_a64_sched_ctx_attenuate_budget_ensures_0 :
+    boot_a64.taut_obl_prop_sched_ctx_attenuate_budget_ensures_0 :=
+  keel_discharge_sched_ctx_attenuate_budget_ensures_0
+
+theorem keel_discharge_a64_sched_ctx_attenuate_budget_ensures_1 :
+    boot_a64.taut_obl_prop_sched_ctx_attenuate_budget_ensures_1 :=
+  keel_discharge_sched_ctx_attenuate_budget_ensures_1
+
+theorem keel_discharge_a64_sched_ctx_attenuated_ok_ensures_0 :
+    boot_a64.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 :=
+  keel_discharge_sched_ctx_attenuated_ok_ensures_0

@@ -15,7 +15,19 @@ import std.time
 import tools.common
 
 pure fn qemu_shell_script() Text {
-    "help\nuname\necho Keel M2 Verified Shell\nps\nmem\ncaps\nls\ncat /etc/motd\ncat /proc/proofs\ncat /etc/../kernel\nipc\naudit\nhalt\n"
+    "help\nuname\necho Keel M2 Verified Shell\nps\nmem\ncaps\nls\ncat /etc/motd\ncat /proc/proofs\ncat /etc/../kernel\nipc\nsched\nring\naudit\nhalt\n"
+}
+
+pure fn bare_required_markers(arch Text) List[Text] {
+    [
+        f"[KEEL-BARE] BOOT profile=bare mmu=off threads=0 arch={arch}",
+        "[KEEL-BARE] PASS cap",
+        "[KEEL-BARE] PASS ring",
+        "[KEEL-BARE] PASS sched_ctx",
+        "[KEEL-BARE] PASS ramfs",
+        "[KEEL-BARE] PASS zero_heap",
+        "[KEEL-BARE] ALL_PASS tests=5/5",
+    ]
 }
 
 pure fn required_markers(arch Text) List[Text] {
@@ -27,6 +39,8 @@ pure fn required_markers(arch Text) List[Text] {
         "[KEEL] PASS ipc_pingpong",
         "[KEEL] PASS scheduler",
         "[KEEL] PASS zero_heap",
+        "[KEEL] PASS sched_ctx",
+        "[KEEL] PASS shared_ring",
         "[KEEL] PASS m1_mmu_live",
         "[KEEL] PASS hal_callee_saved_abi (AAPCS64 d8-d15 / RV64 s2-s11 preserved across EL0/U-mode)",
         "[KEEL] PASS sys_exit_no_halt (tid=3 Dead via SYS_EXIT, machine UP)",
@@ -41,13 +55,19 @@ pure fn required_markers(arch Text) List[Text] {
         "cap=20 kind=Console rights=0x03",
         "cap=25 kind=Power rights=0x08",
         "cap=27 kind=Introspect rights=0x01",
+        "cap=28 kind=SchedContext rights=0x09",
+        "cap=29 kind=SharedRing rights=0x03",
         "/etc/motd",
         "/proc/proofs",
         "/proc/cve_shield",
-        "Welcome to Keel M2",
+        "Welcome to Keel M2/M3",
         "Tier-3 Direct Lean 4",
         "[ksh] cat error: InvalidPath (traversal rejected)",
         "[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337",
+        "sched ctx=1 ksh budget=100 period=1000 consumed=10 refills=0",
+        "sched ctx=2 ipc-echo budget=50 period=1000 consumed=0 refills=0",
+        "sched ctx=3 exit-probe budget=25 period=1000 consumed=0 refills=0",
+        "[RING] PASS zero-copy SQ->CQ roundtrip tag=0x4b33 res=0x486e sq=1/1 cq=1/1",
         "[AUDIT] 1/8 PASS cap_escalation -> PermDenied",
         "[AUDIT] 2/8 PASS kernel_ptr_forgery -> BadUserPtr",
         "[AUDIT] 3/8 PASS path_traversal -> InvalidPath",
@@ -59,7 +79,7 @@ pure fn required_markers(arch Text) List[Text] {
         "[AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants",
         "[KSH] halting cleanly via CAP_POWER (SYS_HALT)",
         "[KEEL] PASS m2_umode_shell",
-        "[KEEL] ALL_PASS tests=8/8",
+        "[KEEL] ALL_PASS tests=10/10",
     ]
     if arch == "riscv64" {
         m.push("Keel OS M2 (riscv64 Sv39 U-mode)")
@@ -85,7 +105,14 @@ fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text] {
     }
 }
 
-fn ensure_kernel_image(cwd Text, arch Text, backend Text, elf_path Text, force_build Bool) Result[Int, Text] {
+fn ensure_kernel_image(
+    cwd Text,
+    arch Text,
+    backend Text,
+    profile Text,
+    elf_path Text,
+    force_build Bool,
+) Result[Int, Text] {
     if !force_build && fs.is_file(elf_path) {
         return Ok(0)
     }
@@ -93,8 +120,8 @@ fn ensure_kernel_image(cwd Text, arch Text, backend Text, elf_path Text, force_b
     if fs.is_file(bk_bin) {
         let out = common.run_spawn_checked(
             bk_bin,
-            ["--arch", arch, "--backend", backend],
-            f"auto-build kernel ({arch}/{backend})",
+            ["--arch", arch, "--backend", backend, "--profile", profile],
+            f"auto-build {profile} ({arch}/{backend})",
             false,
         )?
         if len(out.trim()) > 0 {
@@ -106,10 +133,11 @@ fn ensure_kernel_image(cwd Text, arch Text, backend Text, elf_path Text, force_b
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
     discard env.Env.set("KEEL_ARCH", arch)
     discard env.Env.set("KEEL_BACKEND", backend)
+    discard env.Env.set("KEEL_PROFILE", profile)
     let out = common.run_spawn_checked(
         taut,
         ["run", "tools/build_kernel/main.taut"],
-        f"auto-build kernel via taut run ({arch}/{backend})",
+        f"auto-build {profile} via taut run ({arch}/{backend})",
         true,
     )?
     if len(out.trim()) > 0 {
@@ -121,11 +149,54 @@ fn ensure_kernel_image(cwd Text, arch Text, backend Text, elf_path Text, force_b
     Ok(0)
 }
 
+fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let suffix = if backend == "kova" { "" } else { f"-{backend}" }
+    let elf_path = f"{cwd}/build/keel-bare-{arch}{suffix}.elf"
+    discard ensure_kernel_image(cwd, arch, backend, "bare", elf_path, force_build)?
+    let base_cmd = qemu_cmdline(arch, elf_path)?
+
+    let cmd = f"sh -c \"{base_cmd} </dev/null 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
+    io.println(f"[qemu] booting keel-bare {arch} ({backend}) [no-MMU, 0 threads, flat HAL]...")
+    let t0 = time.Instant.now()
+    let res = process.Process.exec(cmd)
+    let elapsed_ms = t0.elapsed_ms()
+
+    io.println(f"--- UART output (keel-bare {arch}/{backend}, {elapsed_ms} ms, exit={res.exit_code}) ---")
+    io.println(res.output.trim_end())
+    io.println("--- end UART ---")
+
+    if res.exit_code != 0 {
+        return Err(f"QEMU keel-bare {arch} ({backend}) exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
+    }
+
+    let forbidden = ["[KEEL-BARE] FAIL", "[KEEL-BARE] TRAP"]
+    var fi = 0
+    while fi < len(forbidden) {
+        if res.output.contains(forbidden[fi]) {
+            return Err(f"QEMU keel-bare {arch} ({backend}) emitted forbidden marker `{forbidden[fi]}`")
+        }
+        fi = fi + 1
+    }
+
+    let markers = bare_required_markers(arch)
+    var mi = 0
+    while mi < len(markers) {
+        if !res.output.contains(markers[mi]) {
+            return Err(f"QEMU keel-bare {arch} ({backend}) missing required marker: `{markers[mi]}`")
+        }
+        mi = mi + 1
+    }
+
+    io.println(f"[qemu] PASS keel-bare {arch} ({backend}): Tier-1 no-MMU flat HAL + 5/5 core self-tests passed in {elapsed_ms} ms!")
+    Ok(0)
+}
+
 fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{cwd}/build/keel-{arch}{suffix}.elf"
-    discard ensure_kernel_image(cwd, arch, backend, elf_path, force_build)?
+    discard ensure_kernel_image(cwd, arch, backend, "micro", elf_path, force_build)?
     let base_cmd = qemu_cmdline(arch, elf_path)?
 
     if interactive {
@@ -184,11 +255,13 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
 
 pub fn main() Int {
     common.setup_tool_env()
-    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout"])
+    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout", "profile"])
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
     let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
+    let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
     let arch = parsed.get_opt_or("arch", default_arch)
     let backend = parsed.get_opt_or("backend", default_backend)
+    let profile = parsed.get_opt_or("profile", default_profile)
     let interactive = parsed.has_flag("interactive") || env.Env.get("KEEL_INTERACTIVE").unwrap_or("0") == "1"
     let force_build = parsed.has_flag("build") || env.Env.get("KEEL_BUILD").unwrap_or("0") == "1"
     let default_timeout = match env.Env.get("KEEL_TIMEOUT") {
@@ -203,8 +276,12 @@ pub fn main() Int {
         Err(_) => default_timeout
     }
 
-    if interactive && arch == "all" {
-        io.eprintln("ERROR: --interactive requires --arch riscv64 or --arch aarch64")
+    if profile != "micro" && profile != "bare" && profile != "all" {
+        io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|all)")
+        return 1
+    }
+    if interactive && (arch == "all" || profile != "micro") {
+        io.eprintln("ERROR: --interactive requires --profile micro and --arch riscv64 or --arch aarch64")
         return 1
     }
 
@@ -218,11 +295,22 @@ pub fn main() Int {
 
     var i = 0
     while i < len(arches) {
-        match boot_arch(arches[i], backend, timeout_s, interactive, force_build) {
-            Ok(_) => {}
-            Err(msg) => {
-                io.eprintln(f"ERROR: {msg}")
-                return 1
+        if profile == "bare" || profile == "all" {
+            match boot_arch_bare(arches[i], backend, timeout_s, force_build) {
+                Ok(_) => {}
+                Err(msg) => {
+                    io.eprintln(f"ERROR: {msg}")
+                    return 1
+                }
+            }
+        }
+        if profile == "micro" || profile == "all" {
+            match boot_arch(arches[i], backend, timeout_s, interactive, force_build) {
+                Ok(_) => {}
+                Err(msg) => {
+                    io.eprintln(f"ERROR: {msg}")
+                    return 1
+                }
             }
         }
         i = i + 1

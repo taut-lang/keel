@@ -1,0 +1,327 @@
+// Keel Core (Tier 0) — Zero-Copy Static Bounded `SharedRing` SPSC/MPSC Channel
+// Strictly zero heap (`@mem.no_heap`), static-profile agnostic (`keel-bare` & `keel-micro`).
+// Foundation for io_uring-style kernel-bypass IPC and Tier-3 `keel-server` userspace personalities:
+//   - Power-of-2 capacity `RING_CAP = 16` (`RING_MASK = 15`), nominal `@distinct RingIdx` indices
+//   - Real io_uring-style 32-bit wrap-safe counter space (`0..=0xFFFFFFFF`, mod `2^32` — multiple of 16!)
+//   - Overflow-free modular occupancy (`ring_count_raw <= 16`) across `0xFFFFFFFF -> 0` rollover,
+//     slot non-aliasing (`tail & 15 != (head + k) & 15` for `k < count`), MPSC two-phase `claim_tail`
+//     reservation, and fail-closed `RingFull` / `RingEmpty` boundaries!
+
+import std.mem
+import std.verify
+
+pub const RING_POS_MAX UInt64 = 0xFFFFFFFF as UInt64
+pub const RING_POS_MOD UInt64 = 0x100000000 as UInt64
+pub const RING_COUNT_OVERFLOW UInt64 = 17 as UInt64
+
+// ============================================================================
+// Pure Formally Verified `SharedRing` Wrap-Safe Arithmetic (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_slot_in_bounds")
+pub pure fn ring_slot_raw(pos UInt64) UInt64
+    ensures result < (16 as UInt64)
+{
+    pos & (15 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn ring_slot(pos RingIdx) UInt64
+    ensures result < (16 as UInt64)
+{
+    ring_slot_raw(pos.raw())
+}
+
+// Overflow-free exact 32-bit modular successor `(pos + 1) mod 2^32` (`0xFFFFFFFF -> 0`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_next_pos_wrap")
+pub pure fn ring_next_pos(pos UInt64) UInt64
+    requires pos <= (0xFFFFFFFF as UInt64)
+    ensures result <= (0xFFFFFFFF as UInt64)
+    ensures (pos == (0xFFFFFFFF as UInt64) && result == (0 as UInt64))
+    || (pos < (0xFFFFFFFF as UInt64) && result == (pos + (1 as UInt64)))
+{
+    if pos == RING_POS_MAX {
+        0 as UInt64
+    } else {
+        pos + (1 as UInt64)
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn ring_advance(pos RingIdx) RingIdx
+    requires pos.raw() <= (0xFFFFFFFF as UInt64)
+{
+    RingIdx.from(ring_next_pos(pos.raw()))
+}
+
+// Overflow-free wrap-safe 32-bit modular occupancy `(tail - head) mod 2^32`, clamped to `17`
+// (`RING_COUNT_OVERFLOW`) whenever out of valid capacity `[0..=16]` or out-of-range index.
+// Exact across `0xFFFFFFFF -> 0` rollover!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_count_wrap_conservation")
+pub pure fn ring_count_raw(head UInt64, tail UInt64) UInt64
+    ensures result <= (17 as UInt64)
+{
+    if head > RING_POS_MAX {
+        17 as UInt64
+    } else if tail > RING_POS_MAX {
+        17 as UInt64
+    } else {
+        let rem = RING_POS_MOD - head
+        let sum = rem + tail
+        let d = if sum >= RING_POS_MOD { sum - RING_POS_MOD } else { sum }
+        if d <= (16 as UInt64) {
+            d
+        } else {
+            17 as UInt64
+        }
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_state_valid_sound")
+pub pure fn ring_state_valid(head UInt64, tail UInt64) Bool
+    ensures result == (head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) <= (16 as UInt64))
+{
+    head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) <= (16 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_full_rejects_push")
+pub pure fn ring_can_push(head UInt64, tail UInt64) Bool
+    ensures result == (head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) < (16 as UInt64))
+{
+    head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) < (16 as UInt64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_empty_rejects_pop")
+pub pure fn ring_can_pop(head UInt64, tail UInt64) Bool
+    ensures result == (head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) > (0 as UInt64) && ring_count_raw(head, tail) <= (16 as UInt64))
+{
+    let cnt = ring_count_raw(head, tail)
+    head <= RING_POS_MAX && tail <= RING_POS_MAX && cnt > (0 as UInt64) && cnt <= (16 as UInt64)
+}
+
+// MPSC two-phase reservation guard: checks that `[head, tail)` (committed) and `[tail, claim_tail)`
+// (in-flight producers) stay strictly bounded within 16 slots so claiming `claim_tail` never aliases
+// any live or already-claimed slot!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_mpsc_claim_disjoint")
+pub pure fn ring_mpsc_can_claim(head UInt64, tail UInt64, claim_tail UInt64) Bool
+    ensures result == (head <= RING_POS_MAX
+    && tail <= RING_POS_MAX
+    && claim_tail <= RING_POS_MAX
+    && ring_count_raw(head, tail) <= (16 as UInt64)
+    && ring_count_raw(tail, claim_tail) <= (16 as UInt64)
+    && ring_count_raw(head, claim_tail) < (16 as UInt64))
+{
+    head <= RING_POS_MAX
+        && tail <= RING_POS_MAX
+        && claim_tail <= RING_POS_MAX
+        && ring_count_raw(head, tail) <= (16 as UInt64)
+        && ring_count_raw(tail, claim_tail) <= (16 as UInt64)
+        && ring_count_raw(head, claim_tail) < (16 as UInt64)
+}
+
+// ============================================================================
+// Zero-Heap Static `.bss` `SharedRing` SQ/CQ Channel Operations (`kmem[632..704)`)
+// ============================================================================
+
+@mem.no_heap
+pure fn ring_base_ok(ring_off Int) Bool {
+    ring_off == RING_SQ_OFF || ring_off == RING_CQ_OFF
+}
+
+@mem.no_heap
+pure fn ring_hdr_word(ring_off Int, field Int) Int
+    requires ring_off == 632 || ring_off == 668
+    requires field >= 0 && field < 4
+    ensures result >= 632 && result < 704
+{
+    ring_off + field
+}
+
+@mem.no_heap
+pure fn ring_payload0_word(ring_off Int, slot Int) Int
+    requires ring_off == 632 || ring_off == 668
+    requires slot >= 0 && slot < 16
+    ensures result >= 632 && result < 704
+{
+    ring_off + 4 + slot
+}
+
+@mem.no_heap
+pure fn ring_payload1_word(ring_off Int, slot Int) Int
+    requires ring_off == 632 || ring_off == 668
+    requires slot >= 0 && slot < 16
+    ensures result >= 632 && result < 704
+{
+    ring_off + 20 + slot
+}
+
+@mem.no_heap
+pub fn ring_init(kmem MutPtr[UInt64], ring_off Int) KernelErr {
+    if !ring_base_ok(ring_off) {
+        return KernelErr.InvalidSlot
+    }
+    kmem_store(kmem, ring_hdr_word(ring_off, 0), 0 as UInt64)
+    kmem_store(kmem, ring_hdr_word(ring_off, 1), 0 as UInt64)
+    kmem_store(kmem, ring_hdr_word(ring_off, 2), 1 as UInt64)
+    kmem_store(kmem, ring_hdr_word(ring_off, 3), 0 as UInt64)
+    var s Int = 0
+    while s < 16
+        invariant s >= 0 && s <= 16
+        decreases 16 - s
+    {
+        kmem_store(kmem, ring_payload0_word(ring_off, s), 0 as UInt64)
+        kmem_store(kmem, ring_payload1_word(ring_off, s), 0 as UInt64)
+        s = s + 1
+    }
+    KernelErr.Ok
+}
+
+// Seeds ring head/tail to an arbitrary synchronized base in `[0, RING_POS_MAX]`
+// (used by wraparound self-tests right across `0xFFFFFFFC -> 0x00000002`!).
+@mem.no_heap
+pub fn ring_init_at(kmem MutPtr[UInt64], ring_off Int, start_pos RingIdx) KernelErr {
+    if !ring_base_ok(ring_off) || start_pos.raw() > RING_POS_MAX {
+        return KernelErr.InvalidSlot
+    }
+    let err = ring_init(kmem, ring_off)
+    if err.tag() != KernelErr.Ok.tag() {
+        return err
+    }
+    kmem_store(kmem, ring_hdr_word(ring_off, 0), start_pos.raw())
+    kmem_store(kmem, ring_hdr_word(ring_off, 1), start_pos.raw())
+    kmem_store(kmem, ring_hdr_word(ring_off, 3), start_pos.raw())
+    KernelErr.Ok
+}
+
+@mem.no_heap
+pub fn ring_init_sq_cq(kmem MutPtr[UInt64]) {
+    discard ring_init(kmem, RING_SQ_OFF)
+    discard ring_init(kmem, RING_CQ_OFF)
+}
+
+@mem.no_heap
+pub fn ring_get_head(kmem MutPtr[UInt64], ring_off Int) RingIdx {
+    if !ring_base_ok(ring_off) {
+        return RingIdx.from(0 as UInt64)
+    }
+    RingIdx.from(kmem_load(kmem, ring_hdr_word(ring_off, 0)))
+}
+
+@mem.no_heap
+pub fn ring_get_tail(kmem MutPtr[UInt64], ring_off Int) RingIdx {
+    if !ring_base_ok(ring_off) {
+        return RingIdx.from(0 as UInt64)
+    }
+    RingIdx.from(kmem_load(kmem, ring_hdr_word(ring_off, 1)))
+}
+
+@mem.no_heap
+pub fn ring_len(kmem MutPtr[UInt64], ring_off Int) UInt64 {
+    if !ring_base_ok(ring_off) {
+        return 0 as UInt64
+    }
+    let h = kmem_load(kmem, ring_hdr_word(ring_off, 0))
+    let t = kmem_load(kmem, ring_hdr_word(ring_off, 1))
+    ring_count_raw(h, t)
+}
+
+// Zero-copy SPSC/MPSC single-step push: writes `(w0, w1)` into `tail & 15` and advances `tail`/`claim_tail`.
+@mem.no_heap
+pub fn ring_push(kmem MutPtr[UInt64], ring_off Int, w0 UInt64, w1 UInt64) KernelErr {
+    if !ring_base_ok(ring_off) {
+        return KernelErr.InvalidSlot
+    }
+    let head = kmem_load(kmem, ring_hdr_word(ring_off, 0))
+    let tail = kmem_load(kmem, ring_hdr_word(ring_off, 1))
+    let claim = kmem_load(kmem, ring_hdr_word(ring_off, 3))
+    if !ring_state_valid(head, tail) || !ring_can_push(head, tail) || !ring_mpsc_can_claim(head, tail, claim) {
+        return KernelErr.RingFull
+    }
+    let slot = ring_slot(RingIdx.from(tail)) as Int
+    kmem_store(kmem, ring_payload0_word(ring_off, slot), w0)
+    kmem_store(kmem, ring_payload1_word(ring_off, slot), w1)
+    unsafe {
+        atomic_fence(4)
+    }
+    let next_t = ring_next_pos(tail)
+    kmem_store(kmem, ring_hdr_word(ring_off, 1), next_t)
+    kmem_store(kmem, ring_hdr_word(ring_off, 3), next_t)
+    KernelErr.Ok
+}
+
+// Peeks the oldest unread payload word (`which == 0` -> w0, `which == 1` -> w1) before `ring_pop_advance`.
+@mem.no_heap
+pub fn ring_peek(kmem MutPtr[UInt64], ring_off Int, which Int) UInt64 {
+    if !ring_base_ok(ring_off) {
+        return 0 as UInt64
+    }
+    let head = kmem_load(kmem, ring_hdr_word(ring_off, 0))
+    let tail = kmem_load(kmem, ring_hdr_word(ring_off, 1))
+    if !ring_state_valid(head, tail) || !ring_can_pop(head, tail) {
+        return 0 as UInt64
+    }
+    let slot = ring_slot(RingIdx.from(head)) as Int
+    if which == 0 {
+        kmem_load(kmem, ring_payload0_word(ring_off, slot))
+    } else {
+        kmem_load(kmem, ring_payload1_word(ring_off, slot))
+    }
+}
+
+// Consumes one entry from `ring_off` by advancing `head = ring_next_pos(head)`.
+@mem.no_heap
+pub fn ring_pop_advance(kmem MutPtr[UInt64], ring_off Int) KernelErr {
+    if !ring_base_ok(ring_off) {
+        return KernelErr.InvalidSlot
+    }
+    let head = kmem_load(kmem, ring_hdr_word(ring_off, 0))
+    let tail = kmem_load(kmem, ring_hdr_word(ring_off, 1))
+    if !ring_state_valid(head, tail) || !ring_can_pop(head, tail) {
+        return KernelErr.RingEmpty
+    }
+    let next_h = ring_next_pos(head)
+    unsafe {
+        atomic_fence(4)
+    }
+    kmem_store(kmem, ring_hdr_word(ring_off, 0), next_h)
+    KernelErr.Ok
+}
+
+// Zero-copy io_uring-style SQ -> CQ completion stub: drains 1 submission entry `(tag, arg)`
+// from `RING_SQ_OFF` and publishes `(tag, arg ^ 0x5A5A)` into `RING_CQ_OFF` without heap allocation!
+@mem.no_heap
+pub fn ring_process_sq_to_cq_one(kmem MutPtr[UInt64]) KernelErr {
+    let sq_h = kmem_load(kmem, ring_hdr_word(RING_SQ_OFF, 0))
+    let sq_t = kmem_load(kmem, ring_hdr_word(RING_SQ_OFF, 1))
+    if !ring_can_pop(sq_h, sq_t) {
+        return KernelErr.RingEmpty
+    }
+    let cq_h = kmem_load(kmem, ring_hdr_word(RING_CQ_OFF, 0))
+    let cq_t = kmem_load(kmem, ring_hdr_word(RING_CQ_OFF, 1))
+    if !ring_can_push(cq_h, cq_t) {
+        return KernelErr.RingFull
+    }
+    let tag = ring_peek(kmem, RING_SQ_OFF, 0)
+    let arg = ring_peek(kmem, RING_SQ_OFF, 1)
+    let pop_err = ring_pop_advance(kmem, RING_SQ_OFF)
+    if pop_err.tag() != KernelErr.Ok.tag() {
+        return pop_err
+    }
+    ring_push(kmem, RING_CQ_OFF, tag, arg ^ (0x5A5A as UInt64))
+}
