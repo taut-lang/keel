@@ -2,6 +2,7 @@
 // Builds on Tier-0 `core/ramfs.taut` with hardware U-mode/EL0 user-memory accessors (`arch_{read,write}_user_u8`)
 // and `user_buf_in_range` bounds verification.
 
+import arch.*
 import core.*
 import std.mem
 import std.verify
@@ -22,77 +23,77 @@ pub pure fn copy_user_bounds_ok(ptr UInt64, len UInt64, max_cap UInt64, u_lo UIn
 // `.bss` scratch buffer (`kmem[RAMFS_KPATH_OFF..+8]`), then delegates validation & lookup
 // strictly to `core.ramfs_validate_and_lookup_flat` on that kernel-owned copy (zero double-fetch!).
 @mem.no_heap
-pub fn ramfs_validate_and_lookup_user(kmem MutPtr[UInt64], path_ptr UInt64, path_len UInt64) Int
+pub fn ramfs_validate_and_lookup_user(arena KernelArena, path_ptr USize, path_len UInt64) Int
     ensures result >= -2 && result < 4
 {
     if !ramfs_path_len_ok(path_len) {
         return -2
     }
-    let kbuf_addr = wrapping { (kmem as UInt64) + ((RAMFS_KPATH_OFF as UInt64) * (8 as UInt64)) }
-    var c UInt64 = 0 as UInt64
-    while c < path_len && c < (64 as UInt64)
-        invariant c <= (64 as UInt64)
-        decreases 64 - (c as Int)
+    let kbuf_addr = wrapping { arena.addr() + (RAMFS_KPATH_OFF.as(USize) * 8usize) }
+    var c UInt64 = 0u64
+    while c < path_len && c < 64u64
+        invariant c <= 64u64
+        decreases 64 - c.as(Int)
     {
-        let ub = arch_read_user_u8(wrapping { path_ptr + c })
+        let ub = arch_read_user_u8(wrapping { path_ptr + c.as(USize) })
         unsafe {
-            let dst = wrapping { kbuf_addr + c } as MutPtr[UInt8]
+            let dst = wrapping { kbuf_addr + c.as(USize) }.as(MutPtr[UInt8])
             dst.write_volatile(ub)
         }
-        c = c + (1 as UInt64)
+        c = c + 1u64
     }
     ramfs_validate_and_lookup_flat(kbuf_addr, path_len)
 }
 
 // Copies RamFS entry `idx` into a pre-validated writable user buffer `[dst_user, dst_user + max_len)`.
 @mem.no_heap
-pub fn ramfs_copy_entry_to_user(idx Int, dst_user UInt64, max_len UInt64) UInt64
+pub fn ramfs_copy_entry_to_user(idx Int, dst_user USize, max_len UInt64) UInt64
     requires idx >= 0 && idx < 4
-    requires max_len <= (512 as UInt64)
+    requires max_len <= 512u64
     ensures result <= max_len
 {
     let body = ramfs_entry_body(idx)
-    let body_len = cstr_len_bounded(body, 512 as UInt64)
+    let body_len = cstr_len_bounded(body, 512u64)
     let to_copy = if body_len < max_len { body_len } else { max_len }
-    let body_base = body as UInt64
-    var i UInt64 = 0 as UInt64
-    while i < to_copy && i < (512 as UInt64)
-        invariant i <= to_copy && i <= (512 as UInt64)
-        decreases 512 - (i as Int)
+    let body_base = body.as(USize)
+    var i UInt64 = 0u64
+    while i < to_copy && i < 512u64
+        invariant i <= to_copy && i <= 512u64
+        decreases 512 - i.as(Int)
     {
-        var ch UInt8 = 0 as UInt8
+        var ch UInt8 = 0u8
         unsafe {
-            let p = wrapping { body_base + i } as Ptr[UInt8]
+            let p = wrapping { body_base + i.as(USize) }.as(Ptr[UInt8])
             ch = p.read()
         }
-        arch_write_user_u8(wrapping { dst_user + i }, ch)
-        i = i + (1 as UInt64)
+        arch_write_user_u8(wrapping { dst_user + i.as(USize) }, ch)
+        i = i + 1u64
     }
     i
 }
 
 // Writes newline-separated list of all RamFS paths into a pre-validated writable user buffer.
 @mem.no_heap
-pub fn ramfs_list_to_user(dst_user UInt64, max_len UInt64) UInt64
-    requires max_len <= (512 as UInt64)
+pub fn ramfs_list_to_user(dst_user USize, max_len UInt64) UInt64
+    requires max_len <= 512u64
     ensures result <= max_len
 {
     let listing = c"/etc/motd\n/etc/version\n/proc/proofs\n/proc/cve_shield\n"
-    let list_len = cstr_len_bounded(listing, 512 as UInt64)
+    let list_len = cstr_len_bounded(listing, 512u64)
     let to_copy = if list_len < max_len { list_len } else { max_len }
-    let base = listing as UInt64
-    var i UInt64 = 0 as UInt64
-    while i < to_copy && i < (512 as UInt64)
-        invariant i <= to_copy && i <= (512 as UInt64)
-        decreases 512 - (i as Int)
+    let base = listing.as(USize)
+    var i UInt64 = 0u64
+    while i < to_copy && i < 512u64
+        invariant i <= to_copy && i <= 512u64
+        decreases 512 - i.as(Int)
     {
-        var ch UInt8 = 0 as UInt8
+        var ch UInt8 = 0u8
         unsafe {
-            let p = wrapping { base + i } as Ptr[UInt8]
+            let p = wrapping { base + i.as(USize) }.as(Ptr[UInt8])
             ch = p.read()
         }
-        arch_write_user_u8(wrapping { dst_user + i }, ch)
-        i = i + (1 as UInt64)
+        arch_write_user_u8(wrapping { dst_user + i.as(USize) }, ch)
+        i = i + 1u64
     }
     i
 }

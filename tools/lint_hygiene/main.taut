@@ -1,0 +1,724 @@
+// tools/lint_hygiene/main.taut — Pure-Taut Ecosystem Convergence, OOP & 70/30 Arch Hygiene Gate (0 Python/Sh/C!)
+// Enforces fail-closed CI invariants across the entire Keel repository:
+//   G1: Zero `.py`, `.sh`, or `.c` source files anywhere in the repo.
+//   G2: D-54 + D-76 syntax convergence (0 `@distinct`, 0 infix ` as `/` as? `/` as! `, 0 prefix `await `).
+//   G3: Zero deprecated strict-overflow flags in workflows, tools, code, or docs.
+//   G4: OOP Style Convergence (0 procedural `<type>_{new,init,load,store,get,set,alloc,free,push,pop}` mirrors
+//       for types with `impl Type`, and 100% D-76 empty-body `impl Trait for Type {}` declarations).
+//   G5: 70/30 Formal `arch/` Ratio (`arch/*.taut` >= 65% of total `arch/` non-blank LOC vs `arch/*/*.S`).
+//   G6: Upgrade #1 (`USize`/`ISize` target-width addresses) & Upgrade #2 (real `@embed(...)` ROMFS).
+//   G7: Converged `taut-kit` SHA pin in `.github/workflows/ci.yml`.
+//   S001: Zero verbose numeric literal `.as(Int*|UInt*|USize|ISize|Float*)` casts (use `0u64`/`1u32`/`0usize` suffixes).
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.text
+import tools.common
+
+const CONVERGED_TAUT_KIT_SHA Text = "85151636890f2f1c61486e6165bcf844b3247512"
+const MIN_ARCH_TAUT_PCT Int = 65
+
+record HygieneReport {
+    taut_files     Int
+    asm_files      Int
+    arch_taut_loc  Int
+    arch_asm_loc   Int
+    impl_types     Int
+    trait_impls    Int
+    violations     List[Text]
+}
+
+impl HygieneReport {
+    pub fn empty() HygieneReport {
+        HygieneReport {
+            taut_files = 0,
+            asm_files = 0,
+            arch_taut_loc = 0,
+            arch_asm_loc = 0,
+            impl_types = 0,
+            trait_impls = 0,
+            violations = [],
+        }
+    }
+
+    pub fn is_clean(self) Bool {
+        len(self.violations) == 0
+    }
+}
+
+pure fn is_ident_byte(b Int) Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// Strips `//` line comments while preserving string literals (`"..."`) so comment-only lines never satisfy G6 gates.
+pure fn strip_taut_line_comment(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_str = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_str {
+            if b == 92 && i + 1 < n {
+                tb.push_byte(b)
+                tb.push_byte(line.byte_at(i + 1))
+                i = i + 2
+            } else if b == 34 {
+                in_str = false
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            if b == 47 && i + 1 < n && line.byte_at(i + 1) == 47 {
+                break
+            } else if b == 34 {
+                in_str = true
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
+}
+
+// Checks whether a Taut source has a non-comment line starting with `prefix` (after trimming indentation).
+pure fn has_noncomment_decl(src Text, prefix Text) Bool {
+    let lines = src.lines()
+    var i = 0
+    while i < len(lines) {
+        let code = strip_taut_line_comment(lines[i]).trim()
+        if code.starts_with(prefix) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// Checks whether a Taut source has a non-comment code token containing `needle`.
+pure fn has_noncomment_code(src Text, needle Text) Bool {
+    let lines = src.lines()
+    var i = 0
+    while i < len(lines) {
+        let code = strip_taut_line_comment(lines[i])
+        if code.contains(needle) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// Strips `--` Lean line comments outside string literals.
+pure fn strip_lean_line_comment(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_str = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_str {
+            if b == 92 && i + 1 < n {
+                tb.push_byte(b)
+                tb.push_byte(line.byte_at(i + 1))
+                i = i + 2
+            } else if b == 34 {
+                in_str = false
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            if b == 45 && i + 1 < n && line.byte_at(i + 1) == 45 {
+                break
+            } else if b == 34 {
+                in_str = true
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
+}
+
+// Extracts the exact whitespace-stripped list literal from `def romfs_embedded_bytes ... := [...]` in Lean 4.
+// Fails closed (`None`) if missing, duplicated, or unclosed.
+pure fn extract_lean_romfs_def_list(lean_src Text) Option[Text] {
+    let lines = lean_src.lines()
+    var i = 0
+    var found_count = 0
+    var captured = ""
+    while i < len(lines) {
+        let code = strip_lean_line_comment(lines[i]).trim()
+        if code.starts_with("def romfs_embedded_bytes") {
+            found_count = found_count + 1
+            var tb = text.TextBuilder.new()
+            var j = i
+            var closed = false
+            while j < len(lines) {
+                let seg = strip_lean_line_comment(lines[j])
+                tb.push(seg)
+                if seg.contains("]") {
+                    closed = true
+                    break
+                }
+                j = j + 1
+            }
+            if !closed {
+                return None
+            }
+            let flat = tb.finish().replace_all("\n", "").replace_all(" ", "").replace_all("\t", "")
+            let parts = flat.split(":=")
+            if len(parts) != 2 {
+                return None
+            }
+            captured = parts[1]
+            i = j + 1
+        } else {
+            i = i + 1
+        }
+    }
+    if found_count == 1 && captured.starts_with("[") && captured.ends_with("]") {
+        Some(captured)
+    } else {
+        None
+    }
+}
+
+// Strips `#` YAML comments outside single/double quotes.
+pure fn strip_yaml_comment(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_single = false
+    var in_double = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_single {
+            if b == 39 {
+                in_single = false
+            }
+            tb.push_byte(b)
+            i = i + 1
+        } else if in_double {
+            if b == 92 && i + 1 < n {
+                tb.push_byte(b)
+                tb.push_byte(line.byte_at(i + 1))
+                i = i + 2
+            } else {
+                if b == 34 {
+                    in_double = false
+                }
+                tb.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            if b == 35 {
+                break
+            } else if b == 39 {
+                in_single = true
+                tb.push_byte(b)
+                i = i + 1
+            } else if b == 34 {
+                in_double = true
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
+}
+
+// Strips `//` line comments and string literals (`"..."`) so keyword/cast checks never false-positive on docs/strings.
+pure fn strip_comments_and_strings(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_str = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_str {
+            if b == 92 && i + 1 < n {
+                i = i + 2
+            } else if b == 34 {
+                in_str = false
+                tb.push_byte(34)
+                i = i + 1
+            } else {
+                i = i + 1
+            }
+        } else {
+            if b == 47 && i + 1 < n && line.byte_at(i + 1) == 47 {
+                break
+            } else if b == 34 {
+                in_str = true
+                tb.push_byte(34)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
+}
+
+pure fn contains_word(s Text, word Text) Bool {
+    let n = len(s)
+    let w = len(word)
+    if w == 0 || w > n {
+        return false
+    }
+    var i = 0
+    while i + w <= n {
+        if s[i..i + w] == word {
+            let left_ok = i == 0 || !is_ident_byte(s.byte_at(i - 1))
+            let right_ok = (i + w == n) || !is_ident_byte(s.byte_at(i + w))
+            if left_ok && right_ok {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn has_infix_as_cast(code Text) Bool {
+    if code.contains(" as? ") || code.contains(" as! ") {
+        return true
+    }
+    let n = len(code)
+    var i = 0
+    while i + 4 <= n {
+        if code[i..i + 4] == " as " {
+            let trimmed = code.trim()
+            if !trimmed.starts_with("import ") && !trimmed.starts_with("pub import ") {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn to_snake_case(pascal Text) Text {
+    let n = len(pascal)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let b = pascal.byte_at(i)
+        if b >= 65 && b <= 90 {
+            if i > 0 {
+                let prev = pascal.byte_at(i - 1)
+                let prev_lower_or_digit = (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57)
+                let next_lower = (i + 1 < n) && pascal.byte_at(i + 1) >= 97 && pascal.byte_at(i + 1) <= 122
+                if prev_lower_or_digit || (prev >= 65 && prev <= 90 && next_lower) {
+                    tb.push_byte(95)
+                }
+            }
+            tb.push_byte(b + 32)
+        } else {
+            tb.push_byte(b)
+        }
+        i = i + 1
+    }
+    tb.finish()
+}
+
+pure fn extract_ident_after(s Text, prefix Text) Option[Text] {
+    if !s.starts_with(prefix) {
+        return None
+    }
+    let rest = s[len(prefix)..].trim()
+    var i = 0
+    while i < len(rest) && is_ident_byte(rest.byte_at(i)) {
+        i = i + 1
+    }
+    if i == 0 {
+        return None
+    }
+    Some(rest[..i])
+}
+
+pure fn count_nonblank_lines(src Text) Int {
+    let lines = src.lines()
+    var count = 0
+    var i = 0
+    while i < len(lines) {
+        if len(lines[i].trim()) > 0 {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+
+pure fn list_has(xs List[Text], needle Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == needle {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn is_numeric_cast_target(ty Text) Bool {
+    ty == "Int"
+        || ty == "Int8"
+        || ty == "Int16"
+        || ty == "Int32"
+        || ty == "Int64"
+        || ty == "ISize"
+        || ty == "UInt8"
+        || ty == "UInt16"
+        || ty == "UInt32"
+        || ty == "UInt64"
+        || ty == "USize"
+        || ty == "Float16"
+        || ty == "BFloat16"
+        || ty == "Float32"
+        || ty == "Float64"
+}
+
+// S001(literal-cast): detects `<numeric-literal>.as(<NumericType>)` in comment/string-stripped code.
+pure fn has_literal_as_cast(code Text) Bool {
+    let n = len(code)
+    var i = 1
+    while i + 4 < n {
+        if code[i..i + 4] == ".as(" {
+            var j = i - 1
+            while j >= 0 && is_ident_byte(code.byte_at(j)) {
+                j = j - 1
+            }
+            let tok_start = j + 1
+            if tok_start < i {
+                let first_b = code.byte_at(tok_start)
+                let preceded_by_dot = tok_start > 0 && code.byte_at(tok_start - 1) == 46
+                if first_b >= 48 && first_b <= 57 && !preceded_by_dot {
+                    var k = i + 4
+                    while k < n && code.byte_at(k) != 41 {
+                        k = k + 1
+                    }
+                    if k < n {
+                        let ty = code[i + 4..k].trim()
+                        if is_numeric_cast_target(ty) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn collect_repo_files(root Text, rel_prefix Text, inout out List[Text]) {
+    let dir = if len(rel_prefix) == 0 { root } else { f"{root}/{rel_prefix}" }
+    let entries = fs.read_dir(dir)
+    var i = 0
+    while i < len(entries) {
+        let name = entries[i]
+        if name == "." || name == ".." || name == ".git" || name == "build" || name == ".lake" || name == "target" {
+            i = i + 1
+            continue
+        }
+        let rel = if len(rel_prefix) == 0 { name } else { f"{rel_prefix}/{name}" }
+        let full = f"{root}/{rel}"
+        if fs.is_dir(full) {
+            collect_repo_files(root, rel, out)
+        } else if fs.is_file(full) {
+            out.push(rel)
+        }
+        i = i + 1
+    }
+}
+
+fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, Text] {
+    let src = match fs.read(f"{root}/{rel}") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let lines = src.lines()
+    var impl_types List[Text] = []
+    var top_fns List[Text] = []
+    var brace_depth = 0
+    var li = 0
+    while li < len(lines) {
+        let raw = lines[li]
+        let code = strip_comments_and_strings(raw)
+        let trim = code.trim()
+
+        // G2: Zero `@distinct`, zero legacy infix ` as `/` as? `/` as! `, zero prefix `await `
+        if trim.starts_with("@distinct") || code.contains("@distinct ") {
+            report.violations.push(f"G2(@distinct): {rel}:{li + 1}: `{raw.trim()}`")
+        }
+        if has_infix_as_cast(code) {
+            report.violations.push(f"G2(infix-as): {rel}:{li + 1}: `{raw.trim()}`")
+        }
+        if contains_word(code, "await") && !code.contains(".await") {
+            report.violations.push(f"G2(prefix-await): {rel}:{li + 1}: `{raw.trim()}`")
+        }
+        if has_literal_as_cast(code) {
+            report.violations.push(f"S001(literal-cast): {rel}:{li + 1}: use numeric suffix instead of literal `.as(T)`: `{raw.trim()}`")
+        }
+
+        // G4: Track top-level `impl Type {`, `impl Trait for Type`, and top-level `fn` names
+        if brace_depth == 0 {
+            if trim.starts_with("impl ") {
+                if trim.contains(" for ") {
+                    report.trait_impls = report.trait_impls + 1
+                    let is_assoc_trait = trim.starts_with("impl StateMachine for ")
+                    if !is_assoc_trait && !trim.ends_with("{}") {
+                        report.violations.push(
+                            f"G4(D-76-trait-impl): {rel}:{li + 1}: expected empty marker `impl Trait for Type {{}}`, found `{raw.trim()}`"
+                        )
+                    }
+                } else {
+                    match extract_ident_after(trim, "impl ") {
+                        Some(ty_nm) => {
+                            if !list_has(impl_types, ty_nm) {
+                                impl_types.push(ty_nm)
+                                report.impl_types = report.impl_types + 1
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            let fn_opt = if trim.starts_with("pub pure fn ") {
+                extract_ident_after(trim, "pub pure fn ")
+            } else if trim.starts_with("pub fn ") {
+                extract_ident_after(trim, "pub fn ")
+            } else if trim.starts_with("pure fn ") {
+                extract_ident_after(trim, "pure fn ")
+            } else if trim.starts_with("fn ") {
+                extract_ident_after(trim, "fn ")
+            } else {
+                None
+            }
+            match fn_opt {
+                Some(fn_nm) => { top_fns.push(fn_nm) }
+                None => {}
+            }
+        }
+
+        // Update brace depth outside comments/strings
+        var ci = 0
+        while ci < len(code) {
+            let ch = code.byte_at(ci)
+            if ch == 123 {
+                brace_depth = brace_depth + 1
+            } else if ch == 125 && brace_depth > 0 {
+                brace_depth = brace_depth - 1
+            }
+            ci = ci + 1
+        }
+        li = li + 1
+    }
+
+    // G4 (H13): Reject 1:1 procedural mirrors for any type with an `impl Type` in the same file
+    let mirror_suffixes = ["_new", "_init", "_load", "_store", "_get", "_set", "_alloc", "_free", "_push", "_pop"]
+    var ti = 0
+    while ti < len(impl_types) {
+        let ty = impl_types[ti]
+        let snake = to_snake_case(ty)
+        var si = 0
+        while si < len(mirror_suffixes) {
+            let bad_fn = f"{snake}{mirror_suffixes[si]}"
+            if list_has(top_fns, bad_fn) {
+                report.violations.push(
+                    f"G4(OOP-mirror): {rel}: top-level `{bad_fn}` duplicates OOP `impl {ty}`"
+                )
+            }
+            si = si + 1
+        }
+        ti = ti + 1
+    }
+
+    if rel.starts_with("arch/") {
+        report.arch_taut_loc = report.arch_taut_loc + count_nonblank_lines(src)
+    }
+    Ok(0)
+}
+
+fn run_hygiene() Result[HygieneReport, Text] {
+    let root = env.Env.cwd()
+    var files List[Text] = []
+    collect_repo_files(root, "", files)
+    var report = HygieneReport.empty()
+    let deprecated_flag = "-" ++ "-strict-overflow"
+
+    var i = 0
+    while i < len(files) {
+        let rel = files[i]
+        // G1: Zero `.py`, `.sh`, `.c` files in repo!
+        if rel.ends_with(".py") || rel.ends_with(".sh") || rel.ends_with(".c") {
+            report.violations.push(f"G1(forbidden-lang): `{rel}` violates 0-Python/Sh/C Pure-Taut policy")
+        }
+        if rel.ends_with(".taut") {
+            report.taut_files = report.taut_files + 1
+            discard lint_taut_file(root, rel, report)?
+        }
+        if rel.starts_with("arch/") && rel.ends_with(".S") {
+            report.asm_files = report.asm_files + 1
+            let asm_src = match fs.read(f"{root}/{rel}") {
+                Ok(s) => s
+                Err(e) => { return Err(e.message()) }
+            }
+            report.arch_asm_loc = report.arch_asm_loc + count_nonblank_lines(asm_src)
+        }
+        // G3: Zero deprecated `--strict-overflow` flag in repo text/code/docs/workflows
+        let check_flag = rel.ends_with(".taut") || rel.ends_with(".yml") || rel.ends_with(".yaml")
+            || rel.ends_with(".md")
+        if check_flag && rel != "tools/lint_hygiene/main.taut" {
+            let txt = match fs.read(f"{root}/{rel}") {
+                Ok(s) => s
+                Err(e) => { return Err(e.message()) }
+            }
+            if txt.contains(deprecated_flag) {
+                report.violations.push(f"G3(deprecated-flag): `{rel}` still references deprecated `{deprecated_flag}`")
+            }
+        }
+        i = i + 1
+    }
+
+    // G5: 70/30 Formal `arch/` Ratio Gate
+    let arch_total = report.arch_taut_loc + report.arch_asm_loc
+    if arch_total <= 0 {
+        report.violations.push("G5(arch-ratio): no files found under `arch/`")
+    } else {
+        let taut_pct = (report.arch_taut_loc * 100) / arch_total
+        if taut_pct < MIN_ARCH_TAUT_PCT {
+            report.violations.push(
+                f"G5(arch-ratio): arch/*.taut share {taut_pct}% ({report.arch_taut_loc}/{arch_total} LOC) < {MIN_ARCH_TAUT_PCT}% minimum"
+            )
+        }
+    }
+
+    // G6: Upgrade #1 (`USize`/`ISize`) + Upgrade #2 (real `@embed` ROMFS) — comment-stripped & def-anchored!
+    let types_src = match fs.read(f"{root}/core/types.taut") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    if !has_noncomment_decl(types_src, "pub type PhysAddr = USize")
+        || !has_noncomment_decl(types_src, "pub type VirtAddr = USize")
+        || !has_noncomment_decl(types_src, "pub type MmioAddr = USize")
+        || !has_noncomment_decl(types_src, "pub type ByteLen = USize")
+        || !has_noncomment_decl(types_src, "pub type AddrOffset = ISize")
+    {
+        report.violations.push("G6(upgrade1-usize): core/types.taut missing non-comment target-width USize/ISize nominal types")
+    }
+    let romfs_src = match fs.read(f"{root}/core/romfs.taut") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    if !has_noncomment_code(romfs_src, "@embed(\"assets/mcu32_romfs.bin\")")
+        || !fs.is_file(f"{root}/core/assets/mcu32_romfs.bin")
+    {
+        report.violations.push("G6(upgrade2-embed): core/romfs.taut must use real non-comment `@embed(\"assets/mcu32_romfs.bin\")`")
+    } else {
+        // Verify byte-for-byte correspondence anchored strictly to `def romfs_embedded_bytes` in Lean 4!
+        let bin_data = match fs.read_bytes(f"{root}/core/assets/mcu32_romfs.bin") {
+            Ok(b) => b
+            Err(e) => { return Err(e.message()) }
+        }
+        let lean_src = match fs.read(f"{root}/proofs/lean4/KeelMetatheory.lean") {
+            Ok(s) => s
+            Err(e) => { return Err(e.message()) }
+        }
+        var expected_parts List[Text] = []
+        var bi = 0
+        while bi < bin_data.len() {
+            expected_parts.push(f"{bin_data.get(bi).as(Int)}")
+            bi = bi + 1
+        }
+        let expected_list = f"[{text.join_text(expected_parts, ",")}]"
+        let def_ok = match extract_lean_romfs_def_list(lean_src) {
+            Some(actual_list) => bin_data.len() == 72 && actual_list == expected_list
+            None => false
+        }
+        if !def_ok {
+            report.violations.push(
+                "G6(upgrade2-embed-lean-sync): core/assets/mcu32_romfs.bin bytes drifted from `def romfs_embedded_bytes` in KeelMetatheory.lean"
+            )
+        }
+    }
+
+    // G7: Converged `taut-kit` SHA pin on EVERY non-comment `uses: taut-lang/taut-kit/...` line in `.github/workflows/ci.yml`
+    let ci_src = match fs.read(f"{root}/.github/workflows/ci.yml") {
+        Ok(s) => s
+        Err(e) => { return Err(e.message()) }
+    }
+    let ci_lines = ci_src.lines()
+    var ci_idx = 0
+    var kit_uses = 0
+    let expected_pin = f"@{CONVERGED_TAUT_KIT_SHA}"
+    while ci_idx < len(ci_lines) {
+        let code = strip_yaml_comment(ci_lines[ci_idx]).trim()
+        if code.contains("uses:") && code.contains("taut-lang/taut-kit/") {
+            kit_uses = kit_uses + 1
+            if !code.contains(expected_pin) {
+                report.violations.push(
+                    f"G7(taut-kit-pin): .github/workflows/ci.yml:{ci_idx + 1} does not pin `{CONVERGED_TAUT_KIT_SHA}`: `{code}`"
+                )
+            }
+        }
+        ci_idx = ci_idx + 1
+    }
+    if kit_uses == 0 {
+        report.violations.push(
+            f"G7(taut-kit-pin): .github/workflows/ci.yml has 0 non-comment `uses: taut-lang/taut-kit/...` lines"
+        )
+    }
+
+    Ok(report)
+}
+
+pub fn main() Int {
+    common.setup_tool_env()
+    match run_hygiene() {
+        Ok(rep) => {
+            let total = rep.arch_taut_loc + rep.arch_asm_loc
+            let pct = if total > 0 { (rep.arch_taut_loc * 100) / total } else { 0 }
+            let asm_pct = 100 - pct
+            if !rep.is_clean() {
+                io.eprintln(f"[hygiene] FAIL: {len(rep.violations)} violation(s) found:")
+                var vi = 0
+                while vi < len(rep.violations) {
+                    io.eprintln(f"  - {rep.violations[vi]}")
+                    vi = vi + 1
+                }
+                return 1
+            }
+            io.println(
+                f"[hygiene] PASS: 0 Python/Sh/C, 0 @distinct, 0 infix-as, 0 S001 literal-casts, 0 deprecated-flags, 0 OOP mirrors ({rep.taut_files} .taut, {rep.impl_types} OOP impls, {rep.trait_impls} D-76 trait impls)"
+            )
+            io.println(
+                f"          arch/ 70/30 split: {rep.arch_taut_loc} Pure-Taut LOC ({pct}%) vs {rep.arch_asm_loc} asm LOC ({asm_pct}%) across {rep.asm_files} .S stubs"
+            )
+            0
+        }
+        Err(msg) => {
+            io.eprintln(f"ERROR: {msg}")
+            1
+        }
+    }
+}

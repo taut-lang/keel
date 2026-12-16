@@ -5,6 +5,7 @@ proofs/lean4/.lake/
 *.o
 *.elf
 *.bin
+!core/assets/*.bin
 *.kir
 *.ll
 *.log

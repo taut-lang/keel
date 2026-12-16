@@ -1,0 +1,670 @@
+// Keel Arch (70/30 Formal Architecture) — AArch64 (ARMv8-A EL1/EL0) Formal Sysreg & PTE IR
+// Lifts Stage-1 4 KiB PTE construction/W^X+PXN/UXN validation, `MAIR_EL1`, `TCR_EL1`,
+// `SCTLR_EL1` (M|C|I|WXN), `SPSR_EL1` (EL0t + DAIF), and `ESR_EL1` trap syndrome decoding
+// out of `arch/aarch64/hal.S` into L0/L1 + Lean 4 verified Pure Taut (`@mem.no_heap`).
+
+import core.*
+import std.ffi
+import std.mem
+import std.verify
+
+// ============================================================================
+// AArch64 Architectural Sysreg & Page-Table Bitfield Records (`@ffi.repr(UInt64)`)
+// ============================================================================
+
+// AArch64 Stage-1 4 KiB L3 Page Descriptor (ARMv8-A DDI 0487):
+//   [0] Valid, [1] Page, [4:2] AttrIndx, [5] NS, [7:6] AP, [9:8] SH, [10] AF, [11] nG,
+//   [47:12] OA (PPN[35:0]), [52:48] RES0/Contig, [53] PXN, [54] UXN, [63:55] SW/RES0
+@ffi.repr(UInt64)
+pub record A64Pte {
+    valid UInt64: 1
+    page UInt64: 1
+    attr_idx UInt64: 3
+    ns UInt64: 1
+    ap UInt64: 2
+    sh UInt64: 2
+    af UInt64: 1
+    ng UInt64: 1
+    oa UInt64: 36
+    rsv_hi UInt64: 5
+    pxn UInt64: 1
+    uxn UInt64: 1
+    sw UInt64: 9
+}
+
+// AArch64 `MAIR_EL1` Memory Attribute Indirection Register (8 x 8-bit attributes):
+//   Attr0 = 0xFF (Normal Inner/Outer WB-RA-WA), Attr1 = 0x00 (Device-nGnRnE)
+@ffi.repr(UInt64)
+pub record A64MairEl1 {
+    attr0 UInt64: 8
+    attr1 UInt64: 8
+    attr2 UInt64: 8
+    attr3 UInt64: 8
+    attr4 UInt64: 8
+    attr5 UInt64: 8
+    attr6 UInt64: 8
+    attr7 UInt64: 8
+}
+
+// AArch64 `TCR_EL1` Translation Control Register (ARMv8-A DDI 0487):
+//   [5:0] T0SZ (25 => 39-bit VA), [7] EPD0, [9:8] IRGN0, [11:10] ORGN0, [13:12] SH0, [15:14] TG0 (0=4KB),
+//   [21:16] T1SZ, [22] A1, [23] EPD1 (1=disable TTBR1), [34:32] IPS (from ID_AA64MMFR0_EL1.PARange)
+@ffi.repr(UInt64)
+pub record A64TcrEl1 {
+    t0sz UInt64: 6
+    res0 UInt64: 1
+    epd0 UInt64: 1
+    irgn0 UInt64: 2
+    orgn0 UInt64: 2
+    sh0 UInt64: 2
+    tg0 UInt64: 2
+    t1sz UInt64: 6
+    a1 UInt64: 1
+    epd1 UInt64: 1
+    irgn1 UInt64: 2
+    orgn1 UInt64: 2
+    sh1 UInt64: 2
+    tg1 UInt64: 2
+    ips UInt64: 3
+    res1 UInt64: 29
+}
+
+// AArch64 `SCTLR_EL1` System Control Register (MMU/Cache/WXN bits):
+//   [0] M (MMU enable), [2] C (D-cache), [12] I (I-cache), [19] WXN (Write-implies-XN)
+@ffi.repr(UInt64)
+pub record A64SctlrEl1 {
+    m UInt64: 1
+    a UInt64: 1
+    c UInt64: 1
+    sa UInt64: 1
+    sa0 UInt64: 1
+    res0 UInt64: 7
+    i UInt64: 1
+    res1 UInt64: 6
+    wxn UInt64: 1
+    res2 UInt64: 44
+}
+
+// AArch64 `SPSR_EL1` Saved Program Status Register for EL0t return:
+//   [3:0] M (0b0000 = EL0t), [4] M[4] (0 = AArch64), [6] F, [7] I, [8] A, [9] D
+@ffi.repr(UInt64)
+pub record A64SpsrEl1 {
+    mode UInt64: 4
+    m4 UInt64: 1
+    res0 UInt64: 1
+    f UInt64: 1
+    i UInt64: 1
+    a UInt64: 1
+    d UInt64: 1
+    res1 UInt64: 54
+}
+
+// AArch64 `ESR_EL1` Exception Syndrome Register:
+//   [24:0] ISS, [25] IL, [31:26] EC (Exception Class), [36:32] ISS2
+@ffi.repr(UInt64)
+pub record A64EsrEl1 {
+    iss UInt64: 25
+    il UInt64: 1
+    ec UInt64: 6
+    iss2 UInt64: 5
+    res0 UInt64: 27
+}
+
+// Canonical AArch64 architectural constants (single source of truth matching `arch/aarch64/hal.S`).
+pub const A64_MAIR_KEEL_DEFAULT UInt64 = 0x00000000000000FFu64
+pub const A64_TCR_BASE_39BIT UInt64 = 0x00803519u64
+pub const A64_SCTLR_M_BIT UInt64 = 1u64
+pub const A64_SCTLR_C_BIT UInt64 = 1u64 << 2u64
+pub const A64_SCTLR_I_BIT UInt64 = 1u64 << 12u64
+pub const A64_SCTLR_WXN_BIT UInt64 = 1u64 << 19u64
+pub const A64_SCTLR_MMU_WXN_MASK UInt64 = 0x00081005u64
+pub const A64_SPSR_EL0T_DAIF UInt64 = 0x000003C0u64
+pub const A64_SPSR_MODE_MASK UInt64 = 0x0000001Fu64
+pub const A64_PSCI_SYSTEM_OFF UInt64 = 0x84000008u64
+
+pub const A64_ESR_EC_UNKNOWN UInt64 = 0x00u64
+pub const A64_ESR_EC_ILLEGAL_EXEC UInt64 = 0x0Eu64
+pub const A64_ESR_EC_SVC64 UInt64 = 0x15u64
+pub const A64_ESR_EC_IABT_EL0 UInt64 = 0x20u64
+pub const A64_ESR_EC_IABT_EL1 UInt64 = 0x21u64
+pub const A64_ESR_EC_DABT_EL0 UInt64 = 0x24u64
+pub const A64_ESR_EC_DABT_EL1 UInt64 = 0x25u64
+
+// ============================================================================
+// Pure Formally Verified AArch64 Stage-1 PTE Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// AArch64 Stage-1 4 KiB architectural OA/PPN ceilings (ARMv8-A 48-bit OA, 36-bit PPN, T0SZ=25 39-bit VA).
+pub const A64_PPN_MAX UInt64 = 0x0000000FFFFFFFFFu64
+pub const A64_PA_MAX UInt64 = 0x0000FFFFFFFFFFFFu64
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_raw_ppn(raw UInt64) UInt64 {
+    (raw >> 12u64) & 0xFFFFFFFFFu64
+}
+
+// Non-leaf AArch64 Stage-1 table descriptor pointing to next-level 4 KiB table (`bits[1:0] = 0b11`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_table_desc_valid")
+pub pure fn a64_make_table_raw(next_table_pa UInt64) UInt64
+    requires (next_table_pa & 4095u64) == 0u64
+    requires next_table_pa <= A64_PA_MAX
+    ensures (result & 3u64) == 3u64
+    ensures ((result >> 12u64) & 0xFFFFFFFFFu64) == ((next_table_pa >> 12u64) & 0xFFFFFFFFFu64)
+{
+    let oa = (next_table_pa >> 12u64) & 0xFFFFFFFFFu64
+    3u64 | (oa << 12u64)
+}
+
+// Pure bit-level AArch64 Stage-1 4KB Normal leaf PTE builder with exact 36-bit OA + W^X + SMEP/PXN/UXN isolation:
+//   - AP[2:1] bits [7:6]: bit 7 = 1 means RO, 0 means RW; bit 6 = 1 means EL0 accessible.
+//   - PXN (bit 53) = 1 whenever `!executable || user` (EL1 NEVER executes user pages!).
+//   - UXN (bit 54) = 1 whenever `!executable || !user` (EL0 NEVER executes kernel pages!).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_make_leaf_wx")
+pub pure fn a64_make_leaf_raw(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires ppn <= A64_PPN_MAX
+    requires !(writable && executable)
+    ensures (result & 3u64) == 3u64
+    ensures ((result >> 2u64) & 7u64) == 0u64
+    ensures ((result >> 10u64) & 1u64) == 1u64
+    ensures ((result >> 12u64) & 0xFFFFFFFFFu64) == (ppn & 0xFFFFFFFFFu64)
+    ensures ((result & 128u64) != 0u64) || (((result >> 53u64) & 3u64) == 3u64)
+    ensures ((result & 128u64) == 0u64) == writable
+    ensures ((result & 64u64) != 0u64) == user
+    ensures (((result >> 53u64) & 1u64) == 1u64) == (!executable || user)
+    ensures (((result >> 54u64) & 1u64) == 1u64) == (!executable || !user)
+{
+    let ap_ro UInt64 = if writable { 0u64 } else { 2u64 }
+    let ap_el0 UInt64 = if user { 1u64 } else { 0u64 }
+    let pxn UInt64 = if !executable || user { 1u64 } else { 0u64 }
+    let uxn UInt64 = if !executable || !user { 1u64 } else { 0u64 }
+    let ap = ap_ro | ap_el0
+    let oa = ppn & 0xFFFFFFFFFu64
+    let q0 = 3u64 | (ap << 6u64) | (3u64 << 8u64) | (1u64 << 10u64)
+    let q1 = (ap_el0 << 11u64) | (oa << 12u64) | (pxn << 53u64) | (uxn << 54u64)
+    q0 | q1
+}
+
+// AArch64 Stage-1 Device-nGnRnE (MAIR AttrIdx=1) EL1-only non-executable MMIO page descriptor.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_device_leaf_nx")
+pub pure fn a64_make_device_leaf_raw(ppn UInt64) UInt64
+    requires ppn <= A64_PPN_MAX
+    ensures (result & 3u64) == 3u64
+    ensures (result & 28u64) == 4u64
+    ensures (result & 1024u64) == 1024u64
+    ensures (result & 0x0000FFFFFFFFF000u64) == ((ppn & 0xFFFFFFFFFu64) << 12u64)
+    ensures ((result >> 53u64) & 3u64) == 3u64
+    ensures (result & 64u64) == 0u64
+{
+    let oa = ppn & 0xFFFFFFFFFu64
+    let q0 = 3u64 | (1u64 << 2u64) | (1u64 << 10u64)
+    let q1 = (oa << 12u64) | (1u64 << 53u64) | (1u64 << 54u64)
+    q0 | q1
+}
+
+// Register-packed `: N` `A64Pte` bitfield constructor proved W^X + exact OA/permissions by L1 QF_BV SMT & Lean 4!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_record_raw_eq_leaf")
+pub pure fn a64_pte_record_raw(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires ppn <= A64_PPN_MAX
+    requires !(writable && executable)
+    ensures (result & 3u64) == 3u64
+    ensures ((result >> 2u64) & 7u64) == 0u64
+    ensures ((result >> 10u64) & 1u64) == 1u64
+    ensures ((result >> 12u64) & 0xFFFFFFFFFu64) == (ppn & 0xFFFFFFFFFu64)
+    ensures ((result & 128u64) != 0u64) || (((result >> 53u64) & 3u64) == 3u64)
+    ensures ((result & 128u64) == 0u64) == writable
+    ensures ((result & 64u64) != 0u64) == user
+    ensures (((result >> 53u64) & 1u64) == 1u64) == (!executable || user)
+    ensures (((result >> 54u64) & 1u64) == 1u64) == (!executable || !user)
+{
+    let ap_ro UInt64 = if writable { 0u64 } else { 2u64 }
+    let ap_el0 UInt64 = if user { 1u64 } else { 0u64 }
+    let pxn_b UInt64 = if !executable || user { 1u64 } else { 0u64 }
+    let uxn_b UInt64 = if !executable || !user { 1u64 } else { 0u64 }
+    let pte = A64Pte {
+        valid = 1u64,
+        page = 1u64,
+        attr_idx = 0u64,
+        ns = 0u64,
+        ap = ap_ro | ap_el0,
+        sh = 3u64,
+        af = 1u64,
+        ng = ap_el0,
+        oa = ppn & 0xFFFFFFFFFu64,
+        rsv_hi = 0u64,
+        pxn = pxn_b,
+        uxn = uxn_b,
+        sw = 0u64,
+    }
+    pte.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_raw_wx_check")
+pub pure fn a64_raw_is_wx_safe(raw UInt64) Bool
+    ensures result == (((raw & 128u64) != 0u64) || (((raw >> 53u64) & 3u64) == 3u64))
+{
+    let is_ro = (raw & 128u64) != 0u64
+    let is_nx = ((raw >> 53u64) & 3u64) == 3u64
+    is_ro || is_nx
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_raw_is_user(raw UInt64) Bool {
+    (raw & 64u64) != 0u64
+}
+
+impl A64Pte {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn leaf(ppn Ppn, writable Bool, executable Bool, user Bool) A64Pte
+        requires ppn.raw().as(UInt64) <= A64_PPN_MAX
+        requires !(writable && executable)
+    {
+        let ap_ro UInt64 = if writable { 0u64 } else { 2u64 }
+        let ap_el0 UInt64 = if user { 1u64 } else { 0u64 }
+        let pxn_b UInt64 = if !executable || user { 1u64 } else { 0u64 }
+        let uxn_b UInt64 = if !executable || !user { 1u64 } else { 0u64 }
+        A64Pte {
+            valid = 1u64,
+            page = 1u64,
+            attr_idx = 0u64,
+            ns = 0u64,
+            ap = ap_ro | ap_el0,
+            sh = 3u64,
+            af = 1u64,
+            ng = ap_el0,
+            oa = ppn.raw().as(UInt64),
+            rsv_hi = 0u64,
+            pxn = pxn_b,
+            uxn = uxn_b,
+            sw = 0u64,
+        }
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_wx_safe(self) Bool {
+        a64_raw_is_wx_safe(self.raw())
+    }
+}
+
+// ============================================================================
+// Pure Formally Verified AArch64 EL1/EL0 Sysreg & ESR Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// Constructs `MAIR_EL1`: Attr0=0xFF (Normal WB-RA-WA), Attr1=0x00 (Device-nGnRnE).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_mair_default_exact")
+pub pure fn a64_mair_el1_default() UInt64
+    ensures result == A64_MAIR_KEEL_DEFAULT
+{
+    let reg = A64MairEl1 {
+        attr0 = 0xFFu64,
+        attr1 = 0u64,
+        attr2 = 0u64,
+        attr3 = 0u64,
+        attr4 = 0u64,
+        attr5 = 0u64,
+        attr6 = 0u64,
+        attr7 = 0u64,
+    }
+    reg.raw()
+}
+
+// Constructs `TCR_EL1` for 39-bit VA (`T0SZ=25`), 4 KiB granule (`TG0=0`), Inner-Shareable WB-RA-WA
+// walks (`IRGN0=1, ORGN0=1, SH0=3`), TTBR1 disabled (`EPD1=1`), and hardware PA range (`IPS = mmfr0 & 7`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_tcr_39bit_exact")
+pub pure fn a64_tcr_el1_make_39bit(mmfr0 UInt64) UInt64
+    ensures result == (A64_TCR_BASE_39BIT | ((mmfr0 & 7u64) << 32u64))
+    ensures (result & 63u64) == 25u64
+    ensures ((result >> 23u64) & 1u64) == 1u64
+{
+    let reg = A64TcrEl1 {
+        t0sz = 25u64,
+        res0 = 0u64,
+        epd0 = 0u64,
+        irgn0 = 1u64,
+        orgn0 = 1u64,
+        sh0 = 3u64,
+        tg0 = 0u64,
+        t1sz = 0u64,
+        a1 = 0u64,
+        epd1 = 1u64,
+        irgn1 = 0u64,
+        orgn1 = 0u64,
+        sh1 = 0u64,
+        tg1 = 0u64,
+        ips = mmfr0 & 7u64,
+        res1 = 0u64,
+    }
+    reg.raw()
+}
+
+// Constructs `SCTLR_EL1` enable mask (`M=1, C=1, I=1, WXN=1` => `0x00081005`, KEEL-07 hardware WXN!).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_sctlr_mmu_wxn_mask_exact")
+pub pure fn a64_sctlr_mmu_wxn_mask() UInt64
+    ensures result == A64_SCTLR_MMU_WXN_MASK
+    ensures (result & A64_SCTLR_M_BIT) == A64_SCTLR_M_BIT
+    ensures (result & A64_SCTLR_WXN_BIT) == A64_SCTLR_WXN_BIT
+{
+    let reg = A64SctlrEl1 {
+        m = 1u64,
+        a = 0u64,
+        c = 1u64,
+        sa = 0u64,
+        sa0 = 0u64,
+        res0 = 0u64,
+        i = 1u64,
+        res1 = 0u64,
+        wxn = 1u64,
+        res2 = 0u64,
+    }
+    reg.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_sctlr_has_mmu_and_wxn(sctlr UInt64) Bool
+    ensures result == (((sctlr & A64_SCTLR_M_BIT) != 0u64) && ((sctlr & A64_SCTLR_WXN_BIT) != 0u64))
+{
+    ((sctlr & A64_SCTLR_M_BIT) != 0u64) && ((sctlr & A64_SCTLR_WXN_BIT) != 0u64)
+}
+
+// Constructs `SPSR_EL1` for EL0t (AArch64 user mode, DAIF masked => `0x3C0`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_el0t_exact")
+pub pure fn a64_spsr_el0t_masked() UInt64
+    ensures result == A64_SPSR_EL0T_DAIF
+    ensures (result & A64_SPSR_MODE_MASK) == 0u64
+{
+    let reg = A64SpsrEl1 {
+        mode = 0u64,
+        m4 = 0u64,
+        res0 = 0u64,
+        f = 1u64,
+        i = 1u64,
+        a = 1u64,
+        d = 1u64,
+        res1 = 0u64,
+    }
+    reg.raw()
+}
+
+// Sanitizes saved `SPSR_EL1` in TrapFrame before `eret`: strictly clears `M[4:0]` to EL0t (`0`)
+// and keeps `DAIF` masked so no EL0 trap can ever escalate privilege back into EL1!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_sanitize_el0_safe")
+pub pure fn a64_spsr_sanitize_el0(saved UInt64) UInt64
+    ensures (result & A64_SPSR_MODE_MASK) == 0u64
+    ensures (result & A64_SPSR_EL0T_DAIF) == A64_SPSR_EL0T_DAIF
+{
+    (saved & (~A64_SPSR_MODE_MASK)) | A64_SPSR_EL0T_DAIF
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_spsr_is_el0_safe(raw UInt64) Bool
+    ensures result == ((raw & A64_SPSR_MODE_MASK) == 0u64)
+{
+    (raw & A64_SPSR_MODE_MASK) == 0u64
+}
+
+// Formally verified AArch64 `ESR_EL1` Exception Class extraction & trap decoder.
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_esr_ec(esr UInt64) UInt64
+    ensures result <= 63u64
+{
+    (esr >> 26u64) & 63u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_esr_decode_sound")
+pub pure fn a64_esr_decode(esr UInt64) ArchTrapKind
+    ensures (result == ArchTrapKind.Syscall) == (a64_esr_ec(esr) == A64_ESR_EC_SVC64)
+{
+    let ec = a64_esr_ec(esr)
+    if ec == A64_ESR_EC_SVC64 {
+        ArchTrapKind.Syscall
+    } else if ec == A64_ESR_EC_IABT_EL0
+        || ec == A64_ESR_EC_IABT_EL1
+        || ec == A64_ESR_EC_DABT_EL0
+        || ec == A64_ESR_EC_DABT_EL1
+    {
+        ArchTrapKind.PageFault
+    } else if ec == A64_ESR_EC_UNKNOWN || ec == A64_ESR_EC_ILLEGAL_EXEC {
+        ArchTrapKind.IllegalInst
+    } else {
+        ArchTrapKind.Other
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_esr_is_svc64(esr UInt64) Bool
+    ensures result == (a64_esr_ec(esr) == A64_ESR_EC_SVC64)
+{
+    a64_esr_decode(esr) == ArchTrapKind.Syscall
+}
+
+impl A64MairEl1 {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn keel_default() UInt64
+        ensures result == A64_MAIR_KEEL_DEFAULT
+    {
+        a64_mair_el1_default()
+    }
+}
+
+impl A64TcrEl1 {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn stage1_39bit(mmfr0 UInt64) UInt64 {
+        a64_tcr_el1_make_39bit(mmfr0)
+    }
+}
+
+impl A64SctlrEl1 {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn mmu_wxn_mask() UInt64
+        ensures result == A64_SCTLR_MMU_WXN_MASK
+    {
+        a64_sctlr_mmu_wxn_mask()
+    }
+}
+
+impl A64SpsrEl1 {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn el0t_masked() UInt64
+        ensures result == A64_SPSR_EL0T_DAIF
+    {
+        a64_spsr_el0t_masked()
+    }
+}
+
+// ============================================================================
+// Zero-Heap Live Hardware 3-Level 4 KiB AArch64 EL1 Stage-1 Boot Page-Table Builder
+// ============================================================================
+
+@mem.no_heap
+fn a64_map_l3_range(
+    pt_l3_pa PhysAddr,
+    start UInt64,
+    end UInt64,
+    w Bool,
+    x Bool,
+    u Bool,
+) Bool
+    requires pt_l3_pa.raw() != 0usize
+    requires (pt_l3_pa.raw() & 4095usize) == 0usize
+    requires pt_l3_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
+    requires !(w && x)
+{
+    if start > end || !is_page_aligned(start) || !is_page_aligned(end) || !wx_policy_ok(w, x) {
+        return false
+    }
+    var cur UInt64 = start
+    var guard Int = 0
+    while cur < end && guard < 512
+        invariant guard >= 0 && guard <= 512
+        decreases 512 - guard
+    {
+        if (cur >> 39u64) != 0u64
+            || sv39_vpn2_raw(cur) != 1u64
+            || sv39_vpn1_raw(cur) != 0u64
+        {
+            return false
+        }
+        let idx = sv39_vpn0_raw(cur)
+        let pte = a64_make_leaf_raw(cur >> 12u64, w, x, u)
+        if !a64_raw_is_wx_safe(pte) {
+            return false
+        }
+        pt_write_entry(pt_l3_pa, idx, pte)
+        cur = wrapping { cur + 4096u64 }
+        guard = guard + 1
+    }
+    cur == end
+}
+
+// Builds 5-page (20 KiB) 3-level 39-bit VA (T0SZ=25) AArch64 EL1 Stage-1 TTBR0 page tables.
+// Returns 4 KiB-aligned L1 root physical address, or `PhysAddr(0)` on any layout/W^X violation.
+@mem.no_heap
+pub fn a64_build_boot_tables(info BootInfoPtr) PhysAddr {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
+        return PhysAddr.from(0usize)
+    }
+    let pt_base_raw = info.load(BOOT_PT_BASE)
+    if pt_base_raw == 0u64
+        || !is_page_aligned(pt_base_raw)
+        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 20480u64
+        || pt_base_raw > A64_PA_MAX - 20480u64
+        || !boot_layout_isolated(info)
+    {
+        return PhysAddr.from(0usize)
+    }
+    let pt_base = PhysAddr.from(pt_base_raw.as(USize))
+    pt_zero_pages(pt_base, 5)
+    let pt_l1 = pt_base
+    let pt_l2_mmio = pt_base.add_bytes(4096usize)
+    let pt_l3_uart = pt_base.add_bytes(8192usize)
+    let pt_l2_ram = pt_base.add_bytes(12288usize)
+    let pt_l3_ram = pt_base.add_bytes(16384usize)
+
+    // Wire PL011 UART @ 0x0900_0000 (L1=0, L2=72, L3=0) as Device-nGnRnE EL1-only NX!
+    pt_write_entry(pt_l1, 0u64, a64_make_table_raw(pt_l2_mmio.raw().as(UInt64)))
+    pt_write_entry(pt_l2_mmio, 72u64, a64_make_table_raw(pt_l3_uart.raw().as(UInt64)))
+    pt_write_entry(pt_l3_uart, 0u64, a64_make_device_leaf_raw(0x09000u64))
+
+    // Wire RAM @ 0x4000_0000..0x401F_FFFF (L1=1, L2=0, L3=0..511) at exact 4 KiB W^X + PXN/UXN!
+    pt_write_entry(pt_l1, 1u64, a64_make_table_raw(pt_l2_ram.raw().as(UInt64)))
+    pt_write_entry(pt_l2_ram, 0u64, a64_make_table_raw(pt_l3_ram.raw().as(UInt64)))
+
+    let ok_kt = a64_map_l3_range(
+        pt_l3_ram,
+        info.load(BOOT_KTEXT_START),
+        info.load(BOOT_KTEXT_END),
+        false,
+        true,
+        false,
+    )
+    let ok_kr = a64_map_l3_range(
+        pt_l3_ram,
+        info.load(BOOT_KRO_START),
+        info.load(BOOT_KRO_END),
+        false,
+        false,
+        false,
+    )
+    let ok_kd = a64_map_l3_range(
+        pt_l3_ram,
+        info.load(BOOT_KDATA_START),
+        info.load(BOOT_KDATA_END),
+        true,
+        false,
+        false,
+    )
+    let ok_ut = a64_map_l3_range(
+        pt_l3_ram,
+        info.load(BOOT_UTEXT_START),
+        info.load(BOOT_UTEXT_END),
+        false,
+        true,
+        true,
+    )
+    let ok_ur = a64_map_l3_range(
+        pt_l3_ram,
+        info.load(BOOT_URO_START),
+        info.load(BOOT_URO_END),
+        false,
+        false,
+        true,
+    )
+    let ok_ud = a64_map_l3_range(
+        pt_l3_ram,
+        info.load(BOOT_UDATA_START),
+        info.load(BOOT_UDATA_END),
+        true,
+        false,
+        true,
+    )
+    // P1-04: Unconditionally require & map linker-reserved physical frame pool as EL1-only RW NX (PXN=1, UXN=1, user=false).
+    let fp_start = info.load(BOOT_FRAME_POOL_START)
+    let fp_end = info.load(BOOT_FRAME_POOL_END)
+    let ok_fp = if fp_start != 0u64 && fp_end > fp_start {
+        a64_map_l3_range(pt_l3_ram, fp_start, fp_end, true, false, false)
+    } else {
+        false
+    }
+    if !ok_kt || !ok_kr || !ok_kd || !ok_ut || !ok_ur || !ok_ud || !ok_fp {
+        return PhysAddr.from(0usize)
+    }
+    // KEEL-07: Explicitly unmap 4 KiB kernel & user stack guard pages so stack overflow traps cleanly!
+    let kguard = info.load(BOOT_KSTACK_GUARD)
+    if kguard != 0u64
+        && is_page_aligned(kguard)
+        && (kguard >> 39u64) == 0u64
+        && sv39_vpn2_raw(kguard) == 1u64
+        && sv39_vpn1_raw(kguard) == 0u64
+    {
+        pt_write_entry(pt_l3_ram, sv39_vpn0_raw(kguard), 0u64)
+    }
+    let uguard = info.load(BOOT_USTACK_GUARD)
+    if uguard != 0u64
+        && is_page_aligned(uguard)
+        && (uguard >> 39u64) == 0u64
+        && sv39_vpn2_raw(uguard) == 1u64
+        && sv39_vpn1_raw(uguard) == 0u64
+    {
+        pt_write_entry(pt_l3_ram, sv39_vpn0_raw(uguard), 0u64)
+    }
+    unsafe {
+        atomic_fence(4)
+    }
+    pt_l1
+}

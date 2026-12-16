@@ -1,0 +1,672 @@
+// Keel Arch (70/30 Formal Architecture) — RISC-V 64 (RV64GC / Sv39) Formal Register & PTE IR
+// Lifts Sv39 PTE construction/W^X validation, `satp` encoding, `sstatus`/`mstatus` privilege
+// transitions, `scause` trap decoding, `pmpcfg0` NAPOT/W^X encoding, and SiFive finisher exit
+// words out of `arch/riscv64/hal.S` into L0/L1 + Lean 4 verified Pure Taut (`@mem.no_heap`).
+
+import core.*
+import std.ffi
+import std.mem
+import std.verify
+
+// ============================================================================
+// RISC-V 64 Architectural CSR & Page-Table Bitfield Records (`@ffi.repr(UInt64)`)
+// ============================================================================
+
+// RISC-V Sv39 64-bit Page Table Entry (Privileged Spec §4.4.1):
+//   [0] V, [1] R, [2] W, [3] X, [4] U, [5] G, [6] A, [7] D, [9:8] RSW, [53:10] PPN, [63:54] Reserved
+@ffi.repr(UInt64)
+pub record Sv39Pte {
+    valid UInt64: 1
+    read UInt64: 1
+    write UInt64: 1
+    exec UInt64: 1
+    user UInt64: 1
+    global UInt64: 1
+    accessed UInt64: 1
+    dirty UInt64: 1
+    rsw UInt64: 2
+    ppn UInt64: 44
+    reserved UInt64: 10
+}
+
+// RISC-V 64 `satp` CSR (Privileged Spec §4.1.11):
+//   [43:0] PPN (root page table), [59:44] ASID, [63:60] MODE (0=Bare, 8=Sv39)
+@ffi.repr(UInt64)
+pub record Rv64Satp {
+    ppn UInt64: 44
+    asid UInt64: 16
+    mode UInt64: 4
+}
+
+// RISC-V 64 `sstatus` CSR (Privileged Spec §4.1.1):
+//   [1] SIE, [5] SPIE, [6] UBE, [8] SPP (0=U, 1=S), [10:9] VS, [14:13] FS, [16:15] XS,
+//   [18] SUM, [19] MXR, [33:32] UXL, [63] SD
+@ffi.repr(UInt64)
+pub record Rv64Sstatus {
+    res0 UInt64: 1
+    sie UInt64: 1
+    res1 UInt64: 3
+    spie UInt64: 1
+    ube UInt64: 1
+    res2 UInt64: 1
+    spp UInt64: 1
+    vs UInt64: 2
+    res3 UInt64: 2
+    fs UInt64: 2
+    xs UInt64: 2
+    res4 UInt64: 1
+    sum UInt64: 1
+    mxr UInt64: 1
+    res5 UInt64: 12
+    uxl UInt64: 2
+    res6 UInt64: 29
+    sd UInt64: 1
+}
+
+// RISC-V 64 `scause` CSR (Privileged Spec §4.1.8):
+//   [62:0] Exception Code, [63] Interrupt flag
+@ffi.repr(UInt64)
+pub record Rv64Scause {
+    code UInt64: 63
+    interrupt UInt64: 1
+}
+
+// RISC-V 64 `pmpcfg` single-entry 8-bit configuration byte (Privileged Spec §3.7.1):
+//   [0] R, [1] W, [2] X, [4:3] A (0=OFF, 1=TOR, 2=NA4, 3=NAPOT), [6:5] RES0, [7] L (Lock)
+@ffi.repr(UInt64)
+pub record Rv64PmpCfg {
+    r UInt64: 1
+    w UInt64: 1
+    x UInt64: 1
+    addr_mode UInt64: 2
+    res0 UInt64: 2
+    lock UInt64: 1
+    hi_pad UInt64: 56
+}
+
+// Canonical RV64 CSR bit constants (single source of truth matching `arch/riscv64/hal.S`).
+pub const RV64_SATP_MODE_SV39 UInt64 = 8u64
+pub const RV64_SSTATUS_SIE_BIT UInt64 = 1u64 << 1u64
+pub const RV64_SSTATUS_SPIE_BIT UInt64 = 1u64 << 5u64
+pub const RV64_SSTATUS_SPP_BIT UInt64 = 1u64 << 8u64
+pub const RV64_SSTATUS_FS_MASK UInt64 = 3u64 << 13u64
+pub const RV64_SSTATUS_SUM_BIT UInt64 = 1u64 << 18u64
+pub const RV64_SSTATUS_USER_CLEAR_MASK UInt64 =
+RV64_SSTATUS_SPP_BIT | RV64_SSTATUS_SUM_BIT | RV64_SSTATUS_FS_MASK | RV64_SSTATUS_SPIE_BIT | RV64_SSTATUS_SIE_BIT
+pub const RV64_SSTATUS_RET_CLEAR_MASK UInt64 =
+RV64_SSTATUS_SPP_BIT | RV64_SSTATUS_SUM_BIT | RV64_SSTATUS_FS_MASK
+
+pub const RV64_MSTATUS_MIE_BIT UInt64 = 1u64 << 3u64
+pub const RV64_MSTATUS_MPP_MASK UInt64 = 3u64 << 11u64
+pub const RV64_MSTATUS_MPP_SMODE UInt64 = 1u64 << 11u64
+pub const RV64_MSTATUS_FS_MASK UInt64 = 3u64 << 13u64
+
+pub const RV64_SCAUSE_INST_ACCESS UInt64 = 1u64
+pub const RV64_SCAUSE_ILLEGAL_INST UInt64 = 2u64
+pub const RV64_SCAUSE_LOAD_ACCESS UInt64 = 5u64
+pub const RV64_SCAUSE_STORE_ACCESS UInt64 = 7u64
+pub const RV64_SCAUSE_ECALL_U UInt64 = 8u64
+pub const RV64_SCAUSE_INST_PF UInt64 = 12u64
+pub const RV64_SCAUSE_LOAD_PF UInt64 = 13u64
+pub const RV64_SCAUSE_STORE_PF UInt64 = 15u64
+
+pub const RV64_SIFIVE_FINISHER_PASS UInt32 = 0x5555u32
+pub const RV64_SIFIVE_FINISHER_FAIL UInt32 = 0x3333u32
+
+// ============================================================================
+// Pure Formally Verified Sv39 Page-Table & VPN Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn0_bounds")
+pub pure fn sv39_vpn0_raw(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 12u64) & 511u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn1_bounds")
+pub pure fn sv39_vpn1_raw(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 21u64) & 511u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn2_bounds")
+pub pure fn sv39_vpn2_raw(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 30u64) & 511u64
+}
+
+// RISC-V Sv39 architectural address & PPN width ceilings (Privileged Spec §4.4):
+//   - PPN[43:0] is 44 bits (`<= 0x0000_0FFF_FFFF_FFFF`), physical address is 56 bits (`<= 0x00FF_FFFF_FFFF_FFFF`),
+//     and lower-half identity VA window is 39 bits (`(va >> 39) == 0`).
+pub const SV39_PPN_MAX UInt64 = 0x00000FFFFFFFFFFFu64
+pub const SV39_PA_MAX UInt64 = 0x00FFFFFFFFFFFFFFu64
+
+// Non-leaf Sv39 branch descriptor pointing to next-level 4 KiB table (`V=1, R=W=X=0`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_branch_nonleaf")
+pub pure fn sv39_make_branch_raw(next_table_pa UInt64) UInt64
+    requires (next_table_pa & 4095u64) == 0u64
+    requires next_table_pa <= SV39_PA_MAX
+    ensures (result & 15u64) == 1u64
+    ensures ((result >> 10u64) & 0xFFFFFFFFFFFu64) == ((next_table_pa >> 12u64) & 0xFFFFFFFFFFFu64)
+    ensures (result >> 54u64) == 0u64
+{
+    let ppn = (next_table_pa >> 12u64) & 0xFFFFFFFFFFFu64
+    1u64 | (ppn << 10u64)
+}
+
+// Pure bit-level Sv39 leaf PTE builder with exact 44-bit PPN + W^X + non-empty leaf RWX enforcement (P2-05).
+// Requires `ppn <= SV39_PPN_MAX` and `r || x` so V=1 leaf entries NEVER truncate PPN or collapse into branches!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_make_leaf_wx")
+pub pure fn sv39_make_leaf_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
+    requires ppn <= SV39_PPN_MAX
+    requires !(w && x)
+    requires !(w && !r)
+    requires r || x
+    ensures ((result & 4u64) == 0u64) || ((result & 8u64) == 0u64)
+    ensures ((result & 1u64) == 1u64) && ((result & 14u64) != 0u64)
+    ensures (result >> 54u64) == 0u64
+    ensures ((result >> 10u64) & 0xFFFFFFFFFFFu64) == (ppn & 0xFFFFFFFFFFFu64)
+    ensures ((result & 2u64) != 0u64) == r
+    ensures ((result & 4u64) != 0u64) == w
+    ensures ((result & 8u64) != 0u64) == x
+    ensures ((result & 16u64) != 0u64) == u
+{
+    let rb UInt64 = if r { 1u64 } else { 0u64 }
+    let wb UInt64 = if w { 1u64 } else { 0u64 }
+    let xb UInt64 = if x { 1u64 } else { 0u64 }
+    let ub UInt64 = if u { 1u64 } else { 0u64 }
+    let masked_ppn = ppn & 0xFFFFFFFFFFFu64
+    let p0 = 1u64 | (rb << 1u64) | (wb << 2u64) | (xb << 3u64)
+    let p1 = (ub << 4u64) | (1u64 << 6u64) | (wb << 7u64)
+    p0 | p1 | (masked_ppn << 10u64)
+}
+
+// Register-packed `: N` `Sv39Pte` bitfield constructor proved W^X + exact PPN + valid leaf by L1 QF_BV SMT & Lean 4!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_record_raw_eq_leaf")
+pub pure fn sv39_pte_record_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
+    requires ppn <= SV39_PPN_MAX
+    requires !(w && x)
+    requires !(w && !r)
+    requires r || x
+    ensures ((result & 4u64) == 0u64) || ((result & 8u64) == 0u64)
+    ensures ((result & 1u64) == 1u64) && ((result & 14u64) != 0u64)
+    ensures (result >> 54u64) == 0u64
+    ensures ((result >> 10u64) & 0xFFFFFFFFFFFu64) == (ppn & 0xFFFFFFFFFFFu64)
+    ensures ((result & 2u64) != 0u64) == r
+    ensures ((result & 4u64) != 0u64) == w
+    ensures ((result & 8u64) != 0u64) == x
+    ensures ((result & 16u64) != 0u64) == u
+{
+    let rb UInt64 = if r { 1u64 } else { 0u64 }
+    let wb UInt64 = if w { 1u64 } else { 0u64 }
+    let xb UInt64 = if x { 1u64 } else { 0u64 }
+    let ub UInt64 = if u { 1u64 } else { 0u64 }
+    let pte = Sv39Pte {
+        valid = 1u64,
+        read = rb,
+        write = wb,
+        exec = xb,
+        user = ub,
+        global = 0u64,
+        accessed = 1u64,
+        dirty = wb,
+        rsw = 0u64,
+        ppn = ppn & 0xFFFFFFFFFFFu64,
+        reserved = 0u64,
+    }
+    pte.raw()
+}
+
+// P2-05 + Sv39 §4.4.1: Valid leaf predicate: V=1, non-empty RWX, not reserved W=1,R=0, AND reserved bits [63:54] == 0.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_valid_leaf_check")
+pub pure fn sv39_raw_is_valid_leaf(raw UInt64) Bool
+    ensures result
+== (((raw & 1u64) == 1u64)
+    && ((raw & 14u64) != 0u64)
+    && !(((raw & 4u64) != 0u64) && ((raw & 2u64) == 0u64))
+    && ((raw >> 54u64) == 0u64))
+{
+    let v = (raw & 1u64) == 1u64
+    let rwx_nonempty = (raw & 14u64) != 0u64
+    let bad_wr = ((raw & 4u64) != 0u64) && ((raw & 2u64) == 0u64)
+    let rsv_zero = (raw >> 54u64) == 0u64
+    v && rwx_nonempty && !bad_wr && rsv_zero
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_wx_check")
+pub pure fn sv39_raw_is_wx_safe(raw UInt64) Bool
+    ensures result == (((raw & 4u64) == 0u64) || ((raw & 8u64) == 0u64))
+{
+    let w = (raw & 4u64) != 0u64
+    let x = (raw & 8u64) != 0u64
+    !(w && x)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_raw_is_user(raw UInt64) Bool {
+    (raw & 16u64) != 0u64
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_raw_ppn(raw UInt64) UInt64 {
+    (raw >> 10u64) & 0xFFFFFFFFFFFu64
+}
+
+impl Sv39Pte {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn leaf(ppn Ppn, r Bool, w Bool, x Bool, u Bool) Sv39Pte
+        requires ppn.raw().as(UInt64) <= SV39_PPN_MAX
+        requires !(w && x)
+        requires !(w && !r)
+        requires r || x
+    {
+        let rb UInt64 = if r { 1u64 } else { 0u64 }
+        let wb UInt64 = if w { 1u64 } else { 0u64 }
+        let xb UInt64 = if x { 1u64 } else { 0u64 }
+        let ub UInt64 = if u { 1u64 } else { 0u64 }
+        Sv39Pte {
+            valid = 1u64,
+            read = rb,
+            write = wb,
+            exec = xb,
+            user = ub,
+            global = 0u64,
+            accessed = 1u64,
+            dirty = wb,
+            rsw = 0u64,
+            ppn = ppn.raw().as(UInt64),
+            reserved = 0u64,
+        }
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_wx_safe(self) Bool {
+        sv39_raw_is_wx_safe(self.raw())
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_valid_leaf(self) Bool {
+        sv39_raw_is_valid_leaf(self.raw())
+    }
+}
+
+// ============================================================================
+// Pure Formally Verified RV64 CSR & Trap Encoders/Decoders (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// Encodes `satp` CSR for Sv39 (MODE=8) with 4 KiB-aligned 56-bit `root_pt_pa` and 16-bit `asid`.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_satp_sv39_sound")
+pub pure fn rv64_satp_make_sv39(root_pt_pa UInt64, asid UInt64) UInt64
+    requires (root_pt_pa & 4095u64) == 0u64
+    requires root_pt_pa <= SV39_PA_MAX
+    requires asid <= 65535u64
+    ensures ((result >> 60u64) & 15u64) == 8u64
+    ensures (result & 0xFFFFFFFFFFFu64) == ((root_pt_pa >> 12u64) & 0xFFFFFFFFFFFu64)
+    ensures ((result >> 44u64) & 0xFFFFu64) == (asid & 0xFFFFu64)
+{
+    let reg = Rv64Satp {
+        ppn = (root_pt_pa >> 12u64) & 0xFFFFFFFFFFFu64,
+        asid = asid & 0xFFFFu64,
+        mode = RV64_SATP_MODE_SV39,
+    }
+    reg.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn rv64_satp_is_sv39(satp UInt64) Bool
+    ensures result == (((satp >> 60u64) & 15u64) == 8u64)
+{
+    ((satp >> 60u64) & 15u64) == 8u64
+}
+
+impl Rv64Satp {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn sv39(root_pt PhysAddr, asid Asid) Rv64Satp
+        requires (root_pt.raw().as(UInt64) & 4095u64) == 0u64
+        requires root_pt.raw().as(UInt64) <= SV39_PA_MAX
+    {
+        Rv64Satp {
+            ppn = root_pt.raw().as(UInt64) >> 12u64,
+            asid = asid.raw(),
+            mode = RV64_SATP_MODE_SV39,
+        }
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_sv39(self) Bool {
+        rv64_satp_is_sv39(self.raw())
+    }
+}
+
+// Sanitizes `sstatus` before initial U-mode entry (`keel_arch_enter_user`):
+// strictly enforces `SPP=0` (U-mode), `SUM=0` (S-mode cannot touch U pages),
+// `FS=00` (FP disabled, KEEL-07), `SPIE=0`, and `SIE=0`.
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_sstatus_user_entry_safe")
+pub pure fn rv64_sstatus_user_entry(cur UInt64) UInt64
+    ensures (result & RV64_SSTATUS_USER_CLEAR_MASK) == 0u64
+{
+    cur & (~RV64_SSTATUS_USER_CLEAR_MASK)
+}
+
+// Sanitizes saved `sstatus` in TrapFrame before every `sret` back to U-mode:
+// guarantees `SPP=0` (never returns to S-mode), `SUM=0`, and `FS=00`!
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_sstatus_return_safe")
+pub pure fn rv64_sstatus_sanitize_return(saved UInt64) UInt64
+    ensures (result & RV64_SSTATUS_RET_CLEAR_MASK) == 0u64
+{
+    saved & (~RV64_SSTATUS_RET_CLEAR_MASK)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn rv64_sstatus_user_safe(raw UInt64) Bool
+    ensures result == ((raw & RV64_SSTATUS_RET_CLEAR_MASK) == 0u64)
+{
+    (raw & RV64_SSTATUS_RET_CLEAR_MASK) == 0u64
+}
+
+// Computes M-mode -> S-mode `mstatus` transition value (`MPP=01` S-mode, `FS=00`, `MIE=0`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_mstatus_smode_drop_safe")
+pub pure fn rv64_mstatus_drop_to_smode(cur UInt64) UInt64
+    ensures ((result >> 11u64) & 3u64) == 1u64
+    ensures (result & RV64_MSTATUS_FS_MASK) == 0u64
+    ensures (result & RV64_MSTATUS_MIE_BIT) == 0u64
+{
+    let clear = RV64_MSTATUS_MPP_MASK | RV64_MSTATUS_FS_MASK | RV64_MSTATUS_MIE_BIT
+    (cur & (~clear)) | RV64_MSTATUS_MPP_SMODE
+}
+
+// Formally verified RV64 `scause` decoder (replaces raw magic constants in trap dispatch).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_scause_decode_sound")
+pub pure fn rv64_scause_decode(scause UInt64) ArchTrapKind
+    ensures (result == ArchTrapKind.Syscall) == (scause == RV64_SCAUSE_ECALL_U)
+    ensures (result == ArchTrapKind.Interrupt) == ((scause >> 63u64) != 0u64)
+{
+    if (scause >> 63u64) != 0u64 {
+        ArchTrapKind.Interrupt
+    } else if scause == RV64_SCAUSE_ECALL_U {
+        ArchTrapKind.Syscall
+    } else if scause == RV64_SCAUSE_INST_PF || scause == RV64_SCAUSE_LOAD_PF || scause == RV64_SCAUSE_STORE_PF {
+        ArchTrapKind.PageFault
+    } else if scause == RV64_SCAUSE_INST_ACCESS || scause == RV64_SCAUSE_LOAD_ACCESS
+        || scause == RV64_SCAUSE_STORE_ACCESS {
+        ArchTrapKind.AccessFault
+    } else if scause == RV64_SCAUSE_ILLEGAL_INST {
+        ArchTrapKind.IllegalInst
+    } else {
+        ArchTrapKind.Other
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn rv64_scause_is_ecall_u(scause UInt64) Bool
+    ensures result == (scause == RV64_SCAUSE_ECALL_U)
+{
+    rv64_scause_decode(scause) == ArchTrapKind.Syscall
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn rv64_pc_step_for_cause(scause UInt64) UInt64
+    ensures result == 0u64 || result == 4u64
+{
+    if rv64_scause_is_ecall_u(scause) {
+        4u64
+    } else {
+        0u64
+    }
+}
+
+// Verified RV64 PMP entry builder (enforces W^X and forbids reserved R=0, W=1).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_pmp_cfg_wx_safe")
+pub pure fn rv64_pmp_make_wx_cfg(r Bool, w Bool, x Bool, napot Bool, locked Bool) UInt64
+    requires !(w && x)
+    requires !(w && !r)
+    ensures ((result & 2u64) == 0u64) || ((result & 4u64) == 0u64)
+    ensures !(((result & 2u64) != 0u64) && ((result & 1u64) == 0u64))
+{
+    let reg = Rv64PmpCfg {
+        r = if r { 1u64 } else { 0u64 },
+        w = if w { 1u64 } else { 0u64 },
+        x = if x { 1u64 } else { 0u64 },
+        addr_mode = if napot { 3u64 } else { 1u64 },
+        res0 = 0u64,
+        lock = if locked { 1u64 } else { 0u64 },
+        hi_pad = 0u64,
+    }
+    reg.raw()
+}
+
+// Verified QEMU `virt` SiFive Test Finisher encoding (0x5555 pass, (code<<16)|0x3333 fail).
+@mem.no_heap
+@verify.checkfree
+pub pure fn rv64_sifive_finisher_word(exit_code UInt32) UInt32
+    requires exit_code <= 0xFFFFu32
+    ensures (exit_code == 0u32 && result == RV64_SIFIVE_FINISHER_PASS)
+    || (exit_code != 0u32 && (result & 0xFFFFu32) == RV64_SIFIVE_FINISHER_FAIL)
+{
+    if exit_code == 0u32 {
+        RV64_SIFIVE_FINISHER_PASS
+    } else {
+        (exit_code << 16u32) | RV64_SIFIVE_FINISHER_FAIL
+    }
+}
+
+// ============================================================================
+// Zero-Heap Live Hardware 3-Level 4 KiB RISC-V Sv39 Boot Page-Table Builder
+// ============================================================================
+
+@mem.no_heap
+fn sv39_map_l0_range(
+    pt_l0_pa PhysAddr,
+    start UInt64,
+    end UInt64,
+    r Bool,
+    w Bool,
+    x Bool,
+    u Bool,
+) Bool
+    requires pt_l0_pa.raw() != 0usize
+    requires (pt_l0_pa.raw() & 4095usize) == 0usize
+    requires pt_l0_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
+    requires !(w && x)
+    requires !(w && !r)
+    requires r || x
+{
+    if start > end || !is_page_aligned(start) || !is_page_aligned(end) || !wx_policy_ok(w, x) {
+        return false
+    }
+    var cur UInt64 = start
+    var guard Int = 0
+    while cur < end && guard < 512
+        invariant guard >= 0 && guard <= 512
+        decreases 512 - guard
+    {
+        if (cur >> 39u64) != 0u64
+            || sv39_vpn2_raw(cur) != 2u64
+            || sv39_vpn1_raw(cur) != 0u64
+        {
+            return false
+        }
+        let idx = sv39_vpn0_raw(cur)
+        let pte = sv39_make_leaf_raw(cur >> 12u64, r, w, x, u)
+        if !sv39_raw_is_wx_safe(pte) || !sv39_raw_is_valid_leaf(pte) {
+            return false
+        }
+        pt_write_entry(pt_l0_pa, idx, pte)
+        cur = wrapping { cur + 4096u64 }
+        guard = guard + 1
+    }
+    cur == end
+}
+
+// Builds 6-page (24 KiB) 3-level Sv39 page tables in static `.bss` pool (`__pt_pool_start`).
+// Returns 4 KiB-aligned root L2 table physical address, or `PhysAddr(0)` on any layout/W^X violation.
+@mem.no_heap
+pub fn sv39_build_boot_tables(info BootInfoPtr) PhysAddr {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
+        return PhysAddr.from(0usize)
+    }
+    let pt_base_raw = info.load(BOOT_PT_BASE)
+    if pt_base_raw == 0u64
+        || !is_page_aligned(pt_base_raw)
+        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 24576u64
+        || pt_base_raw > SV39_PA_MAX - 24576u64
+        || !boot_layout_isolated(info)
+    {
+        return PhysAddr.from(0usize)
+    }
+    let pt_base = PhysAddr.from(pt_base_raw.as(USize))
+    pt_zero_pages(pt_base, 6)
+    let pt_root = pt_base
+    let pt_l1_mmio = pt_base.add_bytes(4096usize)
+    let pt_l0_test = pt_base.add_bytes(8192usize)
+    let pt_l0_uart = pt_base.add_bytes(12288usize)
+    let pt_l1_ram = pt_base.add_bytes(16384usize)
+    let pt_l0_ram = pt_base.add_bytes(20480usize)
+
+    // Wire MMIO tree: 0x0010_0000 (SiFive finisher) and 0x1000_0000 (NS16550A UART), kernel-only RW!
+    pt_write_entry(pt_root, 0u64, sv39_make_branch_raw(pt_l1_mmio.raw().as(UInt64)))
+    pt_write_entry(pt_l1_mmio, 0u64, sv39_make_branch_raw(pt_l0_test.raw().as(UInt64)))
+    pt_write_entry(pt_l1_mmio, 128u64, sv39_make_branch_raw(pt_l0_uart.raw().as(UInt64)))
+    let test_pte = sv39_make_leaf_raw(0x100u64, true, true, false, false)
+    let uart_pte = sv39_make_leaf_raw(0x10000u64, true, true, false, false)
+    pt_write_entry(pt_l0_test, 256u64, test_pte)
+    pt_write_entry(pt_l0_uart, 0u64, uart_pte)
+
+    // Wire RAM tree: 0x8000_0000..0x801F_FFFF at exact 4 KiB W^X + U/K granularity!
+    pt_write_entry(pt_root, 2u64, sv39_make_branch_raw(pt_l1_ram.raw().as(UInt64)))
+    pt_write_entry(pt_l1_ram, 0u64, sv39_make_branch_raw(pt_l0_ram.raw().as(UInt64)))
+
+    let ok_kt = sv39_map_l0_range(
+        pt_l0_ram,
+        info.load(BOOT_KTEXT_START),
+        info.load(BOOT_KTEXT_END),
+        true,
+        false,
+        true,
+        false,
+    )
+    let ok_kr = sv39_map_l0_range(
+        pt_l0_ram,
+        info.load(BOOT_KRO_START),
+        info.load(BOOT_KRO_END),
+        true,
+        false,
+        false,
+        false,
+    )
+    let ok_kd = sv39_map_l0_range(
+        pt_l0_ram,
+        info.load(BOOT_KDATA_START),
+        info.load(BOOT_KDATA_END),
+        true,
+        true,
+        false,
+        false,
+    )
+    let ok_ut = sv39_map_l0_range(
+        pt_l0_ram,
+        info.load(BOOT_UTEXT_START),
+        info.load(BOOT_UTEXT_END),
+        true,
+        false,
+        true,
+        true,
+    )
+    let ok_ur = sv39_map_l0_range(
+        pt_l0_ram,
+        info.load(BOOT_URO_START),
+        info.load(BOOT_URO_END),
+        true,
+        false,
+        false,
+        true,
+    )
+    let ok_ud = sv39_map_l0_range(
+        pt_l0_ram,
+        info.load(BOOT_UDATA_START),
+        info.load(BOOT_UDATA_END),
+        true,
+        true,
+        false,
+        true,
+    )
+    // P1-04: Unconditionally require & map linker-reserved physical frame pool as kernel-only RW NX (U=0, R=1, W=1, X=0).
+    let fp_start = info.load(BOOT_FRAME_POOL_START)
+    let fp_end = info.load(BOOT_FRAME_POOL_END)
+    let ok_fp = if fp_start != 0u64 && fp_end > fp_start {
+        sv39_map_l0_range(pt_l0_ram, fp_start, fp_end, true, true, false, false)
+    } else {
+        false
+    }
+    if !ok_kt || !ok_kr || !ok_kd || !ok_ut || !ok_ur || !ok_ud || !ok_fp {
+        return PhysAddr.from(0usize)
+    }
+    // KEEL-07: Explicitly unmap 4 KiB kernel & user stack guard pages so stack overflow traps cleanly!
+    let kguard = info.load(BOOT_KSTACK_GUARD)
+    if kguard != 0u64
+        && is_page_aligned(kguard)
+        && (kguard >> 39u64) == 0u64
+        && sv39_vpn2_raw(kguard) == 2u64
+        && sv39_vpn1_raw(kguard) == 0u64
+    {
+        pt_write_entry(pt_l0_ram, sv39_vpn0_raw(kguard), 0u64)
+    }
+    let uguard = info.load(BOOT_USTACK_GUARD)
+    if uguard != 0u64
+        && is_page_aligned(uguard)
+        && (uguard >> 39u64) == 0u64
+        && sv39_vpn2_raw(uguard) == 2u64
+        && sv39_vpn1_raw(uguard) == 0u64
+    {
+        pt_write_entry(pt_l0_ram, sv39_vpn0_raw(uguard), 0u64)
+    }
+    unsafe {
+        atomic_fence(4)
+    }
+    pt_root
+}

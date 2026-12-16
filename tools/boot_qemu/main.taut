@@ -47,6 +47,7 @@ pure fn required_markers(arch Text) List[Text] {
     var m List[Text] = [
         f"[KEEL] BOOT arch={arch}",
         "[KEEL] PASS mmu_wx",
+        "[KEEL] PASS arch_formal",
         "[KEEL] PASS frame_alloc",
         "[KEEL] PASS cspace_mono",
         "[KEEL] PASS ipc_pingpong",
@@ -73,7 +74,7 @@ pure fn required_markers(arch Text) List[Text] {
         "/etc/motd",
         "/proc/proofs",
         "/proc/cve_shield",
-        "Welcome to Keel M2/M3",
+        "Welcome to Keel 0.4.0",
         "Tier-3 Direct Lean 4",
         "[ksh] cat error: InvalidPath (traversal rejected)",
         "[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337",
@@ -92,7 +93,7 @@ pure fn required_markers(arch Text) List[Text] {
         "[AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants",
         "[KSH] halting cleanly via CAP_POWER (SYS_HALT)",
         "[KEEL] PASS m2_umode_shell",
-        "[KEEL] ALL_PASS tests=10/10",
+        "[KEEL] ALL_PASS tests=11/11",
     ]
     if arch == "riscv64" {
         m.push("Keel OS M2 (riscv64 Sv39 U-mode)")

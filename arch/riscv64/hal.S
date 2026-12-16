@@ -1,5 +1,7 @@
-/* Keel Microkernel — RISC-V 64 Minimal Assembly HAL (255 LOC; M->S->U + Sv39 + ecall)
- * Target: QEMU `virt` (`-machine virt -bios none -nographic -kernel build/keel-riscv64.elf`)
+/* Keel Microkernel — RISC-V 64 Minimal Hardware-Mandatory Assembly Stubs (70/30 Formal Arch)
+ * All CSR encodings (`satp`, `sstatus`, `scause`) & frame layouts (`Rv64KernelSaveAbi=112B`,
+ * `Rv64TrapFrameAbi=288B`) are formally verified in Pure Taut (`arch/riscv64.taut`, `arch/layout.taut`).
+ * Assembled natively by `kova as` (zero Clang!) for QEMU `virt`.
  */
 
 .macro RV_STORE_BOOT off, sym
@@ -18,7 +20,6 @@ _start:
     la      t0, _keel_m_trap
     csrw    mtvec, t0
 
-    /* Zero kernel BSS and user BSS separately (preserving any initialized `.user.data`) */
     la      t0, __bss_start
     la      t1, __kbss_end
 1:  bgeu    t0, t1, 2f
@@ -33,14 +34,12 @@ _start:
     j       20b
 21: la      sp, __stack_top
 
-    /* PMP0 NAPOT all-RAM so Sv39 MMU enforces 4 KiB W^X + U/K isolation */
+    /* PMP0 open for S-mode Sv39 4 KiB W^X + U/K isolation; delegate sync traps to S-mode */
     li      t0, -1
     srli    t0, t0, 10
     csrw    pmpaddr0, t0
     li      t0, 0x1F
     csrw    pmpcfg0, t0
-
-    /* Delegate synchronous exceptions (incl. U-mode ecall=8, page faults) to S-mode */
     li      t0, 0xFFFF
     csrw    medeleg, t0
     csrw    mideleg, zero
@@ -48,7 +47,7 @@ _start:
     csrw    sie, zero
     csrw    satp, zero
 
-    /* Drop M-mode -> S-mode via `mret` (MPP=01, FS=00 FP disabled [KEEL-07], MIE=0) */
+    /* M-mode -> S-mode drop via `mret` (matches `rv64_mstatus_drop_to_smode` in `arch/riscv64.taut`) */
     csrr    t0, mstatus
     li      t1, ~((3 << 11) | (3 << 13) | (1 << 3))
     and     t0, t0, t1
@@ -64,7 +63,7 @@ _keel_smode_entry:
     csrw    stvec, t0
     csrw    sscratch, zero
 
-    /* Populate 24-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    /* Populate `BootInfoAbi` (192B, verified by `arch/layout.taut`) */
     la      t0, __keel_boot_info
     RV_STORE_BOOT   0, __keel_state_start
     la      t2, __keel_state_end
@@ -97,11 +96,8 @@ _keel_smode_entry:
     mv      a2, t0
     call    keel_main
 
-    /* KEEL-01: If kernel returned KEEL_RET_PARK (`0x5041524B`), park CPU — NEVER power off! */
     li      t2, 0x5041524B
     beq     a0, t2, _keel_park
-
-    /* Power off QEMU `virt` via SiFive finisher @ 0x100000 (ONLY on authorized SYS_HALT!) */
     li      t1, 0x100000
     bnez    a0, _keel_fail_exit
     li      t0, 0x5555
@@ -115,16 +111,18 @@ _keel_fail_exit:
     sw      t0, 0(t1)
     j       _keel_park
 
+    /* Write Pure-Taut verified `satp` (`Rv64Satp.sv39`) and flush TLB */
     .global keel_arch_enable_mmu
 keel_arch_enable_mmu:
-    srli    t0, a0, 12
-    li      t1, 8
-    slli    t1, t1, 60
-    or      t0, t0, t1
     sfence.vma zero, zero
-    csrw    satp, t0
+    csrw    satp, a0
     sfence.vma zero, zero
     csrr    a0, satp
+    ret
+
+    .global keel_arch_read_sstatus
+keel_arch_read_sstatus:
+    csrr    a0, sstatus
     ret
 
     .global keel_arch_read_user_u8
@@ -151,6 +149,7 @@ keel_arch_write_user_u8:
     csrc    sstatus, t0
     ret
 
+    /* `keel_arch_enter_user(entry=a0, usp=a1, arg0=a2, verified_sstatus=a3)` */
     .global keel_arch_enter_user
 keel_arch_enter_user:
     addi    sp, sp, -112
@@ -163,11 +162,7 @@ keel_arch_enter_user:
     sd      sp, 0(t0)
     csrw    sscratch, sp
     csrw    sepc, a0
-    csrr    t0, sstatus
-    /* KEEL-07: clear SPP (U-mode), SUM, SPIE, SIE, and FS=00 (disable FP in U-mode) */
-    li      t1, ~((1 << 8) | (1 << 18) | (3 << 13) | (1 << 5) | (1 << 1))
-    and     t0, t0, t1
-    csrw    sstatus, t0
+    csrw    sstatus, a3
     mv      sp, a1
     mv      a0, a2
     .irp r, ra, a1, a2, a3, a4, a5, a6, a7, t0, t1, t2, t3, t4, t5, t6, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
@@ -175,16 +170,16 @@ keel_arch_enter_user:
     .endr
     sret
 
+    /* `keel_arch_enter_user_check_abi(entry=a0, usp=a1, arg0=a2, verified_sstatus=a3, ok_out=a4)` */
     .global keel_arch_enter_user_check_abi
 keel_arch_enter_user_check_abi:
-    /* RV64 Live Boot ABI Self-Test: verifies callee-saved s2..s11 preservation across `keel_arch_enter_user` */
     addi    sp, sp, -112
     .set _co, 0
     .irp r, ra, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11
     sd      \r, _co(sp)
     .set _co, _co + 8
     .endr
-    mv      s0, a3
+    mv      s0, a4
     li      s2, 0x11223344
     addi    s3, s2, 1
     addi    s4, s2, 2
@@ -218,6 +213,7 @@ _keel_rv_abi_done:
     addi    sp, sp, 112
     ret
 
+    /* `Rv64TrapFrameAbi` (288B): `sstatus` @ 280 is sanitized in Pure Taut before `sret` */
     .balign 4
 _keel_s_trap_entry:
     csrrw   sp, sscratch, sp
@@ -241,7 +237,6 @@ _keel_s_trap_entry:
     sd      t0, 64(sp)
     csrrw   t0, sscratch, zero
     sd      t0, 72(sp)
-    /* KEEL-07: save sstatus across trap dispatch */
     csrr    t0, sstatus
     sd      t0, 280(sp)
 
@@ -250,10 +245,7 @@ _keel_s_trap_entry:
     call    keel_trap_dispatch
     bnez    a0, _keel_user_exit_to_kernel
 
-    /* Restore sstatus (keeping SUM=0 and FS=00 enforced for U-mode) */
     ld      t0, 280(sp)
-    li      t1, ~((1 << 18) | (3 << 13))
-    and     t0, t0, t1
     csrw    sstatus, t0
     ld      t0, 48(sp)
     csrw    sepc, t0
@@ -301,7 +293,6 @@ _keel_park:
     wfi
     j       _keel_park
 
-    /* Userspace hardware `ecall` trampoline (placed in U=1 `.user.text` page!) */
     .section .user.text, "ax"
     .global keel_ecall
     .type keel_ecall, @function

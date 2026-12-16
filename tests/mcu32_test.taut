@@ -1,89 +1,118 @@
-// Keel M4 — Ultra-Tiny 32-Bit Low-End MCU (`keel-mcu32`), Static `.rodata` XIP ROMFS (`core/romfs.taut`),
-// and `@distinct ... where` + Auto-Synthesized `T.try_from(...)` Hosted Unit Tests (`allocs=0, live=0`).
+// Keel M4 — Ultra-Tiny 32-Bit MCU (`keel-mcu32`), `@embed` XIP ROMFS (`core/romfs.taut`),
+// Target-Width `USize`/`ISize` Contracts (`core/types.taut`), and 70/30 Formal `arch/` Unit Tests (`allocs=0, live=0`).
 
+import arch
 import core
 import profiles.mcu32
 import std.mem
 
-extern "C" fn calloc(nmemb UInt64, size UInt64) UInt64
-extern "C" fn free(ptr UInt64)
+extern "C" fn calloc(nmemb UInt64, size UInt64) USize
+extern "C" fn free(ptr USize)
 
-fn alloc_u32_words(n UInt64) UInt64 {
+fn alloc_u32_words(n UInt64) USize {
     unsafe {
-        calloc(n, 4 as UInt64)
+        calloc(n, 4u64)
     }
 }
 
-fn free_buf(base UInt64) {
+fn free_buf(base USize) {
     unsafe {
         free(base)
     }
 }
 
 @test
-fn test_m4_romfs_xip_lookup_bounds_and_checksum() {
-    // 1. All 4 static XIP assets satisfy strict non-overlapping bounds; out-of-range IDs fail closed
-    var id UInt32 = 0 as UInt32
-    while id < (4 as UInt32)
-        invariant id <= (4 as UInt32)
-        decreases 4 - (id as Int)
+fn test_m4_romfs_embed_xip_lookup_bounds_and_checksum() {
+    // 1. Real `@embed("assets/mcu32_romfs.bin")` static `.rodata` blob length & bounds
+    assert core.RomAssetId.blob_len() == 72u32
+    assert core.ROMFS_BLOB.len() == 72
+    var id UInt32 = 0u32
+    while id < 4u32
+        invariant id <= 4u32
+        decreases 4 - id.as(Int)
     {
         assert core.romfs_asset_valid(id)
         assert core.romfs_entry_bounds_ok(id)
-        id = id + (1 as UInt32)
+        id = id + 1u32
     }
-    assert !core.romfs_asset_valid(4 as UInt32)
-    assert !core.romfs_entry_bounds_ok(4 as UInt32)
-    assert !core.romfs_entry_bounds_ok(99 as UInt32)
+    assert !core.romfs_asset_valid(4u32)
+    assert !core.romfs_entry_bounds_ok(4u32)
+    assert !core.romfs_entry_bounds_ok(99u32)
 
     // 2. Overflow-free 32-bit slice range check rejects wraparound (`0xFFFFFFFF + 1`)
-    assert core.romfs_slice_in_bounds(0 as UInt32, 72 as UInt32, 72 as UInt32)
-    assert !core.romfs_slice_in_bounds(72 as UInt32, 1 as UInt32, 72 as UInt32)
-    assert !core.romfs_slice_in_bounds(0xFFFFFFFF as UInt32, 1 as UInt32, 72 as UInt32)
-    assert !core.romfs_slice_in_bounds(0xFFFFFFFF as UInt32, 1 as UInt32, 0xFFFFFFFF as UInt32)
-    assert !core.romfs_slice_in_bounds(10 as UInt32, 0xFFFFFFFF as UInt32, 72 as UInt32)
+    assert core.romfs_slice_in_bounds(0u32, 72u32, 72u32)
+    assert !core.romfs_slice_in_bounds(72u32, 1u32, 72u32)
+    assert !core.romfs_slice_in_bounds(0xFFFFFFFFu32, 1u32, 72u32)
+    assert !core.romfs_slice_in_bounds(0xFFFFFFFFu32, 1u32, 0xFFFFFFFFu32)
+    assert !core.romfs_slice_in_bounds(10u32, 0xFFFFFFFFu32, 72u32)
 
-    // 3. Deterministic zero-SRAM lookup directly against `.rodata` Flash XIP bytes
-    assert core.romfs_lookup_ptr(c"banner", 6 as UInt32) == 0
-    assert core.romfs_lookup_ptr(c"ver", 3 as UInt32) == 1
-    assert core.romfs_lookup_ptr(c"cfg", 3 as UInt32) == 2
-    assert core.romfs_lookup_ptr(c"sig", 3 as UInt32) == 3
-    assert core.romfs_lookup_ptr(c"missing", 7 as UInt32) == -1
-    assert core.romfs_lookup_ptr(c"ban", 3 as UInt32) == -1
-    assert core.romfs_lookup_ptr(c"", 0 as UInt32) == -1
-    assert core.romfs_lookup_ptr(c"way_too_long_asset_name", 23 as UInt32) == -1
-    assert core.romfs_lookup_ptr((0 as UInt64) as Ptr[UInt8], 3 as UInt32) == -1
+    // 3. Deterministic zero-SRAM lookup directly against `@embed` `.rodata` Flash XIP bytes
+    assert core.RomAssetId.lookup_ptr(c"banner", 6u32) == 0
+    assert core.RomAssetId.lookup_ptr(c"ver", 3u32) == 1
+    assert core.RomAssetId.lookup_ptr(c"cfg", 3u32) == 2
+    assert core.RomAssetId.lookup_ptr(c"sig", 3u32) == 3
+    assert core.RomAssetId.lookup_ptr(c"missing", 7u32) == -1
+    assert core.RomAssetId.lookup_ptr(c"ban", 3u32) == -1
+    assert core.RomAssetId.lookup_ptr(c"", 0u32) == -1
+    assert core.RomAssetId.lookup_ptr(c"way_too_long_asset_name", 23u32) == -1
+    assert core.RomAssetId.lookup_ptr(0usize.as(Ptr[UInt8]), 3u32) == -1
 
-    // 4. Direct XIP byte access & exact 32-bit modular checksums matching Lean 4 + RV32/M4 QEMU!
-    let a0 = core.RomAssetId.from(0 as UInt32)
-    let a1 = core.RomAssetId.from(1 as UInt32)
-    let a2 = core.RomAssetId.from(2 as UInt32)
-    let a3 = core.RomAssetId.from(3 as UInt32)
-    assert core.romfs_entry_data_len(0 as UInt32) == (14 as UInt32)
-    assert core.romfs_asset_byte(a0, 0 as UInt32) == (75 as UInt8)  // 'K' in "Keel MCU32 XIP"
-    assert core.romfs_asset_byte(a0, 13 as UInt32) == (80 as UInt8) // 'P' in "Keel MCU32 XIP"
-    assert core.romfs_asset_name_byte(a0, 0 as UInt32) == (98 as UInt8) // 'b' in "banner"
-    assert core.romfs_asset_byte(a1, 0 as UInt32) == (48 as UInt8)  // '0' in "0.4.0-mcu32"
-    assert core.romfs_asset_byte(a2, 0 as UInt32) == (115 as UInt8) // 's' in "sram=2560B;ramfs=0B"
-    assert core.romfs_asset_byte(a3, 0 as UInt32) == (75 as UInt8)  // 'K' in "KEEL-ROMFS-V1"
-    assert core.romfs_asset_checksum(a0) == (0x258ABAD9 as UInt32)
-    assert core.romfs_asset_checksum(a1) == (0xB8EB9326 as UInt32)
-    assert core.romfs_asset_checksum(a2) == (0x06A5EDE9 as UInt32)
-    assert core.romfs_asset_checksum(a3) == (0xB26FA9E0 as UInt32)
-    // Width-sensitive 32-bit wraparound boundary: ((0xFFFFFFFF * 33) mod 2^32) ^ 0xFF == 0xFFFFFF20
-    assert core.romfs_checksum_step(0xFFFFFFFF as UInt32, 0xFF as UInt8) == (0xFFFFFF20 as UInt32)
+    // 4. Direct OOP XIP byte access & exact 32-bit modular checksums matching Lean 4 + RV32/M4 QEMU!
+    let a0 = core.RomAssetId.from(0u32)
+    let a1 = core.RomAssetId.from(1u32)
+    let a2 = core.RomAssetId.from(2u32)
+    let a3 = core.RomAssetId.from(3u32)
+    assert a0.data_len() == 14u32
+    assert a0.name_len() == 6u32
+    assert a0.byte(0u32) == 75u8  // 'K' in "Keel MCU32 XIP"
+    assert a0.byte(13u32) == 80u8 // 'P' in "Keel MCU32 XIP"
+    assert a0.name_byte(0u32) == 98u8 // 'b' in "banner"
+    assert a1.byte(0u32) == 48u8  // '0' in "0.4.0-mcu32"
+    assert a2.byte(0u32) == 115u8 // 's' in "sram=2560B;ramfs=0B"
+    assert a3.byte(0u32) == 75u8  // 'K' in "KEEL-ROMFS-V1"
+    assert a0.checksum() == 0x258ABAD9u32
+    assert a1.checksum() == 0xB8EB9326u32
+    assert a2.checksum() == 0x06A5EDE9u32
+    assert a3.checksum() == 0xB26FA9E0u32
+    assert core.romfs_checksum_step(0xFFFFFFFFu32, 0xFFu8) == 0xFFFFFF20u32
 }
 
 @test
-fn test_m4_distinct_where_try_from_boundaries() {
-    // Auto-synthesized `T.try_from(...)` (D-64) across all upgraded bounded `@distinct ... where` types!
-    assert core.Ppn.try_from(0 as UInt64).is_some()
-    assert core.Ppn.try_from(0x000FFFFFFFFFFFFF as UInt64).is_some()
-    assert core.Ppn.try_from(0x0010000000000000 as UInt64).is_none()
+fn test_m4_usize_nominal_where_try_from_boundaries() {
+    // Upgrade #1: Target-width `USize`/`ISize` address & size refinements + auto-synthesized `T.try_from(...)`!
+    assert core.ADDR_WIDTH_BYTES == USize.type.size
+    assert core.ADDR_WIDTH_BITS == core.ADDR_WIDTH_BYTES * 8
+    assert core.PhysAddr.from(0x20000000usize).fits_mcu32()
+    assert core.PhysAddr.from(0x20000000usize).fits_canonical()
+    assert !core.PhysAddr.from(0x100000000usize).fits_mcu32()
+    assert core.PhysAddr.from(0x100000000usize).fits_canonical()
 
-    assert core.CapId.try_from(0 as UInt64).is_some()
-    assert core.CapId.try_from(63 as UInt64).is_some()
-    assert core.CapId.try_from(64 as UInt64).is_none()
+    assert core.Mcu32Addr.try_from(0usize).is_some()
+    assert core.Mcu32Addr.try_from(0xFFFFFFFFusize).is_some()
+    assert core.Mcu32Addr.try_from(0x100000000usize).is_none()
+
+    assert core.MmioAddr.try_from(0x10000000usize).is_some()
+    assert core.MmioAddr.try_from(core.ARCH_CANONICAL_ADDR_MAX).is_some()
+    assert core.MmioAddr.try_from(core.ARCH_CANONICAL_ADDR_MAX + 1usize).is_none()
+    let uart_mmio = core.MmioAddr.from(0x10000000usize)
+    assert uart_mmio.offset(5usize).raw() == 0x10000005usize
+
+    assert core.ByteLen.try_from(4096usize).is_some()
+    assert core.ByteLen.try_from(core.ARCH_CANONICAL_ADDR_MAX + 1usize).is_none()
+
+    assert core.AddrOffset.try_from(-4096isize).is_some()
+    assert core.AddrOffset.try_from(4096isize).is_some()
+
+    assert core.Mcu32Ppn.try_from(0x000FFFFFusize).is_some()
+    assert core.Mcu32Ppn.try_from(0x00100000usize).is_none()
+
+    assert core.Ppn.try_from(0usize).is_some()
+    assert core.Ppn.try_from(0x000FFFFFFFFFFFFFusize).is_some()
+    assert core.Ppn.try_from(0x0010000000000000usize).is_none()
+
+    assert core.CapId.try_from(0u64).is_some()
+    assert core.CapId.try_from(63u64).is_some()
+    assert core.CapId.try_from(64u64).is_none()
 
     assert core.CapSlot.try_from(0).is_some()
     assert core.CapSlot.try_from(63).is_some()
@@ -95,120 +124,182 @@ fn test_m4_distinct_where_try_from_boundaries() {
     assert core.FrameIdx.try_from(-1).is_none()
     assert core.FrameIdx.try_from(256).is_none()
 
-    assert core.TaskId.try_from(0 as UInt64).is_some()
-    assert core.TaskId.try_from(15 as UInt64).is_some()
-    assert core.TaskId.try_from(16 as UInt64).is_none()
+    assert core.TaskId.try_from(0u64).is_some()
+    assert core.TaskId.try_from(15u64).is_some()
+    assert core.TaskId.try_from(16u64).is_none()
 
-    assert core.EndpointId.try_from(0 as UInt64).is_some()
-    assert core.EndpointId.try_from(15 as UInt64).is_some()
-    assert core.EndpointId.try_from(16 as UInt64).is_none()
+    assert core.EndpointId.try_from(0u64).is_some()
+    assert core.EndpointId.try_from(15u64).is_some()
+    assert core.EndpointId.try_from(16u64).is_none()
 
-    assert core.Asid.try_from(0 as UInt64).is_some()
-    assert core.Asid.try_from(65535 as UInt64).is_some()
-    assert core.Asid.try_from(65536 as UInt64).is_none()
+    assert core.Asid.try_from(0u64).is_some()
+    assert core.Asid.try_from(65535u64).is_some()
+    assert core.Asid.try_from(65536u64).is_none()
 
-    assert core.SchedCtxId.try_from(0 as UInt64).is_some()
-    assert core.SchedCtxId.try_from(15 as UInt64).is_some()
-    assert core.SchedCtxId.try_from(16 as UInt64).is_none()
+    assert core.SchedCtxId.try_from(0u64).is_some()
+    assert core.SchedCtxId.try_from(15u64).is_some()
+    assert core.SchedCtxId.try_from(16u64).is_none()
 
-    assert core.RingIdx.try_from(0 as UInt64).is_some()
+    assert core.RingIdx.try_from(0u64).is_some()
     assert core.RingIdx.try_from(core.RING_CURSOR_MAX).is_some()
-    assert core.RingIdx.try_from(core.RING_CURSOR_MAX + (1 as UInt64)).is_none()
+    assert core.RingIdx.try_from(core.RING_CURSOR_MAX + 1u64).is_none()
 
-    assert core.RingSlot.try_from(0 as UInt64).is_some()
-    assert core.RingSlot.try_from(15 as UInt64).is_some()
-    assert core.RingSlot.try_from(16 as UInt64).is_none()
-    assert core.ring_slot_typed(core.RingIdx.from(0xFFFFFFFF as UInt64)).raw() == (15 as UInt64)
+    assert core.RingSlot.try_from(0u64).is_some()
+    assert core.RingSlot.try_from(15u64).is_some()
+    assert core.RingSlot.try_from(16u64).is_none()
+    assert core.RingIdx.from(0xFFFFFFFFu64).slot_typed().raw() == 15u64
 
-    assert core.IrqNum.try_from(0 as UInt32).is_some()
-    assert core.IrqNum.try_from(255 as UInt32).is_some()
-    assert core.IrqNum.try_from(256 as UInt32).is_none()
+    assert core.IrqNum.try_from(0u32).is_some()
+    assert core.IrqNum.try_from(255u32).is_some()
+    assert core.IrqNum.try_from(256u32).is_none()
 
-    assert core.RomAssetId.try_from(0 as UInt32).is_some()
-    assert core.RomAssetId.try_from(3 as UInt32).is_some()
-    assert core.RomAssetId.try_from(4 as UInt32).is_none()
+    assert core.RomAssetId.try_from(0u32).is_some()
+    assert core.RomAssetId.try_from(3u32).is_some()
+    assert core.RomAssetId.try_from(4u32).is_none()
 
-    assert mcu32.McuCapSlot.try_from(0 as UInt32).is_some()
-    assert mcu32.McuCapSlot.try_from(3 as UInt32).is_some()
-    assert mcu32.McuCapSlot.try_from(4 as UInt32).is_none()
+    assert mcu32.McuCapSlot.try_from(0u32).is_some()
+    assert mcu32.McuCapSlot.try_from(3u32).is_some()
+    assert mcu32.McuCapSlot.try_from(4u32).is_none()
 
-    assert mcu32.McuSchedId.try_from(0 as UInt32).is_some()
-    assert mcu32.McuSchedId.try_from(3 as UInt32).is_some()
-    assert mcu32.McuSchedId.try_from(4 as UInt32).is_none()
+    assert mcu32.McuSchedId.try_from(0u32).is_some()
+    assert mcu32.McuSchedId.try_from(3u32).is_some()
+    assert mcu32.McuSchedId.try_from(4u32).is_none()
+}
+
+@test
+fn test_upgrade3_formal_arch_70_30_csr_mpu_pmp_and_abi_layouts() {
+    // ABI context-frame & BootInfo layout contracts (`T.type.size` + `comptime offset_of`)
+    assert arch.arch_abi_layouts_valid()
+    assert arch.BootInfoAbi.type.size == 192
+    assert arch.TrapFrameHeaderAbi.type.size == 80
+    assert arch.Rv64KernelSaveAbi.type.size == 112
+    assert arch.Rv64TrapFrameAbi.type.size == 288
+    assert arch.A64KernelSaveAbi.type.size == 176
+    assert arch.A64TrapFrameAbi.type.size == 832
+    assert arch.Armv7mHwExcFrameAbi.type.size == 32
+    assert arch.Rv32TrapFrameAbi.type.size == 64
+
+    // RISC-V 64 CSR & trap decoding
+    let satp = arch.Rv64Satp.sv39(core.PhysAddr.from(0x80020000usize), core.Asid.from(7u64))
+    assert satp.is_sv39()
+    assert arch.rv64_satp_make_sv39(0x80020000u64, 7u64) == satp.raw()
+    assert arch.rv64_sstatus_user_safe(arch.rv64_sstatus_user_entry(0xFFFFFFFFu64))
+    assert arch.rv64_sstatus_user_safe(arch.rv64_sstatus_sanitize_return(0x00046122u64))
+    assert !arch.rv64_sstatus_user_safe(arch.RV64_SSTATUS_SPP_BIT)
+    assert ((arch.rv64_mstatus_drop_to_smode(0x00007888u64) >> 11u64) & 3u64) == 1u64
+    assert arch.rv64_scause_decode(arch.RV64_SCAUSE_ECALL_U) == arch.ArchTrapKind.Syscall
+    assert arch.rv64_scause_decode(arch.RV64_SCAUSE_LOAD_PF) == arch.ArchTrapKind.PageFault
+    assert arch.rv64_scause_decode(arch.RV64_SCAUSE_ILLEGAL_INST) == arch.ArchTrapKind.IllegalInst
+    assert arch.rv64_scause_decode(1u64 << 63u64) == arch.ArchTrapKind.Interrupt
+    assert arch.rv64_sifive_finisher_word(0u32) == 0x5555u32
+    assert arch.rv64_sifive_finisher_word(0xEEu32) == 0x00EE3333u32
+
+    // AArch64 EL1/EL0 sysregs & ESR decoding
+    assert arch.A64MairEl1.keel_default() == 0xFFu64
+    assert arch.A64TcrEl1.stage1_39bit(5u64) == 0x0000000500803519u64
+    assert arch.A64SctlrEl1.mmu_wxn_mask() == 0x00081005u64
+    assert arch.a64_sctlr_has_mmu_and_wxn(arch.A64SctlrEl1.mmu_wxn_mask())
+    assert !arch.a64_sctlr_has_mmu_and_wxn(1u64)
+    assert arch.A64SpsrEl1.el0t_masked() == 0x3C0u64
+    assert arch.a64_spsr_is_el0_safe(arch.a64_spsr_sanitize_el0(5u64))
+    assert !arch.a64_spsr_is_el0_safe(5u64)
+    assert arch.a64_esr_decode(arch.A64_ESR_EC_SVC64 << 26u64) == arch.ArchTrapKind.Syscall
+    assert arch.a64_esr_decode(arch.A64_ESR_EC_DABT_EL0 << 26u64) == arch.ArchTrapKind.PageFault
+
+    // Cortex-M4 MPU & RV32 PMP W^X + VTOR/mtvec alignment
+    let mpu_rx = arch.Armv7mMpuRasr.flash_rx(15u32)
+    let mpu_rw = arch.Armv7mMpuRasr.sram_rw_nx(11u32)
+    assert arch.armv7m_mpu_rasr_wx_safe(mpu_rx)
+    assert arch.armv7m_mpu_rasr_wx_safe(mpu_rw)
+    // Clearing XN on a writable MPU_RASR MUST fail `armv7m_mpu_rasr_wx_safe`!
+    assert !arch.armv7m_mpu_rasr_wx_safe(mpu_rw & (~arch.ARMV7M_MPU_XN_BIT))
+    // ARMv7-M AP = 0b100 (4) is RESERVED and MUST fail even with XN=1!
+    let reserved_ap4 = (4u32 << 24u32) | 1u32
+    assert !arch.armv7m_mpu_rasr_wx_safe(reserved_ap4)
+    assert !arch.armv7m_mpu_rasr_wx_safe(reserved_ap4 | arch.ARMV7M_MPU_XN_BIT)
+    let rbar = arch.armv7m_mpu_make_rbar(0x20000000u32, 1u32, true)
+    assert (rbar & 0xFFFFFFE0u32) == 0x20000000u32
+    assert arch.armv7m_vtor_aligned(core.Mcu32Addr.from(0x00000100usize))
+    assert !arch.armv7m_vtor_aligned(core.Mcu32Addr.from(0x00000080usize))
+
+    let pmp_rx = arch.Rv32PmpCfg.flash_rx_locked()
+    let pmp_rw = arch.Rv32PmpCfg.sram_rw_locked()
+    assert arch.rv32_pmp_cfg_wx_safe(pmp_rx)
+    assert arch.rv32_pmp_cfg_wx_safe(pmp_rw)
+    assert !arch.rv32_pmp_cfg_wx_safe(pmp_rw | 4u32)
+    assert arch.rv32_mtvec_aligned(core.Mcu32Addr.from(0x80000004usize))
+    assert !arch.rv32_mtvec_aligned(core.Mcu32Addr.from(0x80000002usize))
+    assert arch.rv32_mcause_decode(arch.RV32_MCAUSE_ECALL_U) == arch.ArchTrapKind.Syscall
+    assert arch.rv32_mcause_decode(arch.RV32_MCAUSE_INT_BIT | 7u32) == arch.ArchTrapKind.Interrupt
 }
 
 @test
 fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
-    assert mcu32.keel_mcu32_magic() == (0x4B4D3332 as UInt32)
+    assert mcu32.keel_mcu32_magic() == 0x4B4D3332u32
 
-    // Reject invalid SRAM budget (`0` or `> 4096 B`) AND null / undersized (< 512 B) arena fail-closed
     assert mcu32.keel_mcu32_main(
         mcu32.MCU32_ARCH_HOST,
-        0 as UInt32,
-        0x20000000 as UInt32,
-        512 as UInt32,
-        0 as UInt32
-    ) == (2 as UInt32)
+        0usize,
+        0x20000000usize,
+        512usize,
+        0usize,
+    ) == 2u32
     assert mcu32.keel_mcu32_main(
         mcu32.MCU32_ARCH_HOST,
-        0 as UInt32,
-        0x20000000 as UInt32,
-        512 as UInt32,
-        4097 as UInt32
-    ) == (2 as UInt32)
+        0usize,
+        0x20000000usize,
+        512usize,
+        4097usize,
+    ) == 2u32
     assert mcu32.keel_mcu32_main(
         mcu32.MCU32_ARCH_HOST,
-        0 as UInt32,
-        0 as UInt32,
-        512 as UInt32,
-        2560 as UInt32
-    ) == (1 as UInt32)
+        0usize,
+        0usize,
+        512usize,
+        2560usize,
+    ) == 1u32
     assert mcu32.keel_mcu32_main(
         mcu32.MCU32_ARCH_HOST,
-        0 as UInt32,
-        0x20000000 as UInt32,
-        256 as UInt32,
-        2560 as UInt32
-    ) == (1 as UInt32)
+        0usize,
+        0x20000000usize,
+        256usize,
+        2560usize,
+    ) == 1u32
 
-    // Run full MCU32 profile self-test suite over an exact 512-byte (128 x UInt32) compact arena
-    let arena_raw = alloc_u32_words(128 as UInt64)
-    let arena = arena_raw as MutPtr[UInt32]
+    let arena_raw = alloc_u32_words(128u64)
+    let arena = mcu32.Mcu32Arena.from_addr(arena_raw)
     assert mcu32.keel_mcu32_run_arena(
         mcu32.MCU32_ARCH_HOST,
-        0 as UInt32,
+        0usize,
         arena,
-        mcu32.MCU32_ARENA_BYTES
-    ) == (0 as UInt32)
+        mcu32.MCU32_ARENA_BYTES,
+    ) == 0u32
 
-    // Verify compact 32-bit MCS SchedContext & SharedRing APIs directly on the 512 B arena
-    let s2 = mcu32.McuSchedId.from(2 as UInt32)
-    let s3 = mcu32.McuSchedId.from(3 as UInt32)
-    assert mcu32.mcu32_sched_create(arena, s2, 50 as UInt32, 500 as UInt32).tag() == core.KernelErr.Ok.tag()
-    assert mcu32.mcu32_sched_charge(arena, s2, 50 as UInt32).tag() == core.KernelErr.Ok.tag()
-    assert mcu32.mcu32_sched_charge(arena, s2, 1 as UInt32).tag() == core.KernelErr.BudgetExhausted.tag()
-    assert mcu32.mcu32_sched_refill(arena, s2, 499 as UInt32).tag() == core.KernelErr.WouldBlock.tag()
-    assert mcu32.mcu32_sched_refill(arena, s2, 500 as UInt32).tag() == core.KernelErr.Ok.tag()
-    assert mcu32.mcu32_sched_derive(arena, s2, s3, 80 as UInt32, 1000 as UInt32).tag() == core.KernelErr.Ok.tag()
+    let s2 = mcu32.McuSchedId.from(2u32)
+    let s3 = mcu32.McuSchedId.from(3u32)
+    assert arena.sched_create(s2, 50u32, 500u32).tag() == core.KernelErr.Ok.tag()
+    assert arena.sched_charge(s2, 50u32).tag() == core.KernelErr.Ok.tag()
+    assert arena.sched_charge(s2, 1u32).tag() == core.KernelErr.BudgetExhausted.tag()
+    assert arena.sched_refill(s2, 499u32).tag() == core.KernelErr.WouldBlock.tag()
+    assert arena.sched_refill(s2, 500u32).tag() == core.KernelErr.Ok.tag()
+    assert arena.sched_derive(s2, s3, 80u32, 1000u32).tag() == core.KernelErr.Ok.tag()
 
-    // Invalid ring offsets fail closed cleanly
-    assert mcu32.mcu32_ring_init_at(arena, 0, 0 as UInt32).tag() == core.KernelErr.InvalidSlot.tag()
-    assert mcu32.mcu32_ring_push(arena, 0, 1 as UInt32, 2 as UInt32).tag() == core.KernelErr.InvalidSlot.tag()
-    assert mcu32.mcu32_ring_pop(arena, 0).tag() == core.KernelErr.InvalidSlot.tag()
+    assert arena.ring_init_at(0, 0u32).tag() == core.KernelErr.InvalidSlot.tag()
+    assert arena.ring_push(0, 1u32, 2u32).tag() == core.KernelErr.InvalidSlot.tag()
+    assert arena.ring_pop(0).tag() == core.KernelErr.InvalidSlot.tag()
 
     free_buf(arena_raw)
 
-    // Corrupted raw volatile ring cursor (`> RING_CURSOR_MAX`) is detected by `ring_raw_cursor_valid`
-    // and fails closed cleanly without panicking or misreporting a healthy ring!
-    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS as UInt64, 8 as UInt64) }
-    let kmem = kmem_raw as MutPtr[UInt64]
-    core.ring_init_sq_cq(kmem)
-    assert core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 0)
-    assert core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 1)
-    assert core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 3)
-    core.kmem_store(kmem, core.RING_SQ_OFF, core.RING_CURSOR_MAX + (1 as UInt64))
-    assert !core.ring_raw_cursor_valid(kmem, core.RING_SQ_OFF, 0)
-    assert core.ring_get_head(kmem, core.RING_SQ_OFF).raw() == (0 as UInt64)
-    assert core.ring_len(kmem, core.RING_SQ_OFF) == core.RING_COUNT_OVERFLOW
+    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let kmem = core.KernelArena.from_addr(kmem_raw)
+    let rings = core.SharedRingArena.from_arena(kmem)
+    rings.init_sq_cq()
+    assert rings.raw_cursor_valid(core.RING_SQ_OFF, 0)
+    assert rings.raw_cursor_valid(core.RING_SQ_OFF, 1)
+    assert rings.raw_cursor_valid(core.RING_SQ_OFF, 3)
+    kmem.store(core.RING_SQ_OFF, core.RING_CURSOR_MAX + 1u64)
+    assert !rings.raw_cursor_valid(core.RING_SQ_OFF, 0)
+    assert rings.get_head(core.RING_SQ_OFF).raw() == 0u64
+    assert rings.len(core.RING_SQ_OFF) == core.RING_COUNT_OVERFLOW
     free_buf(kmem_raw)
 }

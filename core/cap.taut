@@ -4,15 +4,18 @@
 import std.mem
 import std.verify
 
+// Nominal zero-cost handle over the static `.bss` CSpace table (`kmem[8..264)`).
+pub type CSpace = MutPtr[UInt64]
+
 // Strict capability rights attenuation: derived child can NEVER gain a bit absent from parent.
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_attenuate_monotonic")
 pub pure fn cap_attenuate_rights(parent UInt64, requested UInt64) UInt64
-    ensures (result & (~parent)) == (0 as UInt64)
-    ensures (result & (~(63 as UInt64))) == (0 as UInt64)
+    ensures (result & (~parent)) == 0u64
+    ensures (result & (~63u64)) == 0u64
 {
-    (parent & requested) & (63 as UInt64)
+    (parent & requested) & 63u64
 }
 
 @mem.no_heap
@@ -28,32 +31,32 @@ pub pure fn cap_has_rights(held UInt64, needed UInt64) Bool
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_pack_unpack_valid")
 pub pure fn cap_pack_meta(valid Bool, kind UInt8, rights UInt64) UInt64 {
-    let v UInt64 = if valid { 1 as UInt64 } else { 0 as UInt64 }
-    let k UInt64 = (kind as UInt64) & (255 as UInt64)
-    let r UInt64 = rights & (63 as UInt64)
-    v | (k << (8 as UInt64)) | (r << (16 as UInt64))
+    let v UInt64 = if valid { 1u64 } else { 0u64 }
+    let k UInt64 = kind.as(UInt64) & 255u64
+    let r UInt64 = rights & 63u64
+    v | (k << 8u64) | (r << 16u64)
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn cap_meta_valid(meta UInt64) Bool {
-    (meta & (1 as UInt64)) != (0 as UInt64)
+    (meta & 1u64) != 0u64
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn cap_meta_kind(meta UInt64) UInt8 {
-    ((meta >> (8 as UInt64)) & (255 as UInt64)) as UInt8
+    ((meta >> 8u64) & 255u64).as(UInt8)
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn cap_meta_rights(meta UInt64) UInt64 {
-    (meta >> (16 as UInt64)) & (63 as UInt64)
+    (meta >> 16u64) & 63u64
 }
 
-pub const CAP_NO_PARENT UInt64 = 0xFFFFFFFF as UInt64
-pub const CAP_NO_OWNER UInt64 = 0xFFFFFFFF as UInt64
+pub const CAP_NO_PARENT UInt64 = 0xFFFFFFFFu64
+pub const CAP_NO_OWNER UInt64 = 0xFFFFFFFFu64
 
 // Packs `(owner_tid, parent_slot)` into CSpace slot word 3:
 //   [31:0]  parent_slot (`0..63` or `CAP_NO_PARENT`)
@@ -61,19 +64,19 @@ pub const CAP_NO_OWNER UInt64 = 0xFFFFFFFF as UInt64
 @mem.no_heap
 @verify.checkfree
 pub pure fn cap_pack_link(owner_tid UInt64, parent_slot UInt64) UInt64 {
-    ((owner_tid & (0xFFFFFFFF as UInt64)) << (32 as UInt64)) | (parent_slot & (0xFFFFFFFF as UInt64))
+    ((owner_tid & 0xFFFFFFFFu64) << 32u64) | (parent_slot & 0xFFFFFFFFu64)
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn cap_link_owner(link UInt64) UInt64 {
-    (link >> (32 as UInt64)) & (0xFFFFFFFF as UInt64)
+    (link >> 32u64) & 0xFFFFFFFFu64
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn cap_link_parent(link UInt64) UInt64 {
-    link & (0xFFFFFFFF as UInt64)
+    link & 0xFFFFFFFFu64
 }
 
 // Per-task CSpace isolation predicate (KEEL-02): every capability lookup, derivation,
@@ -82,9 +85,9 @@ pub pure fn cap_link_parent(link UInt64) UInt64 {
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_owner_scoped_sound")
 pub pure fn cap_owner_matches(slot_owner UInt64, caller_tid UInt64) Bool
-    ensures result == (slot_owner < (16 as UInt64) && slot_owner == caller_tid)
+    ensures result == (slot_owner < 16u64 && slot_owner == caller_tid)
 {
-    slot_owner < (16 as UInt64) && slot_owner == caller_tid
+    slot_owner < 16u64 && slot_owner == caller_tid
 }
 
 @mem.no_heap
@@ -95,264 +98,283 @@ pure fn cap_slot_word(slot Int, field Int) Int
     CAP_TABLE_OFF + slot * CAP_STRIDE + field
 }
 
-@mem.no_heap
-pub fn cspace_init(kmem MutPtr[UInt64]) {
-    var s Int = 0
-    while s < 64
-        invariant s >= 0 && s <= 64
-        decreases 64 - s
-    {
-        kmem_store(kmem, cap_slot_word(s, 0), 0 as UInt64)
-        kmem_store(kmem, cap_slot_word(s, 1), 0 as UInt64)
-        kmem_store(kmem, cap_slot_word(s, 2), 0 as UInt64)
-        kmem_store(kmem, cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
-        s = s + 1
+impl CSpace {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) CSpace {
+        CSpace.from(arena.raw())
     }
-}
 
-@mem.no_heap
-pub fn cspace_get_owner(kmem MutPtr[UInt64], slot Int) UInt64 {
-    if slot < 0 || slot >= 64 {
-        return CAP_NO_OWNER
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
     }
-    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
-    if !cap_meta_valid(meta) {
-        return CAP_NO_OWNER
-    }
-    cap_link_owner(kmem_load(kmem, cap_slot_word(slot, 3)))
-}
 
-@mem.no_heap
-pub fn cspace_is_valid(kmem MutPtr[UInt64], slot Int) Bool {
-    if slot < 0 || slot >= 64 {
-        return false
-    }
-    cap_meta_valid(kmem_load(kmem, cap_slot_word(slot, 0)))
-}
-
-@mem.no_heap
-pub fn cspace_get_kind(kmem MutPtr[UInt64], slot Int) UInt8 {
-    if slot < 0 || slot >= 64 {
-        return 0 as UInt8
-    }
-    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
-    if !cap_meta_valid(meta) {
-        return 0 as UInt8
-    }
-    cap_meta_kind(meta)
-}
-
-@mem.no_heap
-pub fn cspace_get_rights(kmem MutPtr[UInt64], slot Int) UInt64 {
-    if slot < 0 || slot >= 64 {
-        return 0 as UInt64
-    }
-    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
-    if !cap_meta_valid(meta) {
-        return 0 as UInt64
-    }
-    cap_meta_rights(meta)
-}
-
-@mem.no_heap
-pub fn cspace_get_object(kmem MutPtr[UInt64], slot Int) UInt64 {
-    if slot < 0 || slot >= 64 {
-        return 0 as UInt64
-    }
-    kmem_load(kmem, cap_slot_word(slot, 1))
-}
-
-@mem.no_heap
-pub fn cspace_get_badge(kmem MutPtr[UInt64], slot Int) UInt64 {
-    if slot < 0 || slot >= 64 {
-        return 0 as UInt64
-    }
-    kmem_load(kmem, cap_slot_word(slot, 2))
-}
-
-@mem.no_heap
-pub fn cspace_mint_root(
-    kmem MutPtr[UInt64],
-    owner_tid Int,
-    slot Int,
-    kind CapKind,
-    obj_id UInt64,
-    rights UInt64,
-    badge UInt64,
-) KernelErr {
-    if owner_tid < 0 || owner_tid >= 16 {
-        return KernelErr.InvalidTask
-    }
-    if slot < 0 || slot >= 64 {
-        return KernelErr.InvalidSlot
-    }
-    let cur = kmem_load(kmem, cap_slot_word(slot, 0))
-    if cap_meta_valid(cur) {
-        return KernelErr.InvalidSlot
-    }
-    let meta = cap_pack_meta(true, kind.tag(), rights & RIGHT_ALL)
-    kmem_store(kmem, cap_slot_word(slot, 0), meta)
-    kmem_store(kmem, cap_slot_word(slot, 1), obj_id)
-    kmem_store(kmem, cap_slot_word(slot, 2), badge)
-    kmem_store(kmem, cap_slot_word(slot, 3), cap_pack_link(owner_tid as UInt64, CAP_NO_PARENT))
-    KernelErr.Ok
-}
-
-// Derives a strictly attenuated child capability from `src_slot` (owned by `caller_tid`) into empty `dst_slot`.
-@mem.no_heap
-pub fn cspace_derive(
-    kmem MutPtr[UInt64],
-    caller_tid Int,
-    src_slot Int,
-    dst_slot Int,
-    requested_rights UInt64,
-    badge UInt64,
-) KernelErr {
-    if caller_tid < 0 || caller_tid >= 16 {
-        return KernelErr.InvalidTask
-    }
-    if src_slot < 0 || src_slot >= 64 || dst_slot < 0 || dst_slot >= 64 || src_slot == dst_slot {
-        return KernelErr.InvalidSlot
-    }
-    let src_meta = kmem_load(kmem, cap_slot_word(src_slot, 0))
-    if !cap_meta_valid(src_meta) {
-        return KernelErr.InvalidCap
-    }
-    let src_owner = cap_link_owner(kmem_load(kmem, cap_slot_word(src_slot, 3)))
-    if !cap_owner_matches(src_owner, caller_tid as UInt64) {
-        return KernelErr.PermDenied
-    }
-    let src_rights = cap_meta_rights(src_meta)
-    if !cap_has_rights(src_rights, RIGHT_GRANT) {
-        return KernelErr.PermDenied
-    }
-    let dst_meta = kmem_load(kmem, cap_slot_word(dst_slot, 0))
-    if cap_meta_valid(dst_meta) {
-        return KernelErr.InvalidSlot
-    }
-    let child_rights = cap_attenuate_rights(src_rights, requested_rights)
-    let src_kind = cap_meta_kind(src_meta)
-    let src_obj = kmem_load(kmem, cap_slot_word(src_slot, 1))
-    let src_badge = kmem_load(kmem, cap_slot_word(src_slot, 2))
-    let eff_badge = if src_badge != (0 as UInt64) { src_badge } else { badge }
-    kmem_store(kmem, cap_slot_word(dst_slot, 0), cap_pack_meta(true, src_kind, child_rights))
-    kmem_store(kmem, cap_slot_word(dst_slot, 1), src_obj)
-    kmem_store(kmem, cap_slot_word(dst_slot, 2), eff_badge)
-    kmem_store(kmem, cap_slot_word(dst_slot, 3), cap_pack_link(caller_tid as UInt64, src_slot as UInt64))
-    KernelErr.Ok
-}
-
-// Validates that `slot` holds a live capability owned by `caller_tid` of `expected_kind` with all `needed_rights`.
-@mem.no_heap
-pub fn cspace_check(
-    kmem MutPtr[UInt64],
-    caller_tid Int,
-    slot Int,
-    expected_kind CapKind,
-    needed_rights UInt64,
-) KernelErr {
-    if caller_tid < 0 || caller_tid >= 16 {
-        return KernelErr.InvalidTask
-    }
-    if slot < 0 || slot >= 64 {
-        return KernelErr.InvalidSlot
-    }
-    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
-    if !cap_meta_valid(meta) {
-        return KernelErr.InvalidCap
-    }
-    let owner = cap_link_owner(kmem_load(kmem, cap_slot_word(slot, 3)))
-    if !cap_owner_matches(owner, caller_tid as UInt64) {
-        return KernelErr.PermDenied
-    }
-    if cap_meta_kind(meta) != expected_kind.tag() {
-        return KernelErr.InvalidCap
-    }
-    if !cap_has_rights(cap_meta_rights(meta), needed_rights) {
-        return KernelErr.PermDenied
-    }
-    KernelErr.Ok
-}
-
-// Revokes all direct and transitive children derived from `parent_slot` (scoped to `caller_tid`, preserving `parent_slot`).
-// Bounded non-recursive fixed-point sweep (zero stack recursion, zero heap).
-@mem.no_heap
-pub fn cspace_revoke_children(kmem MutPtr[UInt64], caller_tid Int, parent_slot Int) Int {
-    if caller_tid < 0 || caller_tid >= 16 || parent_slot < 0 || parent_slot >= 64 {
-        return 0
-    }
-    let root_meta = kmem_load(kmem, cap_slot_word(parent_slot, 0))
-    if !cap_meta_valid(root_meta) {
-        return 0
-    }
-    let root_owner = cap_link_owner(kmem_load(kmem, cap_slot_word(parent_slot, 3)))
-    if !cap_owner_matches(root_owner, caller_tid as UInt64) {
-        return 0
-    }
-    var revoked Int = 0
-    var pass Int = 0
-    while pass < 64
-        invariant pass >= 0 && pass <= 64
-        decreases 64 - pass
-    {
-        var changed Bool = false
+    @mem.no_heap
+    pub fn init(self) {
+        let arena = self.arena()
         var s Int = 0
         while s < 64
             invariant s >= 0 && s <= 64
             decreases 64 - s
         {
-            let meta = kmem_load(kmem, cap_slot_word(s, 0))
-            if cap_meta_valid(meta) {
-                let p = cap_link_parent(kmem_load(kmem, cap_slot_word(s, 3)))
-                var should_revoke Bool = false
-                if p == (parent_slot as UInt64) {
-                    should_revoke = true
-                } else if p < (64 as UInt64) {
-                    let p_idx = p as Int
-                    let p_meta = kmem_load(kmem, cap_slot_word(p_idx, 0))
-                    if !cap_meta_valid(p_meta) {
-                        should_revoke = true
-                    }
-                }
-                if should_revoke {
-                    kmem_store(kmem, cap_slot_word(s, 0), 0 as UInt64)
-                    kmem_store(kmem, cap_slot_word(s, 1), 0 as UInt64)
-                    kmem_store(kmem, cap_slot_word(s, 2), 0 as UInt64)
-                    kmem_store(kmem, cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
-                    revoked = wrapping { revoked + 1 }
-                    changed = true
-                }
-            }
+            arena.store(cap_slot_word(s, 0), 0u64)
+            arena.store(cap_slot_word(s, 1), 0u64)
+            arena.store(cap_slot_word(s, 2), 0u64)
+            arena.store(cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
             s = s + 1
         }
-        if !changed {
-            return revoked
-        }
-        pass = pass + 1
     }
-    revoked
-}
 
-@mem.no_heap
-pub fn cspace_delete(kmem MutPtr[UInt64], caller_tid Int, slot Int) KernelErr {
-    if caller_tid < 0 || caller_tid >= 16 {
-        return KernelErr.InvalidTask
+    @mem.no_heap
+    pub fn get_owner(self, slot Int) UInt64 {
+        if slot < 0 || slot >= 64 {
+            return CAP_NO_OWNER
+        }
+        let arena = self.arena()
+        let meta = arena.load(cap_slot_word(slot, 0))
+        if !cap_meta_valid(meta) {
+            return CAP_NO_OWNER
+        }
+        cap_link_owner(arena.load(cap_slot_word(slot, 3)))
     }
-    if slot < 0 || slot >= 64 {
-        return KernelErr.InvalidSlot
+
+    @mem.no_heap
+    pub fn is_valid(self, slot Int) Bool {
+        if slot < 0 || slot >= 64 {
+            return false
+        }
+        cap_meta_valid(self.arena().load(cap_slot_word(slot, 0)))
     }
-    let meta = kmem_load(kmem, cap_slot_word(slot, 0))
-    if !cap_meta_valid(meta) {
-        return KernelErr.InvalidCap
+
+    @mem.no_heap
+    pub fn get_kind(self, slot Int) UInt8 {
+        if slot < 0 || slot >= 64 {
+            return 0u8
+        }
+        let meta = self.arena().load(cap_slot_word(slot, 0))
+        if !cap_meta_valid(meta) {
+            return 0u8
+        }
+        cap_meta_kind(meta)
     }
-    let owner = cap_link_owner(kmem_load(kmem, cap_slot_word(slot, 3)))
-    if !cap_owner_matches(owner, caller_tid as UInt64) {
-        return KernelErr.PermDenied
+
+    @mem.no_heap
+    pub fn get_rights(self, slot Int) UInt64 {
+        if slot < 0 || slot >= 64 {
+            return 0u64
+        }
+        let meta = self.arena().load(cap_slot_word(slot, 0))
+        if !cap_meta_valid(meta) {
+            return 0u64
+        }
+        cap_meta_rights(meta)
     }
-    discard cspace_revoke_children(kmem, caller_tid, slot)
-    kmem_store(kmem, cap_slot_word(slot, 0), 0 as UInt64)
-    kmem_store(kmem, cap_slot_word(slot, 1), 0 as UInt64)
-    kmem_store(kmem, cap_slot_word(slot, 2), 0 as UInt64)
-    kmem_store(kmem, cap_slot_word(slot, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
-    KernelErr.Ok
+
+    @mem.no_heap
+    pub fn get_object(self, slot Int) UInt64 {
+        if slot < 0 || slot >= 64 {
+            return 0u64
+        }
+        self.arena().load(cap_slot_word(slot, 1))
+    }
+
+    @mem.no_heap
+    pub fn get_badge(self, slot Int) UInt64 {
+        if slot < 0 || slot >= 64 {
+            return 0u64
+        }
+        self.arena().load(cap_slot_word(slot, 2))
+    }
+
+    @mem.no_heap
+    pub fn mint_root(
+        self,
+        owner_tid Int,
+        slot Int,
+        kind CapKind,
+        obj_id UInt64,
+        rights UInt64,
+        badge UInt64,
+    ) KernelErr {
+        if owner_tid < 0 || owner_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        if slot < 0 || slot >= 64 {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let cur = arena.load(cap_slot_word(slot, 0))
+        if cap_meta_valid(cur) {
+            return KernelErr.InvalidSlot
+        }
+        let meta = cap_pack_meta(true, kind.tag(), rights & RIGHT_ALL)
+        arena.store(cap_slot_word(slot, 0), meta)
+        arena.store(cap_slot_word(slot, 1), obj_id)
+        arena.store(cap_slot_word(slot, 2), badge)
+        arena.store(cap_slot_word(slot, 3), cap_pack_link(owner_tid.as(UInt64), CAP_NO_PARENT))
+        KernelErr.Ok
+    }
+
+    // Derives a strictly attenuated child capability from `src_slot` (owned by `caller_tid`) into empty `dst_slot`.
+    @mem.no_heap
+    pub fn derive(
+        self,
+        caller_tid Int,
+        src_slot Int,
+        dst_slot Int,
+        requested_rights UInt64,
+        badge UInt64,
+    ) KernelErr {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        if src_slot < 0 || src_slot >= 64 || dst_slot < 0 || dst_slot >= 64 || src_slot == dst_slot {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let src_meta = arena.load(cap_slot_word(src_slot, 0))
+        if !cap_meta_valid(src_meta) {
+            return KernelErr.InvalidCap
+        }
+        let src_owner = cap_link_owner(arena.load(cap_slot_word(src_slot, 3)))
+        if !cap_owner_matches(src_owner, caller_tid.as(UInt64)) {
+            return KernelErr.PermDenied
+        }
+        let src_rights = cap_meta_rights(src_meta)
+        if !cap_has_rights(src_rights, RIGHT_GRANT) {
+            return KernelErr.PermDenied
+        }
+        let dst_meta = arena.load(cap_slot_word(dst_slot, 0))
+        if cap_meta_valid(dst_meta) {
+            return KernelErr.InvalidSlot
+        }
+        let child_rights = cap_attenuate_rights(src_rights, requested_rights)
+        let src_kind = cap_meta_kind(src_meta)
+        let src_obj = arena.load(cap_slot_word(src_slot, 1))
+        let src_badge = arena.load(cap_slot_word(src_slot, 2))
+        let eff_badge = if src_badge != 0u64 { src_badge } else { badge }
+        arena.store(cap_slot_word(dst_slot, 0), cap_pack_meta(true, src_kind, child_rights))
+        arena.store(cap_slot_word(dst_slot, 1), src_obj)
+        arena.store(cap_slot_word(dst_slot, 2), eff_badge)
+        arena.store(cap_slot_word(dst_slot, 3), cap_pack_link(caller_tid.as(UInt64), src_slot.as(UInt64)))
+        KernelErr.Ok
+    }
+
+    // Validates that `slot` holds a live capability owned by `caller_tid` of `expected_kind` with all `needed_rights`.
+    @mem.no_heap
+    pub fn check(
+        self,
+        caller_tid Int,
+        slot Int,
+        expected_kind CapKind,
+        needed_rights UInt64,
+    ) KernelErr {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        if slot < 0 || slot >= 64 {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let meta = arena.load(cap_slot_word(slot, 0))
+        if !cap_meta_valid(meta) {
+            return KernelErr.InvalidCap
+        }
+        let owner = cap_link_owner(arena.load(cap_slot_word(slot, 3)))
+        if !cap_owner_matches(owner, caller_tid.as(UInt64)) {
+            return KernelErr.PermDenied
+        }
+        if cap_meta_kind(meta) != expected_kind.tag() {
+            return KernelErr.InvalidCap
+        }
+        if !cap_has_rights(cap_meta_rights(meta), needed_rights) {
+            return KernelErr.PermDenied
+        }
+        KernelErr.Ok
+    }
+
+    // Revokes all direct and transitive children derived from `parent_slot` (scoped to `caller_tid`, preserving `parent_slot`).
+    // Bounded non-recursive fixed-point sweep (zero stack recursion, zero heap).
+    @mem.no_heap
+    pub fn revoke_children(self, caller_tid Int, parent_slot Int) Int {
+        if caller_tid < 0 || caller_tid >= 16 || parent_slot < 0 || parent_slot >= 64 {
+            return 0
+        }
+        let arena = self.arena()
+        let root_meta = arena.load(cap_slot_word(parent_slot, 0))
+        if !cap_meta_valid(root_meta) {
+            return 0
+        }
+        let root_owner = cap_link_owner(arena.load(cap_slot_word(parent_slot, 3)))
+        if !cap_owner_matches(root_owner, caller_tid.as(UInt64)) {
+            return 0
+        }
+        var revoked Int = 0
+        var pass Int = 0
+        while pass < 64
+            invariant pass >= 0 && pass <= 64
+            decreases 64 - pass
+        {
+            var changed Bool = false
+            var s Int = 0
+            while s < 64
+                invariant s >= 0 && s <= 64
+                decreases 64 - s
+            {
+                let meta = arena.load(cap_slot_word(s, 0))
+                if cap_meta_valid(meta) {
+                    let p = cap_link_parent(arena.load(cap_slot_word(s, 3)))
+                    var should_revoke Bool = false
+                    if p == parent_slot.as(UInt64) {
+                        should_revoke = true
+                    } else if p < 64u64 {
+                        let p_idx = p.as(Int)
+                        let p_meta = arena.load(cap_slot_word(p_idx, 0))
+                        if !cap_meta_valid(p_meta) {
+                            should_revoke = true
+                        }
+                    }
+                    if should_revoke {
+                        arena.store(cap_slot_word(s, 0), 0u64)
+                        arena.store(cap_slot_word(s, 1), 0u64)
+                        arena.store(cap_slot_word(s, 2), 0u64)
+                        arena.store(cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
+                        revoked = wrapping { revoked + 1 }
+                        changed = true
+                    }
+                }
+                s = s + 1
+            }
+            if !changed {
+                return revoked
+            }
+            pass = pass + 1
+        }
+        revoked
+    }
+
+    @mem.no_heap
+    pub fn delete(self, caller_tid Int, slot Int) KernelErr {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        if slot < 0 || slot >= 64 {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let meta = arena.load(cap_slot_word(slot, 0))
+        if !cap_meta_valid(meta) {
+            return KernelErr.InvalidCap
+        }
+        let owner = cap_link_owner(arena.load(cap_slot_word(slot, 3)))
+        if !cap_owner_matches(owner, caller_tid.as(UInt64)) {
+            return KernelErr.PermDenied
+        }
+        discard self.revoke_children(caller_tid, slot)
+        arena.store(cap_slot_word(slot, 0), 0u64)
+        arena.store(cap_slot_word(slot, 1), 0u64)
+        arena.store(cap_slot_word(slot, 2), 0u64)
+        arena.store(cap_slot_word(slot, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
+        KernelErr.Ok
+    }
 }

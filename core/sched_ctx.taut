@@ -13,7 +13,10 @@ import std.mem
 import std.verify
 
 // 30-bit tick ceiling (`2^30 - 1`): guarantees `budget * period < 2^60 < 2^63` (zero 64-bit overflow!).
-pub const SCHED_MAX_TICKS UInt64 = 0x3FFFFFFF as UInt64
+pub const SCHED_MAX_TICKS UInt64 = 0x3FFFFFFFu64
+
+// Nominal zero-cost handle over the static `.bss` MCS `SchedContext` table (`kmem[552..632)`).
+pub type SchedCtxTable = MutPtr[UInt64]
 
 @ffi.repr(UInt8)
 pub enum SchedChargeDecision {
@@ -30,11 +33,11 @@ pub enum SchedChargeDecision {
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_params_valid_sound")
 pub pure fn sched_ctx_params_valid(budget UInt64, period UInt64) Bool
-    ensures result == (period > (0 as UInt64) && period <= SCHED_MAX_TICKS && budget > (0 as UInt64) && budget <= period)
+    ensures result == (period > 0u64 && period <= SCHED_MAX_TICKS && budget > 0u64 && budget <= period)
 {
-    period > (0 as UInt64)
+    period > 0u64
         && period <= SCHED_MAX_TICKS
-        && budget > (0 as UInt64)
+        && budget > 0u64
         && budget <= period
 }
 
@@ -61,12 +64,12 @@ pub pure fn sched_ctx_decide_charge(
     delta UInt64,
 ) SchedChargeDecision
     ensures result != SchedChargeDecision.Charged
-    || (sched_ctx_state_valid(budget, period, consumed) && delta > (0 as UInt64) && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget)
+    || (sched_ctx_state_valid(budget, period, consumed) && delta > 0u64 && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget)
 {
     if !sched_ctx_state_valid(budget, period, consumed)
         || budget > SCHED_MAX_TICKS
         || consumed > SCHED_MAX_TICKS
-        || !(delta > (0 as UInt64))
+        || !(delta > 0u64)
     {
         SchedChargeDecision.InvalidCtx
     } else if delta > SCHED_MAX_TICKS || (consumed + delta) > budget {
@@ -86,7 +89,7 @@ pub pure fn sched_ctx_next_consumed(
     delta UInt64,
 ) UInt64
     requires sched_ctx_state_valid(budget, period, consumed)
-    requires delta > (0 as UInt64) && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget
+    requires delta > 0u64 && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget
     ensures result <= budget && result == (consumed + delta)
 {
     consumed + delta
@@ -115,11 +118,11 @@ pub pure fn sched_ctx_attenuate_budget(
 ) UInt64
     requires sched_ctx_params_valid(parent_budget, parent_period)
     ensures result <= parent_budget
-    ensures result == (0 as UInt64)
+    ensures result == 0u64
     || (req_period >= parent_period && req_period <= SCHED_MAX_TICKS && result <= req_budget && result <= req_period)
 {
-    if !(req_budget > (0 as UInt64)) || req_period < parent_period || req_period > SCHED_MAX_TICKS {
-        0 as UInt64
+    if !(req_budget > 0u64) || req_period < parent_period || req_period > SCHED_MAX_TICKS {
+        0u64
     } else if req_budget <= parent_budget {
         req_budget
     } else {
@@ -161,7 +164,7 @@ pub pure fn sched_ctx_attenuated_ok(
 }
 
 // ============================================================================
-// Zero-Heap Static `.bss` `SchedContext` Table Operations (`kmem[552..632)`)
+// Zero-Heap Static `.bss` `SchedCtxTable` OOP Operations (`kmem[552..632)`)
 // ============================================================================
 
 @mem.no_heap
@@ -172,137 +175,154 @@ pure fn sched_ctx_word(ctx_idx Int, field Int) Int
     SCHED_CTX_TABLE_OFF + ctx_idx * SCHED_CTX_STRIDE + field
 }
 
-@mem.no_heap
-pub fn sched_ctx_init_all(kmem MutPtr[UInt64]) {
-    var c Int = 0
-    while c < 16
-        invariant c >= 0 && c <= 16
-        decreases 16 - c
-    {
-        kmem_store(kmem, sched_ctx_word(c, 0), 0 as UInt64)
-        kmem_store(kmem, sched_ctx_word(c, 1), 0 as UInt64)
-        kmem_store(kmem, sched_ctx_word(c, 2), 0 as UInt64)
-        kmem_store(kmem, sched_ctx_word(c, 3), 0 as UInt64)
-        kmem_store(kmem, sched_ctx_word(c, 4), 0 as UInt64)
-        c = c + 1
+impl SchedCtxTable {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) SchedCtxTable {
+        SchedCtxTable.from(arena.raw())
     }
-}
 
-@mem.no_heap
-pub fn sched_ctx_is_valid(kmem MutPtr[UInt64], ctx_id SchedCtxId) Bool {
-    kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 0)) != (0 as UInt64)
-}
-
-@mem.no_heap
-pub fn sched_ctx_get_budget(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 1))
-}
-
-@mem.no_heap
-pub fn sched_ctx_get_period(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 2))
-}
-
-@mem.no_heap
-pub fn sched_ctx_get_consumed(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 3))
-}
-
-@mem.no_heap
-pub fn sched_ctx_get_refills(kmem MutPtr[UInt64], ctx_id SchedCtxId) UInt64 {
-    kmem_load(kmem, sched_ctx_word(ctx_id.raw() as Int, 4))
-}
-
-@mem.no_heap
-pub fn sched_ctx_create(kmem MutPtr[UInt64], ctx_id SchedCtxId, budget UInt64, period UInt64) KernelErr {
-    if !sched_ctx_params_valid(budget, period) {
-        return KernelErr.PermDenied
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
     }
-    let idx = ctx_id.raw() as Int
-    if kmem_load(kmem, sched_ctx_word(idx, 0)) != (0 as UInt64) {
-        return KernelErr.InvalidSlot
-    }
-    kmem_store(kmem, sched_ctx_word(idx, 0), 1 as UInt64)
-    kmem_store(kmem, sched_ctx_word(idx, 1), budget)
-    kmem_store(kmem, sched_ctx_word(idx, 2), period)
-    kmem_store(kmem, sched_ctx_word(idx, 3), 0 as UInt64)
-    kmem_store(kmem, sched_ctx_word(idx, 4), 0 as UInt64)
-    KernelErr.Ok
-}
 
-// Consumes `delta` ticks from `ctx_id`; fails closed with `KernelErr.BudgetExhausted` on overrun!
-@mem.no_heap
-pub fn sched_ctx_charge(kmem MutPtr[UInt64], ctx_id SchedCtxId, delta UInt64) KernelErr {
-    let idx = ctx_id.raw() as Int
-    if kmem_load(kmem, sched_ctx_word(idx, 0)) == (0 as UInt64) {
-        return KernelErr.InvalidCap
+    @mem.no_heap
+    pub fn init_all(self) {
+        let arena = self.arena()
+        var c Int = 0
+        while c < 16
+            invariant c >= 0 && c <= 16
+            decreases 16 - c
+        {
+            arena.store(sched_ctx_word(c, 0), 0u64)
+            arena.store(sched_ctx_word(c, 1), 0u64)
+            arena.store(sched_ctx_word(c, 2), 0u64)
+            arena.store(sched_ctx_word(c, 3), 0u64)
+            arena.store(sched_ctx_word(c, 4), 0u64)
+            c = c + 1
+        }
     }
-    let budget = kmem_load(kmem, sched_ctx_word(idx, 1))
-    let period = kmem_load(kmem, sched_ctx_word(idx, 2))
-    let consumed = kmem_load(kmem, sched_ctx_word(idx, 3))
-    let dec = sched_ctx_decide_charge(budget, period, consumed, delta)
-    if dec == SchedChargeDecision.Charged {
-        let next = sched_ctx_next_consumed(budget, period, consumed, delta)
-        kmem_store(kmem, sched_ctx_word(idx, 3), next)
+
+    @mem.no_heap
+    pub fn is_valid(self, ctx_id SchedCtxId) Bool {
+        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 0)) != 0u64
+    }
+
+    @mem.no_heap
+    pub fn get_budget(self, ctx_id SchedCtxId) UInt64 {
+        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 1))
+    }
+
+    @mem.no_heap
+    pub fn get_period(self, ctx_id SchedCtxId) UInt64 {
+        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 2))
+    }
+
+    @mem.no_heap
+    pub fn get_consumed(self, ctx_id SchedCtxId) UInt64 {
+        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 3))
+    }
+
+    @mem.no_heap
+    pub fn get_refills(self, ctx_id SchedCtxId) UInt64 {
+        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 4))
+    }
+
+    @mem.no_heap
+    pub fn create(self, ctx_id SchedCtxId, budget UInt64, period UInt64) KernelErr {
+        if !sched_ctx_params_valid(budget, period) {
+            return KernelErr.PermDenied
+        }
+        let arena = self.arena()
+        let idx = ctx_id.raw().as(Int)
+        if arena.load(sched_ctx_word(idx, 0)) != 0u64 {
+            return KernelErr.InvalidSlot
+        }
+        arena.store(sched_ctx_word(idx, 0), 1u64)
+        arena.store(sched_ctx_word(idx, 1), budget)
+        arena.store(sched_ctx_word(idx, 2), period)
+        arena.store(sched_ctx_word(idx, 3), 0u64)
+        arena.store(sched_ctx_word(idx, 4), 0u64)
         KernelErr.Ok
-    } else if dec == SchedChargeDecision.BudgetExhausted {
-        KernelErr.BudgetExhausted
-    } else {
-        KernelErr.InvalidSlot
     }
-}
 
-// Period-gated budget replenishment: resets `consumed = 0` ONLY when `elapsed >= period`.
-@mem.no_heap
-pub fn sched_ctx_refill(kmem MutPtr[UInt64], ctx_id SchedCtxId, elapsed UInt64) KernelErr {
-    let idx = ctx_id.raw() as Int
-    if kmem_load(kmem, sched_ctx_word(idx, 0)) == (0 as UInt64) {
-        return KernelErr.InvalidCap
+    // Consumes `delta` ticks from `ctx_id`; fails closed with `KernelErr.BudgetExhausted` on overrun!
+    @mem.no_heap
+    pub fn charge(self, ctx_id SchedCtxId, delta UInt64) KernelErr {
+        let arena = self.arena()
+        let idx = ctx_id.raw().as(Int)
+        if arena.load(sched_ctx_word(idx, 0)) == 0u64 {
+            return KernelErr.InvalidCap
+        }
+        let budget = arena.load(sched_ctx_word(idx, 1))
+        let period = arena.load(sched_ctx_word(idx, 2))
+        let consumed = arena.load(sched_ctx_word(idx, 3))
+        let dec = sched_ctx_decide_charge(budget, period, consumed, delta)
+        if dec == SchedChargeDecision.Charged {
+            let next = sched_ctx_next_consumed(budget, period, consumed, delta)
+            arena.store(sched_ctx_word(idx, 3), next)
+            KernelErr.Ok
+        } else if dec == SchedChargeDecision.BudgetExhausted {
+            KernelErr.BudgetExhausted
+        } else {
+            KernelErr.InvalidSlot
+        }
     }
-    let budget = kmem_load(kmem, sched_ctx_word(idx, 1))
-    let period = kmem_load(kmem, sched_ctx_word(idx, 2))
-    if !sched_ctx_can_refill(budget, period, elapsed) {
-        return KernelErr.WouldBlock
-    }
-    let refills = kmem_load(kmem, sched_ctx_word(idx, 4))
-    kmem_store(kmem, sched_ctx_word(idx, 3), 0 as UInt64)
-    kmem_store(kmem, sched_ctx_word(idx, 4), wrapping { refills + (1 as UInt64) })
-    KernelErr.Ok
-}
 
-// Monotonically derives a child `SchedContext` from `parent_id` into empty `child_id`.
-@mem.no_heap
-pub fn sched_ctx_derive(
-    kmem MutPtr[UInt64],
-    parent_id SchedCtxId,
-    child_id SchedCtxId,
-    req_budget UInt64,
-    req_period UInt64,
-) KernelErr {
-    if parent_id == child_id {
-        return KernelErr.InvalidSlot
+    // Period-gated budget replenishment: resets `consumed = 0` ONLY when `elapsed >= period`.
+    @mem.no_heap
+    pub fn refill(self, ctx_id SchedCtxId, elapsed UInt64) KernelErr {
+        let arena = self.arena()
+        let idx = ctx_id.raw().as(Int)
+        if arena.load(sched_ctx_word(idx, 0)) == 0u64 {
+            return KernelErr.InvalidCap
+        }
+        let budget = arena.load(sched_ctx_word(idx, 1))
+        let period = arena.load(sched_ctx_word(idx, 2))
+        if !sched_ctx_can_refill(budget, period, elapsed) {
+            return KernelErr.WouldBlock
+        }
+        let refills = arena.load(sched_ctx_word(idx, 4))
+        arena.store(sched_ctx_word(idx, 3), 0u64)
+        arena.store(sched_ctx_word(idx, 4), wrapping { refills + 1u64 })
+        KernelErr.Ok
     }
-    let p_idx = parent_id.raw() as Int
-    let c_idx = child_id.raw() as Int
-    if kmem_load(kmem, sched_ctx_word(p_idx, 0)) == (0 as UInt64) {
-        return KernelErr.InvalidCap
+
+    // Monotonically derives a child `SchedContext` from `parent_id` into empty `child_id`.
+    @mem.no_heap
+    pub fn derive(
+        self,
+        parent_id SchedCtxId,
+        child_id SchedCtxId,
+        req_budget UInt64,
+        req_period UInt64,
+    ) KernelErr {
+        if parent_id == child_id {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let p_idx = parent_id.raw().as(Int)
+        let c_idx = child_id.raw().as(Int)
+        if arena.load(sched_ctx_word(p_idx, 0)) == 0u64 {
+            return KernelErr.InvalidCap
+        }
+        if arena.load(sched_ctx_word(c_idx, 0)) != 0u64 {
+            return KernelErr.InvalidSlot
+        }
+        let pb = arena.load(sched_ctx_word(p_idx, 1))
+        let pp = arena.load(sched_ctx_word(p_idx, 2))
+        if !sched_ctx_params_valid(pb, pp) {
+            return KernelErr.InvalidCap
+        }
+        let cb = sched_ctx_attenuate_budget(pb, pp, req_budget, req_period)
+        if cb == 0u64 || !sched_ctx_attenuated_ok(pb, pp, cb, req_period) {
+            return KernelErr.PermDenied
+        }
+        arena.store(sched_ctx_word(c_idx, 0), 1u64)
+        arena.store(sched_ctx_word(c_idx, 1), cb)
+        arena.store(sched_ctx_word(c_idx, 2), req_period)
+        arena.store(sched_ctx_word(c_idx, 3), 0u64)
+        arena.store(sched_ctx_word(c_idx, 4), 0u64)
+        KernelErr.Ok
     }
-    if kmem_load(kmem, sched_ctx_word(c_idx, 0)) != (0 as UInt64) {
-        return KernelErr.InvalidSlot
-    }
-    let pb = kmem_load(kmem, sched_ctx_word(p_idx, 1))
-    let pp = kmem_load(kmem, sched_ctx_word(p_idx, 2))
-    if !sched_ctx_params_valid(pb, pp) {
-        return KernelErr.InvalidCap
-    }
-    let cb = sched_ctx_attenuate_budget(pb, pp, req_budget, req_period)
-    if cb == (0 as UInt64) || !sched_ctx_attenuated_ok(pb, pp, cb, req_period) {
-        return KernelErr.PermDenied
-    }
-    kmem_store(kmem, sched_ctx_word(c_idx, 0), 1 as UInt64)
-    kmem_store(kmem, sched_ctx_word(c_idx, 1), cb)
-    kmem_store(kmem, sched_ctx_word(c_idx, 2), req_period)
-    kmem_store(kmem, sched_ctx_word(c_idx, 3), 0 as UInt64)
-    kmem_store(kmem, sched_ctx_word(c_idx, 4), 0 as UInt64)
-    KernelErr.Ok
 }
