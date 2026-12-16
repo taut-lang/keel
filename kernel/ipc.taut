@@ -13,12 +13,12 @@ import std.verify
 pub type IpcTable = MutPtr[UInt64]
 
 // Endpoint state tags
-pub const EP_IDLE UInt64 = 0.as(UInt64)
-pub const EP_RECV_WAIT UInt64 = 1.as(UInt64)
-pub const EP_SEND_WAIT UInt64 = 2.as(UInt64)
-pub const EP_BUFFERED UInt64 = 3.as(UInt64)
-pub const NO_TID UInt64 = 0xFFFFFFFF.as(UInt64)
-pub const NO_EP UInt64 = 0xFFFFFFFF.as(UInt64)
+pub const EP_IDLE UInt64 = 0u64
+pub const EP_RECV_WAIT UInt64 = 1u64
+pub const EP_SEND_WAIT UInt64 = 2u64
+pub const EP_BUFFERED UInt64 = 3u64
+pub const NO_TID UInt64 = 0xFFFFFFFFu64
+pub const NO_EP UInt64 = 0xFFFFFFFFu64
 
 // Single-source pure IPC state-machine transition decisions (P1-01, P1-02, P1-03, P1-06).
 @ffi.repr(UInt8)
@@ -65,8 +65,8 @@ pub pure fn sched_advance_rr(cur Int, count Int) Int
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_checksum_deterministic")
 pub pure fn ipc_msg_checksum(m0 UInt64, m1 UInt64, m2 UInt64, m3 UInt64) UInt64 {
-    let s01 = wrapping { m0 + (m1 * 31.as(UInt64)) }
-    let s23 = wrapping { (m2 * 131.as(UInt64)) + (m3 * 1009.as(UInt64)) }
+    let s01 = wrapping { m0 + (m1 * 31u64) }
+    let s23 = wrapping { (m2 * 131u64) + (m3 * 1009u64) }
     wrapping { s01 ^ s23 }
 }
 
@@ -76,9 +76,9 @@ pub pure fn ipc_msg_checksum(m0 UInt64, m1 UInt64, m2 UInt64, m3 UInt64) UInt64 
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_task_can_initiate_sound")
 pub pure fn ipc_task_can_initiate(task_state UInt8, pending_ep UInt64) Bool
-    ensures result == ((task_state == 1.as(UInt8) || task_state == 2.as(UInt8)) && pending_ep == NO_EP)
+    ensures result == ((task_state == 1u8 || task_state == 2u8) && pending_ep == NO_EP)
 {
-    (task_state == 1.as(UInt8) || task_state == 2.as(UInt8)) && pending_ep == NO_EP
+    (task_state == 1u8 || task_state == 2u8) && pending_ep == NO_EP
 }
 
 // KEEL-05 + P1-02 + P1-06: Strict endpoint-binding check for `IpcTable.reply` — a reply via `ep_id`
@@ -97,12 +97,12 @@ pub pure fn ipc_reply_endpoint_matches(
 ) Bool
     requires target_tid >= 0 && target_tid < 16
     ensures !result
-    || (target_state == 3.as(UInt8)
+    || (target_state == 3u8
     && target_pend_ep == ep_id
     && ep_state == EP_SEND_WAIT
     && ep_sender_tid == target_tid.as(UInt64))
 {
-    target_state == 3.as(UInt8)
+    target_state == 3u8
         && target_pend_ep == ep_id
         && ep_state == EP_SEND_WAIT
         && ep_sender_tid == target_tid.as(UInt64)
@@ -142,8 +142,8 @@ pub pure fn ipc_decide_send(
     ensures result != IpcSendDecision.DirectRendezvous
     || (ipc_task_can_initiate(sender_state, sender_pend_ep)
     && ep_state == EP_RECV_WAIT
-    && ep_waiter_tid < 16.as(UInt64)
-    && waiter_state == 4.as(UInt8)
+    && ep_waiter_tid < 16u64
+    && waiter_state == 4u8
     && waiter_pend_ep == ep_id)
 ensures result != IpcSendDecision.ParkBlockedSend
     || (ipc_task_can_initiate(sender_state, sender_pend_ep) && ep_state == EP_IDLE && block_on_idle)
@@ -153,7 +153,7 @@ ensures result != IpcSendDecision.BufferInEndpoint
     if !ipc_task_can_initiate(sender_state, sender_pend_ep) {
         IpcSendDecision.RejectInvalidTask
     } else if ep_state == EP_RECV_WAIT {
-        if ep_waiter_tid < 16.as(UInt64) && waiter_state == 4.as(UInt8) && waiter_pend_ep == ep_id {
+        if ep_waiter_tid < 16u64 && waiter_state == 4u8 && waiter_pend_ep == ep_id {
             IpcSendDecision.DirectRendezvous
         } else {
             IpcSendDecision.RejectStaleWaiter
@@ -186,8 +186,8 @@ pub pure fn ipc_decide_recv(
     ensures result != IpcRecvDecision.DirectRendezvous
     || (ipc_task_can_initiate(recv_state, recv_pend_ep)
     && ep_state == EP_SEND_WAIT
-    && ep_sender_tid < 16.as(UInt64)
-    && sender_state == 3.as(UInt8)
+    && ep_sender_tid < 16u64
+    && sender_state == 3u8
     && sender_pend_ep == ep_id)
 ensures result != IpcRecvDecision.ConsumeBuffered
     || (ipc_task_can_initiate(recv_state, recv_pend_ep) && ep_state == EP_BUFFERED)
@@ -199,7 +199,7 @@ ensures result != IpcRecvDecision.ParkBlockedRecv
     } else if ep_state == EP_BUFFERED {
         IpcRecvDecision.ConsumeBuffered
     } else if ep_state == EP_SEND_WAIT {
-        if ep_sender_tid < 16.as(UInt64) && sender_state == 3.as(UInt8) && sender_pend_ep == ep_id {
+        if ep_sender_tid < 16u64 && sender_state == 3u8 && sender_pend_ep == ep_id {
             IpcRecvDecision.DirectRendezvous
         } else {
             IpcRecvDecision.RejectStaleSender
@@ -287,11 +287,11 @@ impl IpcTable {
         arena.store(ep_word(ep_id, 0), EP_IDLE)
         arena.store(ep_word(ep_id, 1), NO_TID)
         arena.store(ep_word(ep_id, 2), NO_TID)
-        arena.store(ep_word(ep_id, 3), 0.as(UInt64))
-        arena.store(ep_word(ep_id, 4), 0.as(UInt64))
-        arena.store(ep_word(ep_id, 5), 0.as(UInt64))
-        arena.store(ep_word(ep_id, 6), 0.as(UInt64))
-        arena.store(ep_word(ep_id, 7), 0.as(UInt64))
+        arena.store(ep_word(ep_id, 3), 0u64)
+        arena.store(ep_word(ep_id, 4), 0u64)
+        arena.store(ep_word(ep_id, 5), 0u64)
+        arena.store(ep_word(ep_id, 6), 0u64)
+        arena.store(ep_word(ep_id, 7), 0u64)
     }
 
     @mem.no_heap
@@ -327,7 +327,7 @@ impl IpcTable {
                 invariant f >= 0 && f <= 8
                 decreases 8 - f
             {
-                arena.store(task_word(t, f), 0.as(UInt64))
+                arena.store(task_word(t, f), 0u64)
                 f = f + 1
             }
             arena.store(task_pending_ep_word(t), NO_EP)
@@ -356,11 +356,11 @@ impl IpcTable {
         arena.store(task_word(tid, 0), TaskState.Ready.tag().as(UInt64))
         arena.store(task_word(tid, 1), prio.as(UInt64))
         arena.store(task_word(tid, 2), asid.raw())
-        arena.store(task_word(tid, 3), 0.as(UInt64))
-        arena.store(task_word(tid, 4), 0.as(UInt64))
-        arena.store(task_word(tid, 5), 0.as(UInt64))
-        arena.store(task_word(tid, 6), 0.as(UInt64))
-        arena.store(task_word(tid, 7), 0.as(UInt64))
+        arena.store(task_word(tid, 3), 0u64)
+        arena.store(task_word(tid, 4), 0u64)
+        arena.store(task_word(tid, 5), 0u64)
+        arena.store(task_word(tid, 6), 0u64)
+        arena.store(task_word(tid, 7), 0u64)
         arena.store(task_pending_ep_word(tid), NO_EP)
         KernelErr.Ok
     }
@@ -388,7 +388,7 @@ impl IpcTable {
             e = e + 1
         }
         arena.store(task_pending_ep_word(tid), NO_EP)
-        self.task_store_regs(tid, 0.as(UInt64), 0.as(UInt64), 0.as(UInt64), 0.as(UInt64), 0.as(UInt64))
+        self.task_store_regs(tid, 0u64, 0u64, 0u64, 0u64, 0u64)
         arena.store(task_word(tid, 0), TaskState.Dead.tag().as(UInt64))
         KernelErr.Ok
     }
@@ -419,7 +419,7 @@ impl IpcTable {
         if tid < 0 || tid >= 16 {
             return TaskState.Free.tag()
         }
-        (self.arena().load(task_word(tid, 0)) & 255.as(UInt64)).as(UInt8)
+        (self.arena().load(task_word(tid, 0)) & 255u64).as(UInt8)
     }
 
     @mem.no_heap
@@ -433,7 +433,7 @@ impl IpcTable {
     @mem.no_heap
     pub fn task_get_prio(self, tid Int) UInt64 {
         if tid < 0 || tid >= 16 {
-            return 0.as(UInt64)
+            return 0u64
         }
         self.arena().load(task_word(tid, 1))
     }
@@ -441,7 +441,7 @@ impl IpcTable {
     @mem.no_heap
     pub fn task_get_asid(self, tid Int) UInt64 {
         if tid < 0 || tid >= 16 {
-            return 0.as(UInt64)
+            return 0u64
         }
         self.arena().load(task_word(tid, 2))
     }
@@ -449,7 +449,7 @@ impl IpcTable {
     @mem.no_heap
     pub fn task_get_badge(self, tid Int) UInt64 {
         if tid < 0 || tid >= 16 {
-            return 0.as(UInt64)
+            return 0u64
         }
         self.arena().load(task_word(tid, 3))
     }
@@ -457,7 +457,7 @@ impl IpcTable {
     @mem.no_heap
     pub fn task_get_msg(self, tid Int, reg_idx Int) UInt64 {
         if tid < 0 || tid >= 16 || reg_idx < 0 || reg_idx >= 4 {
-            return 0.as(UInt64)
+            return 0u64
         }
         self.arena().load(task_word(tid, 4 + reg_idx))
     }
@@ -472,7 +472,7 @@ impl IpcTable {
             0
         }
         var best_tid Int = -1
-        var best_prio UInt64 = 0.as(UInt64)
+        var best_prio UInt64 = 0u64
         var found Bool = false
         var step Int = 0
         var probe Int = start
@@ -517,7 +517,7 @@ impl IpcTable {
             return chk
         }
         let ep_raw = cs.get_object(cap_slot)
-        if ep_raw >= 16.as(UInt64) {
+        if ep_raw >= 16u64 {
             return KernelErr.InvalidSlot
         }
         let arena = self.arena()
@@ -527,8 +527,8 @@ impl IpcTable {
         let sender_pend = self.task_get_pending_ep(sender_tid)
         let ep_st = arena.load(ep_word(ep_id, 0))
         let ep_waiter = arena.load(ep_word(ep_id, 1))
-        let waiter_st = if ep_waiter < 16.as(UInt64) { self.task_get_state(ep_waiter.as(Int)) } else { 0.as(UInt8) }
-        let waiter_pend = if ep_waiter < 16.as(UInt64) { self.task_get_pending_ep(ep_waiter.as(Int)) } else { NO_EP }
+        let waiter_st = if ep_waiter < 16u64 { self.task_get_state(ep_waiter.as(Int)) } else { 0u8 }
+        let waiter_pend = if ep_waiter < 16u64 { self.task_get_pending_ep(ep_waiter.as(Int)) } else { NO_EP }
 
         let dec = ipc_decide_send(
             sender_st,
@@ -597,7 +597,7 @@ impl IpcTable {
             return chk
         }
         let ep_raw = cs.get_object(cap_slot)
-        if ep_raw >= 16.as(UInt64) {
+        if ep_raw >= 16u64 {
             return KernelErr.InvalidSlot
         }
         let arena = self.arena()
@@ -606,8 +606,8 @@ impl IpcTable {
         let recv_pend = self.task_get_pending_ep(recv_tid)
         let ep_st = arena.load(ep_word(ep_id, 0))
         let ep_sender = arena.load(ep_word(ep_id, 2))
-        let sender_st = if ep_sender < 16.as(UInt64) { self.task_get_state(ep_sender.as(Int)) } else { 0.as(UInt8) }
-        let sender_pend = if ep_sender < 16.as(UInt64) { self.task_get_pending_ep(ep_sender.as(Int)) } else { NO_EP }
+        let sender_st = if ep_sender < 16u64 { self.task_get_state(ep_sender.as(Int)) } else { 0u8 }
+        let sender_pend = if ep_sender < 16u64 { self.task_get_pending_ep(ep_sender.as(Int)) } else { NO_EP }
 
         let dec = ipc_decide_recv(
             recv_st,
@@ -683,7 +683,7 @@ impl IpcTable {
             return chk
         }
         let ep_raw = cs.get_object(cap_slot)
-        if ep_raw >= 16.as(UInt64) {
+        if ep_raw >= 16u64 {
             return KernelErr.InvalidSlot
         }
         let arena = self.arena()

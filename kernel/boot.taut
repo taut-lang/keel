@@ -11,33 +11,36 @@ import std.verify
 @mem.no_heap
 fn run_test_mmu_wx() UInt64 {
     // 1. RISC-V Sv39 leaf PTE roundtrip & W^X verification (bitfield `.raw()` verified in L1 + Lean 4!)
-    let pa = PhysAddr.from(0x80201000.as(USize))
+    let pa = PhysAddr.from(0x80201000usize)
     if !pa.is_page_aligned() {
-        return 11.as(UInt64)
+        return 11u64
     }
     let ppn = pa.to_ppn()
+    if ppn.as_u64() > A64_PPN_MAX {
+        return 11u64
+    }
     let rw_pte = sv39_make_leaf_raw(ppn.as_u64(), true, true, false, false)
     let rx_pte = sv39_make_leaf_raw(ppn.as_u64(), true, false, true, true)
     let rw_rec = sv39_pte_record_raw(ppn.as_u64(), true, true, false, false)
     let rw_obj = Sv39Pte.leaf(ppn, true, true, false, false)
     if rw_pte != rw_rec || rw_obj.raw() != rw_pte || !rw_obj.is_wx_safe() || !rw_obj.is_valid_leaf()
         || !sv39_raw_is_wx_safe(rx_pte) {
-        return 12.as(UInt64)
+        return 12u64
     }
     if sv39_raw_ppn(rw_pte) != ppn.as_u64() || sv39_raw_ppn(rx_pte) != ppn.as_u64() {
-        return 13.as(UInt64)
+        return 13u64
     }
     if sv39_raw_is_user(rw_pte) || !sv39_raw_is_user(rx_pte) {
-        return 13.as(UInt64)
+        return 13u64
     }
     // Synthetic W+X fault injection MUST be rejected by `sv39_raw_is_wx_safe`
-    let bad_sv39 = rw_pte | 8.as(UInt64)
+    let bad_sv39 = rw_pte | 8u64
     if sv39_raw_is_wx_safe(bad_sv39) {
-        return 14.as(UInt64)
+        return 14u64
     }
-    let va = VirtAddr.from(0x0000003FC0201000.as(USize))
-    if va.vpn0() != 1.as(UInt64) || va.vpn1() != 1.as(UInt64) || va.vpn2() != 255.as(UInt64) {
-        return 15.as(UInt64)
+    let va = VirtAddr.from(0x0000003FC0201000usize)
+    if va.vpn0() != 1u64 || va.vpn1() != 1u64 || va.vpn2() != 255u64 {
+        return 15u64
     }
     // 2. AArch64 Stage-1 4KB leaf PTE roundtrip, W^X & PXN/UXN privilege separation
     let a64_rw = a64_make_leaf_raw(ppn.as_u64(), true, false, false)
@@ -45,71 +48,71 @@ fn run_test_mmu_wx() UInt64 {
     let a64_rec = a64_pte_record_raw(ppn.as_u64(), true, false, false)
     let a64_obj = A64Pte.leaf(ppn, true, false, false)
     if a64_rw != a64_rec || a64_obj.raw() != a64_rw || !a64_obj.is_wx_safe() || !a64_raw_is_wx_safe(a64_rx) {
-        return 16.as(UInt64)
+        return 16u64
     }
     if a64_raw_ppn(a64_rw) != ppn.as_u64() || a64_raw_ppn(a64_rx) != ppn.as_u64() {
-        return 17.as(UInt64)
+        return 17u64
     }
     if a64_raw_is_user(a64_rw) || !a64_raw_is_user(a64_rx) {
-        return 17.as(UInt64)
+        return 17u64
     }
     // Clearing PXN+UXN on a writable AArch64 PTE MUST fail `a64_raw_is_wx_safe`
-    let bad_a64 = a64_rw & (~(3.as(UInt64) << 53.as(UInt64)))
+    let bad_a64 = a64_rw & (~(3u64 << 53u64))
     if a64_raw_is_wx_safe(bad_a64) {
-        return 18.as(UInt64)
+        return 18u64
     }
-    let a64_tbl = a64_make_table_raw(0x40040000.as(UInt64))
-    let a64_dev = a64_make_device_leaf_raw(0x09000.as(UInt64))
-    if (a64_tbl & 3.as(UInt64)) != 3.as(UInt64) || !a64_raw_is_wx_safe(a64_dev) {
-        return 19.as(UInt64)
+    let a64_tbl = a64_make_table_raw(0x40040000u64)
+    let a64_dev = a64_make_device_leaf_raw(0x09000u64)
+    if (a64_tbl & 3u64) != 3u64 || !a64_raw_is_wx_safe(a64_dev) {
+        return 19u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
 fn run_test_arch_formal() UInt64 {
     if !arch_abi_layouts_valid() {
-        return 90.as(UInt64)
+        return 90u64
     }
     // RV64 CSR & trap decoding checks
-    let satp = Rv64Satp.sv39(PhysAddr.from(0x80020000.as(USize)), Asid.from(3.as(UInt64)))
+    let satp = Rv64Satp.sv39(PhysAddr.from(0x80020000usize), Asid.from(3u64))
     if !satp.is_sv39() || rv64_scause_decode(RV64_SCAUSE_ECALL_U) != ArchTrapKind.Syscall {
-        return 91.as(UInt64)
+        return 91u64
     }
     if rv64_scause_decode(RV64_SCAUSE_STORE_PF) != ArchTrapKind.PageFault
-        || !rv64_sstatus_user_safe(rv64_sstatus_sanitize_return(0x00046122.as(UInt64)))
-        || !rv64_sstatus_user_safe(rv64_sstatus_user_entry(0x00046122.as(UInt64)))
-        || ((rv64_mstatus_drop_to_smode(0.as(UInt64)) >> 11.as(UInt64)) & 3.as(UInt64)) != 1.as(UInt64)
-        || (rv64_pmp_make_wx_cfg(true, true, false, true, true) & 6.as(UInt64)) == 6.as(UInt64)
+        || !rv64_sstatus_user_safe(rv64_sstatus_sanitize_return(0x00046122u64))
+        || !rv64_sstatus_user_safe(rv64_sstatus_user_entry(0x00046122u64))
+        || ((rv64_mstatus_drop_to_smode(0u64) >> 11u64) & 3u64) != 1u64
+        || (rv64_pmp_make_wx_cfg(true, true, false, true, true) & 6u64) == 6u64
     {
-        return 92.as(UInt64)
+        return 92u64
     }
     // AArch64 EL1/EL0 sysreg & ESR checks
     if A64MairEl1.keel_default() != A64_MAIR_KEEL_DEFAULT
-        || A64TcrEl1.stage1_39bit(5.as(UInt64)) != (A64_TCR_BASE_39BIT | (5.as(UInt64) << 32.as(UInt64)))
+        || A64TcrEl1.stage1_39bit(5u64) != (A64_TCR_BASE_39BIT | (5u64 << 32u64))
         || !a64_sctlr_has_mmu_and_wxn(A64SctlrEl1.mmu_wxn_mask())
         || A64SpsrEl1.el0t_masked() != A64_SPSR_EL0T_DAIF
-        || !a64_spsr_is_el0_safe(a64_spsr_sanitize_el0(5.as(UInt64)))
-        || a64_esr_decode(A64_ESR_EC_SVC64 << 26.as(UInt64)) != ArchTrapKind.Syscall
+        || !a64_spsr_is_el0_safe(a64_spsr_sanitize_el0(5u64))
+        || a64_esr_decode(A64_ESR_EC_SVC64 << 26u64) != ArchTrapKind.Syscall
     {
-        return 93.as(UInt64)
+        return 93u64
     }
     // 32-bit MCU Cortex-M4 MPU & RV32 PMP W^X checks
-    let mpu_rbar = armv7m_mpu_make_rbar(0x20000000.as(UInt32), 1.as(UInt32), true)
-    let mpu_rx = Armv7mMpuRasr.flash_rx(15.as(UInt32))
-    let mpu_rw = Armv7mMpuRasr.sram_rw_nx(11.as(UInt32))
+    let mpu_rbar = armv7m_mpu_make_rbar(0x20000000u32, 1u32, true)
+    let mpu_rx = Armv7mMpuRasr.flash_rx(15u32)
+    let mpu_rw = Armv7mMpuRasr.sram_rw_nx(11u32)
     let pmp_rx = Rv32PmpCfg.flash_rx_locked()
     let pmp_rw = Rv32PmpCfg.sram_rw_locked()
-    if (mpu_rbar & 0x1F.as(UInt32)) != 0x11.as(UInt32)
+    if (mpu_rbar & 0x1Fu32) != 0x11u32
         || !armv7m_mpu_rasr_wx_safe(mpu_rx)
         || !armv7m_mpu_rasr_wx_safe(mpu_rw)
         || !rv32_pmp_cfg_wx_safe(pmp_rx)
         || !rv32_pmp_cfg_wx_safe(pmp_rw)
         || rv32_mcause_decode(RV32_MCAUSE_ECALL_U) != ArchTrapKind.Syscall
     {
-        return 94.as(UInt64)
+        return 94u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
@@ -117,43 +120,43 @@ fn run_test_frame_alloc(arena KernelArena) UInt64 {
     let frames = FrameAllocator.from_arena(arena)
     let base_raw = arch_default_frame_pool_base()
     if !frame_pool_in_ram(base_raw.as(UInt64), 64, arch_ram_base().as(UInt64), arch_ram_end().as(UInt64)) {
-        return 20.as(UInt64)
+        return 20u64
     }
     let base = PhysAddr.from(base_raw)
     let init_err = frames.init(base, 64)
     if init_err.tag() != KernelErr.Ok.tag() {
-        return 21.as(UInt64)
+        return 21u64
     }
     let f0 = frames.alloc()
     let f1 = frames.alloc()
     let f2 = frames.alloc()
     if f0 != 0 || f1 != 1 || f2 != 2 {
-        return 22.as(UInt64)
+        return 22u64
     }
     if frames.free_count() != 61 || frames.used_count() != 3 {
-        return 23.as(UInt64)
+        return 23u64
     }
     let p1 = frames.to_phys(f1)
-    if p1.raw() != wrapping { base_raw + 4096.as(USize) } {
-        return 24.as(UInt64)
+    if p1.raw() != wrapping { base_raw + 4096usize } {
+        return 24u64
     }
     // P2-03: out-of-range frame index (`idx >= total`) must fail closed (`PhysAddr(0)`).
-    if frames.to_phys(64).raw() != 0.as(USize) {
-        return 28.as(UInt64)
+    if frames.to_phys(64).raw() != 0usize {
+        return 28u64
     }
     let free_err = frames.free(f1)
     if free_err.tag() != KernelErr.Ok.tag() {
-        return 25.as(UInt64)
+        return 25u64
     }
     let dbl_err = frames.free(f1)
     if dbl_err.tag() != KernelErr.DoubleFree.tag() {
-        return 26.as(UInt64)
+        return 26u64
     }
     let f_re = frames.alloc()
     if f_re != 1 || frames.free_count() != 61 || frames.used_count() != 3 {
-        return 27.as(UInt64)
+        return 27u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
@@ -161,40 +164,40 @@ fn run_test_cspace_mono(arena KernelArena) UInt64 {
     let cs = CSpace.from_arena(arena)
     cs.init()
     let root_rights = RIGHT_SEND | RIGHT_RECV | RIGHT_GRANT
-    let e0 = cs.mint_root(1, 0, CapKind.Endpoint, 3.as(UInt64), root_rights, 0.as(UInt64))
+    let e0 = cs.mint_root(1, 0, CapKind.Endpoint, 3u64, root_rights, 0u64)
     if e0.tag() != KernelErr.Ok.tag() {
-        return 31.as(UInt64)
+        return 31u64
     }
     // Cross-task theft probe (KEEL-02): tid=2 MUST be rejected from using tid=1's slot 0!
     let cross_deny = cs.check(2, 0, CapKind.Endpoint, RIGHT_SEND)
     if cross_deny.tag() != KernelErr.PermDenied.tag() {
-        return 38.as(UInt64)
+        return 38u64
     }
     let req_rights = RIGHT_SEND | RIGHT_EXEC | RIGHT_GRANT
-    let e1 = cs.derive(1, 0, 1, req_rights, 0xCAFE.as(UInt64))
+    let e1 = cs.derive(1, 0, 1, req_rights, 0xCAFEu64)
     if e1.tag() != KernelErr.Ok.tag() {
-        return 32.as(UInt64)
+        return 32u64
     }
     let r1 = cs.get_rights(1)
-    if (r1 & (~root_rights)) != 0.as(UInt64) || r1 != (RIGHT_SEND | RIGHT_GRANT) {
-        return 33.as(UInt64)
+    if (r1 & (~root_rights)) != 0u64 || r1 != (RIGHT_SEND | RIGHT_GRANT) {
+        return 33u64
     }
-    let e2 = cs.derive(1, 1, 2, RIGHT_SEND, 0xBEEF.as(UInt64))
+    let e2 = cs.derive(1, 1, 2, RIGHT_SEND, 0xBEEFu64)
     if e2.tag() != KernelErr.Ok.tag() {
-        return 34.as(UInt64)
+        return 34u64
     }
-    if cs.get_badge(2) != 0xCAFE.as(UInt64) {
-        return 35.as(UInt64)
+    if cs.get_badge(2) != 0xCAFEu64 {
+        return 35u64
     }
     let deny = cs.check(1, 2, CapKind.Endpoint, RIGHT_RECV)
     if deny.tag() != KernelErr.PermDenied.tag() {
-        return 36.as(UInt64)
+        return 36u64
     }
     let n_rev = cs.revoke_children(1, 0)
     if n_rev != 2 || !cs.is_valid(0) || cs.is_valid(1) || cs.is_valid(2) {
-        return 37.as(UInt64)
+        return 37u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
@@ -203,156 +206,156 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     let ipc = IpcTable.from_arena(arena)
     cs.init()
     ipc.init()
-    let s1 = ipc.task_create(1, 5, Asid.from(1.as(UInt64)))
-    let s2 = ipc.task_create(2, 10, Asid.from(2.as(UInt64)))
+    let s1 = ipc.task_create(1, 5, Asid.from(1u64))
+    let s2 = ipc.task_create(2, 10, Asid.from(2u64))
     if s1.tag() != KernelErr.Ok.tag() || s2.tag() != KernelErr.Ok.tag() {
-        return 41.as(UInt64)
+        return 41u64
     }
     if ipc.pick_next(0) != 2 {
-        return 42.as(UInt64)
+        return 42u64
     }
-    let mc1 = cs.mint_root(1, 10, CapKind.Endpoint, 0.as(UInt64), RIGHT_SEND, 0x42.as(UInt64))
-    let mc2 = cs.mint_root(2, 11, CapKind.Endpoint, 0.as(UInt64), RIGHT_RECV, 0.as(UInt64))
-    let mc3 = cs.mint_root(2, 12, CapKind.Endpoint, 0.as(UInt64), RIGHT_SEND, 0x99.as(UInt64))
+    let mc1 = cs.mint_root(1, 10, CapKind.Endpoint, 0u64, RIGHT_SEND, 0x42u64)
+    let mc2 = cs.mint_root(2, 11, CapKind.Endpoint, 0u64, RIGHT_RECV, 0u64)
+    let mc3 = cs.mint_root(2, 12, CapKind.Endpoint, 0u64, RIGHT_SEND, 0x99u64)
     if mc1.tag() != KernelErr.Ok.tag() || mc2.tag() != KernelErr.Ok.tag() || mc3.tag() != KernelErr.Ok.tag() {
-        return 43.as(UInt64)
+        return 43u64
     }
     let r_wait = ipc.recv_with_cap(11, 2, true)
     if r_wait.tag() != KernelErr.WouldBlock.tag() || ipc.task_get_state(2) != TaskState.BlockedRecv.tag() {
-        return 44.as(UInt64)
+        return 44u64
     }
     if ipc.pick_next(2) != 1 {
-        return 45.as(UInt64)
+        return 45u64
     }
-    let m0 = 0x1111222233334444.as(UInt64)
-    let m1 = 0x5555666677778888.as(UInt64)
-    let m2 = 0x9999AAAABBBBCCCC.wrapping_as(UInt64)
-    let m3 = 0xDDDDEEEEFFFF0001.wrapping_as(UInt64)
+    let m0 = 0x1111222233334444u64
+    let m1 = 0x5555666677778888u64
+    let m2 = 0x9999AAAABBBBCCCCu64
+    let m3 = 0xDDDDEEEEFFFF0001u64
     let s_ok = ipc.send_with_cap(10, 1, m0, m1, m2, m3, true)
     if s_ok.tag() != KernelErr.Ok.tag() || ipc.task_get_state(2) != TaskState.Ready.tag() {
-        return 46.as(UInt64)
+        return 46u64
     }
-    if ipc.task_get_badge(2) != 0x42.as(UInt64)
+    if ipc.task_get_badge(2) != 0x42u64
         || ipc.task_get_msg(2, 0) != m0
         || ipc.task_get_msg(2, 1) != m1
         || ipc.task_get_msg(2, 2) != m2
         || ipc.task_get_msg(2, 3) != m3
     {
-        return 47.as(UInt64)
+        return 47u64
     }
     let csum = ipc_msg_checksum(m0, m1, m2, m3)
-    let bad_rep = ipc.reply(2, 12, 1, 0x99.as(UInt64), csum, 0.as(UInt64), 0.as(UInt64), 0.as(UInt64))
+    let bad_rep = ipc.reply(2, 12, 1, 0x99u64, csum, 0u64, 0u64, 0u64)
     if bad_rep.tag() != KernelErr.InvalidTask.tag() {
-        return 48.as(UInt64)
+        return 48u64
     }
-    let s_park = ipc.send_with_cap(10, 1, csum, 0.as(UInt64), 0.as(UInt64), 0.as(UInt64), true)
+    let s_park = ipc.send_with_cap(10, 1, csum, 0u64, 0u64, 0u64, true)
     if s_park.tag() != KernelErr.WouldBlock.tag() || ipc.task_get_state(1) != TaskState.BlockedSend.tag() {
-        return 48.as(UInt64)
+        return 48u64
     }
-    let rep = ipc.reply(2, 12, 1, 0x99.as(UInt64), csum, 0.as(UInt64), 0.as(UInt64), 0.as(UInt64))
+    let rep = ipc.reply(2, 12, 1, 0x99u64, csum, 0u64, 0u64, 0u64)
     if rep.tag() != KernelErr.Ok.tag()
         || ipc.task_get_msg(1, 0) != csum
         || ipc.task_get_state(1) != TaskState.Ready.tag()
     {
-        return 48.as(UInt64)
+        return 48u64
     }
     discard ipc.task_set_prio(2, 5)
     if ipc.pick_next(1) != 2 || ipc.pick_next(2) != 1 {
-        return 49.as(UInt64)
+        return 49u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
 fn run_test_rodata_zero_heap(kmem_bytes USize) UInt64 {
     let sig = b"KEEL\x00\x01"
-    if sig.len() != 6 || sig[0] != 75.as(UInt8) || sig[3] != 76.as(UInt8) || sig[5] != 1.as(UInt8) {
-        return 51.as(UInt64)
+    if sig.len() != 6 || sig[0] != 75u8 || sig[3] != 76u8 || sig[5] != 1u8 {
+        return 51u64
     }
     if kmem_bytes < KMEM_MIN_BYTES {
-        return 52.as(UInt64)
+        return 52u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
 fn run_test_sched_ctx(arena KernelArena) UInt64 {
     let sched = SchedCtxTable.from_arena(arena)
     sched.init_all()
-    let p_id = SchedCtxId.from(0.as(UInt64))
-    let c_id = SchedCtxId.from(1.as(UInt64))
-    if sched.create(p_id, 200.as(UInt64), 100.as(UInt64)).tag() != KernelErr.PermDenied.tag() {
-        return 53.as(UInt64)
+    let p_id = SchedCtxId.from(0u64)
+    let c_id = SchedCtxId.from(1u64)
+    if sched.create(p_id, 200u64, 100u64).tag() != KernelErr.PermDenied.tag() {
+        return 53u64
     }
-    if sched.create(p_id, 100.as(UInt64), 1000.as(UInt64)).tag() != KernelErr.Ok.tag() {
-        return 54.as(UInt64)
+    if sched.create(p_id, 100u64, 1000u64).tag() != KernelErr.Ok.tag() {
+        return 54u64
     }
-    if sched.charge(p_id, 100.as(UInt64)).tag() != KernelErr.Ok.tag() {
-        return 55.as(UInt64)
+    if sched.charge(p_id, 100u64).tag() != KernelErr.Ok.tag() {
+        return 55u64
     }
-    if sched.charge(p_id, 1.as(UInt64)).tag() != KernelErr.BudgetExhausted.tag() {
-        return 56.as(UInt64)
+    if sched.charge(p_id, 1u64).tag() != KernelErr.BudgetExhausted.tag() {
+        return 56u64
     }
-    if sched.refill(p_id, 500.as(UInt64)).tag() != KernelErr.WouldBlock.tag() {
-        return 57.as(UInt64)
+    if sched.refill(p_id, 500u64).tag() != KernelErr.WouldBlock.tag() {
+        return 57u64
     }
-    if sched.refill(p_id, 1000.as(UInt64)).tag() != KernelErr.Ok.tag() {
-        return 58.as(UInt64)
+    if sched.refill(p_id, 1000u64).tag() != KernelErr.Ok.tag() {
+        return 58u64
     }
-    if sched.derive(p_id, c_id, 150.as(UInt64), 2000.as(UInt64)).tag() != KernelErr.Ok.tag() {
-        return 59.as(UInt64)
+    if sched.derive(p_id, c_id, 150u64, 2000u64).tag() != KernelErr.Ok.tag() {
+        return 59u64
     }
-    if sched.get_budget(c_id) != 100.as(UInt64) || sched.get_period(c_id) != 2000.as(UInt64) {
-        return 60.as(UInt64)
+    if sched.get_budget(c_id) != 100u64 || sched.get_period(c_id) != 2000u64 {
+        return 60u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 @mem.no_heap
 fn run_test_shared_ring(arena KernelArena) UInt64 {
     let rings = SharedRingArena.from_arena(arena)
-    if rings.init_at(RING_SQ_OFF, RingIdx.from(0xFFFFFFFE.as(UInt64))).tag() != KernelErr.Ok.tag() {
-        return 62.as(UInt64)
+    if rings.init_at(RING_SQ_OFF, RingIdx.from(0xFFFFFFFEu64)).tag() != KernelErr.Ok.tag() {
+        return 62u64
     }
-    if rings.push(RING_SQ_OFF, 1.as(UInt64), 0xAA.as(UInt64)).tag() != KernelErr.Ok.tag()
-        || rings.push(RING_SQ_OFF, 2.as(UInt64), 0xBB.as(UInt64)).tag() != KernelErr.Ok.tag()
-        || rings.push(RING_SQ_OFF, 3.as(UInt64), 0xCC.as(UInt64)).tag() != KernelErr.Ok.tag()
+    if rings.push(RING_SQ_OFF, 1u64, 0xAAu64).tag() != KernelErr.Ok.tag()
+        || rings.push(RING_SQ_OFF, 2u64, 0xBBu64).tag() != KernelErr.Ok.tag()
+        || rings.push(RING_SQ_OFF, 3u64, 0xCCu64).tag() != KernelErr.Ok.tag()
     {
-        return 63.as(UInt64)
+        return 63u64
     }
-    if rings.len(RING_SQ_OFF) != 3.as(UInt64) {
-        return 64.as(UInt64)
+    if rings.len(RING_SQ_OFF) != 3u64 {
+        return 64u64
     }
-    if rings.peek(RING_SQ_OFF, 0) != 1.as(UInt64)
+    if rings.peek(RING_SQ_OFF, 0) != 1u64
         || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
     {
-        return 65.as(UInt64)
+        return 65u64
     }
-    if rings.peek(RING_SQ_OFF, 0) != 2.as(UInt64)
+    if rings.peek(RING_SQ_OFF, 0) != 2u64
         || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
     {
-        return 66.as(UInt64)
+        return 66u64
     }
-    if rings.peek(RING_SQ_OFF, 0) != 3.as(UInt64)
+    if rings.peek(RING_SQ_OFF, 0) != 3u64
         || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
     {
-        return 67.as(UInt64)
+        return 67u64
     }
     if rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.RingEmpty.tag() {
-        return 68.as(UInt64)
+        return 68u64
     }
     rings.init_sq_cq()
     let mc0 = rings.mpsc_try_claim(RING_SQ_OFF)
     if mc0 >= RING_CURSOR_MAX
-        || rings.mpsc_write_slot(RING_SQ_OFF, mc0, 0x10.as(UInt64), 0x20.as(UInt64)).tag() != KernelErr.Ok.tag()
+        || rings.mpsc_write_slot(RING_SQ_OFF, mc0, 0x10u64, 0x20u64).tag() != KernelErr.Ok.tag()
         || rings.mpsc_try_publish(RING_SQ_OFF, mc0).tag() != KernelErr.Ok.tag()
         || rings.process_sq_to_cq_one().tag() != KernelErr.Ok.tag()
-        || rings.peek(RING_CQ_OFF, 1) != (0x20.as(UInt64) ^ 0x5A5A.as(UInt64))
+        || rings.peek(RING_CQ_OFF, 1) != (0x20u64 ^ 0x5A5Au64)
         || rings.pop_advance(RING_CQ_OFF).tag() != KernelErr.Ok.tag()
     {
-        return 69.as(UInt64)
+        return 69u64
     }
-    0.as(UInt64)
+    0u64
 }
 
 // KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
@@ -365,11 +368,11 @@ pub pure fn classify_user_exit_action(ret UInt64) UInt64
     if !trap_ret_is_machine_halt(ret) {
         KEEL_RET_PARK
     } else {
-        let exit_code = ret & 0xFFFF.as(UInt64)
-        if exit_code != 0.as(UInt64) {
-            wrapping { 80.as(UInt64) + exit_code }
+        let exit_code = ret & 0xFFFFu64
+        if exit_code != 0u64 {
+            wrapping { 80u64 + exit_code }
         } else {
-            0.as(UInt64)
+            0u64
         }
     }
 }
@@ -380,18 +383,18 @@ pub pure fn classify_user_exit_action(ret UInt64) UInt64
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_exit_probe_action_never_powers_off")
 pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
-    ensures result == 0.as(UInt64) || result == KEEL_RET_PARK
-    ensures ((ret & TRAP_RET_FAULT_TAG) == 0.as(UInt64)) || result == KEEL_RET_PARK
+    ensures result == 0u64 || result == KEEL_RET_PARK
+    ensures ((ret & TRAP_RET_FAULT_TAG) == 0u64) || result == KEEL_RET_PARK
 {
     let disp = classify_user_exit_action(ret)
     if disp != KEEL_RET_PARK {
         KEEL_RET_PARK
-    } else if (ret & TRAP_RET_EXIT_TAG) != 0.as(UInt64)
-        && (ret & TRAP_RET_FAULT_TAG) == 0.as(UInt64)
-        && (ret & 0xFFFF.as(UInt64)) == 42.as(UInt64)
-        && task_state == 5.as(UInt8)
+    } else if (ret & TRAP_RET_EXIT_TAG) != 0u64
+        && (ret & TRAP_RET_FAULT_TAG) == 0u64
+        && (ret & 0xFFFFu64) == 42u64
+        && task_state == 5u8
     {
-        0.as(UInt64)
+        0u64
     } else {
         KEEL_RET_PARK
     }
@@ -399,7 +402,11 @@ pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
 
 // Provisions live kernel state and launches interactive Pure-Taut userspace shell (`user/ksh.taut`).
 @mem.no_heap
-fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
+fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
     let frames = FrameAllocator.from_arena(arena)
     let cs = CSpace.from_arena(arena)
     let ipc = IpcTable.from_arena(arena)
@@ -408,38 +415,38 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
 
     let boot_fp_start = info.load(BOOT_FRAME_POOL_START)
     let boot_fp_end = info.load(BOOT_FRAME_POOL_END)
-    if boot_fp_start == 0.as(UInt64)
+    if boot_fp_start == 0u64
         || boot_fp_end <= boot_fp_start
-        || (boot_fp_end - boot_fp_start) < (256.as(UInt64) * 4096.as(UInt64))
+        || (boot_fp_end - boot_fp_start) < (256u64 * 4096u64)
     {
-        return 70.as(UInt64)
+        return 70u64
     }
     let fp_base = boot_fp_start
     if !frame_pool_in_ram(fp_base, 256, arch_ram_base().as(UInt64), arch_ram_end().as(UInt64)) {
-        return 70.as(UInt64)
+        return 70u64
     }
     let f_init = frames.init(PhysAddr.from(fp_base.wrapping_as(USize)), 256)
     if f_init.tag() != KernelErr.Ok.tag() {
-        return 70.as(UInt64)
+        return 70u64
     }
     let bf0 = frames.alloc()
     let bf1 = frames.alloc()
     let bf2 = frames.alloc()
     if bf0 != 0 || bf1 != 1 || bf2 != 2 {
-        return 70.as(UInt64)
+        return 70u64
     }
     let bf0_pa = frames.to_phys(bf0)
     if bf0_pa.as_u64() != fp_base {
-        return 70.as(UInt64)
+        return 70u64
     }
     if arch_is_freestanding() {
         unsafe {
             let p = bf0_pa.raw().as(MutPtr[UInt64])
-            p.write_volatile(0x4B45454C46524D30.as(UInt64))
+            p.write_volatile(0x4B45454C46524D30u64)
             let rd = p.read_volatile()
-            p.write_volatile(0.as(UInt64))
-            if rd != 0x4B45454C46524D30.as(UInt64) {
-                return 70.as(UInt64)
+            p.write_volatile(0u64)
+            if rd != 0x4B45454C46524D30u64 {
+                return 70u64
             }
         }
     }
@@ -448,43 +455,43 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
     ipc.init()
     sched.init_all()
     rings.init_sq_cq()
-    arena.store(STAT_SYSCALL_COUNT, 0.as(UInt64))
-    arena.store(STAT_CAP_DENY_COUNT, 0.as(UInt64))
-    arena.store(STAT_BAD_PTR_COUNT, 0.as(UInt64))
-    arena.store(STAT_LAST_USER_EXIT, 0.as(UInt64))
-    arena.store(STAT_BAD_PATH_COUNT, 0.as(UInt64))
-    arena.store(STAT_CONSOLE_CR_PENDING, 0.as(UInt64))
-    arena.store(STAT_CONSOLE_DISCARD_EOL, 0.as(UInt64))
-    arena.store(STAT_UART_TX_DROPS, 0.as(UInt64))
+    arena.store(STAT_SYSCALL_COUNT, 0u64)
+    arena.store(STAT_CAP_DENY_COUNT, 0u64)
+    arena.store(STAT_BAD_PTR_COUNT, 0u64)
+    arena.store(STAT_LAST_USER_EXIT, 0u64)
+    arena.store(STAT_BAD_PATH_COUNT, 0u64)
+    arena.store(STAT_CONSOLE_CR_PENDING, 0u64)
+    arena.store(STAT_CONSOLE_DISCARD_EOL, 0u64)
+    arena.store(STAT_UART_TX_DROPS, 0u64)
 
-    let t1 = ipc.task_create(1, 8, Asid.from(1.as(UInt64)))
-    let t2 = ipc.task_create(2, 5, Asid.from(2.as(UInt64)))
-    let t3 = ipc.task_create(3, 4, Asid.from(3.as(UInt64)))
+    let t1 = ipc.task_create(1, 8, Asid.from(1u64))
+    let t2 = ipc.task_create(2, 5, Asid.from(2u64))
+    let t3 = ipc.task_create(3, 4, Asid.from(3u64))
     if t1.tag() != KernelErr.Ok.tag() || t2.tag() != KernelErr.Ok.tag() || t3.tag() != KernelErr.Ok.tag() {
-        return 71.as(UInt64)
+        return 71u64
     }
-    let sc1 = sched.create(SchedCtxId.from(1.as(UInt64)), 100.as(UInt64), 1000.as(UInt64))
-    let sc1_chg = sched.charge(SchedCtxId.from(1.as(UInt64)), 10.as(UInt64))
-    let sc2 = sched.derive(SchedCtxId.from(1.as(UInt64)), SchedCtxId.from(2.as(UInt64)), 50.as(UInt64), 1000.as(UInt64))
-    let sc3 = sched.derive(SchedCtxId.from(1.as(UInt64)), SchedCtxId.from(3.as(UInt64)), 25.as(UInt64), 1000.as(UInt64))
+    let sc1 = sched.create(SchedCtxId.from(1u64), 100u64, 1000u64)
+    let sc1_chg = sched.charge(SchedCtxId.from(1u64), 10u64)
+    let sc2 = sched.derive(SchedCtxId.from(1u64), SchedCtxId.from(2u64), 50u64, 1000u64)
+    let sc3 = sched.derive(SchedCtxId.from(1u64), SchedCtxId.from(3u64), 25u64, 1000u64)
     if sc1.tag() != KernelErr.Ok.tag()
         || sc1_chg.tag() != KernelErr.Ok.tag()
         || sc2.tag() != KernelErr.Ok.tag()
         || sc3.tag() != KernelErr.Ok.tag()
     {
-        return 71.as(UInt64)
+        return 71u64
     }
-    let c20 = cs.mint_root(1, 20, CapKind.Console, 0.as(UInt64), RIGHT_READ | RIGHT_WRITE, 0.as(UInt64))
-    let c21 = cs.mint_root(1, 21, CapKind.Endpoint, 1.as(UInt64), RIGHT_SEND, 0x1337.as(UInt64))
-    let c22 = cs.mint_root(1, 22, CapKind.Endpoint, 1.as(UInt64), RIGHT_RECV, 0.as(UInt64))
-    let c23 = cs.mint_root(1, 23, CapKind.Endpoint, 1.as(UInt64), RIGHT_READ, 0.as(UInt64))
-    let c24 = cs.mint_root(1, 24, CapKind.Ramfs, 0.as(UInt64), RIGHT_READ, 0.as(UInt64))
-    let c25 = cs.mint_root(1, 25, CapKind.Power, 0.as(UInt64), RIGHT_GRANT, 0.as(UInt64))
-    let c26 = cs.mint_root(1, 26, CapKind.Power, 0.as(UInt64), RIGHT_READ, 0.as(UInt64))
-    let c27 = cs.mint_root(1, 27, CapKind.Introspect, 0.as(UInt64), RIGHT_READ, 0.as(UInt64))
-    let c28 = cs.mint_root(1, 28, CapKind.SchedContext, 1.as(UInt64), RIGHT_READ | RIGHT_GRANT, 0.as(UInt64))
-    let c29 = cs.mint_root(1, 29, CapKind.SharedRing, 0.as(UInt64), RIGHT_READ | RIGHT_WRITE, 0.as(UInt64))
-    let c40 = cs.mint_root(2, 40, CapKind.Endpoint, 2.as(UInt64), RIGHT_SEND | RIGHT_RECV, 0x2222.as(UInt64))
+    let c20 = cs.mint_root(1, 20, CapKind.Console, 0u64, RIGHT_READ | RIGHT_WRITE, 0u64)
+    let c21 = cs.mint_root(1, 21, CapKind.Endpoint, 1u64, RIGHT_SEND, 0x1337u64)
+    let c22 = cs.mint_root(1, 22, CapKind.Endpoint, 1u64, RIGHT_RECV, 0u64)
+    let c23 = cs.mint_root(1, 23, CapKind.Endpoint, 1u64, RIGHT_READ, 0u64)
+    let c24 = cs.mint_root(1, 24, CapKind.Ramfs, 0u64, RIGHT_READ, 0u64)
+    let c25 = cs.mint_root(1, 25, CapKind.Power, 0u64, RIGHT_GRANT, 0u64)
+    let c26 = cs.mint_root(1, 26, CapKind.Power, 0u64, RIGHT_READ, 0u64)
+    let c27 = cs.mint_root(1, 27, CapKind.Introspect, 0u64, RIGHT_READ, 0u64)
+    let c28 = cs.mint_root(1, 28, CapKind.SchedContext, 1u64, RIGHT_READ | RIGHT_GRANT, 0u64)
+    let c29 = cs.mint_root(1, 29, CapKind.SharedRing, 0u64, RIGHT_READ | RIGHT_WRITE, 0u64)
+    let c40 = cs.mint_root(2, 40, CapKind.Endpoint, 2u64, RIGHT_SEND | RIGHT_RECV, 0x2222u64)
     if c20.tag() != KernelErr.Ok.tag()
         || c21.tag() != KernelErr.Ok.tag()
         || c22.tag() != KernelErr.Ok.tag()
@@ -497,21 +504,21 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
         || c29.tag() != KernelErr.Ok.tag()
         || c40.tag() != KernelErr.Ok.tag()
     {
-        return 72.as(UInt64)
+        return 72u64
     }
 
     let user_entry = info.load(BOOT_USER_ENTRY)
     let user_sp = info.load(BOOT_USER_SP)
     let user_scratch = info.load(BOOT_USER_SCRATCH)
     let user_scratch_end = info.load(BOOT_USER_SCRATCH_END)
-    if user_entry == 0.as(UInt64)
-        || user_sp == 0.as(UInt64)
-        || user_scratch == 0.as(UInt64)
+    if user_entry == 0u64
+        || user_sp == 0u64
+        || user_scratch == 0u64
         || user_scratch_end < user_scratch
-        || (user_scratch_end - user_scratch) < 640.as(UInt64)
-        || !user_writable_buf_ok(info, user_scratch, 640.as(UInt64), 4096.as(UInt64))
+        || (user_scratch_end - user_scratch) < 640u64
+        || !user_writable_buf_ok(info, user_scratch, 640u64, 4096u64)
     {
-        return 73.as(UInt64)
+        return 73u64
     }
 
     let u_entry_va = VirtAddr.from(user_entry.wrapping_as(USize))
@@ -519,18 +526,18 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
     let u_scratch_va = VirtAddr.from(user_scratch.wrapping_as(USize))
 
     if arch_is_freestanding() {
-        info.store(BOOT_ACTIVE_TID, 3.as(UInt64))
-        var abi_ok UInt64 = 0.as(UInt64)
+        info.store(BOOT_ACTIVE_TID, 3u64)
+        var abi_ok UInt64 = 0u64
         let abi_ptr = unsafe { MutPtr.of(abi_ok).as(USize) }
         let r_exit = arch_enter_user_check_abi(u_entry_va, u_sp_va, u_scratch_va, abi_ptr)
         let con = MmioUart.arch_default()
-        if abi_ok != 1.as(UInt64) {
+        if abi_ok != 1u64 {
             console_puts(con, c"[KEEL] FAIL hal_callee_saved_abi (callee-saved regs clobbered across ring switch)")
             console_put_nl(con)
             return KEEL_RET_PARK
         }
         let probe_action = classify_exit_probe_action(r_exit, ipc.task_get_state(3))
-        if probe_action != 0.as(UInt64) {
+        if probe_action != 0u64 {
             console_puts(con, c"[KEEL] FAIL sys_exit_probe ret=")
             console_put_hex(con, r_exit)
             console_put_nl(con)
@@ -542,7 +549,7 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
         console_put_nl(con)
     }
 
-    info.store(BOOT_ACTIVE_TID, 1.as(UInt64))
+    info.store(BOOT_ACTIVE_TID, 1u64)
     let ret = arch_enter_user(u_entry_va, u_sp_va, u_scratch_va)
     classify_user_exit_action(ret)
 }
@@ -550,7 +557,7 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64 {
 // Core kernel boot magic value & entry logic shared by freestanding and hosted targets.
 @mem.no_heap
 pub pure fn keel_boot_magic_value() UInt64 {
-    0x4B45454C00000002.as(UInt64)
+    0x4B45454C00000002u64
 }
 
 @target(os = "freestanding")
@@ -592,22 +599,25 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let info = BootInfoPtr.from(boot_info_addr)
-    if info.is_null() {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
         console_puts(con, c"[KEEL] FAIL bad_boot_info")
         console_put_nl(con)
-        return 1.as(UInt64)
+        return 1u64
     }
     let kmem_base = info.load_addr(BOOT_KMEM_BASE)
     let kmem_bytes = info.load_addr(BOOT_KMEM_BYTES)
-    if kmem_base == 0.as(USize) || kmem_bytes < KMEM_MIN_BYTES {
+    if kmem_base == 0usize || kmem_bytes < KMEM_MIN_BYTES {
         console_puts(con, c"[KEEL] FAIL bad_kmem")
         console_put_nl(con)
-        return 1.as(UInt64)
+        return 1u64
     }
     let arena = KernelArena.from_addr(kmem_base)
 
     let r1 = run_test_mmu_wx()
-    if r1 != 0.as(UInt64) {
+    if r1 != 0u64 {
         console_puts(con, c"[KEEL] FAIL mmu_wx code=")
         console_put_hex(con, r1)
         console_put_nl(con)
@@ -617,7 +627,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r_arch = run_test_arch_formal()
-    if r_arch != 0.as(UInt64) {
+    if r_arch != 0u64 {
         console_puts(con, c"[KEEL] FAIL arch_formal code=")
         console_put_hex(con, r_arch)
         console_put_nl(con)
@@ -627,7 +637,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r2 = run_test_frame_alloc(arena)
-    if r2 != 0.as(UInt64) {
+    if r2 != 0u64 {
         console_puts(con, c"[KEEL] FAIL frame_alloc code=")
         console_put_hex(con, r2)
         console_put_nl(con)
@@ -637,7 +647,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r3 = run_test_cspace_mono(arena)
-    if r3 != 0.as(UInt64) {
+    if r3 != 0u64 {
         console_puts(con, c"[KEEL] FAIL cspace_mono code=")
         console_put_hex(con, r3)
         console_put_nl(con)
@@ -647,7 +657,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r4 = run_test_ipc_and_sched(arena)
-    if r4 != 0.as(UInt64) {
+    if r4 != 0u64 {
         console_puts(con, c"[KEEL] FAIL ipc_sched code=")
         console_put_hex(con, r4)
         console_put_nl(con)
@@ -659,7 +669,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r5 = run_test_rodata_zero_heap(kmem_bytes)
-    if r5 != 0.as(UInt64) {
+    if r5 != 0u64 {
         console_puts(con, c"[KEEL] FAIL zero_heap code=")
         console_put_hex(con, r5)
         console_put_nl(con)
@@ -669,7 +679,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r_sc = run_test_sched_ctx(arena)
-    if r_sc != 0.as(UInt64) {
+    if r_sc != 0u64 {
         console_puts(con, c"[KEEL] FAIL sched_ctx code=")
         console_put_hex(con, r_sc)
         console_put_nl(con)
@@ -679,7 +689,7 @@ pub fn keel_main_body(
     console_put_nl(con)
 
     let r_rg = run_test_shared_ring(arena)
-    if r_rg != 0.as(UInt64) {
+    if r_rg != 0u64 {
         console_puts(con, c"[KEEL] FAIL shared_ring code=")
         console_put_hex(con, r_rg)
         console_put_nl(con)
@@ -690,10 +700,10 @@ pub fn keel_main_body(
 
     // M1 Test: Build 3-level 4 KiB W^X + U/K-isolated page tables & enable hardware MMU!
     let mmu_ctrl = arch_build_and_enable_mmu(info)
-    if mmu_ctrl == 0.as(UInt64) {
+    if mmu_ctrl == 0u64 {
         console_puts(con, c"[KEEL] FAIL m1_mmu_live")
         console_put_nl(con)
-        return 61.as(UInt64)
+        return 61u64
     }
     console_puts(con, c"[KEEL] PASS m1_mmu_live ctrl=")
     console_put_hex(con, mmu_ctrl)
@@ -706,7 +716,7 @@ pub fn keel_main_body(
         console_put_nl(con)
         return KEEL_RET_PARK
     }
-    if r_user != 0.as(UInt64) {
+    if r_user != 0u64 {
         console_puts(con, c"[KEEL] FAIL m2_umode_shell code=")
         console_put_hex(con, r_user)
         console_put_nl(con)
@@ -725,7 +735,7 @@ pub fn keel_main_body(
     console_puts(con, c"[KEEL] ALL_PASS tests=11/11 arch_id=")
     console_put_hex(con, arch_id_code())
     console_put_nl(con)
-    0.as(UInt64)
+    0u64
 }
 
 // Primary bare-metal kernel entry pinned in `.text.boot`.

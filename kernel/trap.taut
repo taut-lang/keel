@@ -21,38 +21,38 @@ import std.verify
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_needed_right_sound")
 pub pure fn syscall_needed_right(op UInt64) UInt64
-    ensures result == 0.as(UInt64) || result == 1.as(UInt64) || result == 2.as(UInt64)
-    || result == 8.as(UInt64) || result == 16.as(UInt64) || result == 32.as(UInt64)
+    ensures result == 0u64 || result == 1u64 || result == 2u64
+    || result == 8u64 || result == 16u64 || result == 32u64
 {
-    if op == 1.as(UInt64) || op == 18.as(UInt64) {
+    if op == 1u64 || op == 18u64 {
         // SyscallOp.ConsoleWrite / RingSubmit -> RIGHT_WRITE (2)
-        2.as(UInt64)
-    } else if op == 2.as(UInt64) {
+        2u64
+    } else if op == 2u64 {
         // SyscallOp.IpcSend -> RIGHT_SEND (16)
-        16.as(UInt64)
-    } else if op == 3.as(UInt64) {
+        16u64
+    } else if op == 3u64 {
         // SyscallOp.IpcRecv -> RIGHT_RECV (32)
-        32.as(UInt64)
-    } else if op == 4.as(UInt64) {
+        32u64
+    } else if op == 4u64 {
         // SyscallOp.IpcReply -> RIGHT_SEND (16)
-        16.as(UInt64)
-    } else if op == 7.as(UInt64)
-        || op == 8.as(UInt64)
-        || op == 9.as(UInt64)
-        || op == 10.as(UInt64)
-        || op == 11.as(UInt64)
-        || op == 12.as(UInt64)
-        || op == 16.as(UInt64)
-        || op == 17.as(UInt64)
-        || op == 19.as(UInt64)
+        16u64
+    } else if op == 7u64
+        || op == 8u64
+        || op == 9u64
+        || op == 10u64
+        || op == 11u64
+        || op == 12u64
+        || op == 16u64
+        || op == 17u64
+        || op == 19u64
     {
         // SyscallOp.ConsoleRead / MemStats / PsInfo / CapInfo / Ramfs* / SchedInfo / RingStats / RingComplete -> RIGHT_READ (1)
-        1.as(UInt64)
-    } else if op == 13.as(UInt64) || op == 14.as(UInt64) || op == 15.as(UInt64) {
+        1u64
+    } else if op == 13u64 || op == 14u64 || op == 15u64 {
         // SyscallOp.Halt / CapDerive / CapRevoke -> RIGHT_GRANT (8)
-        8.as(UInt64)
+        8u64
     } else {
-        0.as(UInt64)
+        0u64
     }
 }
 
@@ -60,11 +60,11 @@ pub pure fn syscall_needed_right(op UInt64) UInt64
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_cap_gate_sound")
 pub pure fn syscall_cap_allowed(op UInt64, cap_valid Bool, cap_rights UInt64) Bool
-    ensures !result || (syscall_needed_right(op) == 0.as(UInt64))
+    ensures !result || (syscall_needed_right(op) == 0u64)
     || (cap_valid && cap_has_rights(cap_rights, syscall_needed_right(op)))
 {
     let needed = syscall_needed_right(op)
-    if needed == 0.as(UInt64) {
+    if needed == 0u64 {
         true
     } else {
         cap_valid && cap_has_rights(cap_rights, needed)
@@ -77,9 +77,9 @@ pub pure fn syscall_cap_allowed(op UInt64, cap_valid Bool, cap_rights UInt64) Bo
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_halt_gate_sound")
 pub pure fn syscall_halt_allowed(cap_valid Bool, cap_kind UInt8, cap_rights UInt64) Bool
-    ensures !result || (cap_valid && cap_kind == 7.as(UInt8) && ((cap_rights & 8.as(UInt64)) == 8.as(UInt64)))
+    ensures !result || (cap_valid && cap_kind == 7u8 && ((cap_rights & 8u64) == 8u64))
 {
-    cap_valid && cap_kind == 7.as(UInt8) && cap_has_rights(cap_rights, RIGHT_GRANT)
+    cap_valid && cap_kind == 7u8 && cap_has_rights(cap_rights, RIGHT_GRANT)
 }
 
 // KEEL-01: Machine poweroff gate — ONLY `TRAP_RET_HALT_TAG` authorizes platform shutdown;
@@ -88,11 +88,11 @@ pub pure fn syscall_halt_allowed(cap_valid Bool, cap_kind UInt8, cap_rights UInt
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_trap_ret_is_machine_halt_exclusive")
 pub pure fn trap_ret_is_machine_halt(ret UInt64) Bool
-    ensures result == (((ret & TRAP_RET_HALT_TAG) != 0.as(UInt64)) && ((ret & TRAP_RET_EXIT_TAG) == 0.as(UInt64)) && ((ret & TRAP_RET_FAULT_TAG) == 0.as(UInt64)))
+    ensures result == (((ret & TRAP_RET_HALT_TAG) != 0u64) && ((ret & TRAP_RET_EXIT_TAG) == 0u64) && ((ret & TRAP_RET_FAULT_TAG) == 0u64))
 {
-    ((ret & TRAP_RET_HALT_TAG) != 0.as(UInt64))
-        && ((ret & TRAP_RET_EXIT_TAG) == 0.as(UInt64))
-        && ((ret & TRAP_RET_FAULT_TAG) == 0.as(UInt64))
+    ((ret & TRAP_RET_HALT_TAG) != 0u64)
+        && ((ret & TRAP_RET_EXIT_TAG) == 0u64)
+        && ((ret & TRAP_RET_FAULT_TAG) == 0u64)
 }
 
 // ============================================================================
@@ -104,7 +104,7 @@ fn stat_inc(arena KernelArena, slot Int)
     requires slot >= 536 && slot < 544
 {
     let cur = arena.load(slot)
-    arena.store(slot, wrapping { cur + 1.as(UInt64) })
+    arena.store(slot, wrapping { cur + 1u64 })
 }
 
 @mem.no_heap
@@ -129,7 +129,7 @@ fn trap_check_cap(
     cap_slot UInt64,
     expected_kind CapKind,
 ) KernelErr {
-    if cap_slot >= 64.as(UInt64) {
+    if cap_slot >= 64u64 {
         return KernelErr.InvalidSlot
     }
     let cs = CSpace.from_arena(arena)
@@ -145,25 +145,33 @@ fn trap_check_cap(
 
 // Rejects any user buffer overlapping the unmapped user stack guard page (KEEL-07).
 @mem.no_heap
-fn user_buf_avoids_guard(info BootInfoPtr, ptr UInt64, len UInt64) Bool {
+fn user_buf_avoids_guard(info BootInfoPtr, ptr UInt64, len UInt64) Bool
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
     let uguard = info.load(BOOT_USTACK_GUARD)
-    if uguard == 0.as(UInt64) || len == 0.as(UInt64) {
+    if uguard == 0u64 || len == 0u64 {
         return true
     }
-    if ptr > 0x0000FFFFFFFFFFFF.as(UInt64)
-        || len > 0x0000FFFFFFFFFFFF.as(UInt64)
-        || uguard > 0x0000FFFFFFFFFFFF.as(UInt64)
+    if ptr > 0x0000FFFFFFFFFFFFu64
+        || len > 0x0000FFFFFFFFFFFFu64
+        || uguard > 0x0000FFFFFFFFFFFFu64
     {
         return false
     }
-    addr_ranges_disjoint(ptr, ptr + len, uguard, uguard + 4096.as(UInt64))
+    addr_ranges_disjoint(ptr, ptr + len, uguard, uguard + 4096u64)
 }
 
 @mem.no_heap
 pub fn user_writable_buf_ok(info BootInfoPtr, ptr UInt64, len UInt64, max_cap UInt64) Bool
     ensures !result || len <= max_cap
 {
-    if len > max_cap {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+        || len > max_cap
+    {
         return false
     }
     let ud0 = info.load(BOOT_UDATA_START)
@@ -173,6 +181,9 @@ pub fn user_writable_buf_ok(info BootInfoPtr, ptr UInt64, len UInt64, max_cap UI
 
 @mem.no_heap
 fn user_readable_buf_ok(info BootInfoPtr, ptr UInt64, len UInt64, max_cap UInt64) Bool
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
     ensures !result || len <= max_cap
 {
     if len > max_cap {
@@ -210,23 +221,23 @@ pub pure fn console_line_classify_byte(
     truncated Bool,
     ch UInt8,
 ) ConsoleByteAction
-    requires max_len <= 128.as(UInt64) && cur_len <= max_len
+    requires max_len <= 128u64 && cur_len <= max_len
     ensures result != ConsoleByteAction.StoreEcho || (!truncated && cur_len < max_len)
-    ensures result != ConsoleByteAction.Backspace || (!truncated && cur_len > 0.as(UInt64))
+    ensures result != ConsoleByteAction.Backspace || (!truncated && cur_len > 0u64)
 {
-    if cr_pending && ch == 10.as(UInt8) {
+    if cr_pending && ch == 10u8 {
         ConsoleByteAction.SwallowCrLf
-    } else if ch == 10.as(UInt8) {
+    } else if ch == 10u8 {
         ConsoleByteAction.EndOfLineLf
-    } else if ch == 13.as(UInt8) {
+    } else if ch == 13u8 {
         ConsoleByteAction.EndOfLineCr
-    } else if ch == 8.as(UInt8) || ch == 127.as(UInt8) {
-        if !truncated && cur_len > 0.as(UInt64) {
+    } else if ch == 8u8 || ch == 127u8 {
+        if !truncated && cur_len > 0u64 {
             ConsoleByteAction.Backspace
         } else {
             ConsoleByteAction.Ignore
         }
-    } else if ch >= 32.as(UInt8) && ch <= 126.as(UInt8) {
+    } else if ch >= 32u8 && ch <= 126u8 {
         if !truncated && cur_len < max_len {
             ConsoleByteAction.StoreEcho
         } else {
@@ -247,11 +258,11 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     out_ptr USize,
     eff_len UInt64,
 ) UInt64
-    requires eff_len <= 128.as(UInt64)
+    requires eff_len <= 128u64
 {
-    var n UInt64 = 0.as(UInt64)
-    var cr_pending Bool = arena.load(STAT_CONSOLE_CR_PENDING) != 0.as(UInt64)
-    var discard_eol Bool = arena.load(STAT_CONSOLE_DISCARD_EOL) != 0.as(UInt64)
+    var n UInt64 = 0u64
+    var cr_pending Bool = arena.load(STAT_CONSOLE_CR_PENDING) != 0u64
+    var discard_eol Bool = arena.load(STAT_CONSOLE_DISCARD_EOL) != 0u64
     var truncated Bool = false
     var got_eol Bool = false
     var tx_failed Bool = false
@@ -264,7 +275,7 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     {
         let ch = rx.next_byte()
         steps = steps + 1
-        let act = console_line_classify_byte(0.as(UInt64), eff_len, cr_pending, true, ch)
+        let act = console_line_classify_byte(0u64, eff_len, cr_pending, true, ch)
         if act == ConsoleByteAction.SwallowCrLf {
             cr_pending = false
         } else if act == ConsoleByteAction.EndOfLineLf {
@@ -278,19 +289,19 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
         }
     }
     if discard_eol {
-        arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1.as(UInt64) } else { 0.as(UInt64) })
-        arena.store(STAT_CONSOLE_DISCARD_EOL, 1.as(UInt64))
+        arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1u64 } else { 0u64 })
+        arena.store(STAT_CONSOLE_DISCARD_EOL, 1u64)
         return syscall_err_code(KernelErr.LineTooLong)
     }
     if steps >= 4096 {
-        arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1.as(UInt64) } else { 0.as(UInt64) })
-        arena.store(STAT_CONSOLE_DISCARD_EOL, 0.as(UInt64))
+        arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1u64 } else { 0u64 })
+        arena.store(STAT_CONSOLE_DISCARD_EOL, 0u64)
         return syscall_err_code(KernelErr.WouldBlock)
     }
 
     // Phase B: Read one bounded physical line.
     while steps < 4096
-        invariant n <= eff_len && eff_len <= 128.as(UInt64) && steps >= 0 && steps <= 4096
+        invariant n <= eff_len && eff_len <= 128u64 && steps >= 0 && steps <= 4096
         decreases 4096 - steps
     {
         let ch = rx.next_byte()
@@ -301,7 +312,7 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
         } else if act == ConsoleByteAction.EndOfLineLf {
             cr_pending = false
             got_eol = true
-            if !con.put_byte(10.as(UInt8)) {
+            if !con.put_byte(10u8) {
                 stat_inc(arena, STAT_UART_TX_DROPS)
                 tx_failed = true
             }
@@ -309,7 +320,7 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
         } else if act == ConsoleByteAction.EndOfLineCr {
             cr_pending = true
             got_eol = true
-            if !con.put_byte(10.as(UInt8)) {
+            if !con.put_byte(10u8) {
                 stat_inc(arena, STAT_UART_TX_DROPS)
                 tx_failed = true
             }
@@ -322,10 +333,10 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
                 break
             }
             arch_write_user_u8(wrapping { out_ptr + n.as(USize) }, ch)
-            n = n + 1.as(UInt64)
+            n = n + 1u64
         } else if act == ConsoleByteAction.Backspace {
             cr_pending = false
-            n = n - 1.as(UInt64)
+            n = n - 1u64
         } else if act == ConsoleByteAction.TruncatedDrop {
             cr_pending = false
             truncated = true
@@ -333,18 +344,18 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
             cr_pending = false
         }
     }
-    arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1.as(UInt64) } else { 0.as(UInt64) })
+    arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1u64 } else { 0u64 })
     if tx_failed {
         let still_discard = !got_eol
-        arena.store(STAT_CONSOLE_DISCARD_EOL, if still_discard { 1.as(UInt64) } else { 0.as(UInt64) })
+        arena.store(STAT_CONSOLE_DISCARD_EOL, if still_discard { 1u64 } else { 0u64 })
         return syscall_err_code(KernelErr.WouldBlock)
     }
     if truncated || !got_eol {
         let still_discard = !got_eol
-        arena.store(STAT_CONSOLE_DISCARD_EOL, if still_discard { 1.as(UInt64) } else { 0.as(UInt64) })
+        arena.store(STAT_CONSOLE_DISCARD_EOL, if still_discard { 1u64 } else { 0u64 })
         return syscall_err_code(KernelErr.LineTooLong)
     }
-    arena.store(STAT_CONSOLE_DISCARD_EOL, 0.as(UInt64))
+    arena.store(STAT_CONSOLE_DISCARD_EOL, 0u64)
     n
 }
 
@@ -356,19 +367,19 @@ pub fn console_write_core[C Console](
     buf_addr USize,
     len UInt64,
 ) UInt64
-    requires len <= 512.as(UInt64)
+    requires len <= 512u64
 {
-    var i UInt64 = 0.as(UInt64)
-    while i < len && i < 512.as(UInt64)
-        invariant i <= 512.as(UInt64)
+    var i UInt64 = 0u64
+    while i < len && i < 512u64
+        invariant i <= 512u64
         decreases 512 - i.as(Int)
     {
         let b = arch_read_user_u8(wrapping { buf_addr + i.as(USize) })
         if !con.put_byte(b) {
             stat_inc(arena, STAT_UART_TX_DROPS)
-            return (i << 16.as(UInt64)) | KernelErr.WouldBlock.tag().as(UInt64)
+            return (i << 16u64) | KernelErr.WouldBlock.tag().as(UInt64)
         }
-        i = i + 1.as(UInt64)
+        i = i + 1u64
     }
     KernelErr.Ok.tag().as(UInt64)
 }
@@ -382,7 +393,14 @@ fn handle_console_read(
     cap_slot UInt64,
     out_ptr UInt64,
     max_len UInt64,
-) UInt64 {
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
     let chk = trap_check_cap(arena, active_tid, SyscallOp.ConsoleRead.tag().as(UInt64), cap_slot, CapKind.Console)
     if chk.tag() != KernelErr.Ok.tag() {
         stat_inc(arena, STAT_CAP_DENY_COUNT)
@@ -390,9 +408,9 @@ fn handle_console_read(
         return trap_resume(tf)
     }
     let eff_len = shell_clamp_line_len(max_len)
-    if max_len > 128.as(UInt64)
-        || !shell_slice_in_bounds(0.as(UInt64), eff_len, 128.as(UInt64))
-        || !user_writable_buf_ok(info, out_ptr, eff_len, 128.as(UInt64))
+    if max_len > 128u64
+        || !shell_slice_in_bounds(0u64, eff_len, 128u64)
+        || !user_writable_buf_ok(info, out_ptr, eff_len, 128u64)
     {
         stat_inc(arena, STAT_BAD_PTR_COUNT)
         tf.store(TF_A0, syscall_err_code(KernelErr.BadUserPtr))
@@ -413,14 +431,21 @@ fn handle_ramfs_list(
     cap_slot UInt64,
     out_ptr UInt64,
     max_len UInt64,
-) UInt64 {
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
     let chk = trap_check_cap(arena, active_tid, SyscallOp.RamfsList.tag().as(UInt64), cap_slot, CapKind.Ramfs)
     if chk.tag() != KernelErr.Ok.tag() {
         stat_inc(arena, STAT_CAP_DENY_COUNT)
         tf.store(TF_A0, syscall_err_code(chk))
         return trap_resume(tf)
     }
-    if max_len > 512.as(UInt64) || !user_writable_buf_ok(info, out_ptr, max_len, 512.as(UInt64)) {
+    if max_len > 512u64 || !user_writable_buf_ok(info, out_ptr, max_len, 512u64) {
         stat_inc(arena, STAT_BAD_PTR_COUNT)
         tf.store(TF_A0, syscall_err_code(KernelErr.BadUserPtr))
         return trap_resume(tf)
@@ -441,14 +466,21 @@ fn handle_ramfs_read(
     path_len UInt64,
     out_ptr UInt64,
     max_len UInt64,
-) UInt64 {
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
     let chk = trap_check_cap(arena, active_tid, SyscallOp.RamfsRead.tag().as(UInt64), cap_slot, CapKind.Ramfs)
     if chk.tag() != KernelErr.Ok.tag() {
         stat_inc(arena, STAT_CAP_DENY_COUNT)
         tf.store(TF_A0, syscall_err_code(chk))
         return trap_resume(tf)
     }
-    if max_len > 512.as(UInt64) || !user_writable_buf_ok(info, out_ptr, max_len, 512.as(UInt64)) {
+    if max_len > 512u64 || !user_writable_buf_ok(info, out_ptr, max_len, 512u64) {
         stat_inc(arena, STAT_BAD_PTR_COUNT)
         tf.store(TF_A0, syscall_err_code(KernelErr.BadUserPtr))
         return trap_resume(tf)
@@ -458,7 +490,7 @@ fn handle_ramfs_read(
         tf.store(TF_A0, syscall_err_code(KernelErr.InvalidPath))
         return trap_resume(tf)
     }
-    if !user_readable_buf_ok(info, path_ptr, path_len, 64.as(UInt64)) {
+    if !user_readable_buf_ok(info, path_ptr, path_len, 64u64) {
         stat_inc(arena, STAT_BAD_PTR_COUNT)
         tf.store(TF_A0, syscall_err_code(KernelErr.BadUserPtr))
         return trap_resume(tf)
@@ -485,20 +517,26 @@ fn handle_ramfs_read(
 pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
     let tf = TrapFramePtr.from(tf_addr)
     let info = BootInfoPtr.from(info_addr)
-    if tf.is_null() || info.is_null() {
-        return TRAP_RET_FAULT_TAG | 0xFF.as(UInt64)
+    if tf.raw() == 0usize
+        || (tf.raw() & 7usize) != 0usize
+        || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
+        || info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
+        return TRAP_RET_FAULT_TAG | 0xFFu64
     }
     let cause = tf.load(TF_CAUSE)
     if !arch_is_user_syscall_cause(cause) {
-        return TRAP_RET_FAULT_TAG | (cause & 0xFFFFFFFF.as(UInt64))
+        return TRAP_RET_FAULT_TAG | (cause & 0xFFFFFFFFu64)
     }
 
     let epc = tf.load(TF_EPC)
     tf.store(TF_EPC, wrapping { epc + arch_syscall_pc_step_for_cause(cause) })
 
     let kmem_base = info.load_addr(BOOT_KMEM_BASE)
-    if kmem_base == 0.as(USize) {
-        return TRAP_RET_FAULT_TAG | 0xFE.as(UInt64)
+    if kmem_base == 0usize {
+        return TRAP_RET_FAULT_TAG | 0xFEu64
     }
     let arena = KernelArena.from_addr(kmem_base)
     let cs = CSpace.from_arena(arena)
@@ -514,18 +552,18 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
     let a3 = tf.load(TF_A3)
     let a4 = tf.load(TF_A4)
     let tid_raw = info.load(BOOT_ACTIVE_TID)
-    let active_tid = if tid_raw < 16.as(UInt64) { tid_raw.as(Int) } else { 0 }
+    let active_tid = if tid_raw < 16u64 { tid_raw.as(Int) } else { 0 }
 
     // 1. SYS_EXIT(code): centralized termination (`ipc.task_terminate`) marks ONLY `active_tid` Dead.
     if op == SyscallOp.Exit.tag().as(UInt64) {
         arena.store(STAT_LAST_USER_EXIT, a0)
         discard ipc.task_terminate(active_tid)
-        return TRAP_RET_EXIT_TAG | (a0 & 0xFFFF.as(UInt64))
+        return TRAP_RET_EXIT_TAG | (a0 & 0xFFFFu64)
     }
 
     // 2. SYS_HALT(power_cap_slot, code): EXCLUSIVE machine-halt path requiring `CapKind.Power` + `RIGHT_GRANT`.
     if op == SyscallOp.Halt.tag().as(UInt64) {
-        if a0 >= 64.as(UInt64) {
+        if a0 >= 64u64 {
             stat_inc(arena, STAT_CAP_DENY_COUNT)
             tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
             return trap_resume(tf)
@@ -544,7 +582,7 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             return trap_resume(tf)
         }
         arena.store(STAT_LAST_USER_EXIT, a1)
-        return TRAP_RET_HALT_TAG | (a1 & 0xFFFF.as(UInt64))
+        return TRAP_RET_HALT_TAG | (a1 & 0xFFFFu64)
     }
 
     // 3. SYS_GET_TASK_ID()
@@ -567,7 +605,7 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, chk.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if a2 > 512.as(UInt64) || !user_readable_buf_ok(info, a1, a2, 512.as(UInt64)) {
+        if a2 > 512u64 || !user_readable_buf_ok(info, a1, a2, 512u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
@@ -591,15 +629,15 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, KernelErr.PermDenied.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if (a1 & 7.as(UInt64)) != 0.as(UInt64) || !user_writable_buf_ok(info, a1, 24.as(UInt64), 24.as(UInt64)) {
+        if (a1 & 7u64) != 0u64 || !user_writable_buf_ok(info, a1, 24u64, 24u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
         }
         let dst = a1.wrapping_as(USize)
         arch_write_user_u64(dst, arena.load(FRAME_OFF_TOTAL))
-        arch_write_user_u64(wrapping { dst + 8.as(USize) }, arena.load(FRAME_OFF_USED))
-        arch_write_user_u64(wrapping { dst + 16.as(USize) }, arena.load(FRAME_OFF_FREE))
+        arch_write_user_u64(wrapping { dst + 8usize }, arena.load(FRAME_OFF_USED))
+        arch_write_user_u64(wrapping { dst + 16usize }, arena.load(FRAME_OFF_FREE))
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
     }
@@ -612,11 +650,11 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, KernelErr.PermDenied.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if a1 >= 16.as(UInt64) {
+        if a1 >= 16u64 {
             tf.store(TF_A0, KernelErr.InvalidTask.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if (a2 & 7.as(UInt64)) != 0.as(UInt64) || !user_writable_buf_ok(info, a2, 24.as(UInt64), 24.as(UInt64)) {
+        if (a2 & 7u64) != 0u64 || !user_writable_buf_ok(info, a2, 24u64, 24u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
@@ -624,8 +662,8 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
         let tid = a1.as(Int)
         let dst = a2.wrapping_as(USize)
         arch_write_user_u64(dst, ipc.task_get_state(tid).as(UInt64))
-        arch_write_user_u64(wrapping { dst + 8.as(USize) }, ipc.task_get_prio(tid))
-        arch_write_user_u64(wrapping { dst + 16.as(USize) }, ipc.task_get_asid(tid))
+        arch_write_user_u64(wrapping { dst + 8usize }, ipc.task_get_prio(tid))
+        arch_write_user_u64(wrapping { dst + 16usize }, ipc.task_get_asid(tid))
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
     }
@@ -638,11 +676,11 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, KernelErr.PermDenied.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if a1 >= 64.as(UInt64) {
+        if a1 >= 64u64 {
             tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if (a2 & 7.as(UInt64)) != 0.as(UInt64) || !user_writable_buf_ok(info, a2, 32.as(UInt64), 32.as(UInt64)) {
+        if (a2 & 7u64) != 0u64 || !user_writable_buf_ok(info, a2, 32u64, 32u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
@@ -651,15 +689,15 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
         let dst = a2.wrapping_as(USize)
         let owned = cs.is_valid(slot) && cap_owner_matches(cs.get_owner(slot), active_tid.as(UInt64))
         if owned {
-            arch_write_user_u64(dst, 1.as(UInt64))
-            arch_write_user_u64(wrapping { dst + 8.as(USize) }, cs.get_kind(slot).as(UInt64))
-            arch_write_user_u64(wrapping { dst + 16.as(USize) }, cs.get_rights(slot))
-            arch_write_user_u64(wrapping { dst + 24.as(USize) }, cs.get_badge(slot))
+            arch_write_user_u64(dst, 1u64)
+            arch_write_user_u64(wrapping { dst + 8usize }, cs.get_kind(slot).as(UInt64))
+            arch_write_user_u64(wrapping { dst + 16usize }, cs.get_rights(slot))
+            arch_write_user_u64(wrapping { dst + 24usize }, cs.get_badge(slot))
         } else {
-            arch_write_user_u64(dst, 0.as(UInt64))
-            arch_write_user_u64(wrapping { dst + 8.as(USize) }, 0.as(UInt64))
-            arch_write_user_u64(wrapping { dst + 16.as(USize) }, 0.as(UInt64))
-            arch_write_user_u64(wrapping { dst + 24.as(USize) }, 0.as(UInt64))
+            arch_write_user_u64(dst, 0u64)
+            arch_write_user_u64(wrapping { dst + 8usize }, 0u64)
+            arch_write_user_u64(wrapping { dst + 16usize }, 0u64)
+            arch_write_user_u64(wrapping { dst + 24usize }, 0u64)
         }
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
@@ -678,7 +716,7 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
     // 12. SYS_IPC_SEND(cap_slot, m0, m1, m2, m3)
     if op == SyscallOp.IpcSend.tag().as(UInt64) {
         let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.Endpoint)
-        if chk.tag() != KernelErr.Ok.tag() || a0 >= 64.as(UInt64) {
+        if chk.tag() != KernelErr.Ok.tag() || a0 >= 64u64 {
             stat_inc(arena, STAT_CAP_DENY_COUNT)
             tf.store(TF_A0, chk.tag().as(UInt64))
             return trap_resume(tf)
@@ -694,13 +732,13 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
     // 13. SYS_IPC_RECV(cap_slot, out_buf_5_u64)
     if op == SyscallOp.IpcRecv.tag().as(UInt64) {
         let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.Endpoint)
-        if chk.tag() != KernelErr.Ok.tag() || a0 >= 64.as(UInt64) {
+        if chk.tag() != KernelErr.Ok.tag() || a0 >= 64u64 {
             stat_inc(arena, STAT_CAP_DENY_COUNT)
             tf.store(TF_A0, chk.tag().as(UInt64))
             return trap_resume(tf)
         }
-        let aligned = (a1 & 7.as(UInt64)) == 0.as(UInt64)
-        if !aligned || !user_writable_buf_ok(info, a1, 40.as(UInt64), 40.as(UInt64)) {
+        let aligned = (a1 & 7u64) == 0u64
+        if !aligned || !user_writable_buf_ok(info, a1, 40u64, 40u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
@@ -715,10 +753,10 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
         }
         let dst = a1.wrapping_as(USize)
         arch_write_user_u64(dst, ipc.task_get_msg(active_tid, 0))
-        arch_write_user_u64(wrapping { dst + 8.as(USize) }, ipc.task_get_msg(active_tid, 1))
-        arch_write_user_u64(wrapping { dst + 16.as(USize) }, ipc.task_get_msg(active_tid, 2))
-        arch_write_user_u64(wrapping { dst + 24.as(USize) }, ipc.task_get_msg(active_tid, 3))
-        arch_write_user_u64(wrapping { dst + 32.as(USize) }, ipc.task_get_badge(active_tid))
+        arch_write_user_u64(wrapping { dst + 8usize }, ipc.task_get_msg(active_tid, 1))
+        arch_write_user_u64(wrapping { dst + 16usize }, ipc.task_get_msg(active_tid, 2))
+        arch_write_user_u64(wrapping { dst + 24usize }, ipc.task_get_msg(active_tid, 3))
+        arch_write_user_u64(wrapping { dst + 32usize }, ipc.task_get_badge(active_tid))
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
     }
@@ -731,11 +769,11 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, KernelErr.PermDenied.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if a1 >= 16.as(UInt64) {
+        if a1 >= 16u64 {
             tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if (a2 & 7.as(UInt64)) != 0.as(UInt64) || !user_writable_buf_ok(info, a2, 32.as(UInt64), 32.as(UInt64)) {
+        if (a2 & 7u64) != 0u64 || !user_writable_buf_ok(info, a2, 32u64, 32u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
@@ -747,9 +785,9 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
         }
         let dst = a2.wrapping_as(USize)
         arch_write_user_u64(dst, sched.get_budget(cid))
-        arch_write_user_u64(wrapping { dst + 8.as(USize) }, sched.get_period(cid))
-        arch_write_user_u64(wrapping { dst + 16.as(USize) }, sched.get_consumed(cid))
-        arch_write_user_u64(wrapping { dst + 24.as(USize) }, sched.get_refills(cid))
+        arch_write_user_u64(wrapping { dst + 8usize }, sched.get_period(cid))
+        arch_write_user_u64(wrapping { dst + 16usize }, sched.get_consumed(cid))
+        arch_write_user_u64(wrapping { dst + 24usize }, sched.get_refills(cid))
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
     }
@@ -762,16 +800,16 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, KernelErr.PermDenied.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if (a1 & 7.as(UInt64)) != 0.as(UInt64) || !user_writable_buf_ok(info, a1, 32.as(UInt64), 32.as(UInt64)) {
+        if (a1 & 7u64) != 0u64 || !user_writable_buf_ok(info, a1, 32u64, 32u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
         }
         let dst = a1.wrapping_as(USize)
         arch_write_user_u64(dst, rings.get_head(RING_SQ_OFF).raw())
-        arch_write_user_u64(wrapping { dst + 8.as(USize) }, rings.get_tail(RING_SQ_OFF).raw())
-        arch_write_user_u64(wrapping { dst + 16.as(USize) }, rings.get_head(RING_CQ_OFF).raw())
-        arch_write_user_u64(wrapping { dst + 24.as(USize) }, rings.get_tail(RING_CQ_OFF).raw())
+        arch_write_user_u64(wrapping { dst + 8usize }, rings.get_tail(RING_SQ_OFF).raw())
+        arch_write_user_u64(wrapping { dst + 16usize }, rings.get_head(RING_CQ_OFF).raw())
+        arch_write_user_u64(wrapping { dst + 24usize }, rings.get_tail(RING_CQ_OFF).raw())
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
     }
@@ -802,12 +840,12 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             tf.store(TF_A0, chk.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if (a1 & 7.as(UInt64)) != 0.as(UInt64) || !user_writable_buf_ok(info, a1, 16.as(UInt64), 16.as(UInt64)) {
+        if (a1 & 7u64) != 0u64 || !user_writable_buf_ok(info, a1, 16u64, 16u64) {
             stat_inc(arena, STAT_BAD_PTR_COUNT)
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if rings.len(RING_CQ_OFF) == 0.as(UInt64) {
+        if rings.len(RING_CQ_OFF) == 0u64 {
             tf.store(TF_A0, KernelErr.RingEmpty.tag().as(UInt64))
             return trap_resume(tf)
         }
@@ -820,7 +858,7 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
         }
         let dst = a1.wrapping_as(USize)
         arch_write_user_u64(dst, tag)
-        arch_write_user_u64(wrapping { dst + 8.as(USize) }, res)
+        arch_write_user_u64(wrapping { dst + 8usize }, res)
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
         return trap_resume(tf)
     }

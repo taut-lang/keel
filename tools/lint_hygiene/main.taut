@@ -8,6 +8,7 @@
 //   G5: 70/30 Formal `arch/` Ratio (`arch/*.taut` >= 65% of total `arch/` non-blank LOC vs `arch/*/*.S`).
 //   G6: Upgrade #1 (`USize`/`ISize` target-width addresses) & Upgrade #2 (real `@embed(...)` ROMFS).
 //   G7: Converged `taut-kit` SHA pin in `.github/workflows/ci.yml`.
+//   S001: Zero verbose numeric literal `.as(Int*|UInt*|USize|ISize|Float*)` casts (use `0u64`/`1u32`/`0usize` suffixes).
 
 import std.os.env
 import std.os.fs
@@ -15,7 +16,7 @@ import std.os.io
 import std.text
 import tools.common
 
-const CONVERGED_TAUT_KIT_SHA Text = "5591da0322742b9e5dda761d01e8cb300992d8d1"
+const CONVERGED_TAUT_KIT_SHA Text = "85151636890f2f1c61486e6165bcf844b3247512"
 const MIN_ARCH_TAUT_PCT Int = 65
 
 record HygieneReport {
@@ -48,6 +49,199 @@ impl HygieneReport {
 
 pure fn is_ident_byte(b Int) Bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// Strips `//` line comments while preserving string literals (`"..."`) so comment-only lines never satisfy G6 gates.
+pure fn strip_taut_line_comment(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_str = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_str {
+            if b == 92 && i + 1 < n {
+                tb.push_byte(b)
+                tb.push_byte(line.byte_at(i + 1))
+                i = i + 2
+            } else if b == 34 {
+                in_str = false
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            if b == 47 && i + 1 < n && line.byte_at(i + 1) == 47 {
+                break
+            } else if b == 34 {
+                in_str = true
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
+}
+
+// Checks whether a Taut source has a non-comment line starting with `prefix` (after trimming indentation).
+pure fn has_noncomment_decl(src Text, prefix Text) Bool {
+    let lines = src.lines()
+    var i = 0
+    while i < len(lines) {
+        let code = strip_taut_line_comment(lines[i]).trim()
+        if code.starts_with(prefix) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// Checks whether a Taut source has a non-comment code token containing `needle`.
+pure fn has_noncomment_code(src Text, needle Text) Bool {
+    let lines = src.lines()
+    var i = 0
+    while i < len(lines) {
+        let code = strip_taut_line_comment(lines[i])
+        if code.contains(needle) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// Strips `--` Lean line comments outside string literals.
+pure fn strip_lean_line_comment(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_str = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_str {
+            if b == 92 && i + 1 < n {
+                tb.push_byte(b)
+                tb.push_byte(line.byte_at(i + 1))
+                i = i + 2
+            } else if b == 34 {
+                in_str = false
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            if b == 45 && i + 1 < n && line.byte_at(i + 1) == 45 {
+                break
+            } else if b == 34 {
+                in_str = true
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
+}
+
+// Extracts the exact whitespace-stripped list literal from `def romfs_embedded_bytes ... := [...]` in Lean 4.
+// Fails closed (`None`) if missing, duplicated, or unclosed.
+pure fn extract_lean_romfs_def_list(lean_src Text) Option[Text] {
+    let lines = lean_src.lines()
+    var i = 0
+    var found_count = 0
+    var captured = ""
+    while i < len(lines) {
+        let code = strip_lean_line_comment(lines[i]).trim()
+        if code.starts_with("def romfs_embedded_bytes") {
+            found_count = found_count + 1
+            var tb = text.TextBuilder.new()
+            var j = i
+            var closed = false
+            while j < len(lines) {
+                let seg = strip_lean_line_comment(lines[j])
+                tb.push(seg)
+                if seg.contains("]") {
+                    closed = true
+                    break
+                }
+                j = j + 1
+            }
+            if !closed {
+                return None
+            }
+            let flat = tb.finish().replace_all("\n", "").replace_all(" ", "").replace_all("\t", "")
+            let parts = flat.split(":=")
+            if len(parts) != 2 {
+                return None
+            }
+            captured = parts[1]
+            i = j + 1
+        } else {
+            i = i + 1
+        }
+    }
+    if found_count == 1 && captured.starts_with("[") && captured.ends_with("]") {
+        Some(captured)
+    } else {
+        None
+    }
+}
+
+// Strips `#` YAML comments outside single/double quotes.
+pure fn strip_yaml_comment(line Text) Text {
+    let n = len(line)
+    var tb = text.TextBuilder.new()
+    var i = 0
+    var in_single = false
+    var in_double = false
+    while i < n {
+        let b = line.byte_at(i)
+        if in_single {
+            if b == 39 {
+                in_single = false
+            }
+            tb.push_byte(b)
+            i = i + 1
+        } else if in_double {
+            if b == 92 && i + 1 < n {
+                tb.push_byte(b)
+                tb.push_byte(line.byte_at(i + 1))
+                i = i + 2
+            } else {
+                if b == 34 {
+                    in_double = false
+                }
+                tb.push_byte(b)
+                i = i + 1
+            }
+        } else {
+            if b == 35 {
+                break
+            } else if b == 39 {
+                in_single = true
+                tb.push_byte(b)
+                i = i + 1
+            } else if b == 34 {
+                in_double = true
+                tb.push_byte(b)
+                i = i + 1
+            } else {
+                tb.push_byte(b)
+                i = i + 1
+            }
+        }
+    }
+    tb.finish()
 }
 
 // Strips `//` line comments and string literals (`"..."`) so keyword/cast checks never false-positive on docs/strings.
@@ -185,6 +379,57 @@ pure fn list_has(xs List[Text], needle Text) Bool {
     false
 }
 
+pure fn is_numeric_cast_target(ty Text) Bool {
+    ty == "Int"
+        || ty == "Int8"
+        || ty == "Int16"
+        || ty == "Int32"
+        || ty == "Int64"
+        || ty == "ISize"
+        || ty == "UInt8"
+        || ty == "UInt16"
+        || ty == "UInt32"
+        || ty == "UInt64"
+        || ty == "USize"
+        || ty == "Float16"
+        || ty == "BFloat16"
+        || ty == "Float32"
+        || ty == "Float64"
+}
+
+// S001(literal-cast): detects `<numeric-literal>.as(<NumericType>)` in comment/string-stripped code.
+pure fn has_literal_as_cast(code Text) Bool {
+    let n = len(code)
+    var i = 1
+    while i + 4 < n {
+        if code[i..i + 4] == ".as(" {
+            var j = i - 1
+            while j >= 0 && is_ident_byte(code.byte_at(j)) {
+                j = j - 1
+            }
+            let tok_start = j + 1
+            if tok_start < i {
+                let first_b = code.byte_at(tok_start)
+                let preceded_by_dot = tok_start > 0 && code.byte_at(tok_start - 1) == 46
+                if first_b >= 48 && first_b <= 57 && !preceded_by_dot {
+                    var k = i + 4
+                    while k < n && code.byte_at(k) != 41 {
+                        k = k + 1
+                    }
+                    if k < n {
+                        let ty = code[i + 4..k].trim()
+                        if is_numeric_cast_target(ty) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    false
+}
+
 fn collect_repo_files(root Text, rel_prefix Text, inout out List[Text]) {
     let dir = if len(rel_prefix) == 0 { root } else { f"{root}/{rel_prefix}" }
     let entries = fs.read_dir(dir)
@@ -230,6 +475,9 @@ fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, T
         }
         if contains_word(code, "await") && !code.contains(".await") {
             report.violations.push(f"G2(prefix-await): {rel}:{li + 1}: `{raw.trim()}`")
+        }
+        if has_literal_as_cast(code) {
+            report.violations.push(f"S001(literal-cast): {rel}:{li + 1}: use numeric suffix instead of literal `.as(T)`: `{raw.trim()}`")
         }
 
         // G4: Track top-level `impl Type {`, `impl Trait for Type`, and top-level `fn` names
@@ -365,29 +613,29 @@ fn run_hygiene() Result[HygieneReport, Text] {
         }
     }
 
-    // G6: Upgrade #1 (`USize`/`ISize`) + Upgrade #2 (real `@embed` ROMFS)
+    // G6: Upgrade #1 (`USize`/`ISize`) + Upgrade #2 (real `@embed` ROMFS) — comment-stripped & def-anchored!
     let types_src = match fs.read(f"{root}/core/types.taut") {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
-    if !types_src.contains("pub type PhysAddr = USize")
-        || !types_src.contains("pub type VirtAddr = USize")
-        || !types_src.contains("pub type MmioAddr = USize")
-        || !types_src.contains("pub type ByteLen = USize")
-        || !types_src.contains("pub type AddrOffset = ISize")
+    if !has_noncomment_decl(types_src, "pub type PhysAddr = USize")
+        || !has_noncomment_decl(types_src, "pub type VirtAddr = USize")
+        || !has_noncomment_decl(types_src, "pub type MmioAddr = USize")
+        || !has_noncomment_decl(types_src, "pub type ByteLen = USize")
+        || !has_noncomment_decl(types_src, "pub type AddrOffset = ISize")
     {
-        report.violations.push("G6(upgrade1-usize): core/types.taut missing target-width USize/ISize nominal types")
+        report.violations.push("G6(upgrade1-usize): core/types.taut missing non-comment target-width USize/ISize nominal types")
     }
     let romfs_src = match fs.read(f"{root}/core/romfs.taut") {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
-    if !romfs_src.contains("@embed(\"assets/mcu32_romfs.bin\")")
+    if !has_noncomment_code(romfs_src, "@embed(\"assets/mcu32_romfs.bin\")")
         || !fs.is_file(f"{root}/core/assets/mcu32_romfs.bin")
     {
-        report.violations.push("G6(upgrade2-embed): core/romfs.taut must use real `@embed(\"assets/mcu32_romfs.bin\")`")
+        report.violations.push("G6(upgrade2-embed): core/romfs.taut must use real non-comment `@embed(\"assets/mcu32_romfs.bin\")`")
     } else {
-        // Verify byte-for-byte correspondence between `@embed("assets/mcu32_romfs.bin")` and Lean 4 `romfs_embedded_bytes`!
+        // Verify byte-for-byte correspondence anchored strictly to `def romfs_embedded_bytes` in Lean 4!
         let bin_data = match fs.read_bytes(f"{root}/core/assets/mcu32_romfs.bin") {
             Ok(b) => b
             Err(e) => { return Err(e.message()) }
@@ -402,23 +650,42 @@ fn run_hygiene() Result[HygieneReport, Text] {
             expected_parts.push(f"{bin_data.get(bi).as(Int)}")
             bi = bi + 1
         }
-        let flat_lean = lean_src.replace_all("\n", "").replace_all(" ", "").replace_all("\t", "")
-        let mut_needle = text.join_text(expected_parts, ",")
-        if bin_data.len() != 72 || !flat_lean.contains(f"[{mut_needle}]") {
+        let expected_list = f"[{text.join_text(expected_parts, ",")}]"
+        let def_ok = match extract_lean_romfs_def_list(lean_src) {
+            Some(actual_list) => bin_data.len() == 72 && actual_list == expected_list
+            None => false
+        }
+        if !def_ok {
             report.violations.push(
-                "G6(upgrade2-embed-lean-sync): core/assets/mcu32_romfs.bin bytes drifted from KeelMetatheory.lean::romfs_embedded_bytes"
+                "G6(upgrade2-embed-lean-sync): core/assets/mcu32_romfs.bin bytes drifted from `def romfs_embedded_bytes` in KeelMetatheory.lean"
             )
         }
     }
 
-    // G7: Converged `taut-kit` SHA pin in `.github/workflows/ci.yml`
+    // G7: Converged `taut-kit` SHA pin on EVERY non-comment `uses: taut-lang/taut-kit/...` line in `.github/workflows/ci.yml`
     let ci_src = match fs.read(f"{root}/.github/workflows/ci.yml") {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
-    if !ci_src.contains(CONVERGED_TAUT_KIT_SHA) {
+    let ci_lines = ci_src.lines()
+    var ci_idx = 0
+    var kit_uses = 0
+    let expected_pin = f"@{CONVERGED_TAUT_KIT_SHA}"
+    while ci_idx < len(ci_lines) {
+        let code = strip_yaml_comment(ci_lines[ci_idx]).trim()
+        if code.contains("uses:") && code.contains("taut-lang/taut-kit/") {
+            kit_uses = kit_uses + 1
+            if !code.contains(expected_pin) {
+                report.violations.push(
+                    f"G7(taut-kit-pin): .github/workflows/ci.yml:{ci_idx + 1} does not pin `{CONVERGED_TAUT_KIT_SHA}`: `{code}`"
+                )
+            }
+        }
+        ci_idx = ci_idx + 1
+    }
+    if kit_uses == 0 {
         report.violations.push(
-            f"G7(taut-kit-pin): .github/workflows/ci.yml must pin taut-kit to `{CONVERGED_TAUT_KIT_SHA}`"
+            f"G7(taut-kit-pin): .github/workflows/ci.yml has 0 non-comment `uses: taut-lang/taut-kit/...` lines"
         )
     }
 
@@ -442,7 +709,7 @@ pub fn main() Int {
                 return 1
             }
             io.println(
-                f"[hygiene] PASS: 0 Python/Sh/C, 0 @distinct, 0 infix-as, 0 deprecated-flags, 0 OOP mirrors ({rep.taut_files} .taut, {rep.impl_types} OOP impls, {rep.trait_impls} D-76 trait impls)"
+                f"[hygiene] PASS: 0 Python/Sh/C, 0 @distinct, 0 infix-as, 0 S001 literal-casts, 0 deprecated-flags, 0 OOP mirrors ({rep.taut_files} .taut, {rep.impl_types} OOP impls, {rep.trait_impls} D-76 trait impls)"
             )
             io.println(
                 f"          arch/ 70/30 split: {rep.arch_taut_loc} Pure-Taut LOC ({pct}%) vs {rep.arch_asm_loc} asm LOC ({asm_pct}%) across {rep.asm_files} .S stubs"

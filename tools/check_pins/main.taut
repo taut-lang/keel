@@ -92,8 +92,8 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
             return Err(e.message())
         }
     }
-    let needle = "(parent & requested) & 63.as(UInt64)"
-    let commented = orig.replace_first(needle, "(parent & requested) & 63.as(UInt64)  // whitespace + comment invariance test")
+    let needle = "(parent & requested) & 63u64"
+    let commented = orig.replace_first(needle, "(parent & requested) & 63u64  // whitespace + comment invariance test")
     if commented == orig {
         discard fs.remove_dir_all(tmp)
         return Err("self-test setup failed: cap_attenuate_rights pattern not found")
@@ -111,7 +111,7 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
         return Err(f"self-test FAILED: comment edit unexpectedly broke pin:\n{r1.stdout}\n{r1.stderr}")
     }
 
-    let tampered = orig.replace_first(needle, "(parent | requested) & 63.as(UInt64)")
+    let tampered = orig.replace_first(needle, "(parent | requested) & 63u64")
     if tampered == orig {
         discard fs.remove_dir_all(tmp)
         return Err("self-test setup failed: tamper pattern not found")

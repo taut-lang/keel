@@ -68,8 +68,8 @@ pub pure fn frame_free_next_free(free_n Int, used_n Int, total_n Int) Int
 pub pure fn frame_bit_is_set(word UInt64, bit Int) Bool
     requires bit >= 0 && bit < 64
 {
-    let mask = 1.as(UInt64) << bit.as(UInt64)
-    (word & mask) != 0.as(UInt64)
+    let mask = 1u64 << bit.as(UInt64)
+    (word & mask) != 0u64
 }
 
 @mem.no_heap
@@ -77,7 +77,7 @@ pub pure fn frame_bit_is_set(word UInt64, bit Int) Bool
 pub pure fn frame_bit_set(word UInt64, bit Int) UInt64
     requires bit >= 0 && bit < 64
 {
-    let mask = 1.as(UInt64) << bit.as(UInt64)
+    let mask = 1u64 << bit.as(UInt64)
     word | mask
 }
 
@@ -86,7 +86,7 @@ pub pure fn frame_bit_set(word UInt64, bit Int) UInt64
 pub pure fn frame_bit_clear(word UInt64, bit Int) UInt64
     requires bit >= 0 && bit < 64
 {
-    let mask = 1.as(UInt64) << bit.as(UInt64)
+    let mask = 1u64 << bit.as(UInt64)
     word & (~mask)
 }
 
@@ -216,7 +216,7 @@ pub pure fn frame_free_can_release(
     }
 }
 
-pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFF.as(UInt64)
+pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFFu64
 
 // P2-03: Validates that `[base_phys, base_phys + total * 4096)` is non-zero, 4 KiB-aligned,
 // bounded (`1..=256`), and strictly overflow-free inside the 48-bit physical address space.
@@ -225,16 +225,16 @@ pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFF.as(UInt64)
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_range_valid_sound")
 pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
     ensures !result
-    || (total > 0 && total <= 256 && is_page_aligned(base_phys) && base_phys > 0.as(UInt64)
+    || (total > 0 && total <= 256 && is_page_aligned(base_phys) && base_phys > 0u64
     && base_phys <= FRAME_MAX_PHYS_END
-    && (total.as(UInt64) * 4096.as(UInt64)) <= (FRAME_MAX_PHYS_END - base_phys))
+    && (total.as(UInt64) * 4096u64) <= (FRAME_MAX_PHYS_END - base_phys))
 {
-    if total <= 0 || total > 256 || !is_page_aligned(base_phys) || base_phys <= 0.as(UInt64)
+    if total <= 0 || total > 256 || !is_page_aligned(base_phys) || base_phys <= 0u64
         || base_phys > FRAME_MAX_PHYS_END
     {
         false
     } else {
-        let pool_bytes = total.as(UInt64) * 4096.as(UInt64)
+        let pool_bytes = total.as(UInt64) * 4096u64
         pool_bytes <= (FRAME_MAX_PHYS_END - base_phys)
     }
 }
@@ -247,14 +247,14 @@ pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
 pub pure fn frame_pool_in_ram(base_phys UInt64, total Int, ram_lo UInt64, ram_hi UInt64) Bool
     ensures !result
     || (frame_range_valid(base_phys, total) && ram_lo <= ram_hi && ram_hi <= FRAME_MAX_PHYS_END
-    && base_phys >= ram_lo && (base_phys + (total.as(UInt64) * 4096.as(UInt64))) <= ram_hi)
+    && base_phys >= ram_lo && (base_phys + (total.as(UInt64) * 4096u64)) <= ram_hi)
 {
     if total <= 0 || total > 256 || base_phys > FRAME_MAX_PHYS_END || !frame_range_valid(base_phys, total)
         || ram_lo > ram_hi || ram_hi > FRAME_MAX_PHYS_END || base_phys < ram_lo
     {
         false
     } else {
-        let pool_bytes = total.as(UInt64) * 4096.as(UInt64)
+        let pool_bytes = total.as(UInt64) * 4096u64
         (base_phys + pool_bytes) <= ram_hi
     }
 }
@@ -286,13 +286,13 @@ impl FrameAllocator {
         arena.store(FRAME_OFF_BASE_PHYS, base_u64)
         arena.store(FRAME_OFF_TOTAL, total.as(UInt64))
         arena.store(FRAME_OFF_FREE, total.as(UInt64))
-        arena.store(FRAME_OFF_USED, 0.as(UInt64))
+        arena.store(FRAME_OFF_USED, 0u64)
         var w Int = 0
         while w < 4
             invariant w >= 0 && w <= 4
             decreases 4 - w
         {
-            arena.store(FRAME_OFF_BITMAP + w, 0.as(UInt64))
+            arena.store(FRAME_OFF_BITMAP + w, 0u64)
             w = w + 1
         }
         KernelErr.Ok
@@ -303,7 +303,7 @@ impl FrameAllocator {
         ensures result >= 0 && result <= 256
     {
         let raw = self.arena().load(FRAME_OFF_TOTAL)
-        if raw > 256.as(UInt64) {
+        if raw > 256u64 {
             256
         } else {
             raw.as(Int)
@@ -315,7 +315,7 @@ impl FrameAllocator {
         ensures result >= 0 && result <= 256
     {
         let raw = self.arena().load(FRAME_OFF_FREE)
-        if raw > 256.as(UInt64) {
+        if raw > 256u64 {
             256
         } else {
             raw.as(Int)
@@ -327,7 +327,7 @@ impl FrameAllocator {
         ensures result >= 0 && result <= 256
     {
         let raw = self.arena().load(FRAME_OFF_USED)
-        if raw > 256.as(UInt64) {
+        if raw > 256u64 {
             256
         } else {
             raw.as(Int)
@@ -339,13 +339,13 @@ impl FrameAllocator {
     pub fn to_phys(self, idx Int) PhysAddr {
         let total = self.total_count()
         if idx < 0 || idx >= total {
-            return PhysAddr.from(0.as(USize))
+            return PhysAddr.from(0usize)
         }
         let base = self.arena().load(FRAME_OFF_BASE_PHYS)
         if !frame_range_valid(base, total) {
-            return PhysAddr.from(0.as(USize))
+            return PhysAddr.from(0usize)
         }
-        let off = idx.as(UInt64) * 4096.as(UInt64)
+        let off = idx.as(UInt64) * 4096u64
         PhysAddr.from((base + off).wrapping_as(USize))
     }
 

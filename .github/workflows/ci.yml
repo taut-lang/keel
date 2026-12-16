@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 70/30 Formal arch/, 4-Profile OS mcu32+bare+micro, Lean 4 474 Thms / 0 Stripped, Pins 96/96, ModelCheck 30/30, Live QEMU RV32+CM4+RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 70/30 Formal arch/, 4-Profile OS mcu32+bare+micro, Lean 4 582 Thms / 0 Stripped, Pins 96/96, ModelCheck 30/30, Live QEMU RV32+CM4+RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -34,7 +34,7 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@5591da0322742b9e5dda761d01e8cb300992d8d1
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@85151636890f2f1c61486e6165bcf844b3247512
         with:
           install-lean: 'true'
 
@@ -86,7 +86,7 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (162/162 Obls/Target 0 Stripped, 474/474 Axioms, 0 sorry) & Native Pins (96/96 + Strict-Wired + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (214/214 Obls/Target 0 Stripped, 582/582 Axioms, 0 sorry) & Native Pins (96/96 + Strict-Wired + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
           ./build/tools/check_pins --min-pins 96 --self-test
@@ -146,7 +146,7 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@5591da0322742b9e5dda761d01e8cb300992d8d1
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@85151636890f2f1c61486e6165bcf844b3247512
 
       - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
@@ -232,7 +232,7 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@5591da0322742b9e5dda761d01e8cb300992d8d1
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@85151636890f2f1c61486e6165bcf844b3247512
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |

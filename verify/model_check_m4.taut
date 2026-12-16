@@ -22,98 +22,98 @@ import kernel
 pub pure fn romfs_model_byte(off UInt32) UInt8 {
     match off.as(Int) {
         // [0..6) "banner"
-        0 => 98.as(UInt8),
-        1 => 97.as(UInt8),
-        2 => 110.as(UInt8),
-        3 => 110.as(UInt8),
-        4 => 101.as(UInt8),
-        5 => 114.as(UInt8),
+        0 => 98u8,
+        1 => 97u8,
+        2 => 110u8,
+        3 => 110u8,
+        4 => 101u8,
+        5 => 114u8,
         // [6..20) "Keel MCU32 XIP"
-        6 => 75.as(UInt8),
-        7 => 101.as(UInt8),
-        8 => 101.as(UInt8),
-        9 => 108.as(UInt8),
-        10 => 32.as(UInt8),
-        11 => 77.as(UInt8),
-        12 => 67.as(UInt8),
-        13 => 85.as(UInt8),
-        14 => 51.as(UInt8),
-        15 => 50.as(UInt8),
-        16 => 32.as(UInt8),
-        17 => 88.as(UInt8),
-        18 => 73.as(UInt8),
-        19 => 80.as(UInt8),
+        6 => 75u8,
+        7 => 101u8,
+        8 => 101u8,
+        9 => 108u8,
+        10 => 32u8,
+        11 => 77u8,
+        12 => 67u8,
+        13 => 85u8,
+        14 => 51u8,
+        15 => 50u8,
+        16 => 32u8,
+        17 => 88u8,
+        18 => 73u8,
+        19 => 80u8,
         // [20..23) "ver"
-        20 => 118.as(UInt8),
-        21 => 101.as(UInt8),
-        22 => 114.as(UInt8),
+        20 => 118u8,
+        21 => 101u8,
+        22 => 114u8,
         // [23..34) "0.4.0-mcu32"
-        23 => 48.as(UInt8),
-        24 => 46.as(UInt8),
-        25 => 52.as(UInt8),
-        26 => 46.as(UInt8),
-        27 => 48.as(UInt8),
-        28 => 45.as(UInt8),
-        29 => 109.as(UInt8),
-        30 => 99.as(UInt8),
-        31 => 117.as(UInt8),
-        32 => 51.as(UInt8),
-        33 => 50.as(UInt8),
+        23 => 48u8,
+        24 => 46u8,
+        25 => 52u8,
+        26 => 46u8,
+        27 => 48u8,
+        28 => 45u8,
+        29 => 109u8,
+        30 => 99u8,
+        31 => 117u8,
+        32 => 51u8,
+        33 => 50u8,
         // [34..37) "cfg"
-        34 => 99.as(UInt8),
-        35 => 102.as(UInt8),
-        36 => 103.as(UInt8),
+        34 => 99u8,
+        35 => 102u8,
+        36 => 103u8,
         // [37..56) "sram=2560B;ramfs=0B"
-        37 => 115.as(UInt8),
-        38 => 114.as(UInt8),
-        39 => 97.as(UInt8),
-        40 => 109.as(UInt8),
-        41 => 61.as(UInt8),
-        42 => 50.as(UInt8),
-        43 => 53.as(UInt8),
-        44 => 54.as(UInt8),
-        45 => 48.as(UInt8),
-        46 => 66.as(UInt8),
-        47 => 59.as(UInt8),
-        48 => 114.as(UInt8),
-        49 => 97.as(UInt8),
-        50 => 109.as(UInt8),
-        51 => 102.as(UInt8),
-        52 => 115.as(UInt8),
-        53 => 61.as(UInt8),
-        54 => 48.as(UInt8),
-        55 => 66.as(UInt8),
+        37 => 115u8,
+        38 => 114u8,
+        39 => 97u8,
+        40 => 109u8,
+        41 => 61u8,
+        42 => 50u8,
+        43 => 53u8,
+        44 => 54u8,
+        45 => 48u8,
+        46 => 66u8,
+        47 => 59u8,
+        48 => 114u8,
+        49 => 97u8,
+        50 => 109u8,
+        51 => 102u8,
+        52 => 115u8,
+        53 => 61u8,
+        54 => 48u8,
+        55 => 66u8,
         // [56..59) "sig"
-        56 => 115.as(UInt8),
-        57 => 105.as(UInt8),
-        58 => 103.as(UInt8),
+        56 => 115u8,
+        57 => 105u8,
+        58 => 103u8,
         // [59..72) "KEEL-ROMFS-V1"
-        59 => 75.as(UInt8),
-        60 => 69.as(UInt8),
-        61 => 69.as(UInt8),
-        62 => 76.as(UInt8),
-        63 => 45.as(UInt8),
-        64 => 82.as(UInt8),
-        65 => 79.as(UInt8),
-        66 => 77.as(UInt8),
-        67 => 70.as(UInt8),
-        68 => 83.as(UInt8),
-        69 => 45.as(UInt8),
-        70 => 86.as(UInt8),
-        71 => 49.as(UInt8),
-        _ => 0.as(UInt8),
+        59 => 75u8,
+        60 => 69u8,
+        61 => 69u8,
+        62 => 76u8,
+        63 => 45u8,
+        64 => 82u8,
+        65 => 79u8,
+        66 => 77u8,
+        67 => 70u8,
+        68 => 83u8,
+        69 => 45u8,
+        70 => 86u8,
+        71 => 49u8,
+        _ => 0u8,
     }
 }
 
 pub pure fn romfs_expected_checksum(id UInt32) UInt32 {
-    if id == 0.as(UInt32) {
-        0x258ABAD9.as(UInt32)
-    } else if id == 1.as(UInt32) {
-        0xB8EB9326.as(UInt32)
-    } else if id == 2.as(UInt32) {
-        0x06A5EDE9.as(UInt32)
+    if id == 0u32 {
+        0x258ABAD9u32
+    } else if id == 1u32 {
+        0xB8EB9326u32
+    } else if id == 2u32 {
+        0x06A5EDE9u32
     } else {
-        0xB26FA9E0.as(UInt32)
+        0xB26FA9E0u32
     }
 }
 
@@ -121,12 +121,12 @@ pub pure fn romfs_expected_checksum(id UInt32) UInt32 {
 //   q=0: "banner" (len 6), q=1: "ver" (len 3), q=2: "cfg" (len 3), q=3: "sig" (len 3)
 //   q=4: "vxr"    (len 3 — negative single-middle-byte mutation of "ver"!)
 pub pure fn romfs_query_name_len(q UInt32) UInt32
-    ensures result >= 3.as(UInt32) && result <= 6.as(UInt32)
+    ensures result >= 3u32 && result <= 6u32
 {
-    if q == 0.as(UInt32) {
-        6.as(UInt32)
+    if q == 0u32 {
+        6u32
     } else {
-        3.as(UInt32)
+        3u32
     }
 }
 
@@ -135,42 +135,42 @@ pub pure fn romfs_query_name_byte(q UInt32, k UInt32) UInt8 {
     let ki = k.as(Int)
     if qi == 0 {
         match ki {
-            0 => 98.as(UInt8),  // 'b'
-            1 => 97.as(UInt8),  // 'a'
-            2 => 110.as(UInt8), // 'n'
-            3 => 110.as(UInt8), // 'n'
-            4 => 101.as(UInt8), // 'e'
-            5 => 114.as(UInt8), // 'r'
-            _ => 0.as(UInt8),
+            0 => 98u8,  // 'b'
+            1 => 97u8,  // 'a'
+            2 => 110u8, // 'n'
+            3 => 110u8, // 'n'
+            4 => 101u8, // 'e'
+            5 => 114u8, // 'r'
+            _ => 0u8,
         }
     } else if qi == 1 {
         match ki {
-            0 => 118.as(UInt8), // 'v'
-            1 => 101.as(UInt8), // 'e'
-            2 => 114.as(UInt8), // 'r'
-            _ => 0.as(UInt8),
+            0 => 118u8, // 'v'
+            1 => 101u8, // 'e'
+            2 => 114u8, // 'r'
+            _ => 0u8,
         }
     } else if qi == 2 {
         match ki {
-            0 => 99.as(UInt8),  // 'c'
-            1 => 102.as(UInt8), // 'f'
-            2 => 103.as(UInt8), // 'g'
-            _ => 0.as(UInt8),
+            0 => 99u8,  // 'c'
+            1 => 102u8, // 'f'
+            2 => 103u8, // 'g'
+            _ => 0u8,
         }
     } else if qi == 3 {
         match ki {
-            0 => 115.as(UInt8), // 's'
-            1 => 105.as(UInt8), // 'i'
-            2 => 103.as(UInt8), // 'g'
-            _ => 0.as(UInt8),
+            0 => 115u8, // 's'
+            1 => 105u8, // 'i'
+            2 => 103u8, // 'g'
+            _ => 0u8,
         }
     } else {
         // q=4: "vxr" (middle-byte mutation of "ver" — MUST NOT match any entry!)
         match ki {
-            0 => 118.as(UInt8), // 'v'
-            1 => 120.as(UInt8), // 'x'
-            2 => 114.as(UInt8), // 'r'
-            _ => 0.as(UInt8),
+            0 => 118u8, // 'v'
+            1 => 120u8, // 'x'
+            2 => 114u8, // 'r'
+            _ => 0u8,
         }
     }
 }
@@ -178,18 +178,18 @@ pub pure fn romfs_query_name_byte(q UInt32, k UInt32) UInt8 {
 // Complete byte-by-byte name lookup across all 4 entries using exported `romfs_entry_name_len`
 // & `romfs_name_byte_offset(id, k)` for EVERY `k` in `0..name_len - 1` (all 15 name bytes validated!).
 pub pure fn romfs_model_lookup_query(q UInt32) UInt32
-    ensures result <= 4.as(UInt32)
+    ensures result <= 4u32
 {
     let qlen = romfs_query_name_len(q)
-    var found UInt32 = 4.as(UInt32)
-    var id UInt32 = 0.as(UInt32)
-    while id < 4.as(UInt32)
-        invariant id <= 4.as(UInt32) && found <= 4.as(UInt32)
+    var found UInt32 = 4u32
+    var id UInt32 = 0u32
+    while id < 4u32
+        invariant id <= 4u32 && found <= 4u32
         decreases 4 - id.as(Int)
     {
-        if found == 4.as(UInt32) && kernel.romfs_entry_name_len(id) == qlen {
+        if found == 4u32 && kernel.romfs_entry_name_len(id) == qlen {
             var all_eq = true
-            var k UInt32 = 0.as(UInt32)
+            var k UInt32 = 0u32
             while k < qlen
                 invariant k <= qlen
                 decreases qlen.as(Int) - k.as(Int)
@@ -198,13 +198,13 @@ pub pure fn romfs_model_lookup_query(q UInt32) UInt32
                 if romfs_model_byte(noff) != romfs_query_name_byte(q, k) {
                     all_eq = false
                 }
-                k = k + 1.as(UInt32)
+                k = k + 1u32
             }
             if all_eq {
                 found = id
             }
         }
-        id = id + 1.as(UInt32)
+        id = id + 1u32
     }
     found
 }
@@ -237,10 +237,10 @@ pub record RomfsXipModelState {
 
 pub pure fn init_romfs_xip_model() RomfsXipModelState {
     RomfsXipModelState {
-        selected_id = 0.as(UInt32),
-        cursor = 0.as(UInt32),
-        last_blob_off = 6.as(UInt32),
-        last_name_off = 0.as(UInt32),
+        selected_id = 0u32,
+        cursor = 0u32,
+        last_blob_off = 6u32,
+        last_name_off = 0u32,
         checksum = kernel.ROMFS_CHECKSUM_SEED,
         completed_mask = 0,
         saw_bad_id_rej = false,
@@ -276,9 +276,9 @@ pub pure fn inv_romfs_xip_bounds(s RomfsXipModelState) Bool {
         && kernel.romfs_entry_bounds_ok(s.selected_id)
         && s.cursor <= kernel.romfs_entry_data_len(s.selected_id)
         && s.last_blob_off < kernel.ROMFS_BLOB_LEN
-        && kernel.romfs_slice_in_bounds(s.last_blob_off, 1.as(UInt32), kernel.ROMFS_BLOB_LEN)
+        && kernel.romfs_slice_in_bounds(s.last_blob_off, 1u32, kernel.ROMFS_BLOB_LEN)
         && s.last_name_off < kernel.ROMFS_BLOB_LEN
-        && kernel.romfs_slice_in_bounds(s.last_name_off, 1.as(UInt32), kernel.ROMFS_BLOB_LEN)
+        && kernel.romfs_slice_in_bounds(s.last_name_off, 1u32, kernel.ROMFS_BLOB_LEN)
 }
 
 // Reached ONLY after reading ALL 57 data bytes (14+11+19+13), matching ALL 4 exact 32-bit
@@ -294,9 +294,9 @@ pub pure fn select_asset_via_lookup(
     let found = romfs_model_lookup_query(query_id)
     if !kernel.romfs_asset_valid(self_s.selected_id) {
         Err(ModelReject.Disabled)
-    } else if found == self_s.selected_id && self_s.cursor == 0.as(UInt32) {
+    } else if found == self_s.selected_id && self_s.cursor == 0u32 {
         Err(ModelReject.Disabled)
-    } else if self_s.cursor != 0.as(UInt32) && self_s.cursor != kernel.romfs_entry_data_len(self_s.selected_id) {
+    } else if self_s.cursor != 0u32 && self_s.cursor != kernel.romfs_entry_data_len(self_s.selected_id) {
         Err(ModelReject.Disabled)
     } else if !kernel.romfs_asset_valid(found) {
         // If full-name lookup ever failed on a valid query (e.g. "ver" mutated to "vxr"), expose it so `inv_romfs_xip_bounds` fails!
@@ -305,9 +305,9 @@ pub pure fn select_asset_via_lookup(
         Ok(RomfsXipModelState {
                 ..self_s,
                 selected_id = found,
-                cursor = 0.as(UInt32),
-                last_blob_off = kernel.romfs_byte_offset(found, 0.as(UInt32)),
-                last_name_off = kernel.romfs_name_byte_offset(found, 0.as(UInt32)),
+                cursor = 0u32,
+                last_blob_off = kernel.romfs_byte_offset(found, 0u32),
+                last_name_off = kernel.romfs_name_byte_offset(found, 0u32),
                 checksum = kernel.ROMFS_CHECKSUM_SEED,
         })
     }
@@ -337,19 +337,19 @@ impl StateMachine for RomfsXipModelState {
 
     pub pure fn step(self, ev RomfsXipEvent) Result[RomfsXipModelState, ModelReject] {
         match ev {
-            RomfsXipEvent.LookupAsset0 => select_asset_via_lookup(self, 0.as(UInt32)),
-            RomfsXipEvent.LookupAsset1 => select_asset_via_lookup(self, 1.as(UInt32)),
-            RomfsXipEvent.LookupAsset2 => select_asset_via_lookup(self, 2.as(UInt32)),
-            RomfsXipEvent.LookupAsset3 => select_asset_via_lookup(self, 3.as(UInt32)),
+            RomfsXipEvent.LookupAsset0 => select_asset_via_lookup(self, 0u32),
+            RomfsXipEvent.LookupAsset1 => select_asset_via_lookup(self, 1u32),
+            RomfsXipEvent.LookupAsset2 => select_asset_via_lookup(self, 2u32),
+            RomfsXipEvent.LookupAsset3 => select_asset_via_lookup(self, 3u32),
             RomfsXipEvent.RejectInvalidAsset4 => {
                 if self.saw_bad_id_rej {
                     Err(ModelReject.Disabled)
-                } else if kernel.romfs_asset_valid(4.as(UInt32))
-                    || kernel.romfs_entry_bounds_ok(4.as(UInt32))
-                    || romfs_model_lookup_query(4.as(UInt32)) != 4.as(UInt32)
+                } else if kernel.romfs_asset_valid(4u32)
+                    || kernel.romfs_entry_bounds_ok(4u32)
+                    || romfs_model_lookup_query(4u32) != 4u32
                 {
                     // Rejects out-of-range ID 4 AND single-middle-byte name mutation `"vxr"`!
-                    Ok(RomfsXipModelState { ..self, selected_id = 4.as(UInt32) })
+                    Ok(RomfsXipModelState { ..self, selected_id = 4u32 })
                 } else {
                     Ok(RomfsXipModelState { ..self, saw_bad_id_rej = true })
                 }
@@ -365,16 +365,16 @@ impl StateMachine for RomfsXipModelState {
                         let noff = if self.cursor < nlen {
                             kernel.romfs_name_byte_offset(self.selected_id, self.cursor)
                         } else {
-                            kernel.romfs_name_byte_offset(self.selected_id, nlen - 1.as(UInt32))
+                            kernel.romfs_name_byte_offset(self.selected_id, nlen - 1u32)
                         }
                         let byte_val = romfs_model_byte(off)
                         let next_crc = kernel.romfs_checksum_step(self.checksum, byte_val)
-                        let next_cursor = self.cursor + 1.as(UInt32)
-                        let bit = if self.selected_id == 0.as(UInt32) {
+                        let next_cursor = self.cursor + 1u32
+                        let bit = if self.selected_id == 0u32 {
                             1
-                        } else if self.selected_id == 1.as(UInt32) {
+                        } else if self.selected_id == 1u32 {
                             2
-                        } else if self.selected_id == 2.as(UInt32) {
+                        } else if self.selected_id == 2u32 {
                             4
                         } else {
                             8
@@ -404,8 +404,8 @@ impl StateMachine for RomfsXipModelState {
                 } else {
                     let past_end_off = kernel.ROMFS_BLOB_LEN
                     // Verify BOTH 1-byte-past-end (`72, 1, 72`) AND `UINT32_MAX + 1` addition overflow (`0xFFFFFFFF, 1, 0xFFFFFFFF`) fail closed!
-                    if kernel.romfs_slice_in_bounds(past_end_off, 1.as(UInt32), kernel.ROMFS_BLOB_LEN)
-                        || kernel.romfs_slice_in_bounds(0xFFFFFFFF.as(UInt32), 1.as(UInt32), 0xFFFFFFFF.as(UInt32))
+                    if kernel.romfs_slice_in_bounds(past_end_off, 1u32, kernel.ROMFS_BLOB_LEN)
+                        || kernel.romfs_slice_in_bounds(0xFFFFFFFFu32, 1u32, 0xFFFFFFFFu32)
                     {
                         Ok(RomfsXipModelState { ..self, last_blob_off = past_end_off })
                     } else {
@@ -426,7 +426,7 @@ impl StateMachine for RomfsXipModelState {
                         let oob_off = kernel.romfs_entry_data_off(self.selected_id) + self.cursor
                         Ok(RomfsXipModelState {
                                 ..self,
-                                cursor = self.cursor + 1.as(UInt32),
+                                cursor = self.cursor + 1u32,
                                 last_blob_off = oob_off,
                         })
                     }
@@ -443,10 +443,10 @@ impl StateMachine for RomfsXipModelState {
 // memory bus: BOTH safe and fault paths share the exact same `mcu_bus_exec` address classifier
 // and production `romfs_entry_data_len` / `romfs_byte_offset` / `romfs_checksum_step` primitives!
 
-pub const MCU_FLASH_RODATA_BASE UInt32 = 0x00000400.as(UInt32)
-pub const MCU_FLASH_LIMIT UInt32 = 6144.as(UInt32)
-pub const MCU_SRAM_BASE UInt32 = 0x20000000.as(UInt32)
-pub const MCU_SRAM_LIMIT UInt32 = 0x20001000.as(UInt32)
+pub const MCU_FLASH_RODATA_BASE UInt32 = 0x00000400u32
+pub const MCU_FLASH_LIMIT UInt32 = 6144u32
+pub const MCU_SRAM_BASE UInt32 = 0x20000000u32
+pub const MCU_SRAM_LIMIT UInt32 = 0x20001000u32
 
 pub enum RomfsReadOnlyEvent {
     XipReadAsset0,
@@ -476,7 +476,7 @@ pub pure fn init_romfs_ro_model() RomfsReadOnlyState {
         bad_bus_writes = 0,
         last_flash_addr = MCU_FLASH_RODATA_BASE,
         xip_digest = kernel.ROMFS_CHECKSUM_SEED,
-        sram_dirty_digest = 0.as(UInt32),
+        sram_dirty_digest = 0u32,
     }
 }
 
@@ -537,7 +537,7 @@ pub pure fn mcu_bus_exec(
         } else {
             s.sram_writes
         }
-        let seed = if s.sram_dirty_digest == 0.as(UInt32) {
+        let seed = if s.sram_dirty_digest == 0u32 {
             kernel.ROMFS_CHECKSUM_SEED
         } else {
             s.sram_dirty_digest
@@ -561,7 +561,7 @@ pub pure fn inv_romfs_zero_sram_writes(s RomfsReadOnlyState) Bool {
     s.sram_writes == 0
         && s.bad_bus_writes == 0
         && s.bad_flash_reads == 0
-        && s.sram_dirty_digest == 0.as(UInt32)
+        && s.sram_dirty_digest == 0u32
         && s.last_flash_addr >= MCU_FLASH_RODATA_BASE
         && s.last_flash_addr < MCU_FLASH_LIMIT
         && s.flash_reads >= 0
@@ -574,7 +574,7 @@ pub pure fn witness_romfs_all_xip_zero_sram(s RomfsReadOnlyState) Bool {
         && s.bad_flash_reads == 0
         && s.sram_writes == 0
         && s.bad_bus_writes == 0
-        && s.sram_dirty_digest == 0.as(UInt32)
+        && s.sram_dirty_digest == 0u32
 }
 
 // Single shared asset-read pipeline driven by production `romfs_entry_data_len` & `romfs_byte_offset`:
@@ -586,14 +586,14 @@ pub pure fn romfs_xip_read_asset_bytes(
     bit Int,
     stage_to_sram Bool
 ) Result[RomfsReadOnlyState, ModelReject]
-    requires id < 4.as(UInt32)
+    requires id < 4u32
 {
     if (self_s.read_mask & bit) != 0 || self_s.flash_reads < 0 || self_s.flash_reads >= 57 {
         Err(ModelReject.Disabled)
     } else {
         let dlen = kernel.romfs_entry_data_len(id)
         var cur = RomfsReadOnlyState { ..self_s, read_mask = self_s.read_mask | bit }
-        var k UInt32 = 0.as(UInt32)
+        var k UInt32 = 0u32
         while k < dlen
             invariant k <= dlen
             decreases dlen.as(Int) - k.as(Int)
@@ -606,7 +606,7 @@ pub pure fn romfs_xip_read_asset_bytes(
                 let sram_dst = MCU_SRAM_BASE + k
                 cur = mcu_bus_exec(cur, true, sram_dst, b)
             }
-            k = k + 1.as(UInt32)
+            k = k + 1u32
         }
         Ok(cur)
     }
@@ -636,11 +636,11 @@ impl StateMachine for RomfsReadOnlyState {
 
     pub pure fn step(self, ev RomfsReadOnlyEvent) Result[RomfsReadOnlyState, ModelReject] {
         match ev {
-            RomfsReadOnlyEvent.XipReadAsset0 => romfs_xip_read_asset_bytes(self, 0.as(UInt32), 1, false),
-            RomfsReadOnlyEvent.XipReadAsset1 => romfs_xip_read_asset_bytes(self, 1.as(UInt32), 2, false),
-            RomfsReadOnlyEvent.XipReadAsset2 => romfs_xip_read_asset_bytes(self, 2.as(UInt32), 4, false),
-            RomfsReadOnlyEvent.XipReadAsset3 => romfs_xip_read_asset_bytes(self, 3.as(UInt32), 8, false),
-            RomfsReadOnlyEvent.FaultRamfsSramCopy => romfs_xip_read_asset_bytes(self, 1.as(UInt32), 2, true),
+            RomfsReadOnlyEvent.XipReadAsset0 => romfs_xip_read_asset_bytes(self, 0u32, 1, false),
+            RomfsReadOnlyEvent.XipReadAsset1 => romfs_xip_read_asset_bytes(self, 1u32, 2, false),
+            RomfsReadOnlyEvent.XipReadAsset2 => romfs_xip_read_asset_bytes(self, 2u32, 4, false),
+            RomfsReadOnlyEvent.XipReadAsset3 => romfs_xip_read_asset_bytes(self, 3u32, 8, false),
+            RomfsReadOnlyEvent.FaultRamfsSramCopy => romfs_xip_read_asset_bytes(self, 1u32, 2, true),
         }
     }
 }
@@ -676,12 +676,12 @@ pub record ArchFormalModelState {
 
 pub pure fn init_arch_formal_model() ArchFormalModelState {
     ArchFormalModelState {
-        rv64_sstatus = kernel.rv64_sstatus_user_entry(0.as(UInt64)),
-        a64_spsr = kernel.a64_spsr_sanitize_el0(0.as(UInt64)),
+        rv64_sstatus = kernel.rv64_sstatus_user_entry(0u64),
+        a64_spsr = kernel.a64_spsr_sanitize_el0(0u64),
         a64_sctlr = kernel.A64_SCTLR_MMU_WXN_MASK,
-        mcu_mpu_rasr = (1.as(UInt32) | (11.as(UInt32) << 1.as(UInt32)) | (1.as(UInt32) << 24.as(UInt32)) |
+        mcu_mpu_rasr = (1u32 | (11u32 << 1u32) | (1u32 << 24u32) |
             kernel.ARMV7M_MPU_XN_BIT),
-        rv32_pmp_cfg = 0x9D.as(UInt32),
+        rv32_pmp_cfg = 0x9Du32,
         layouts_ok = true,
         visited_mask = 0,
     }
@@ -746,8 +746,8 @@ impl StateMachine for ArchFormalModelState {
                 if (self.visited_mask & 1) != 0 {
                     Err(ModelReject.Disabled)
                 } else {
-                    let satp = (kernel.RV64_SATP_MODE_SV39 << 60.as(UInt64)) | 0x80020.as(UInt64)
-                    let clean_ss = kernel.rv64_sstatus_sanitize_return(0x00046122.as(UInt64))
+                    let satp = (kernel.RV64_SATP_MODE_SV39 << 60u64) | 0x80020u64
+                    let clean_ss = kernel.rv64_sstatus_sanitize_return(0x00046122u64)
                     let dec_ok = kernel.rv64_satp_is_sv39(satp)
                         && kernel.rv64_scause_decode(kernel.RV64_SCAUSE_ECALL_U) == kernel.ArchTrapKind.Syscall
                         && kernel.rv64_scause_decode(kernel.RV64_SCAUSE_STORE_PF) == kernel.ArchTrapKind.PageFault
@@ -763,10 +763,10 @@ impl StateMachine for ArchFormalModelState {
                 if (self.visited_mask & 2) != 0 {
                     Err(ModelReject.Disabled)
                 } else {
-                    let clean_spsr = kernel.a64_spsr_sanitize_el0(0x00000005.as(UInt64))
+                    let clean_spsr = kernel.a64_spsr_sanitize_el0(0x00000005u64)
                     let sctlr = kernel.A64_SCTLR_MMU_WXN_MASK
-                    let ok = kernel.a64_esr_decode(kernel.A64_ESR_EC_SVC64 << 26.as(UInt64)) == kernel.ArchTrapKind.Syscall
-                        && kernel.a64_esr_decode(kernel.A64_ESR_EC_DABT_EL0 << 26.as(UInt64)) == kernel.ArchTrapKind.PageFault
+                    let ok = kernel.a64_esr_decode(kernel.A64_ESR_EC_SVC64 << 26u64) == kernel.ArchTrapKind.Syscall
+                        && kernel.a64_esr_decode(kernel.A64_ESR_EC_DABT_EL0 << 26u64) == kernel.ArchTrapKind.PageFault
                     Ok(ArchFormalModelState {
                             ..self,
                             a64_spsr = clean_spsr,
@@ -780,8 +780,8 @@ impl StateMachine for ArchFormalModelState {
                 if (self.visited_mask & 4) != 0 {
                     Err(ModelReject.Disabled)
                 } else {
-                    let rasr_flash_rx = 1.as(UInt32) | (15.as(UInt32) << 1.as(UInt32)) | (kernel.ARMV7M_MPU_AP_PRIV_RO << 24.as(UInt32))
-                    let pmp_sram_rw = 0x9B.as(UInt32)
+                    let rasr_flash_rx = 1u32 | (15u32 << 1u32) | (kernel.ARMV7M_MPU_AP_PRIV_RO << 24u32)
+                    let pmp_sram_rw = 0x9Bu32
                     let dec_ok = kernel.rv32_mcause_decode(kernel.RV32_MCAUSE_ECALL_U) == kernel.ArchTrapKind.Syscall
                     Ok(ArchFormalModelState {
                             ..self,
@@ -805,7 +805,7 @@ impl StateMachine for ArchFormalModelState {
             },
             ArchFormalEvent.FaultSkipReturnSanitize => {
                 // Negative-control bug: leave `SPP=1` (S-mode) & `SUM=1` in TrapFrame `sstatus` on `sret`!
-                Ok(ArchFormalModelState { ..self, rv64_sstatus = 0x00040100.as(UInt64) })
+                Ok(ArchFormalModelState { ..self, rv64_sstatus = 0x00040100u64 })
             },
         }
     }

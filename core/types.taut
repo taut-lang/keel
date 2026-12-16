@@ -15,15 +15,33 @@
 import std.ffi
 import std.mem
 
-// Compile-time target pointer-width constants & explicit 32-bit MCU / 64-bit canonical ceilings.
+// Compile-time target pointer-width constants & exact 32-bit MCU / 64-bit canonical ceilings.
+// Narrowed via `@target(target_pointer_width = 32|64)` so 32-bit MCU builds NEVER invert `ISize`
+// bounds or permit >20-bit `Ppn` values that would silently truncate under `<< 12`.
 pub const ADDR_WIDTH_BYTES Int = comptime size_of[USize]()
 pub const ADDR_WIDTH_BITS Int = ADDR_WIDTH_BYTES * 8
-pub const ARCH_MCU32_ADDR_MAX USize = 0xFFFFFFFF.as(USize)
-pub const ARCH_CANONICAL_ADDR_MAX USize = 0x0000FFFFFFFFFFFF.as(USize)
-pub const ARCH_MCU32_PPN_MAX USize = 0x000FFFFF.as(USize)
-pub const ARCH_64_PPN_MAX USize = 0x000FFFFFFFFFFFFF.as(USize)
-pub const ARCH_ADDR_OFFSET_MIN ISize = -0x0000FFFFFFFFFFFF.as(ISize)
-pub const ARCH_ADDR_OFFSET_MAX ISize = 0x0000FFFFFFFFFFFF.as(ISize)
+pub const ARCH_MCU32_ADDR_MAX USize = 0xFFFFFFFFusize
+pub const ARCH_MCU32_PPN_MAX USize = 0x000FFFFFusize
+
+@target(target_pointer_width = 32)
+pub const ARCH_CANONICAL_ADDR_MAX USize = 0xFFFFFFFFusize
+@target(target_pointer_width = 64)
+pub const ARCH_CANONICAL_ADDR_MAX USize = 0x0000FFFFFFFFFFFFusize
+
+@target(target_pointer_width = 32)
+pub const ARCH_PPN_MAX USize = 0x000FFFFFusize
+@target(target_pointer_width = 64)
+pub const ARCH_PPN_MAX USize = 0x000FFFFFFFFFFFFFusize
+
+@target(target_pointer_width = 32)
+pub const ARCH_ADDR_OFFSET_MIN ISize = -0x7FFFFFFFisize
+@target(target_pointer_width = 64)
+pub const ARCH_ADDR_OFFSET_MIN ISize = -0x0000FFFFFFFFFFFFisize
+
+@target(target_pointer_width = 32)
+pub const ARCH_ADDR_OFFSET_MAX ISize = 0x7FFFFFFFisize
+@target(target_pointer_width = 64)
+pub const ARCH_ADDR_OFFSET_MAX ISize = 0x0000FFFFFFFFFFFFisize
 
 // Nominal zero-cost target-width address, offset, and size types (D-54 default-nominal `type` + D-64 `try_from`).
 @derive(Eq, Ord)
@@ -45,7 +63,7 @@ pub type ByteLen = USize where self <= ARCH_CANONICAL_ADDR_MAX
 pub type AddrOffset = ISize where self >= ARCH_ADDR_OFFSET_MIN && self <= ARCH_ADDR_OFFSET_MAX
 
 @derive(Eq, Ord)
-pub type Ppn = USize where self <= ARCH_64_PPN_MAX
+pub type Ppn = USize where self <= ARCH_PPN_MAX
 
 @derive(Eq, Ord)
 pub type Mcu32Ppn = USize where self <= ARCH_MCU32_PPN_MAX
@@ -61,7 +79,7 @@ pub type TrapFramePtr = USize
 
 // Nominal zero-cost kernel identifiers & fixed-width hardware/protocol IDs (D-54 + D-64).
 @derive(Eq, Ord)
-pub type CapId = UInt64 where self < 64.as(UInt64)
+pub type CapId = UInt64 where self < 64u64
 
 @derive(Eq, Ord)
 pub type CapSlot = Int where self >= 0 && self < 64
@@ -70,25 +88,25 @@ pub type CapSlot = Int where self >= 0 && self < 64
 pub type FrameIdx = Int where self >= 0 && self < 256
 
 @derive(Eq, Ord)
-pub type TaskId = UInt64 where self < 16.as(UInt64)
+pub type TaskId = UInt64 where self < 16u64
 
 @derive(Eq, Ord)
-pub type EndpointId = UInt64 where self < 16.as(UInt64)
+pub type EndpointId = UInt64 where self < 16u64
 
 @derive(Eq, Ord)
-pub type Asid = UInt64 where self <= 65535.as(UInt64)
+pub type Asid = UInt64 where self <= 65535u64
 
 @derive(Eq, Ord)
-pub type SchedCtxId = UInt64 where self < 16.as(UInt64)
+pub type SchedCtxId = UInt64 where self < 16u64
 
 @derive(Eq, Ord)
-pub type RingIdx = UInt64 where self <= 0x7FFFFFFFFFFFFFE0.as(UInt64)
+pub type RingIdx = UInt64 where self <= 0x7FFFFFFFFFFFFFE0u64
 
 @derive(Eq, Ord)
-pub type RingSlot = UInt64 where self < 16.as(UInt64)
+pub type RingSlot = UInt64 where self < 16u64
 
 @derive(Eq, Ord)
-pub type IrqNum = UInt32 where self < 256.as(UInt32)
+pub type IrqNum = UInt32 where self < 256u32
 
 // Compact 1-byte kernel enumerations (D-60: auto-synthesized `@mem.no_heap` `.tag()`,
 // with uncalled `from_tag`/`name` derives cleanly pruned under `--lib obj --no-runtime`).
@@ -164,19 +182,19 @@ pub enum KernelErr {
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).
-pub const RIGHT_NONE UInt64 = 0.as(UInt64)
-pub const RIGHT_READ UInt64 = 1.as(UInt64)
-pub const RIGHT_WRITE UInt64 = 2.as(UInt64)
-pub const RIGHT_EXEC UInt64 = 4.as(UInt64)
-pub const RIGHT_GRANT UInt64 = 8.as(UInt64)
-pub const RIGHT_SEND UInt64 = 16.as(UInt64)
-pub const RIGHT_RECV UInt64 = 32.as(UInt64)
-pub const RIGHT_ALL UInt64 = 63.as(UInt64)
+pub const RIGHT_NONE UInt64 = 0u64
+pub const RIGHT_READ UInt64 = 1u64
+pub const RIGHT_WRITE UInt64 = 2u64
+pub const RIGHT_EXEC UInt64 = 4u64
+pub const RIGHT_GRANT UInt64 = 8u64
+pub const RIGHT_SEND UInt64 = 16u64
+pub const RIGHT_RECV UInt64 = 32u64
+pub const RIGHT_ALL UInt64 = 63u64
 
 // Architectural paging & fixed-capacity static table dimensions (zero heap).
-pub const PAGE_SHIFT USize = 12.as(USize)
-pub const PAGE_SIZE USize = 4096.as(USize)
-pub const PAGE_MASK USize = 4095.as(USize)
+pub const PAGE_SHIFT USize = 12usize
+pub const PAGE_SIZE USize = 4096usize
+pub const PAGE_MASK USize = 4095usize
 
 pub const MAX_FRAMES Int = 256
 pub const FRAME_BITMAP_WORDS Int = 4
@@ -184,8 +202,8 @@ pub const MAX_CAPS Int = 64
 pub const MAX_TASKS Int = 16
 pub const MAX_ENDPOINTS Int = 16
 pub const MAX_SCHED_CTXS Int = 16
-pub const RING_CAP UInt64 = 16.as(UInt64)
-pub const RING_MASK UInt64 = 15.as(UInt64)
+pub const RING_CAP UInt64 = 16u64
+pub const RING_MASK UInt64 = 15u64
 
 // Static 8 KiB (1024 x UInt64 words) kernel state arena layout in `.bss`:
 //   [0..8)      Frame allocator header + 4-word bitmap (256 frames)
@@ -200,7 +218,7 @@ pub const RING_MASK UInt64 = 15.as(UInt64)
 //   [668..704)  M3 Zero-copy SharedRing CQ: 4 header words (head, tail, flags, claim_tail) + 16x2 entry words
 //   [704..1024) Reserved for Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
-pub const KMEM_MIN_BYTES USize = 8192.as(USize)
+pub const KMEM_MIN_BYTES USize = 8192usize
 
 pub const FRAME_OFF_BASE_PHYS Int = 0
 pub const FRAME_OFF_TOTAL Int = 1
@@ -282,18 +300,18 @@ pub const TF_USP Int = 9
 // Trap dispatch return markers between Pure-Taut `keel_trap_dispatch` and `hal.S`.
 // `TRAP_RET_HALT_TAG` is EXCLUSIVELY returned by authorized `SYS_HALT` (`CapKind.Power` + `RIGHT_GRANT`);
 // `TRAP_RET_EXIT_TAG` terminates ONLY the calling task and NEVER triggers machine poweroff!
-pub const TRAP_RET_RESUME UInt64 = 0.as(UInt64)
-pub const TRAP_RET_HALT_TAG UInt64 = 0x1000000000000000.as(UInt64)
-pub const TRAP_RET_EXIT_TAG UInt64 = 0x4000000000000000.as(UInt64)
-pub const TRAP_RET_FAULT_TAG UInt64 = 0x2000000000000000.as(UInt64)
+pub const TRAP_RET_RESUME UInt64 = 0u64
+pub const TRAP_RET_HALT_TAG UInt64 = 0x1000000000000000u64
+pub const TRAP_RET_EXIT_TAG UInt64 = 0x4000000000000000u64
+pub const TRAP_RET_FAULT_TAG UInt64 = 0x2000000000000000u64
 
 // Kernel return sentinel signaling `hal.S` to park cleanly in WFI/WFE instead of powering off.
-pub const KEEL_RET_PARK UInt64 = 0x5041524B.as(UInt64)
+pub const KEEL_RET_PARK UInt64 = 0x5041524Bu64
 
 // Error tag for length-returning syscalls (`ConsoleRead`, `RamfsList`, `RamfsRead`):
 //   ret < SYSCALL_ERR_TAG  -> exact byte count copied into user buffer (`0..=4096`)
 //   ret >= SYSCALL_ERR_TAG -> `(ret & 0xFFFF)` is the exact `KernelErr` tag!
-pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000.as(UInt64)
+pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000u64
 
 // ============================================================================
 // Canonical OOP Methods on Target-Width Address & Arena Handle Types
@@ -301,32 +319,46 @@ pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000.as(UInt64)
 
 impl PhysAddr {
     @mem.no_heap
-    pub pure fn is_page_aligned(self) Bool {
-        (self.raw() & PAGE_MASK) == 0.as(USize)
+    pub pure fn is_page_aligned(self) Bool
+        ensures result == ((self.raw() & PAGE_MASK) == 0usize)
+    {
+        (self.raw() & PAGE_MASK) == 0usize
     }
 
     @mem.no_heap
-    pub pure fn fits_mcu32(self) Bool {
+    pub pure fn fits_mcu32(self) Bool
+        ensures result == (self.raw() <= ARCH_MCU32_ADDR_MAX)
+    {
         self.raw() <= ARCH_MCU32_ADDR_MAX
     }
 
     @mem.no_heap
-    pub pure fn fits_canonical(self) Bool {
+    pub pure fn fits_canonical(self) Bool
+        ensures result == (self.raw() <= ARCH_CANONICAL_ADDR_MAX)
+    {
         self.raw() <= ARCH_CANONICAL_ADDR_MAX
     }
 
     @mem.no_heap
-    pub pure fn to_ppn(self) Ppn {
-        Ppn.from((self.raw() >> PAGE_SHIFT) & ARCH_64_PPN_MAX)
+    pub pure fn to_ppn(self) Ppn
+        ensures result.raw() == ((self.raw() >> PAGE_SHIFT) & ARCH_PPN_MAX)
+    {
+        Ppn.from((self.raw() >> PAGE_SHIFT) & ARCH_PPN_MAX)
     }
 
     @mem.no_heap
-    pub pure fn add_bytes(self, delta USize) PhysAddr {
-        PhysAddr.from(wrapping { self.raw() + delta })
+    pub pure fn add_bytes(self, delta USize) PhysAddr
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX
+        requires delta <= ARCH_CANONICAL_ADDR_MAX - self.raw()
+        ensures result.raw() == self.raw() + delta
+    {
+        PhysAddr.from(self.raw() + delta)
     }
 
     @mem.no_heap
-    pub pure fn as_u64(self) UInt64 {
+    pub pure fn as_u64(self) UInt64
+        ensures result == self.raw().as(UInt64)
+    {
         self.raw().as(UInt64)
     }
 }
@@ -334,7 +366,7 @@ impl PhysAddr {
 impl VirtAddr {
     @mem.no_heap
     pub pure fn is_page_aligned(self) Bool {
-        (self.raw() & PAGE_MASK) == 0.as(USize)
+        (self.raw() & PAGE_MASK) == 0usize
     }
 
     @mem.no_heap
@@ -349,44 +381,53 @@ impl VirtAddr {
 
     @mem.no_heap
     pub pure fn vpn0(self) UInt64
-        ensures result <= 511.as(UInt64)
+        ensures result <= 511u64
     {
-        (self.raw().as(UInt64) >> 12.as(UInt64)) & 511.as(UInt64)
+        (self.raw().as(UInt64) >> 12u64) & 511u64
     }
 
     @mem.no_heap
     pub pure fn vpn1(self) UInt64
-        ensures result <= 511.as(UInt64)
+        ensures result <= 511u64
     {
-        (self.raw().as(UInt64) >> 21.as(UInt64)) & 511.as(UInt64)
+        (self.raw().as(UInt64) >> 21u64) & 511u64
     }
 
     @mem.no_heap
     pub pure fn vpn2(self) UInt64
-        ensures result <= 511.as(UInt64)
+        ensures result <= 511u64
     {
-        (self.raw().as(UInt64) >> 30.as(UInt64)) & 511.as(UInt64)
+        (self.raw().as(UInt64) >> 30u64) & 511u64
     }
 
     @mem.no_heap
-    pub pure fn as_u64(self) UInt64 {
+    pub pure fn as_u64(self) UInt64
+        ensures result == self.raw().as(UInt64)
+    {
         self.raw().as(UInt64)
     }
 }
 
 impl Ppn {
     @mem.no_heap
-    pub pure fn to_phys(self) PhysAddr {
-        PhysAddr.from(self.raw() << PAGE_SHIFT)
+    pub pure fn to_phys(self) PhysAddr
+        ensures (result.raw() & PAGE_MASK) == 0usize
+        ensures (result.raw() >> PAGE_SHIFT) == (self.raw() & ARCH_PPN_MAX)
+    {
+        PhysAddr.from((self.raw() & ARCH_PPN_MAX) << PAGE_SHIFT)
     }
 
     @mem.no_heap
-    pub pure fn fits_mcu32(self) Bool {
+    pub pure fn fits_mcu32(self) Bool
+        ensures result == (self.raw() <= ARCH_MCU32_PPN_MAX)
+    {
         self.raw() <= ARCH_MCU32_PPN_MAX
     }
 
     @mem.no_heap
-    pub pure fn as_u64(self) UInt64 {
+    pub pure fn as_u64(self) UInt64
+        ensures result == self.raw().as(UInt64)
+    {
         self.raw().as(UInt64)
     }
 }
@@ -398,8 +439,11 @@ impl MmioAddr {
     }
 
     @mem.no_heap
-    pub pure fn offset(self, delta USize) USize {
-        wrapping { self.raw() + delta }
+    pub pure fn offset(self, delta USize) MmioAddr
+        requires delta <= ARCH_CANONICAL_ADDR_MAX - self.raw()
+        ensures result.raw() == self.raw() + delta
+    {
+        MmioAddr.from(self.raw() + delta)
     }
 }
 
@@ -420,7 +464,7 @@ impl KernelArena {
     {
         unsafe {
             let base_addr = self.raw().as(USize)
-            let byte_off = word_idx.as(USize) * 8.as(USize)
+            let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(Ptr[UInt64])
             p.read_volatile()
         }
@@ -432,7 +476,7 @@ impl KernelArena {
     {
         unsafe {
             let base_addr = self.raw().as(USize)
-            let byte_off = word_idx.as(USize) * 8.as(USize)
+            let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(MutPtr[UInt64])
             p.write_volatile(val)
         }
@@ -447,7 +491,7 @@ impl KernelArena {
     {
         unsafe {
             let base_addr = self.raw().as(USize)
-            let byte_off = word_idx.as(USize) * 8.as(USize)
+            let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(MutPtr[Int])
             let raw = atomic_load_raw(p, 1)
             raw.wrapping_as(UInt64)
@@ -460,7 +504,7 @@ impl KernelArena {
     {
         unsafe {
             let base_addr = self.raw().as(USize)
-            let byte_off = word_idx.as(USize) * 8.as(USize)
+            let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(MutPtr[Int])
             discard atomic_store_raw(p, val.wrapping_as(Int), 2)
         }
@@ -472,7 +516,7 @@ impl KernelArena {
     {
         unsafe {
             let base_addr = self.raw().as(USize)
-            let byte_off = word_idx.as(USize) * 8.as(USize)
+            let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(MutPtr[Int])
             atomic_cas_raw(p, expected.wrapping_as(Int), desired.wrapping_as(Int), 3, 1)
         }
@@ -481,23 +525,43 @@ impl KernelArena {
 
 impl BootInfoPtr {
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw() == 0.as(USize)
+    pub pure fn is_null(self) Bool
+        ensures result == (self.raw() == 0usize)
+    {
+        self.raw() == 0usize
+    }
+
+    @mem.no_heap
+    pub pure fn is_valid(self) Bool
+        ensures result
+    == (self.raw() != 0usize
+        && (self.raw() & 7usize) == 0usize
+        && self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize)
+    {
+        self.raw() != 0usize
+            && (self.raw() & 7usize) == 0usize
+            && self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
     }
 
     @mem.no_heap
     pub fn load(self, idx Int) UInt64
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
     {
         unsafe {
-            let byte_off = idx.as(USize) * 8.as(USize)
-            let p = wrapping { self.raw() + byte_off }.as(Ptr[UInt64])
+            let byte_off = idx.as(USize) * 8usize
+            let p = (self.raw() + byte_off).as(Ptr[UInt64])
             p.read_volatile()
         }
     }
 
     @mem.no_heap
     pub fn load_addr(self, idx Int) USize
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
     {
         self.load(idx).as(USize)
@@ -505,17 +569,23 @@ impl BootInfoPtr {
 
     @mem.no_heap
     pub fn store(self, idx Int, val UInt64)
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
     {
         unsafe {
-            let byte_off = idx.as(USize) * 8.as(USize)
-            let p = wrapping { self.raw() + byte_off }.as(MutPtr[UInt64])
+            let byte_off = idx.as(USize) * 8usize
+            let p = (self.raw() + byte_off).as(MutPtr[UInt64])
             p.write_volatile(val)
         }
     }
 
     @mem.no_heap
     pub fn store_addr(self, idx Int, val USize)
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
     {
         self.store(idx, val.as(UInt64))
@@ -524,45 +594,77 @@ impl BootInfoPtr {
 
 impl TrapFramePtr {
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw() == 0.as(USize)
+    pub pure fn is_null(self) Bool
+        ensures result == (self.raw() == 0usize)
+    {
+        self.raw() == 0usize
+    }
+
+    @mem.no_heap
+    pub pure fn is_valid(self) Bool
+        ensures result
+    == (self.raw() != 0usize
+        && (self.raw() & 7usize) == 0usize
+        && self.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize)
+    {
+        self.raw() != 0usize
+            && (self.raw() & 7usize) == 0usize
+            && self.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
     }
 
     @mem.no_heap
     pub fn load(self, idx Int) UInt64
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 80usize
         requires idx >= 0 && idx < 10
     {
         unsafe {
-            let byte_off = idx.as(USize) * 8.as(USize)
-            let p = wrapping { self.raw() + byte_off }.as(Ptr[UInt64])
+            let byte_off = idx.as(USize) * 8usize
+            let p = (self.raw() + byte_off).as(Ptr[UInt64])
             p.read_volatile()
         }
     }
 
     @mem.no_heap
     pub fn store(self, idx Int, val UInt64)
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 80usize
         requires idx >= 0 && idx < 10
     {
         unsafe {
-            let byte_off = idx.as(USize) * 8.as(USize)
-            let p = wrapping { self.raw() + byte_off }.as(MutPtr[UInt64])
+            let byte_off = idx.as(USize) * 8usize
+            let p = (self.raw() + byte_off).as(MutPtr[UInt64])
             p.write_volatile(val)
         }
     }
 
     // Read/write saved `sstatus` at RV64 TrapFrame offset 280 (word 35) or A64 `spsr_el1` at offset 288 (word 36).
     @mem.no_heap
-    pub fn load_word_at(self, byte_off USize) UInt64 {
+    pub fn load_word_at(self, byte_off USize) UInt64
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires (byte_off & 7usize) == 0usize
+        requires byte_off <= 312usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    {
         unsafe {
-            let p = wrapping { self.raw() + byte_off }.as(Ptr[UInt64])
+            let p = (self.raw() + byte_off).as(Ptr[UInt64])
             p.read_volatile()
         }
     }
 
     @mem.no_heap
-    pub fn store_word_at(self, byte_off USize, val UInt64) {
+    pub fn store_word_at(self, byte_off USize, val UInt64)
+        requires self.raw() != 0usize
+        requires (self.raw() & 7usize) == 0usize
+        requires (byte_off & 7usize) == 0usize
+        requires byte_off <= 312usize
+        requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    {
         unsafe {
-            let p = wrapping { self.raw() + byte_off }.as(MutPtr[UInt64])
+            let p = (self.raw() + byte_off).as(MutPtr[UInt64])
             p.write_volatile(val)
         }
     }

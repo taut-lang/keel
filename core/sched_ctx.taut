@@ -13,7 +13,7 @@ import std.mem
 import std.verify
 
 // 30-bit tick ceiling (`2^30 - 1`): guarantees `budget * period < 2^60 < 2^63` (zero 64-bit overflow!).
-pub const SCHED_MAX_TICKS UInt64 = 0x3FFFFFFF.as(UInt64)
+pub const SCHED_MAX_TICKS UInt64 = 0x3FFFFFFFu64
 
 // Nominal zero-cost handle over the static `.bss` MCS `SchedContext` table (`kmem[552..632)`).
 pub type SchedCtxTable = MutPtr[UInt64]
@@ -33,11 +33,11 @@ pub enum SchedChargeDecision {
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_params_valid_sound")
 pub pure fn sched_ctx_params_valid(budget UInt64, period UInt64) Bool
-    ensures result == (period > 0.as(UInt64) && period <= SCHED_MAX_TICKS && budget > 0.as(UInt64) && budget <= period)
+    ensures result == (period > 0u64 && period <= SCHED_MAX_TICKS && budget > 0u64 && budget <= period)
 {
-    period > 0.as(UInt64)
+    period > 0u64
         && period <= SCHED_MAX_TICKS
-        && budget > 0.as(UInt64)
+        && budget > 0u64
         && budget <= period
 }
 
@@ -64,12 +64,12 @@ pub pure fn sched_ctx_decide_charge(
     delta UInt64,
 ) SchedChargeDecision
     ensures result != SchedChargeDecision.Charged
-    || (sched_ctx_state_valid(budget, period, consumed) && delta > 0.as(UInt64) && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget)
+    || (sched_ctx_state_valid(budget, period, consumed) && delta > 0u64 && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget)
 {
     if !sched_ctx_state_valid(budget, period, consumed)
         || budget > SCHED_MAX_TICKS
         || consumed > SCHED_MAX_TICKS
-        || !(delta > 0.as(UInt64))
+        || !(delta > 0u64)
     {
         SchedChargeDecision.InvalidCtx
     } else if delta > SCHED_MAX_TICKS || (consumed + delta) > budget {
@@ -89,7 +89,7 @@ pub pure fn sched_ctx_next_consumed(
     delta UInt64,
 ) UInt64
     requires sched_ctx_state_valid(budget, period, consumed)
-    requires delta > 0.as(UInt64) && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget
+    requires delta > 0u64 && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget
     ensures result <= budget && result == (consumed + delta)
 {
     consumed + delta
@@ -118,11 +118,11 @@ pub pure fn sched_ctx_attenuate_budget(
 ) UInt64
     requires sched_ctx_params_valid(parent_budget, parent_period)
     ensures result <= parent_budget
-    ensures result == 0.as(UInt64)
+    ensures result == 0u64
     || (req_period >= parent_period && req_period <= SCHED_MAX_TICKS && result <= req_budget && result <= req_period)
 {
-    if !(req_budget > 0.as(UInt64)) || req_period < parent_period || req_period > SCHED_MAX_TICKS {
-        0.as(UInt64)
+    if !(req_budget > 0u64) || req_period < parent_period || req_period > SCHED_MAX_TICKS {
+        0u64
     } else if req_budget <= parent_budget {
         req_budget
     } else {
@@ -194,18 +194,18 @@ impl SchedCtxTable {
             invariant c >= 0 && c <= 16
             decreases 16 - c
         {
-            arena.store(sched_ctx_word(c, 0), 0.as(UInt64))
-            arena.store(sched_ctx_word(c, 1), 0.as(UInt64))
-            arena.store(sched_ctx_word(c, 2), 0.as(UInt64))
-            arena.store(sched_ctx_word(c, 3), 0.as(UInt64))
-            arena.store(sched_ctx_word(c, 4), 0.as(UInt64))
+            arena.store(sched_ctx_word(c, 0), 0u64)
+            arena.store(sched_ctx_word(c, 1), 0u64)
+            arena.store(sched_ctx_word(c, 2), 0u64)
+            arena.store(sched_ctx_word(c, 3), 0u64)
+            arena.store(sched_ctx_word(c, 4), 0u64)
             c = c + 1
         }
     }
 
     @mem.no_heap
     pub fn is_valid(self, ctx_id SchedCtxId) Bool {
-        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 0)) != 0.as(UInt64)
+        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 0)) != 0u64
     }
 
     @mem.no_heap
@@ -235,14 +235,14 @@ impl SchedCtxTable {
         }
         let arena = self.arena()
         let idx = ctx_id.raw().as(Int)
-        if arena.load(sched_ctx_word(idx, 0)) != 0.as(UInt64) {
+        if arena.load(sched_ctx_word(idx, 0)) != 0u64 {
             return KernelErr.InvalidSlot
         }
-        arena.store(sched_ctx_word(idx, 0), 1.as(UInt64))
+        arena.store(sched_ctx_word(idx, 0), 1u64)
         arena.store(sched_ctx_word(idx, 1), budget)
         arena.store(sched_ctx_word(idx, 2), period)
-        arena.store(sched_ctx_word(idx, 3), 0.as(UInt64))
-        arena.store(sched_ctx_word(idx, 4), 0.as(UInt64))
+        arena.store(sched_ctx_word(idx, 3), 0u64)
+        arena.store(sched_ctx_word(idx, 4), 0u64)
         KernelErr.Ok
     }
 
@@ -251,7 +251,7 @@ impl SchedCtxTable {
     pub fn charge(self, ctx_id SchedCtxId, delta UInt64) KernelErr {
         let arena = self.arena()
         let idx = ctx_id.raw().as(Int)
-        if arena.load(sched_ctx_word(idx, 0)) == 0.as(UInt64) {
+        if arena.load(sched_ctx_word(idx, 0)) == 0u64 {
             return KernelErr.InvalidCap
         }
         let budget = arena.load(sched_ctx_word(idx, 1))
@@ -274,7 +274,7 @@ impl SchedCtxTable {
     pub fn refill(self, ctx_id SchedCtxId, elapsed UInt64) KernelErr {
         let arena = self.arena()
         let idx = ctx_id.raw().as(Int)
-        if arena.load(sched_ctx_word(idx, 0)) == 0.as(UInt64) {
+        if arena.load(sched_ctx_word(idx, 0)) == 0u64 {
             return KernelErr.InvalidCap
         }
         let budget = arena.load(sched_ctx_word(idx, 1))
@@ -283,8 +283,8 @@ impl SchedCtxTable {
             return KernelErr.WouldBlock
         }
         let refills = arena.load(sched_ctx_word(idx, 4))
-        arena.store(sched_ctx_word(idx, 3), 0.as(UInt64))
-        arena.store(sched_ctx_word(idx, 4), wrapping { refills + 1.as(UInt64) })
+        arena.store(sched_ctx_word(idx, 3), 0u64)
+        arena.store(sched_ctx_word(idx, 4), wrapping { refills + 1u64 })
         KernelErr.Ok
     }
 
@@ -303,10 +303,10 @@ impl SchedCtxTable {
         let arena = self.arena()
         let p_idx = parent_id.raw().as(Int)
         let c_idx = child_id.raw().as(Int)
-        if arena.load(sched_ctx_word(p_idx, 0)) == 0.as(UInt64) {
+        if arena.load(sched_ctx_word(p_idx, 0)) == 0u64 {
             return KernelErr.InvalidCap
         }
-        if arena.load(sched_ctx_word(c_idx, 0)) != 0.as(UInt64) {
+        if arena.load(sched_ctx_word(c_idx, 0)) != 0u64 {
             return KernelErr.InvalidSlot
         }
         let pb = arena.load(sched_ctx_word(p_idx, 1))
@@ -315,14 +315,14 @@ impl SchedCtxTable {
             return KernelErr.InvalidCap
         }
         let cb = sched_ctx_attenuate_budget(pb, pp, req_budget, req_period)
-        if cb == 0.as(UInt64) || !sched_ctx_attenuated_ok(pb, pp, cb, req_period) {
+        if cb == 0u64 || !sched_ctx_attenuated_ok(pb, pp, cb, req_period) {
             return KernelErr.PermDenied
         }
-        arena.store(sched_ctx_word(c_idx, 0), 1.as(UInt64))
+        arena.store(sched_ctx_word(c_idx, 0), 1u64)
         arena.store(sched_ctx_word(c_idx, 1), cb)
         arena.store(sched_ctx_word(c_idx, 2), req_period)
-        arena.store(sched_ctx_word(c_idx, 3), 0.as(UInt64))
-        arena.store(sched_ctx_word(c_idx, 4), 0.as(UInt64))
+        arena.store(sched_ctx_word(c_idx, 3), 0u64)
+        arena.store(sched_ctx_word(c_idx, 4), 0u64)
         KernelErr.Ok
     }
 }

@@ -16,14 +16,14 @@ import std.verify
 pub const ROMFS_BLOB Span[UInt8]
 
 pub const ROMFS_ASSET_COUNT Int = 4
-pub const ROMFS_ASSET_COUNT_U32 UInt32 = 4.as(UInt32)
-pub const ROMFS_BLOB_LEN UInt32 = 72.as(UInt32)
-pub const ROMFS_MAX_NAME_LEN UInt32 = 16.as(UInt32)
-pub const ROMFS_CHECKSUM_SEED UInt32 = 5381.as(UInt32)
+pub const ROMFS_ASSET_COUNT_U32 UInt32 = 4u32
+pub const ROMFS_BLOB_LEN UInt32 = 72u32
+pub const ROMFS_MAX_NAME_LEN UInt32 = 16u32
+pub const ROMFS_CHECKSUM_SEED UInt32 = 5381u32
 
 // Nominal zero-cost static asset handle with `where` bounds + auto-synthesized `RomAssetId.try_from` (D-54/D-64).
 @derive(Eq, Ord)
-pub type RomAssetId = UInt32 where self < 4.as(UInt32)
+pub type RomAssetId = UInt32 where self < 4u32
 
 // ============================================================================
 // Pure Formally Verified XIP Slice Bounds & Descriptor Table (`@verify.checkfree` + Lean 4)
@@ -32,9 +32,9 @@ pub type RomAssetId = UInt32 where self < 4.as(UInt32)
 @mem.no_heap
 @verify.checkfree
 pub pure fn romfs_asset_valid(raw_id UInt32) Bool
-    ensures result == (raw_id < 4.as(UInt32))
+    ensures result == (raw_id < 4u32)
 {
-    raw_id < 4.as(UInt32)
+    raw_id < 4u32
 }
 
 // Overflow-free 32-bit slice range validation (`off + slice_len <= total_len` without wrapping!).
@@ -60,64 +60,64 @@ pub pure fn romfs_slice_in_bounds(off UInt32, slice_len UInt32, total_len UInt32
 @mem.no_heap
 @verify.checkfree
 pub pure fn romfs_entry_name_off(id UInt32) UInt32
-    requires id < 4.as(UInt32)
-    ensures result < 72.as(UInt32)
+    requires id < 4u32
+    ensures result < 72u32
 {
-    if id == 0.as(UInt32) {
-        0.as(UInt32)
-    } else if id == 1.as(UInt32) {
-        20.as(UInt32)
-    } else if id == 2.as(UInt32) {
-        34.as(UInt32)
+    if id == 0u32 {
+        0u32
+    } else if id == 1u32 {
+        20u32
+    } else if id == 2u32 {
+        34u32
     } else {
-        56.as(UInt32)
+        56u32
     }
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn romfs_entry_name_len(id UInt32) UInt32
-    requires id < 4.as(UInt32)
-    ensures result >= 3.as(UInt32) && result <= 6.as(UInt32)
+    requires id < 4u32
+    ensures result >= 3u32 && result <= 6u32
 {
-    if id == 0.as(UInt32) {
-        6.as(UInt32)
+    if id == 0u32 {
+        6u32
     } else {
-        3.as(UInt32)
+        3u32
     }
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn romfs_entry_data_off(id UInt32) UInt32
-    requires id < 4.as(UInt32)
-    ensures result < 72.as(UInt32)
+    requires id < 4u32
+    ensures result < 72u32
 {
-    if id == 0.as(UInt32) {
-        6.as(UInt32)
-    } else if id == 1.as(UInt32) {
-        23.as(UInt32)
-    } else if id == 2.as(UInt32) {
-        37.as(UInt32)
+    if id == 0u32 {
+        6u32
+    } else if id == 1u32 {
+        23u32
+    } else if id == 2u32 {
+        37u32
     } else {
-        59.as(UInt32)
+        59u32
     }
 }
 
 @mem.no_heap
 @verify.checkfree
 pub pure fn romfs_entry_data_len(id UInt32) UInt32
-    requires id < 4.as(UInt32)
-    ensures result >= 11.as(UInt32) && result <= 19.as(UInt32)
+    requires id < 4u32
+    ensures result >= 11u32 && result <= 19u32
 {
-    if id == 0.as(UInt32) {
-        14.as(UInt32)
-    } else if id == 1.as(UInt32) {
-        11.as(UInt32)
-    } else if id == 2.as(UInt32) {
-        19.as(UInt32)
+    if id == 0u32 {
+        14u32
+    } else if id == 1u32 {
+        11u32
+    } else if id == 2u32 {
+        19u32
     } else {
-        13.as(UInt32)
+        13u32
     }
 }
 
@@ -127,16 +127,16 @@ pub pure fn romfs_entry_data_len(id UInt32) UInt32
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_all_entries_in_bounds")
 pub pure fn romfs_entry_bounds_ok(id UInt32) Bool
-    ensures result == (id < 4.as(UInt32)
-    && romfs_entry_name_len(id) > 0.as(UInt32)
-    && romfs_entry_data_len(id) > 0.as(UInt32)
+    ensures result == (id < 4u32
+    && romfs_entry_name_len(id) > 0u32
+    && romfs_entry_data_len(id) > 0u32
     && romfs_slice_in_bounds(romfs_entry_name_off(id), romfs_entry_name_len(id), ROMFS_BLOB_LEN)
     && romfs_slice_in_bounds(romfs_entry_data_off(id), romfs_entry_data_len(id), ROMFS_BLOB_LEN)
     && (romfs_entry_name_off(id) + romfs_entry_name_len(id)) <= romfs_entry_data_off(id))
 {
-    id < 4.as(UInt32)
-        && romfs_entry_name_len(id) > 0.as(UInt32)
-        && romfs_entry_data_len(id) > 0.as(UInt32)
+    id < 4u32
+        && romfs_entry_name_len(id) > 0u32
+        && romfs_entry_data_len(id) > 0u32
         && romfs_slice_in_bounds(romfs_entry_name_off(id), romfs_entry_name_len(id), ROMFS_BLOB_LEN)
         && romfs_slice_in_bounds(romfs_entry_data_off(id), romfs_entry_data_len(id), ROMFS_BLOB_LEN)
         && (romfs_entry_name_off(id) + romfs_entry_name_len(id)) <= romfs_entry_data_off(id)
@@ -147,8 +147,8 @@ pub pure fn romfs_entry_bounds_ok(id UInt32) Bool
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_byte_offset_in_bounds")
 pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
-    requires id < 4.as(UInt32) && rel_off < romfs_entry_data_len(id)
-    ensures result < 72.as(UInt32)
+    requires id < 4u32 && rel_off < romfs_entry_data_len(id)
+    ensures result < 72u32
 {
     romfs_entry_data_off(id) + rel_off
 }
@@ -158,8 +158,8 @@ pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_name_offset_in_bounds")
 pub pure fn romfs_name_byte_offset(id UInt32, rel_off UInt32) UInt32
-    requires id < 4.as(UInt32) && rel_off < romfs_entry_name_len(id)
-    ensures result < 72.as(UInt32)
+    requires id < 4u32 && rel_off < romfs_entry_name_len(id)
+    ensures result < 72u32
 {
     romfs_entry_name_off(id) + rel_off
 }
@@ -170,7 +170,7 @@ pub pure fn romfs_name_byte_offset(id UInt32, rel_off UInt32) UInt32
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_names_injective")
 pub pure fn romfs_read_byte_at(blob_idx UInt32) UInt8
-    requires blob_idx < 72.as(UInt32)
+    requires blob_idx < 72u32
 {
     ROMFS_BLOB[blob_idx.as(Int)]
 }
@@ -182,7 +182,7 @@ pub pure fn romfs_read_byte_at(blob_idx UInt32) UInt8
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_u32_sound")
 pub pure fn romfs_checksum_step(acc UInt32, b UInt8) UInt32 {
-    let mul32 = (acc.as(UInt64) * 33.as(UInt64)) & 0xFFFFFFFF.as(UInt64)
+    let mul32 = (acc.as(UInt64) * 33u64) & 0xFFFFFFFFu64
     (mul32 ^ b.as(UInt64)).as(UInt32)
 }
 
@@ -194,7 +194,7 @@ impl RomAssetId {
     @mem.no_heap
     @verify.checkfree
     pub pure fn blob_len() UInt32
-        ensures result == 72.as(UInt32)
+        ensures result == 72u32
     {
         ROMFS_BLOB.len().as(UInt32)
     }
@@ -203,7 +203,7 @@ impl RomAssetId {
     @verify.checkfree
     pub pure fn data_len(self) UInt32
         ensures result == romfs_entry_data_len(self.raw())
-        ensures result >= 11.as(UInt32) && result <= 19.as(UInt32)
+        ensures result >= 11u32 && result <= 19u32
     {
         romfs_entry_data_len(self.raw())
     }
@@ -212,7 +212,7 @@ impl RomAssetId {
     @verify.checkfree
     pub pure fn name_len(self) UInt32
         ensures result == romfs_entry_name_len(self.raw())
-        ensures result >= 3.as(UInt32) && result <= 6.as(UInt32)
+        ensures result >= 3u32 && result <= 6u32
     {
         romfs_entry_name_len(self.raw())
     }
@@ -238,14 +238,14 @@ impl RomAssetId {
     pub pure fn checksum(self) UInt32 {
         let n = romfs_entry_data_len(self.raw())
         var acc UInt32 = ROMFS_CHECKSUM_SEED
-        var i UInt32 = 0.as(UInt32)
+        var i UInt32 = 0u32
         while i < n
             invariant i <= n
             decreases n.as(Int) - i.as(Int)
         {
             let b = self.byte(i)
             acc = romfs_checksum_step(acc, b)
-            i = i + 1.as(UInt32)
+            i = i + 1u32
         }
         acc
     }
@@ -255,19 +255,19 @@ impl RomAssetId {
     @mem.no_heap
     pub fn matches_ptr(self, name_ptr Ptr[UInt8], name_len UInt32) Bool {
         let base = name_ptr.as(USize)
-        if base == 0.as(USize) {
+        if base == 0usize {
             return false
         }
         let expected_len = romfs_entry_name_len(self.raw())
         if name_len != expected_len {
             return false
         }
-        var i UInt32 = 0.as(UInt32)
+        var i UInt32 = 0u32
         while i < expected_len
             invariant i <= expected_len
             decreases expected_len.as(Int) - i.as(Int)
         {
-            var query_b UInt8 = 0.as(UInt8)
+            var query_b UInt8 = 0u8
             unsafe {
                 let p = wrapping { base + i.as(USize) }.as(Ptr[UInt8])
                 query_b = p.read()
@@ -275,7 +275,7 @@ impl RomAssetId {
             if query_b != self.name_byte(i) {
                 return false
             }
-            i = i + 1.as(UInt32)
+            i = i + 1u32
         }
         true
     }
@@ -287,19 +287,19 @@ impl RomAssetId {
     pub fn lookup_ptr(name_ptr Ptr[UInt8], name_len UInt32) Int
         ensures result >= -1 && result < 4
     {
-        if name_ptr.as(USize) == 0.as(USize) || name_len == 0.as(UInt32) || name_len > ROMFS_MAX_NAME_LEN {
+        if name_ptr.as(USize) == 0usize || name_len == 0u32 || name_len > ROMFS_MAX_NAME_LEN {
             return -1
         }
-        var idx UInt32 = 0.as(UInt32)
-        while idx < 4.as(UInt32)
-            invariant idx <= 4.as(UInt32)
+        var idx UInt32 = 0u32
+        while idx < 4u32
+            invariant idx <= 4u32
             decreases 4 - idx.as(Int)
         {
             let aid = RomAssetId.from(idx)
             if aid.matches_ptr(name_ptr, name_len) {
                 return idx.as(Int)
             }
-            idx = idx + 1.as(UInt32)
+            idx = idx + 1u32
         }
         -1
     }

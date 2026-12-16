@@ -95,9 +95,9 @@ impl StateMachine for RamfsPathSafetyState {
                     Err(ModelReject.Disabled)
                 } else {
                     // `/etc/motd` (len 9): leading `/` + valid ASCII step
-                    let len_ok = kernel.ramfs_path_len_ok(9.as(UInt64))
-                    let s0 = kernel.ramfs_path_step_safe(0.as(UInt64), 0.as(UInt8), 47.as(UInt8))
-                    let s1 = kernel.ramfs_path_step_safe(1.as(UInt64), 47.as(UInt8), 101.as(UInt8))
+                    let len_ok = kernel.ramfs_path_len_ok(9u64)
+                    let s0 = kernel.ramfs_path_step_safe(0u64, 0u8, 47u8)
+                    let s1 = kernel.ramfs_path_step_safe(1u64, 47u8, 101u8)
                     if len_ok && s0 && s1 {
                         Ok(RamfsPathSafetyState { ..self, valid_reads = self.valid_reads + 1 })
                     } else {
@@ -110,7 +110,7 @@ impl StateMachine for RamfsPathSafetyState {
                     Err(ModelReject.Disabled)
                 } else {
                     // `/etc/../kernel`: consecutive `.` (46, 46) MUST be rejected!
-                    let allowed = kernel.ramfs_path_step_safe(6.as(UInt64), 46.as(UInt8), 46.as(UInt8))
+                    let allowed = kernel.ramfs_path_step_safe(6u64, 46u8, 46u8)
                     if allowed {
                         Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
                     } else {
@@ -123,7 +123,7 @@ impl StateMachine for RamfsPathSafetyState {
                     Err(ModelReject.Disabled)
                 } else {
                     // KEEL-06: `/etc/./motd` single-dot segment (`/.` = 47, 46) MUST be rejected!
-                    let allowed = kernel.ramfs_path_step_safe(5.as(UInt64), 47.as(UInt8), 46.as(UInt8))
+                    let allowed = kernel.ramfs_path_step_safe(5u64, 47u8, 46u8)
                     if allowed {
                         Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
                     } else {
@@ -135,7 +135,7 @@ impl StateMachine for RamfsPathSafetyState {
                 if self.rejected_bad >= 4 {
                     Err(ModelReject.Disabled)
                 } else {
-                    let allowed = kernel.ramfs_path_step_safe(1.as(UInt64), 47.as(UInt8), 47.as(UInt8))
+                    let allowed = kernel.ramfs_path_step_safe(1u64, 47u8, 47u8)
                     if allowed {
                         Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
                     } else {
@@ -148,7 +148,7 @@ impl StateMachine for RamfsPathSafetyState {
                     Err(ModelReject.Disabled)
                 } else {
                     // Non-leading `/` at idx 0 (`e` = 101) MUST be rejected!
-                    let allowed = kernel.ramfs_path_step_safe(0.as(UInt64), 0.as(UInt8), 101.as(UInt8))
+                    let allowed = kernel.ramfs_path_step_safe(0u64, 0u8, 101u8)
                     if allowed {
                         Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
                     } else {
@@ -160,7 +160,7 @@ impl StateMachine for RamfsPathSafetyState {
                 if self.rejected_bad >= 4 {
                     Err(ModelReject.Disabled)
                 } else {
-                    let ok = kernel.ramfs_path_len_ok(65.as(UInt64))
+                    let ok = kernel.ramfs_path_len_ok(65u64)
                     if ok {
                         Ok(RamfsPathSafetyState { ..self, bounds_broken = true })
                     } else {
@@ -267,9 +267,9 @@ impl StateMachine for ShellSyscallIsolationState {
                 if self.parsed_lines >= 1 || self.halted_ok {
                     Err(ModelReject.Disabled)
                 } else {
-                    let clamped = kernel.shell_clamp_line_len(999.as(UInt64))
-                    let ok = kernel.shell_slice_in_bounds(4.as(UInt64), 12.as(UInt64), clamped)
-                    if clamped == 128.as(UInt64) && ok {
+                    let clamped = kernel.shell_clamp_line_len(999u64)
+                    let ok = kernel.shell_slice_in_bounds(4u64, 12u64, clamped)
+                    if clamped == 128u64 && ok {
                         Ok(ShellSyscallIsolationState { ..self, parsed_lines = self.parsed_lines + 1 })
                     } else {
                         Ok(ShellSyscallIsolationState { ..self, oob_slice = true })
@@ -282,11 +282,11 @@ impl StateMachine for ShellSyscallIsolationState {
                 } else {
                     // Hostile oversized length `0x100000` MUST be rejected by `copy_user_bounds_ok`!
                     let ok = kernel.copy_user_bounds_ok(
-                        0x80020000.as(UInt64),
-                        0x100000.as(UInt64),
-                        512.as(UInt64),
-                        0x80020000.as(UInt64),
-                        0x80024000.as(UInt64),
+                        0x80020000u64,
+                        0x100000u64,
+                        512u64,
+                        0x80020000u64,
+                        0x80024000u64,
                     )
                     if ok {
                         Ok(ShellSyscallIsolationState { ..self, oob_slice = true })
@@ -300,7 +300,7 @@ impl StateMachine for ShellSyscallIsolationState {
                     Err(ModelReject.Disabled)
                 } else {
                     // Power cap with RIGHT_READ only (missing RIGHT_GRANT) MUST be denied!
-                    let ok = kernel.syscall_halt_allowed(true, 7.as(UInt8), kernel.RIGHT_READ)
+                    let ok = kernel.syscall_halt_allowed(true, 7u8, kernel.RIGHT_READ)
                     if ok {
                         Ok(ShellSyscallIsolationState { ..self, unauth_halt = true })
                     } else {
@@ -312,7 +312,7 @@ impl StateMachine for ShellSyscallIsolationState {
                 if self.halted_ok {
                     Err(ModelReject.Disabled)
                 } else {
-                    let ok = kernel.syscall_halt_allowed(true, 7.as(UInt8), kernel.RIGHT_GRANT)
+                    let ok = kernel.syscall_halt_allowed(true, 7u8, kernel.RIGHT_GRANT)
                     if ok {
                         Ok(ShellSyscallIsolationState { ..self, halted_ok = true })
                     } else {
@@ -420,7 +420,7 @@ impl StateMachine for ExitOwnerIsolationState {
                     Err(ModelReject.Disabled)
                 } else {
                     // KEEL-01: `SYS_EXIT` returns `TRAP_RET_EXIT_TAG | code`, NEVER `TRAP_RET_HALT_TAG`!
-                    let exit_tag = kernel.TRAP_RET_EXIT_TAG | 42.as(UInt64)
+                    let exit_tag = kernel.TRAP_RET_EXIT_TAG | 42u64
                     if kernel.trap_ret_is_machine_halt(exit_tag) {
                         Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
                     } else {
@@ -433,7 +433,7 @@ impl StateMachine for ExitOwnerIsolationState {
                     Err(ModelReject.Disabled)
                 } else {
                     // KEEL-02: tid=1 attempting to invoke tid=2's slot MUST be denied by `cap_owner_matches`!
-                    if kernel.cap_owner_matches(2.as(UInt64), 1.as(UInt64)) {
+                    if kernel.cap_owner_matches(2u64, 1u64) {
                         Ok(ExitOwnerIsolationState { ..self, cap_stolen = true })
                     } else {
                         Ok(ExitOwnerIsolationState { ..self, blocked_cross = self.blocked_cross + 1 })
@@ -445,9 +445,9 @@ impl StateMachine for ExitOwnerIsolationState {
                     Err(ModelReject.Disabled)
                 } else {
                     // KEEL-02: `SYS_MEM_STATS (8)` / `SYS_PS_INFO (9)` / `SYS_CAP_INFO (10)` require RIGHT_READ!
-                    let ok8 = kernel.syscall_cap_allowed(8.as(UInt64), false, kernel.RIGHT_ALL)
-                    let ok9 = kernel.syscall_cap_allowed(9.as(UInt64), true, 0.as(UInt64))
-                    let ok10 = kernel.syscall_cap_allowed(10.as(UInt64), true, kernel.RIGHT_WRITE)
+                    let ok8 = kernel.syscall_cap_allowed(8u64, false, kernel.RIGHT_ALL)
+                    let ok9 = kernel.syscall_cap_allowed(9u64, true, 0u64)
+                    let ok10 = kernel.syscall_cap_allowed(10u64, true, kernel.RIGHT_WRITE)
                     if ok8 || ok9 || ok10 {
                         Ok(ExitOwnerIsolationState { ..self, cap_stolen = true })
                     } else {
@@ -459,8 +459,8 @@ impl StateMachine for ExitOwnerIsolationState {
                 if self.halted_with_cap {
                     Err(ModelReject.Disabled)
                 } else {
-                    let owner_ok = kernel.cap_owner_matches(1.as(UInt64), 1.as(UInt64))
-                    let cap_ok = kernel.syscall_halt_allowed(true, 7.as(UInt8), kernel.RIGHT_GRANT)
+                    let owner_ok = kernel.cap_owner_matches(1u64, 1u64)
+                    let cap_ok = kernel.syscall_halt_allowed(true, 7u8, kernel.RIGHT_GRANT)
                     let tag_ok = kernel.trap_ret_is_machine_halt(kernel.TRAP_RET_HALT_TAG)
                     if owner_ok && cap_ok && tag_ok {
                         Ok(ExitOwnerIsolationState { ..self, halted_with_cap = true })

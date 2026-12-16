@@ -202,10 +202,10 @@ impl ElfParsed {
         if n < 64 {
             return Err("ELF binary truncated (< 64 bytes)")
         }
-        if data.get(0) != 0x7F.as(UInt8)
-            || data.get(1) != 69.as(UInt8)
-            || data.get(2) != 76.as(UInt8)
-            || data.get(3) != 70.as(UInt8)
+        if data.get(0) != 0x7Fu8
+            || data.get(1) != 69u8
+            || data.get(2) != 76u8
+            || data.get(3) != 70u8
         {
             return Err("not an ELF binary (bad magic)")
         }
@@ -290,10 +290,10 @@ impl ElfParsed {
         if n < 52 {
             return Err("ELF32 binary truncated (< 52 bytes)")
         }
-        if data.get(0) != 0x7F.as(UInt8)
-            || data.get(1) != 69.as(UInt8)
-            || data.get(2) != 76.as(UInt8)
-            || data.get(3) != 70.as(UInt8)
+        if data.get(0) != 0x7Fu8
+            || data.get(1) != 69u8
+            || data.get(2) != 76u8
+            || data.get(3) != 70u8
         {
             return Err("not an ELF32 binary (bad magic)")
         }
@@ -352,7 +352,7 @@ impl ElfParsed {
         if shstr.sh_type != SHT_STRTAB || shstr.offset < 0 || shstr.size <= 0 || shstr.offset + shstr.size > n {
             return Err("FAIL-CLOSED: ELF32 .shstrtab is missing, wrong type, or out of bounds")
         }
-        if data.get(shstr.offset) != 0.as(UInt8) || data.get(shstr.offset + shstr.size - 1) != 0.as(UInt8) {
+        if data.get(shstr.offset) != 0u8 || data.get(shstr.offset + shstr.size - 1) != 0u8 {
             return Err("FAIL-CLOSED: ELF32 .shstrtab missing mandatory leading/trailing NUL terminator")
         }
         var named List[ElfSection] = []
@@ -446,7 +446,7 @@ impl ElfParsed {
             || strtab.offset + strtab.size > data.len() {
             return Err(f"FAIL-CLOSED: {path} malformed/out-of-bounds linked SHT_STRTAB (idx={sec.link})")
         }
-        if data.get(strtab.offset) != 0.as(UInt8) || data.get(strtab.offset + strtab.size - 1) != 0.as(UInt8) {
+        if data.get(strtab.offset) != 0u8 || data.get(strtab.offset + strtab.size - 1) != 0u8 {
             return Err(f"FAIL-CLOSED: {path} linked SHT_STRTAB missing mandatory leading/trailing NUL terminator")
         }
 
@@ -456,7 +456,7 @@ impl ElfParsed {
         }
         var z_i = 0
         while z_i < 16 {
-            if data.get(sec.offset + z_i) != 0.as(UInt8) {
+            if data.get(sec.offset + z_i) != 0u8 {
                 return Err(f"FAIL-CLOSED: {path} corrupt SHT_SYMTAB entry 0 (STN_UNDEF non-zero at byte {z_i})")
             }
             z_i = z_i + 1
@@ -905,7 +905,7 @@ fn audit_freestanding_object(
                     break
                 }
                 let r_info = data.read_u64_le(roff + 8)
-                let r_type = (r_info & 0xFFFFFFFF.as(UInt64)).as(Int)
+                let r_type = (r_info & 0xFFFFFFFFu64).as(Int)
                 if r_type == R_RISCV_HI20 {
                     return Err(f"FAIL-CLOSED DEF-68: {obj_path} emitted medlow R_RISCV_HI20 in `{sec.name}`")
                 }
@@ -1604,7 +1604,7 @@ fn run_mcu32_self_test() Result[Int, Text] {
     var b_null = Bytes.with_capacity(data_bytes.len())
     var k0 = 0
     while k0 < data_bytes.len() {
-        b_null.push(if k0 == sym_sec_off { 1.as(UInt8) } else { data_bytes.get(k0) })
+        b_null.push(if k0 == sym_sec_off { 1u8 } else { data_bytes.get(k0) })
         k0 = k0 + 1
     }
     let null_elf = f"{tmp}/rv32_bad_sym0.elf"
@@ -1622,7 +1622,7 @@ fn run_mcu32_self_test() Result[Int, Text] {
     var k1 = 0
     while k1 < data_bytes.len() {
         let in_sym1 = k1 >= sym_sec_off + 16 && k1 < sym_sec_off + 32
-        b_un.push(if in_sym1 { 0.as(UInt8) } else { data_bytes.get(k1) })
+        b_un.push(if in_sym1 { 0u8 } else { data_bytes.get(k1) })
         k1 = k1 + 1
     }
     let un_elf = f"{tmp}/rv32_unnamed_undef.elf"
@@ -1640,15 +1640,15 @@ fn run_mcu32_self_test() Result[Int, Text] {
     var k2 = 0
     while k2 < data_bytes.len() {
         let val = if k2 == sym_sec_off + 16 {
-            1.as(UInt8)
+            1u8
         } else if k2 == sym_sec_off + 17 || k2 == sym_sec_off + 18 || k2 == sym_sec_off + 19 {
-            0.as(UInt8)
+            0u8
         } else if k2 == sym_sec_off + 28 {
-            0x10.as(UInt8) // STB_GLOBAL | STT_NOTYPE
+            0x10u8 // STB_GLOBAL | STT_NOTYPE
         } else if k2 == sym_sec_off + 30 {
-            0xFF.as(UInt8) // st_shndx low byte = 255 (>= shnum)
+            0xFFu8 // st_shndx low byte = 255 (>= shnum)
         } else if k2 == sym_sec_off + 31 {
-            0x00.as(UInt8)
+            0x00u8
         } else {
             data_bytes.get(k2)
         }
@@ -1669,7 +1669,7 @@ fn run_mcu32_self_test() Result[Int, Text] {
     var b_st = Bytes.with_capacity(data_bytes.len())
     var k3 = 0
     while k3 < data_bytes.len() {
-        b_st.push(if k3 == str_sec_end { 65.as(UInt8) } else { data_bytes.get(k3) })
+        b_st.push(if k3 == str_sec_end { 65u8 } else { data_bytes.get(k3) })
         k3 = k3 + 1
     }
     let st_elf = f"{tmp}/rv32_bad_strtab.elf"

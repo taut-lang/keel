@@ -174,7 +174,7 @@ pub fn run_tty_passthrough(cmd Text) Int {
         unsafe { (buf.as(Int) + i).as(MutPtr[UInt8]).write(bytes.get(i)) }
         i = i + 1
     }
-    unsafe { (buf.as(Int) + n).as(MutPtr[UInt8]).write(0.as(UInt8)) }
+    unsafe { (buf.as(Int) + n).as(MutPtr[UInt8]).write(0u8) }
     let rc = unsafe { system(buf.as(Ptr[UInt8])).as(Int) }
     unsafe { mem.free(buf, n + 1) }
     rc

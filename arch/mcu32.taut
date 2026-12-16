@@ -63,38 +63,46 @@ pub record Rv32Mcause {
     interrupt UInt32: 1
 }
 
-pub const ARMV7M_MPU_AP_PRIV_RW UInt32 = 1.as(UInt32)
-pub const ARMV7M_MPU_AP_FULL_RW UInt32 = 3.as(UInt32)
-pub const ARMV7M_MPU_AP_PRIV_RO UInt32 = 5.as(UInt32)
-pub const ARMV7M_MPU_AP_FULL_RO UInt32 = 6.as(UInt32)
-pub const ARMV7M_MPU_XN_BIT UInt32 = 1.as(UInt32) << 28.as(UInt32)
-pub const ARMV7M_VTOR_ALIGN_MASK USize = 255.as(USize)
+pub const ARMV7M_MPU_AP_PRIV_RW UInt32 = 1u32
+pub const ARMV7M_MPU_AP_FULL_RW UInt32 = 3u32
+pub const ARMV7M_MPU_AP_PRIV_RO UInt32 = 5u32
+pub const ARMV7M_MPU_AP_FULL_RO UInt32 = 6u32
+pub const ARMV7M_MPU_XN_BIT UInt32 = 1u32 << 28u32
+pub const ARMV7M_VTOR_ALIGN_MASK USize = 255usize
 
-pub const RV32_MCAUSE_INT_BIT UInt32 = 1.as(UInt32) << 31.as(UInt32)
-pub const RV32_MCAUSE_INST_ACCESS UInt32 = 1.as(UInt32)
-pub const RV32_MCAUSE_ILLEGAL_INST UInt32 = 2.as(UInt32)
-pub const RV32_MCAUSE_LOAD_ACCESS UInt32 = 5.as(UInt32)
-pub const RV32_MCAUSE_STORE_ACCESS UInt32 = 7.as(UInt32)
-pub const RV32_MCAUSE_ECALL_U UInt32 = 8.as(UInt32)
-pub const RV32_MCAUSE_ECALL_M UInt32 = 11.as(UInt32)
-pub const RV32_MTVEC_ALIGN_MASK USize = 3.as(USize)
+pub const RV32_MCAUSE_INT_BIT UInt32 = 1u32 << 31u32
+pub const RV32_MCAUSE_INST_ACCESS UInt32 = 1u32
+pub const RV32_MCAUSE_ILLEGAL_INST UInt32 = 2u32
+pub const RV32_MCAUSE_LOAD_ACCESS UInt32 = 5u32
+pub const RV32_MCAUSE_STORE_ACCESS UInt32 = 7u32
+pub const RV32_MCAUSE_ECALL_U UInt32 = 8u32
+pub const RV32_MCAUSE_ECALL_M UInt32 = 11u32
+pub const RV32_MTVEC_ALIGN_MASK USize = 3usize
 
 // ============================================================================
 // Pure Formally Verified Cortex-M4 MPU & RV32 PMP Kernels (`@verify.checkfree` + Lean 4)
 // ============================================================================
 
-// Verifies ARMv7E-M `MPU_RASR` W^X safety: any writable AP (`AP < 4`, i.e., bit 26 == 0)
-// MUST have hardware `XN == 1` (bit 28 set) so SRAM / MMIO regions are NEVER executable!
+// Verifies ARMv7E-M `MPU_RASR` W^X safety:
+//   - Explicitly rejects reserved `AP = 0b100` (`4`, UNPREDICTABLE per ARMv7-M Table B3-15).
+//   - Valid read-only encodings are strictly `AP in {5 (Priv RO), 6 (Full RO), 7 (Full RO alias)}`.
+//   - Any writable or no-access AP (`AP in {0, 1, 2, 3}`) MUST have hardware `XN == 1` (bit 28 set)
+//     so SRAM / MMIO regions are NEVER executable!
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_rasr_wx_safe_sound")
 pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool
-    ensures result == ((((rasr >> 24.as(UInt32)) & 7.as(UInt32)) >= 4.as(UInt32)) || ((rasr & ARMV7M_MPU_XN_BIT) != 0.as(UInt32)))
+    ensures result == ((((rasr >> 24u32) & 7u32) != 4u32)
+    && ((((rasr >> 24u32) & 7u32) == 5u32)
+        || (((rasr >> 24u32) & 7u32) == 6u32)
+        || (((rasr >> 24u32) & 7u32) == 7u32)
+        || ((rasr & ARMV7M_MPU_XN_BIT) != 0u32)))
 {
-    let ap = (rasr >> 24.as(UInt32)) & 7.as(UInt32)
-    let is_ro = ap >= 4.as(UInt32)
-    let is_xn = (rasr & ARMV7M_MPU_XN_BIT) != 0.as(UInt32)
-    is_ro || is_xn
+    let ap = (rasr >> 24u32) & 7u32
+    let is_reserved = ap == 4u32
+    let is_ro = ap == 5u32 || ap == 6u32 || ap == 7u32
+    let is_xn = (rasr & ARMV7M_MPU_XN_BIT) != 0u32
+    !is_reserved && (is_ro || is_xn)
 }
 
 // Constructs a formally verified W^X-safe ARMv7E-M `MPU_RASR` region descriptor.
@@ -109,8 +117,8 @@ pub pure fn armv7m_mpu_make_rasr(
     unpriv Bool,
 ) UInt32
     requires !(writable && executable)
-    requires size_enc >= 4.as(UInt32) && size_enc <= 31.as(UInt32)
-    ensures (result & 1.as(UInt32)) == 1.as(UInt32)
+    requires size_enc >= 4u32 && size_enc <= 31u32
+    ensures (result & 1u32) == 1u32
     ensures armv7m_mpu_rasr_wx_safe(result)
 {
     let ap_val UInt32 = if writable {
@@ -118,21 +126,21 @@ pub pure fn armv7m_mpu_make_rasr(
     } else {
         if unpriv { ARMV7M_MPU_AP_FULL_RO } else { ARMV7M_MPU_AP_PRIV_RO }
     }
-    let xn_val UInt32 = if executable { 0.as(UInt32) } else { 1.as(UInt32) }
+    let xn_val UInt32 = if executable { 0u32 } else { 1u32 }
     let reg = Armv7mMpuRasr {
-        enable = 1.as(UInt32),
+        enable = 1u32,
         size_enc = size_enc,
-        res0 = 0.as(UInt32),
-        srd = 0.as(UInt32),
-        b = 0.as(UInt32),
-        c = 1.as(UInt32),
-        s = 0.as(UInt32),
-        tex = 0.as(UInt32),
-        res1 = 0.as(UInt32),
+        res0 = 0u32,
+        srd = 0u32,
+        b = 0u32,
+        c = 1u32,
+        s = 0u32,
+        tex = 0u32,
+        res1 = 0u32,
         ap = ap_val,
-        res2 = 0.as(UInt32),
+        res2 = 0u32,
         xn = xn_val,
-        res3 = 0.as(UInt32),
+        res3 = 0u32,
     }
     reg.raw()
 }
@@ -142,15 +150,15 @@ pub pure fn armv7m_mpu_make_rasr(
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_rbar_aligned")
 pub pure fn armv7m_mpu_make_rbar(base_addr UInt32, region UInt32, valid Bool) UInt32
-    requires (base_addr & 31.as(UInt32)) == 0.as(UInt32)
-    requires region < 8.as(UInt32)
-    ensures (result & 0xFFFFFFE0.as(UInt32)) == (base_addr & 0xFFFFFFE0.as(UInt32))
-    ensures (result & 15.as(UInt32)) == (region & 7.as(UInt32))
+    requires (base_addr & 31u32) == 0u32
+    requires region < 8u32
+    ensures (result & 0xFFFFFFE0u32) == (base_addr & 0xFFFFFFE0u32)
+    ensures (result & 15u32) == (region & 7u32)
 {
     let reg = Armv7mMpuRbar {
-        region = region & 7.as(UInt32),
-        valid = if valid { 1.as(UInt32) } else { 0.as(UInt32) },
-        addr_hi = base_addr >> 5.as(UInt32),
+        region = region & 7u32,
+        valid = if valid { 1u32 } else { 0u32 },
+        addr_hi = base_addr >> 5u32,
     }
     reg.raw()
 }
@@ -159,7 +167,7 @@ pub pure fn armv7m_mpu_make_rbar(base_addr UInt32, region UInt32, valid Bool) UI
 @mem.no_heap
 @verify.checkfree
 pub pure fn armv7m_vtor_aligned(vtor Mcu32Addr) Bool {
-    (vtor.raw() & ARMV7M_VTOR_ALIGN_MASK) == 0.as(USize)
+    (vtor.raw() & ARMV7M_VTOR_ALIGN_MASK) == 0usize
 }
 
 // Verifies RV32 `pmpcfg` W^X and forbids reserved `W=1, R=0` encoding.
@@ -167,12 +175,12 @@ pub pure fn armv7m_vtor_aligned(vtor Mcu32Addr) Bool {
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv32_pmp_cfg_wx_safe")
 pub pure fn rv32_pmp_cfg_wx_safe(cfg UInt32) Bool
-    ensures result == ((((cfg & 2.as(UInt32)) == 0.as(UInt32)) || ((cfg & 4.as(UInt32)) == 0.as(UInt32)))
-    && !(((cfg & 2.as(UInt32)) != 0.as(UInt32)) && ((cfg & 1.as(UInt32)) == 0.as(UInt32))))
+    ensures result == ((((cfg & 2u32) == 0u32) || ((cfg & 4u32) == 0u32))
+    && !(((cfg & 2u32) != 0u32) && ((cfg & 1u32) == 0u32)))
 {
-    let has_r = (cfg & 1.as(UInt32)) != 0.as(UInt32)
-    let has_w = (cfg & 2.as(UInt32)) != 0.as(UInt32)
-    let has_x = (cfg & 4.as(UInt32)) != 0.as(UInt32)
+    let has_r = (cfg & 1u32) != 0u32
+    let has_w = (cfg & 2u32) != 0u32
+    let has_x = (cfg & 4u32) != 0u32
     !(has_w && has_x) && !(has_w && !has_r)
 }
 
@@ -185,13 +193,13 @@ pub pure fn rv32_pmp_make_cfg(r Bool, w Bool, x Bool, napot Bool, locked Bool) U
     ensures rv32_pmp_cfg_wx_safe(result)
 {
     let reg = Rv32PmpCfg {
-        r = if r { 1.as(UInt32) } else { 0.as(UInt32) },
-        w = if w { 1.as(UInt32) } else { 0.as(UInt32) },
-        x = if x { 1.as(UInt32) } else { 0.as(UInt32) },
-        addr_mode = if napot { 3.as(UInt32) } else { 1.as(UInt32) },
-        res0 = 0.as(UInt32),
-        lock = if locked { 1.as(UInt32) } else { 0.as(UInt32) },
-        hi_pad = 0.as(UInt32),
+        r = if r { 1u32 } else { 0u32 },
+        w = if w { 1u32 } else { 0u32 },
+        x = if x { 1u32 } else { 0u32 },
+        addr_mode = if napot { 3u32 } else { 1u32 },
+        res0 = 0u32,
+        lock = if locked { 1u32 } else { 0u32 },
+        hi_pad = 0u32,
     }
     reg.raw()
 }
@@ -200,7 +208,7 @@ pub pure fn rv32_pmp_make_cfg(r Bool, w Bool, x Bool, napot Bool, locked Bool) U
 @mem.no_heap
 @verify.checkfree
 pub pure fn rv32_mtvec_aligned(mtvec Mcu32Addr) Bool {
-    (mtvec.raw() & RV32_MTVEC_ALIGN_MASK) == 0.as(USize)
+    (mtvec.raw() & RV32_MTVEC_ALIGN_MASK) == 0usize
 }
 
 // Formally verified RV32 `mcause` trap decoder.
@@ -208,10 +216,10 @@ pub pure fn rv32_mtvec_aligned(mtvec Mcu32Addr) Bool {
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv32_mcause_decode_sound")
 pub pure fn rv32_mcause_decode(mcause UInt32) ArchTrapKind
-    ensures (result == ArchTrapKind.Interrupt) == ((mcause & RV32_MCAUSE_INT_BIT) != 0.as(UInt32))
+    ensures (result == ArchTrapKind.Interrupt) == ((mcause & RV32_MCAUSE_INT_BIT) != 0u32)
     ensures (result == ArchTrapKind.Syscall) == (mcause == RV32_MCAUSE_ECALL_U || mcause == RV32_MCAUSE_ECALL_M)
 {
-    if (mcause & RV32_MCAUSE_INT_BIT) != 0.as(UInt32) {
+    if (mcause & RV32_MCAUSE_INT_BIT) != 0u32 {
         ArchTrapKind.Interrupt
     } else if mcause == RV32_MCAUSE_ECALL_U || mcause == RV32_MCAUSE_ECALL_M {
         ArchTrapKind.Syscall
@@ -229,7 +237,7 @@ impl Armv7mMpuRasr {
     @mem.no_heap
     @verify.checkfree
     pub pure fn flash_rx(size_enc UInt32) UInt32
-        requires size_enc >= 4.as(UInt32) && size_enc <= 31.as(UInt32)
+        requires size_enc >= 4u32 && size_enc <= 31u32
         ensures armv7m_mpu_rasr_wx_safe(result)
     {
         armv7m_mpu_make_rasr(size_enc, false, true, false)
@@ -238,7 +246,7 @@ impl Armv7mMpuRasr {
     @mem.no_heap
     @verify.checkfree
     pub pure fn sram_rw_nx(size_enc UInt32) UInt32
-        requires size_enc >= 4.as(UInt32) && size_enc <= 31.as(UInt32)
+        requires size_enc >= 4u32 && size_enc <= 31u32
         ensures armv7m_mpu_rasr_wx_safe(result)
     {
         armv7m_mpu_make_rasr(size_enc, true, false, false)

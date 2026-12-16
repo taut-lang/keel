@@ -51,20 +51,24 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
-    if cause == RV64_SCAUSE_ECALL_U { 4.as(UInt64) } else { 0.as(UInt64) }
+    if cause == RV64_SCAUSE_ECALL_U { 4u64 } else { 0u64 }
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let root = sv39_build_boot_tables(info)
-    if root.raw() == 0.as(USize) {
-        return 0.as(UInt64)
+    let root_pa = root.raw().as(UInt64)
+    if root_pa == 0u64
+        || (root_pa & 4095u64) != 0u64
+        || root_pa > SV39_PA_MAX
+    {
+        return 0u64
     }
-    let satp_req = rv64_satp_make_sv39(root.as_u64(), 0.as(UInt64))
+    let satp_req = rv64_satp_make_sv39(root_pa, 0u64)
     let satp = unsafe { keel_arch_enable_mmu(satp_req) }
     if !rv64_satp_is_sv39(satp) {
-        return 0.as(UInt64)
+        return 0u64
     }
     satp
 }
@@ -101,6 +105,12 @@ pub fn arch_enter_user_check_abi(
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    if tf.raw() == 0usize
+        || (tf.raw() & 7usize) != 0usize
+        || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
+    {
+        return
+    }
     let off = RV64_TF_SSTATUS_OFF.as(USize)
     let saved = tf.load_word_at(off)
     tf.store_word_at(off, rv64_sstatus_sanitize_return(saved))
@@ -110,7 +120,7 @@ pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
 @mem.no_heap
 pub fn arch_read_user_u8(addr USize) UInt8 {
     let v = unsafe { keel_arch_read_user_u8(addr.as(UInt64)) }
-    (v & 255.as(UInt64)).as(UInt8)
+    (v & 255u64).as(UInt8)
 }
 
 @target(os = "freestanding", arch = "riscv64")
@@ -169,21 +179,21 @@ extern "C" fn keel_arch_write_user_u8(addr UInt64, val UInt64)
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
-    ((cause >> 26.as(UInt64)) & 63.as(UInt64)) == A64_ESR_EC_SVC64
+    ((cause >> 26u64) & 63u64) == A64_ESR_EC_SVC64
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
-    0.as(UInt64)
+    0u64
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let root = a64_build_boot_tables(info)
-    if root.raw() == 0.as(USize) {
-        return 0.as(UInt64)
+    if root.raw() == 0usize {
+        return 0u64
     }
     let mmfr0 = unsafe { keel_arch_read_mmfr0() }
     let mair = A64MairEl1.keel_default()
@@ -191,7 +201,7 @@ pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let sctlr_mask = A64SctlrEl1.mmu_wxn_mask()
     let sctlr = unsafe { keel_arch_enable_mmu(root.as_u64(), mair, tcr, sctlr_mask) }
     if !a64_sctlr_has_mmu_and_wxn(sctlr) {
-        return 0.as(UInt64)
+        return 0u64
     }
     sctlr
 }
@@ -226,6 +236,12 @@ pub fn arch_enter_user_check_abi(
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    if tf.raw() == 0usize
+        || (tf.raw() & 7usize) != 0usize
+        || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
+    {
+        return
+    }
     let off = A64_TF_SPSR_OFF.as(USize)
     let saved = tf.load_word_at(off)
     tf.store_word_at(off, a64_spsr_sanitize_el0(saved))
@@ -235,7 +251,7 @@ pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
 @mem.no_heap
 pub fn arch_read_user_u8(addr USize) UInt8 {
     let v = unsafe { keel_arch_read_user_u8(addr.as(UInt64)) }
-    (v & 255.as(UInt64)).as(UInt8)
+    (v & 255u64).as(UInt8)
 }
 
 @target(os = "freestanding", arch = "aarch64")
@@ -276,9 +292,9 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
     if a64_esr_is_svc64(cause) {
-        0.as(UInt64)
+        0u64
     } else {
-        4.as(UInt64)
+        4u64
     }
 }
 
@@ -286,10 +302,14 @@ pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
 @mem.no_heap
 pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let root = sv39_build_boot_tables(info)
-    if root.raw() == 0.as(USize) {
-        0.as(UInt64)
+    let root_pa = root.raw().as(UInt64)
+    if root_pa == 0u64
+        || (root_pa & 4095u64) != 0u64
+        || root_pa > SV39_PA_MAX
+    {
+        0u64
     } else {
-        rv64_satp_make_sv39(root.as_u64(), 0.as(UInt64))
+        rv64_satp_make_sv39(root_pa, 0u64)
     }
 }
 
@@ -313,9 +333,9 @@ pub fn arch_enter_user_check_abi(
     discard user_entry
     discard user_sp
     discard user_scratch
-    if out_ok_ptr != 0.as(USize) {
+    if out_ok_ptr != 0usize {
         unsafe {
-            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1.as(UInt64))
+            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1u64)
         }
     }
     TRAP_RET_HALT_TAG
@@ -370,9 +390,9 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
     if a64_esr_is_svc64(cause) {
-        0.as(UInt64)
+        0u64
     } else {
-        4.as(UInt64)
+        4u64
     }
 }
 
@@ -380,10 +400,14 @@ pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
 @mem.no_heap
 pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let root = sv39_build_boot_tables(info)
-    if root.raw() == 0.as(USize) {
-        0.as(UInt64)
+    let root_pa = root.raw().as(UInt64)
+    if root_pa == 0u64
+        || (root_pa & 4095u64) != 0u64
+        || root_pa > SV39_PA_MAX
+    {
+        0u64
     } else {
-        rv64_satp_make_sv39(root.as_u64(), 0.as(UInt64))
+        rv64_satp_make_sv39(root_pa, 0u64)
     }
 }
 
@@ -407,9 +431,9 @@ pub fn arch_enter_user_check_abi(
     discard user_entry
     discard user_sp
     discard user_scratch
-    if out_ok_ptr != 0.as(USize) {
+    if out_ok_ptr != 0usize {
         unsafe {
-            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1.as(UInt64))
+            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1u64)
         }
     }
     TRAP_RET_HALT_TAG

@@ -10,10 +10,14 @@ import std.mem
 extern "C" fn calloc(nmemb UInt64, size UInt64) USize
 extern "C" fn free(ptr USize)
 
-fn alloc_words(n UInt64) USize {
-    unsafe {
-        calloc(n, 8.as(UInt64))
-    }
+fn alloc_words(n UInt64) USize
+    ensures result != 0usize
+    ensures (result & 7usize) == 0usize
+    ensures result <= kernel.ARCH_CANONICAL_ADDR_MAX - 4096usize
+{
+    let p = unsafe { calloc(n, 8u64) }
+    assert p != 0usize && (p & 7usize) == 0usize && p <= kernel.ARCH_CANONICAL_ADDR_MAX - 4096usize
+    p
 }
 
 fn free_buf(base USize) {
@@ -23,7 +27,7 @@ fn free_buf(base USize) {
 }
 
 fn align_up_4k(addr USize) USize {
-    wrapping { (addr + 4095.as(USize)) & (~4095.as(USize)) }
+    wrapping { (addr + 4095usize) & (~4095usize) }
 }
 
 fn populate_synth_boot_info(
@@ -36,167 +40,171 @@ fn populate_synth_boot_info(
     user_ro_end USize,
     user_data_start USize,
     user_data_end USize,
-) {
+)
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= kernel.ARCH_CANONICAL_ADDR_MAX - 192usize
+{
     info.store_addr(kernel.BOOT_KMEM_BASE, kmem)
     info.store_addr(kernel.BOOT_KMEM_BYTES, kmem_bytes)
     info.store_addr(kernel.BOOT_PT_BASE, pt_pool)
     info.store(kernel.BOOT_KTEXT_START, base_va)
-    info.store(kernel.BOOT_KTEXT_END, wrapping { base_va + 16384.as(UInt64) })
-    info.store(kernel.BOOT_KRO_START, wrapping { base_va + 16384.as(UInt64) })
-    info.store(kernel.BOOT_KRO_END, wrapping { base_va + 20480.as(UInt64) })
-    info.store(kernel.BOOT_UTEXT_START, wrapping { base_va + 20480.as(UInt64) })
-    info.store(kernel.BOOT_UTEXT_END, wrapping { base_va + 24576.as(UInt64) })
+    info.store(kernel.BOOT_KTEXT_END, wrapping { base_va + 16384u64 })
+    info.store(kernel.BOOT_KRO_START, wrapping { base_va + 16384u64 })
+    info.store(kernel.BOOT_KRO_END, wrapping { base_va + 20480u64 })
+    info.store(kernel.BOOT_UTEXT_START, wrapping { base_va + 20480u64 })
+    info.store(kernel.BOOT_UTEXT_END, wrapping { base_va + 24576u64 })
     info.store_addr(kernel.BOOT_URO_START, user_ro_start)
     info.store_addr(kernel.BOOT_URO_END, user_ro_end)
-    info.store(kernel.BOOT_KDATA_START, wrapping { base_va + 28672.as(UInt64) })
-    info.store(kernel.BOOT_KDATA_END, wrapping { base_va + 65536.as(UInt64) })
+    info.store(kernel.BOOT_KDATA_START, wrapping { base_va + 28672u64 })
+    info.store(kernel.BOOT_KDATA_END, wrapping { base_va + 65536u64 })
     info.store_addr(kernel.BOOT_UDATA_START, user_data_start)
     info.store_addr(kernel.BOOT_UDATA_END, user_data_end)
-    info.store(kernel.BOOT_USER_ENTRY, wrapping { base_va + 20480.as(UInt64) })
+    info.store(kernel.BOOT_USER_ENTRY, wrapping { base_va + 20480u64 })
     info.store_addr(kernel.BOOT_USER_SP, user_data_end)
-    info.store(kernel.BOOT_ACTIVE_TID, 1.as(UInt64))
-    info.store(kernel.BOOT_KSTACK_GUARD, 0.as(UInt64))
-    info.store(kernel.BOOT_USTACK_GUARD, 0.as(UInt64))
+    info.store(kernel.BOOT_ACTIVE_TID, 1u64)
+    info.store(kernel.BOOT_KSTACK_GUARD, 0u64)
+    info.store(kernel.BOOT_USTACK_GUARD, 0u64)
     info.store_addr(kernel.BOOT_USER_SCRATCH, user_data_start)
-    info.store(kernel.BOOT_FRAME_POOL_START, 0.as(UInt64))
-    info.store(kernel.BOOT_FRAME_POOL_END, 0.as(UInt64))
+    info.store(kernel.BOOT_FRAME_POOL_START, 0u64)
+    info.store(kernel.BOOT_FRAME_POOL_END, 0u64)
     info.store_addr(kernel.BOOT_USER_SCRATCH_END, user_data_end)
 }
 
 @test
 fn test_m3_sched_ctx_budget_exhaustion_refill_and_monotonic_delegation() {
-    let kmem_raw = alloc_words(1024.as(UInt64))
+    let kmem_raw = alloc_words(1024u64)
     let arena = core.KernelArena.from_addr(kmem_raw)
     let sched = core.SchedCtxTable.from_arena(arena)
     sched.init_all()
 
-    let root_id = core.SchedCtxId.from(1.as(UInt64))
-    let child_id = core.SchedCtxId.from(2.as(UInt64))
-    let grand_id = core.SchedCtxId.from(3.as(UInt64))
+    let root_id = core.SchedCtxId.from(1u64)
+    let child_id = core.SchedCtxId.from(2u64)
+    let grand_id = core.SchedCtxId.from(3u64)
 
-    assert !core.sched_ctx_params_valid(0.as(UInt64), 100.as(UInt64))
-    assert !core.sched_ctx_params_valid(101.as(UInt64), 100.as(UInt64))
-    assert !core.sched_ctx_params_valid(10.as(UInt64), 0x40000000.as(UInt64))
-    assert sched.create(root_id, 101.as(UInt64), 100.as(UInt64)).tag() == core.KernelErr.PermDenied.tag()
+    assert !core.sched_ctx_params_valid(0u64, 100u64)
+    assert !core.sched_ctx_params_valid(101u64, 100u64)
+    assert !core.sched_ctx_params_valid(10u64, 0x40000000u64)
+    assert sched.create(root_id, 101u64, 100u64).tag() == core.KernelErr.PermDenied.tag()
 
-    assert sched.create(root_id, 100.as(UInt64), 1000.as(UInt64)).tag() == core.KernelErr.Ok.tag()
+    assert sched.create(root_id, 100u64, 1000u64).tag() == core.KernelErr.Ok.tag()
     assert sched.is_valid(root_id)
-    assert sched.get_budget(root_id) == 100.as(UInt64)
-    assert sched.get_period(root_id) == 1000.as(UInt64)
-    assert sched.get_consumed(root_id) == 0.as(UInt64)
+    assert sched.get_budget(root_id) == 100u64
+    assert sched.get_period(root_id) == 1000u64
+    assert sched.get_consumed(root_id) == 0u64
 
-    assert sched.charge(root_id, 60.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-    assert sched.charge(root_id, 40.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-    assert sched.get_consumed(root_id) == 100.as(UInt64)
-    assert sched.charge(root_id, 1.as(UInt64)).tag() == core.KernelErr.BudgetExhausted.tag()
-    assert sched.get_consumed(root_id) == 100.as(UInt64)
+    assert sched.charge(root_id, 60u64).tag() == core.KernelErr.Ok.tag()
+    assert sched.charge(root_id, 40u64).tag() == core.KernelErr.Ok.tag()
+    assert sched.get_consumed(root_id) == 100u64
+    assert sched.charge(root_id, 1u64).tag() == core.KernelErr.BudgetExhausted.tag()
+    assert sched.get_consumed(root_id) == 100u64
 
-    assert sched.refill(root_id, 999.as(UInt64)).tag() == core.KernelErr.WouldBlock.tag()
-    assert sched.refill(root_id, 1000.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-    assert sched.get_consumed(root_id) == 0.as(UInt64)
-    assert sched.get_refills(root_id) == 1.as(UInt64)
+    assert sched.refill(root_id, 999u64).tag() == core.KernelErr.WouldBlock.tag()
+    assert sched.refill(root_id, 1000u64).tag() == core.KernelErr.Ok.tag()
+    assert sched.get_consumed(root_id) == 0u64
+    assert sched.get_refills(root_id) == 1u64
 
-    assert sched.derive(root_id, child_id, 50.as(UInt64), 500.as(UInt64)).tag() == core.KernelErr.PermDenied.tag()
-    assert sched.derive(root_id, child_id, 250.as(UInt64), 2000.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-    assert sched.get_budget(child_id) == 100.as(UInt64)
-    assert sched.get_period(child_id) == 2000.as(UInt64)
-    assert core.sched_ctx_attenuated_ok(100.as(UInt64), 1000.as(UInt64), 100.as(UInt64), 2000.as(UInt64))
+    assert sched.derive(root_id, child_id, 50u64, 500u64).tag() == core.KernelErr.PermDenied.tag()
+    assert sched.derive(root_id, child_id, 250u64, 2000u64).tag() == core.KernelErr.Ok.tag()
+    assert sched.get_budget(child_id) == 100u64
+    assert sched.get_period(child_id) == 2000u64
+    assert core.sched_ctx_attenuated_ok(100u64, 1000u64, 100u64, 2000u64)
 
-    assert sched.derive(child_id, grand_id, 40.as(UInt64), 4000.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-    assert core.sched_ctx_attenuated_ok(100.as(UInt64), 1000.as(UInt64), 40.as(UInt64), 4000.as(UInt64))
+    assert sched.derive(child_id, grand_id, 40u64, 4000u64).tag() == core.KernelErr.Ok.tag()
+    assert core.sched_ctx_attenuated_ok(100u64, 1000u64, 40u64, 4000u64)
 
     free_buf(kmem_raw)
 }
 
 @test
 fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
-    let kmem_raw = alloc_words(1024.as(UInt64))
+    let kmem_raw = alloc_words(1024u64)
     let arena = core.KernelArena.from_addr(kmem_raw)
     let rings = core.SharedRingArena.from_arena(arena)
 
-    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFC.as(UInt64))).tag() == core.KernelErr.Ok.tag()
-    assert rings.len(core.RING_SQ_OFF) == 0.as(UInt64)
+    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFCu64)).tag() == core.KernelErr.Ok.tag()
+    assert rings.len(core.RING_SQ_OFF) == 0u64
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
 
-    var i UInt64 = 0.as(UInt64)
-    while i < 16.as(UInt64)
-        invariant i <= 16.as(UInt64)
+    var i UInt64 = 0u64
+    while i < 16u64
+        invariant i <= 16u64
         decreases 16 - i.as(Int)
     {
-        assert rings.push(core.RING_SQ_OFF, i + 1000.as(UInt64), i * 13.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-        i = i + 1.as(UInt64)
+        assert rings.push(core.RING_SQ_OFF, i + 1000u64, i * 13u64).tag() == core.KernelErr.Ok.tag()
+        i = i + 1u64
     }
-    assert rings.len(core.RING_SQ_OFF) == 16.as(UInt64)
-    assert rings.get_tail(core.RING_SQ_OFF).raw() == 0x10000000C.as(UInt64)
-    assert rings.get_tail(core.RING_SQ_OFF).gen32() == 1.as(UInt64)
-    assert rings.get_tail(core.RING_SQ_OFF).pos32() == 0x0000000C.as(UInt64)
-    assert rings.push(core.RING_SQ_OFF, 777.as(UInt64), 888.as(UInt64)).tag() == core.KernelErr.RingFull.tag()
+    assert rings.len(core.RING_SQ_OFF) == 16u64
+    assert rings.get_tail(core.RING_SQ_OFF).raw() == 0x10000000Cu64
+    assert rings.get_tail(core.RING_SQ_OFF).gen32() == 1u64
+    assert rings.get_tail(core.RING_SQ_OFF).pos32() == 0x0000000Cu64
+    assert rings.push(core.RING_SQ_OFF, 777u64, 888u64).tag() == core.KernelErr.RingFull.tag()
 
-    var j UInt64 = 0.as(UInt64)
-    while j < 16.as(UInt64)
-        invariant j <= 16.as(UInt64)
+    var j UInt64 = 0u64
+    while j < 16u64
+        invariant j <= 16u64
         decreases 16 - j.as(Int)
     {
-        assert rings.peek(core.RING_SQ_OFF, 0) == (j + 1000.as(UInt64))
-        assert rings.peek(core.RING_SQ_OFF, 1) == (j * 13.as(UInt64))
+        assert rings.peek(core.RING_SQ_OFF, 0) == (j + 1000u64)
+        assert rings.peek(core.RING_SQ_OFF, 1) == (j * 13u64)
         assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-        j = j + 1.as(UInt64)
+        j = j + 1u64
     }
-    assert rings.len(core.RING_SQ_OFF) == 0.as(UInt64)
-    assert rings.get_head(core.RING_SQ_OFF).raw() == 0x10000000C.as(UInt64)
-    assert rings.get_head(core.RING_SQ_OFF).gen32() == 1.as(UInt64)
-    assert rings.get_head(core.RING_SQ_OFF).pos32() == 0x0000000C.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 0u64
+    assert rings.get_head(core.RING_SQ_OFF).raw() == 0x10000000Cu64
+    assert rings.get_head(core.RING_SQ_OFF).gen32() == 1u64
+    assert rings.get_head(core.RING_SQ_OFF).pos32() == 0x0000000Cu64
 
-    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFF.as(UInt64))).tag() == core.KernelErr.Ok.tag()
+    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFFu64)).tag() == core.KernelErr.Ok.tag()
     let c0 = rings.mpsc_try_claim(core.RING_SQ_OFF)
     let c1 = rings.mpsc_try_claim(core.RING_SQ_OFF)
-    assert c0 == 0xFFFFFFFF.as(UInt64)
-    assert c1 == 0x100000000.as(UInt64)
-    assert core.ring_gen32(c0) == 0.as(UInt64)
-    assert core.ring_gen32(c1) == 1.as(UInt64)
-    assert core.ring_pos32(c0) == 0xFFFFFFFF.as(UInt64)
-    assert core.ring_pos32(c1) == 0.as(UInt64)
+    assert c0 == 0xFFFFFFFFu64
+    assert c1 == 0x100000000u64
+    assert core.ring_gen32(c0) == 0u64
+    assert core.ring_gen32(c1) == 1u64
+    assert core.ring_pos32(c0) == 0xFFFFFFFFu64
+    assert core.ring_pos32(c1) == 0u64
     assert c0 != c1
     assert core.RingIdx.from(c0).slot() != core.RingIdx.from(c1).slot()
-    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0x100000001.as(UInt64)
-    assert rings.push(core.RING_SQ_OFF, 0x9999.as(UInt64), 0x8888.as(UInt64)).tag() == core.KernelErr.WouldBlock.tag()
-    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0x100000001.as(UInt64)
-    assert rings.len(core.RING_SQ_OFF) == 0.as(UInt64)
+    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0x100000001u64
+    assert rings.push(core.RING_SQ_OFF, 0x9999u64, 0x8888u64).tag() == core.KernelErr.WouldBlock.tag()
+    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0x100000001u64
+    assert rings.len(core.RING_SQ_OFF) == 0u64
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
     assert rings.mpsc_write_slot(
         core.RING_SQ_OFF,
         c1,
-        0xBB01.as(UInt64),
-        0x2222.as(UInt64)
+        0xBB01u64,
+        0x2222u64
     ).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_write_slot(
         core.RING_SQ_OFF,
         c0,
-        0xAA00.as(UInt64),
-        0x1111.as(UInt64)
+        0xAA00u64,
+        0x1111u64
     ).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, c1).tag() == core.KernelErr.WouldBlock.tag()
-    assert rings.len(core.RING_SQ_OFF) == 0.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 0u64
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, c0).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, c1).tag() == core.KernelErr.Ok.tag()
-    assert rings.len(core.RING_SQ_OFF) == 2.as(UInt64)
-    assert rings.push(core.RING_SQ_OFF, 0xCC02.as(UInt64), 0x3333.as(UInt64)).tag() == core.KernelErr.Ok.tag()
-    assert rings.len(core.RING_SQ_OFF) == 3.as(UInt64)
-    assert rings.peek(core.RING_SQ_OFF, 0) == 0xAA00.as(UInt64)
-    assert rings.peek(core.RING_SQ_OFF, 1) == 0x1111.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 2u64
+    assert rings.push(core.RING_SQ_OFF, 0xCC02u64, 0x3333u64).tag() == core.KernelErr.Ok.tag()
+    assert rings.len(core.RING_SQ_OFF) == 3u64
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0xAA00u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0x1111u64
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    assert rings.peek(core.RING_SQ_OFF, 0) == 0xBB01.as(UInt64)
-    assert rings.peek(core.RING_SQ_OFF, 1) == 0x2222.as(UInt64)
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0xBB01u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0x2222u64
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    assert rings.peek(core.RING_SQ_OFF, 0) == 0xCC02.as(UInt64)
-    assert rings.peek(core.RING_SQ_OFF, 1) == 0x3333.as(UInt64)
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0xCC02u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0x3333u64
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    assert rings.len(core.RING_SQ_OFF) == 0.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 0u64
 
-    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFE.as(UInt64))).tag() == core.KernelErr.Ok.tag()
-    var extra UInt64 = 0.as(UInt64)
-    while extra < 16.as(UInt64)
-        invariant extra <= 16.as(UInt64)
+    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFEu64)).tag() == core.KernelErr.Ok.tag()
+    var extra UInt64 = 0u64
+    while extra < 16u64
+        invariant extra <= 16u64
         decreases 16 - extra.as(Int)
     {
         let ck = rings.mpsc_try_claim(core.RING_SQ_OFF)
@@ -204,264 +212,264 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
         assert rings.mpsc_write_slot(
             core.RING_SQ_OFF,
             ck,
-            0xDD00.as(UInt64) + extra,
+            0xDD00u64 + extra,
             extra
         ).tag() == core.KernelErr.Ok.tag()
-        extra = extra + 1.as(UInt64)
+        extra = extra + 1u64
     }
     assert rings.mpsc_try_claim(core.RING_SQ_OFF) == core.RING_CLAIM_NONE
-    assert rings.push(core.RING_SQ_OFF, 0xDEAD.as(UInt64), 0xBEEF.as(UInt64)).tag() == core.KernelErr.RingFull.tag()
+    assert rings.push(core.RING_SQ_OFF, 0xDEADu64, 0xBEEFu64).tag() == core.KernelErr.RingFull.tag()
 
-    assert core.ring_mpsc_can_claim(0xFFFFFFFE.as(UInt64), 0.as(UInt64), 1.as(UInt64))
-    assert !core.ring_mpsc_can_claim(0xFFFFFFF0.as(UInt64), 0.as(UInt64), 0.as(UInt64))
+    assert core.ring_mpsc_can_claim(0xFFFFFFFEu64, 0u64, 1u64)
+    assert !core.ring_mpsc_can_claim(0xFFFFFFF0u64, 0u64, 0u64)
 
     rings.init_sq_cq()
-    assert rings.push(core.RING_SQ_OFF, 0x4B33.as(UInt64), 0x1234.as(UInt64)).tag() == core.KernelErr.Ok.tag()
+    assert rings.push(core.RING_SQ_OFF, 0x4B33u64, 0x1234u64).tag() == core.KernelErr.Ok.tag()
     let cq_pending = rings.mpsc_try_claim(core.RING_CQ_OFF)
-    assert cq_pending == 0.as(UInt64)
+    assert cq_pending == 0u64
     assert rings.process_sq_to_cq_one().tag() == core.KernelErr.WouldBlock.tag()
-    assert rings.len(core.RING_SQ_OFF) == 1.as(UInt64)
-    assert rings.get_claim_tail(core.RING_CQ_OFF).raw() == 1.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 1u64
+    assert rings.get_claim_tail(core.RING_CQ_OFF).raw() == 1u64
     assert rings.mpsc_write_slot(
         core.RING_CQ_OFF,
         cq_pending,
-        0x7777.as(UInt64),
-        0x6666.as(UInt64)
+        0x7777u64,
+        0x6666u64
     ).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_try_publish(core.RING_CQ_OFF, cq_pending).tag() == core.KernelErr.Ok.tag()
-    var cf UInt64 = 1.as(UInt64)
-    while cf < 16.as(UInt64)
-        invariant cf >= 1.as(UInt64) && cf <= 16.as(UInt64)
+    var cf UInt64 = 1u64
+    while cf < 16u64
+        invariant cf >= 1u64 && cf <= 16u64
         decreases 16 - cf.as(Int)
     {
         assert rings.push(core.RING_CQ_OFF, cf, cf).tag() == core.KernelErr.Ok.tag()
-        cf = cf + 1.as(UInt64)
+        cf = cf + 1u64
     }
     assert rings.process_sq_to_cq_one().tag() == core.KernelErr.RingFull.tag()
-    assert rings.len(core.RING_SQ_OFF) == 1.as(UInt64)
-    assert rings.peek(core.RING_CQ_OFF, 0) == 0x7777.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 1u64
+    assert rings.peek(core.RING_CQ_OFF, 0) == 0x7777u64
     assert rings.pop_advance(core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
     assert rings.process_sq_to_cq_one().tag() == core.KernelErr.Ok.tag()
-    assert rings.len(core.RING_SQ_OFF) == 0.as(UInt64)
-    var cd UInt64 = 0.as(UInt64)
-    while cd < 15.as(UInt64)
-        invariant cd <= 15.as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 0u64
+    var cd UInt64 = 0u64
+    while cd < 15u64
+        invariant cd <= 15u64
         decreases 15 - cd.as(Int)
     {
         assert rings.pop_advance(core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
-        cd = cd + 1.as(UInt64)
+        cd = cd + 1u64
     }
-    assert rings.peek(core.RING_CQ_OFF, 0) == 0x4B33.as(UInt64)
-    assert rings.peek(core.RING_CQ_OFF, 1) == (0x1234.as(UInt64) ^ 0x5A5A.as(UInt64))
+    assert rings.peek(core.RING_CQ_OFF, 0) == 0x4B33u64
+    assert rings.peek(core.RING_CQ_OFF, 1) == (0x1234u64 ^ 0x5A5Au64)
     assert rings.pop_advance(core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
 
     assert rings.init(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, 0.as(UInt64)).tag() == core.KernelErr.InvalidSlot.tag()
-    assert rings.get_tail(core.RING_SQ_OFF).raw() == 0.as(UInt64)
-    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0.as(UInt64)
+    assert rings.mpsc_try_publish(core.RING_SQ_OFF, 0u64).tag() == core.KernelErr.InvalidSlot.tag()
+    assert rings.get_tail(core.RING_SQ_OFF).raw() == 0u64
+    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0u64
 
     assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(core.RING_CURSOR_MAX)).tag() == core.KernelErr.Ok.tag()
-    assert rings.push(core.RING_SQ_OFF, 1.as(UInt64), 2.as(UInt64)).tag() == core.KernelErr.RingFull.tag()
+    assert rings.push(core.RING_SQ_OFF, 1u64, 2u64).tag() == core.KernelErr.RingFull.tag()
     assert rings.mpsc_try_claim(core.RING_SQ_OFF) == core.RING_CLAIM_NONE
     assert rings.get_head(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert rings.get_tail(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
 
     assert core.ring_classify_publish_snapshot(
-        0.as(UInt64),
-        15.as(UInt64),
-        17.as(UInt64),
-        1.as(UInt64),
-        15.as(UInt64)
-    ) == 2.as(UInt64)
+        0u64,
+        15u64,
+        17u64,
+        1u64,
+        15u64
+    ) == 2u64
     assert core.ring_classify_publish_snapshot(
-        1.as(UInt64),
-        15.as(UInt64),
-        17.as(UInt64),
-        1.as(UInt64),
-        15.as(UInt64)
-    ) == 0.as(UInt64)
+        1u64,
+        15u64,
+        17u64,
+        1u64,
+        15u64
+    ) == 0u64
     assert core.ring_classify_publish_snapshot(
-        1.as(UInt64),
-        15.as(UInt64),
-        17.as(UInt64),
-        1.as(UInt64),
-        16.as(UInt64)
-    ) == 1.as(UInt64)
+        1u64,
+        15u64,
+        17u64,
+        1u64,
+        16u64
+    ) == 1u64
     assert core.ring_classify_publish_snapshot(
-        0.as(UInt64),
-        15.as(UInt64),
-        17.as(UInt64),
-        0.as(UInt64),
-        15.as(UInt64)
-    ) == 3.as(UInt64)
+        0u64,
+        15u64,
+        17u64,
+        0u64,
+        15u64
+    ) == 3u64
     assert core.ring_classify_publish_snapshot(
-        0.as(UInt64),
-        0.as(UInt64),
-        0.as(UInt64),
-        0.as(UInt64),
-        0.as(UInt64)
-    ) == 3.as(UInt64)
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ) == 3u64
     assert core.ring_classify_publish_snapshot(
-        1.as(UInt64),
-        16.as(UInt64),
-        17.as(UInt64),
-        1.as(UInt64),
-        15.as(UInt64)
-    ) == 3.as(UInt64)
+        1u64,
+        16u64,
+        17u64,
+        1u64,
+        15u64
+    ) == 3u64
 
     assert rings.init(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    var k UInt64 = 0.as(UInt64)
-    while k < 15.as(UInt64)
-        invariant k <= 15.as(UInt64)
+    var k UInt64 = 0u64
+    while k < 15u64
+        invariant k <= 15u64
         decreases 15 - k.as(Int)
     {
         assert rings.push(core.RING_SQ_OFF, k, k).tag() == core.KernelErr.Ok.tag()
-        k = k + 1.as(UInt64)
+        k = k + 1u64
     }
     let t15 = rings.mpsc_try_claim(core.RING_SQ_OFF)
-    assert t15 == 15.as(UInt64)
+    assert t15 == 15u64
     assert rings.mpsc_write_slot(
         core.RING_SQ_OFF,
         t15,
-        0x1515.as(UInt64),
-        0xAAAA.as(UInt64)
+        0x1515u64,
+        0xAAAAu64
     ).tag() == core.KernelErr.Ok.tag()
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
     let t16 = rings.mpsc_try_claim(core.RING_SQ_OFF)
-    assert t16 == 16.as(UInt64)
+    assert t16 == 16u64
     assert rings.mpsc_write_slot(
         core.RING_SQ_OFF,
         t16,
-        0x1616.as(UInt64),
-        0xBBBB.as(UInt64)
+        0x1616u64,
+        0xBBBBu64
     ).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, t16).tag() == core.KernelErr.WouldBlock.tag()
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, t15).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, t16).tag() == core.KernelErr.Ok.tag()
     assert rings.mpsc_try_publish(core.RING_SQ_OFF, t15).tag() == core.KernelErr.InvalidSlot.tag()
-    assert rings.len(core.RING_SQ_OFF) == 16.as(UInt64)
-    arena.store_rel(core.RING_SQ_OFF, 0.as(UInt64))
-    arena.store_rel(core.RING_SQ_OFF + 1, 15.as(UInt64))
-    arena.store_rel(core.RING_SQ_OFF + 3, 17.as(UInt64))
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, 15.as(UInt64)).tag() == core.KernelErr.InvalidSlot.tag()
+    assert rings.len(core.RING_SQ_OFF) == 16u64
+    arena.store_rel(core.RING_SQ_OFF, 0u64)
+    arena.store_rel(core.RING_SQ_OFF + 1, 15u64)
+    arena.store_rel(core.RING_SQ_OFF + 3, 17u64)
+    assert rings.mpsc_try_publish(core.RING_SQ_OFF, 15u64).tag() == core.KernelErr.InvalidSlot.tag()
 
     free_buf(kmem_raw)
 }
 
 @test
 fn test_m3_trap_dispatch_sched_info_and_shared_ring_syscalls() {
-    let kmem_raw = alloc_words(1024.as(UInt64))
+    let kmem_raw = alloc_words(1024u64)
     let arena = core.KernelArena.from_addr(kmem_raw)
     let cs = core.CSpace.from_arena(arena)
     let sched = core.SchedCtxTable.from_arena(arena)
     let rings = core.SharedRingArena.from_arena(arena)
-    let info_raw = alloc_words(32.as(UInt64))
-    let tf_raw = alloc_words(16.as(UInt64))
-    let ubuf_raw = alloc_words(16.as(UInt64))
-    let pt_raw = alloc_words(4096.as(UInt64))
+    let info_raw = alloc_words(32u64)
+    let tf_raw = alloc_words(16u64)
+    let ubuf_raw = alloc_words(16u64)
+    let pt_raw = alloc_words(4096u64)
     let info = kernel.BootInfoPtr.from(info_raw)
     let tf = kernel.TrapFramePtr.from(tf_raw)
 
     populate_synth_boot_info(
         info,
         kmem_raw,
-        8192.as(USize),
+        8192usize,
         align_up_4k(pt_raw),
-        0x80000000.as(UInt64),
+        0x80000000u64,
         ubuf_raw,
-        wrapping { ubuf_raw + 128.as(USize) },
+        wrapping { ubuf_raw + 128usize },
         ubuf_raw,
-        wrapping { ubuf_raw + 128.as(USize) },
+        wrapping { ubuf_raw + 128usize },
     )
-    info.store(kernel.BOOT_ACTIVE_TID, 1.as(UInt64))
+    info.store(kernel.BOOT_ACTIVE_TID, 1u64)
 
     cs.init()
     sched.init_all()
     rings.init_sq_cq()
     assert sched.create(
-        core.SchedCtxId.from(1.as(UInt64)),
-        100.as(UInt64),
-        1000.as(UInt64)
+        core.SchedCtxId.from(1u64),
+        100u64,
+        1000u64
     ).tag() == core.KernelErr.Ok.tag()
-    assert sched.charge(core.SchedCtxId.from(1.as(UInt64)), 15.as(UInt64)).tag() == core.KernelErr.Ok.tag()
+    assert sched.charge(core.SchedCtxId.from(1u64), 15u64).tag() == core.KernelErr.Ok.tag()
 
     assert cs.mint_root(
         1,
         27,
         core.CapKind.Introspect,
-        0.as(UInt64),
+        0u64,
         core.RIGHT_READ,
-        0.as(UInt64)
+        0u64
     ).tag() == core.KernelErr.Ok.tag()
     assert cs.mint_root(
         1,
         29,
         core.CapKind.SharedRing,
-        0.as(UInt64),
+        0u64,
         core.RIGHT_READ | core.RIGHT_WRITE,
-        0.as(UInt64)
+        0u64
     ).tag() == core.KernelErr.Ok.tag()
     assert cs.mint_root(
         1,
         30,
         core.CapKind.SharedRing,
-        0.as(UInt64),
+        0u64,
         core.RIGHT_READ,
-        0.as(UInt64)
+        0u64
     ).tag() == core.KernelErr.Ok.tag()
 
-    tf.store(kernel.TF_CAUSE, 8.as(UInt64))
-    tf.store(kernel.TF_EPC, 0x80005000.as(UInt64))
+    tf.store(kernel.TF_CAUSE, 8u64)
+    tf.store(kernel.TF_EPC, 0x80005000u64)
     tf.store(kernel.TF_OP, kernel.SyscallOp.SchedInfo.tag().as(UInt64))
-    tf.store(kernel.TF_A0, 27.as(UInt64))
-    tf.store(kernel.TF_A1, 1.as(UInt64))
+    tf.store(kernel.TF_A0, 27u64)
+    tf.store(kernel.TF_A1, 1u64)
     tf.store(kernel.TF_A2, ubuf_raw.as(UInt64))
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
     let uwords = core.KernelArena.from_addr(ubuf_raw)
-    assert uwords.load(0) == 100.as(UInt64)
-    assert uwords.load(1) == 1000.as(UInt64)
-    assert uwords.load(2) == 15.as(UInt64)
-    assert uwords.load(3) == 0.as(UInt64)
+    assert uwords.load(0) == 100u64
+    assert uwords.load(1) == 1000u64
+    assert uwords.load(2) == 15u64
+    assert uwords.load(3) == 0u64
 
     tf.store(kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag().as(UInt64))
-    tf.store(kernel.TF_A0, 30.as(UInt64))
-    tf.store(kernel.TF_A1, 0x4B33.as(UInt64))
-    tf.store(kernel.TF_A2, 0x1234.as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, 0x4B33u64)
+    tf.store(kernel.TF_A2, 0x1234u64)
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.PermDenied.tag().as(UInt64)
 
     tf.store(kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag().as(UInt64))
-    tf.store(kernel.TF_A0, 29.as(UInt64))
-    tf.store(kernel.TF_A1, 0x4B33.as(UInt64))
-    tf.store(kernel.TF_A2, 0x1234.as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, 0x4B33u64)
+    tf.store(kernel.TF_A2, 0x1234u64)
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
 
     tf.store(kernel.TF_OP, kernel.SyscallOp.RingComplete.tag().as(UInt64))
-    tf.store(kernel.TF_A0, 29.as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
     tf.store(kernel.TF_A1, ubuf_raw.as(UInt64))
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
-    assert uwords.load(0) == 0x4B33.as(UInt64)
-    assert uwords.load(1) == (0x1234.as(UInt64) ^ 0x5A5A.as(UInt64))
+    assert uwords.load(0) == 0x4B33u64
+    assert uwords.load(1) == (0x1234u64 ^ 0x5A5Au64)
 
     tf.store(kernel.TF_OP, kernel.SyscallOp.RingComplete.tag().as(UInt64))
-    tf.store(kernel.TF_A0, 29.as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
     tf.store(kernel.TF_A1, ubuf_raw.as(UInt64))
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.RingEmpty.tag().as(UInt64)
 
     tf.store(kernel.TF_OP, kernel.SyscallOp.RingStats.tag().as(UInt64))
-    tf.store(kernel.TF_A0, 29.as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
     tf.store(kernel.TF_A1, ubuf_raw.as(UInt64))
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
-    assert uwords.load(0) == 1.as(UInt64)
-    assert uwords.load(1) == 1.as(UInt64)
-    assert uwords.load(2) == 1.as(UInt64)
-    assert uwords.load(3) == 1.as(UInt64)
+    assert uwords.load(0) == 1u64
+    assert uwords.load(1) == 1u64
+    assert uwords.load(2) == 1u64
+    assert uwords.load(3) == 1u64
 
     free_buf(pt_raw)
     free_buf(ubuf_raw)
@@ -472,9 +480,9 @@ fn test_m3_trap_dispatch_sched_info_and_shared_ring_syscalls() {
 
 @test
 fn test_m3_keel_bare_profile_main_e2e() {
-    let arena_raw = alloc_words(1024.as(UInt64))
-    assert bare.keel_bare_magic() == 0x4B45454C42415245.as(UInt64)
-    let rc = bare.keel_bare_main(0.as(UInt64), 0.as(USize), arena_raw, 8192.as(USize))
-    assert rc == 0.as(UInt64)
+    let arena_raw = alloc_words(1024u64)
+    assert bare.keel_bare_magic() == 0x4B45454C42415245u64
+    let rc = bare.keel_bare_main(0u64, 0usize, arena_raw, 8192usize)
+    assert rc == 0u64
     free_buf(arena_raw)
 }

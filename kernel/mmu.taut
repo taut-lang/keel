@@ -12,13 +12,13 @@ import std.verify
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_user_buf_in_range_sound")
 pub pure fn user_buf_in_range(ptr UInt64, len UInt64, lo UInt64, hi UInt64) Bool
-    ensures result == (lo <= hi && hi <= 0x0000FFFFFFFFFFFF.as(UInt64) && ptr >= lo && ptr <= hi && ptr <= 0x0000FFFFFFFFFFFF.as(UInt64) && len <= 0x0000FFFFFFFFFFFF.as(UInt64) && ((ptr + len) <= hi))
+    ensures result == (lo <= hi && hi <= 0x0000FFFFFFFFFFFFu64 && ptr >= lo && ptr <= hi && ptr <= 0x0000FFFFFFFFFFFFu64 && len <= 0x0000FFFFFFFFFFFFu64 && ((ptr + len) <= hi))
 {
     lo <= hi
-        && hi <= 0x0000FFFFFFFFFFFF.as(UInt64)
+        && hi <= 0x0000FFFFFFFFFFFFu64
         && ptr >= lo
         && ptr <= hi
-        && ptr <= 0x0000FFFFFFFFFFFF.as(UInt64)
-        && len <= 0x0000FFFFFFFFFFFF.as(UInt64)
+        && ptr <= 0x0000FFFFFFFFFFFFu64
+        && len <= 0x0000FFFFFFFFFFFFu64
         && ((ptr + len) <= hi)
 }

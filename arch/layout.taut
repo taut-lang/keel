@@ -38,9 +38,9 @@ pub pure fn wx_policy_ok(writable Bool, executable Bool) Bool
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_page_aligned_sound")
 pub pure fn is_page_aligned(addr UInt64) Bool
-    ensures result == ((addr & 4095.as(UInt64)) == 0.as(UInt64))
+    ensures result == ((addr & 4095u64) == 0u64)
 {
-    (addr & 4095.as(UInt64)) == 0.as(UInt64)
+    (addr & 4095u64) == 0u64
 }
 
 // Address-space isolation predicate: half-open intervals [a_start, a_end) and [b_start, b_end)
@@ -61,7 +61,10 @@ pub pure fn addr_ranges_disjoint(
 
 @mem.no_heap
 pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
+    requires pt_base.raw() != 0usize
+    requires (pt_base.raw() & 4095usize) == 0usize
     requires page_count >= 0 && page_count <= 8
+    requires pt_base.raw() <= ARCH_CANONICAL_ADDR_MAX - (page_count.as(USize) * 4096usize)
 {
     let total_words = page_count * 512
     var i Int = 0
@@ -70,9 +73,9 @@ pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
         decreases total_words - i
     {
         unsafe {
-            let off = i.as(USize) * 8.as(USize)
-            let p = wrapping { pt_base.raw() + off }.as(MutPtr[UInt64])
-            p.write_volatile(0.as(UInt64))
+            let off = i.as(USize) * 8usize
+            let p = (pt_base.raw() + off).as(MutPtr[UInt64])
+            p.write_volatile(0u64)
         }
         i = i + 1
     }
@@ -80,11 +83,14 @@ pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
 
 @mem.no_heap
 pub fn pt_write_entry(table_pa PhysAddr, idx UInt64, pte UInt64)
-    requires idx <= 511.as(UInt64)
+    requires table_pa.raw() != 0usize
+    requires (table_pa.raw() & 4095usize) == 0usize
+    requires table_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
+    requires idx <= 511u64
 {
     unsafe {
-        let off = idx.as(USize) * 8.as(USize)
-        let p = wrapping { table_pa.raw() + off }.as(MutPtr[UInt64])
+        let off = idx.as(USize) * 8usize
+        let p = (table_pa.raw() + off).as(MutPtr[UInt64])
         p.write_volatile(pte)
     }
 }
@@ -92,6 +98,12 @@ pub fn pt_write_entry(table_pa PhysAddr, idx UInt64, pte UInt64)
 // Verifies strict 4 KiB alignment and pairwise disjointness between kernel, user, and frame-pool sections.
 @mem.no_heap
 pub fn boot_layout_isolated(info BootInfoPtr) Bool {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
+        return false
+    }
     let kt0 = info.load(BOOT_KTEXT_START)
     let kt1 = info.load(BOOT_KTEXT_END)
     let kr0 = info.load(BOOT_KRO_START)
@@ -133,7 +145,7 @@ pub fn boot_layout_isolated(info BootInfoPtr) Bool {
         && addr_ranges_disjoint(kd0, kd1, ud0, ud1)
     let fp0 = info.load(BOOT_FRAME_POOL_START)
     let fp1 = info.load(BOOT_FRAME_POOL_END)
-    let fp_ok = fp0 != 0.as(UInt64)
+    let fp_ok = fp0 != 0u64
         && fp1 > fp0
         && is_page_aligned(fp0)
         && is_page_aligned(fp1)

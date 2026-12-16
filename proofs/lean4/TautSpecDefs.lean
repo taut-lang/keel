@@ -433,9 +433,9 @@ def SCHED_MAX_TICKS : Int := 1073741823
 def ADDR_WIDTH_BYTES : Int := 8
 def ADDR_WIDTH_BITS : Int := (ADDR_WIDTH_BYTES * 8)
 def ARCH_MCU32_ADDR_MAX : Int := 4294967295
-def ARCH_CANONICAL_ADDR_MAX : Int := 281474976710655
 def ARCH_MCU32_PPN_MAX : Int := 1048575
-def ARCH_64_PPN_MAX : Int := 4503599627370495
+def ARCH_CANONICAL_ADDR_MAX : Int := 281474976710655
+def ARCH_PPN_MAX : Int := 4503599627370495
 def ARCH_ADDR_OFFSET_MIN : Int := (-281474976710655)
 def ARCH_ADDR_OFFSET_MAX : Int := 281474976710655
 def RIGHT_NONE : Int := 0
@@ -544,6 +544,8 @@ def A64_ESR_EC_IABT_EL0 : Int := 32
 def A64_ESR_EC_IABT_EL1 : Int := 33
 def A64_ESR_EC_DABT_EL0 : Int := 36
 def A64_ESR_EC_DABT_EL1 : Int := 37
+def A64_PPN_MAX : Int := 68719476735
+def A64_PA_MAX : Int := 281474976710655
 def BOOT_INFO_ABI_SIZE : Int := 192
 def BOOT_INFO_ABI_ALIGN : Int := 8
 def BOOT_INFO_USER_SCRATCH_END_OFF : Int := 184
@@ -606,6 +608,8 @@ def RV64_SCAUSE_LOAD_PF : Int := 13
 def RV64_SCAUSE_STORE_PF : Int := 15
 def RV64_SIFIVE_FINISHER_PASS : Int := 21845
 def RV64_SIFIVE_FINISHER_FAIL : Int := 13107
+def SV39_PPN_MAX : Int := 17592186044415
+def SV39_PA_MAX : Int := 72057594037927935
 def FRAME_MAX_PHYS_END : Int := 281474976710655
 def EP_IDLE : Int := 0
 def EP_RECV_WAIT : Int := 1
@@ -623,7 +627,7 @@ def MmioAddr := { value : Int // (value ≤ ARCH_CANONICAL_ADDR_MAX) }
 def Mcu32Addr := { value : Int // (value ≤ ARCH_MCU32_ADDR_MAX) }
 def ByteLen := { value : Int // (value ≤ ARCH_CANONICAL_ADDR_MAX) }
 def AddrOffset := { value : Int // ((value ≥ ARCH_ADDR_OFFSET_MIN) ∧ (value ≤ ARCH_ADDR_OFFSET_MAX)) }
-def Ppn := { value : Int // (value ≤ ARCH_64_PPN_MAX) }
+def Ppn := { value : Int // (value ≤ ARCH_PPN_MAX) }
 def Mcu32Ppn := { value : Int // (value ≤ ARCH_MCU32_PPN_MAX) }
 abbrev KernelArena := Int
 abbrev BootInfoPtr := Int
@@ -1784,20 +1788,46 @@ def SchedCtxTable_arena (self : Int) : Int :=
 def PhysAddr_is_page_aligned (self : Int) : Bool :=
   ((tautBand self PAGE_MASK) == 0)
 
+-- Taut Obligation: PhysAddr_is_page_aligned::ensures_0 [ensures] sha256=b7b5211d55801de0
+theorem taut_obl_PhysAddr_is_page_aligned_ensures_0 (self : Int) : (let result := (PhysAddr_is_page_aligned self); (result = ((tautBand self PAGE_MASK) == 0))) := by
+  first | rfl | (dsimp only [PhysAddr_is_page_aligned]; rfl)
+
 def PhysAddr_fits_mcu32 (self : Int) : Bool :=
   (decide (self ≤ ARCH_MCU32_ADDR_MAX))
+
+-- Taut Obligation: PhysAddr_fits_mcu32::ensures_0 [ensures] sha256=6eada29f1d9cfad0
+theorem taut_obl_PhysAddr_fits_mcu32_ensures_0 (self : Int) : (let result := (PhysAddr_fits_mcu32 self); (result = (decide (self ≤ ARCH_MCU32_ADDR_MAX)))) := by
+  first | rfl | (dsimp only [PhysAddr_fits_mcu32]; rfl)
 
 def PhysAddr_fits_canonical (self : Int) : Bool :=
   (decide (self ≤ ARCH_CANONICAL_ADDR_MAX))
 
+-- Taut Obligation: PhysAddr_fits_canonical::ensures_0 [ensures] sha256=17f984e3918303d2
+theorem taut_obl_PhysAddr_fits_canonical_ensures_0 (self : Int) : (let result := (PhysAddr_fits_canonical self); (result = (decide (self ≤ ARCH_CANONICAL_ADDR_MAX)))) := by
+  first | rfl | (dsimp only [PhysAddr_fits_canonical]; rfl)
+
 def PhysAddr_to_ppn (self : Int) : Int :=
-  (tautBand (tautUshr self PAGE_SHIFT) ARCH_64_PPN_MAX)
+  (tautBand (tautUshr self PAGE_SHIFT) ARCH_PPN_MAX)
+
+-- Taut Obligation: PhysAddr_to_ppn::ensures_0 [ensures] sha256=ef006af5d58817d9
+def taut_obl_prop_PhysAddr_to_ppn_ensures_0 : Prop :=
+  ∀ (self : Int), (let result := (PhysAddr_to_ppn self); (result = (tautBand (tautUshr self PAGE_SHIFT) ARCH_PPN_MAX)))
 
 def PhysAddr_add_bytes (self : Int) (delta : Int) : Int :=
-  (tautWrapAdd self delta)
+  (self + delta)
+
+-- Taut Obligation: PhysAddr_add_bytes::ensures_0 [ensures] sha256=86fd5f440f2b62c9
+theorem taut_obl_PhysAddr_add_bytes_ensures_0 (self : Int) (delta : Int) (h_req_0 : (self ≤ ARCH_CANONICAL_ADDR_MAX)) (h_req_1 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (PhysAddr_add_bytes self delta); (result = (self + delta))) := by
+  dsimp only [PhysAddr_add_bytes, ARCH_CANONICAL_ADDR_MAX]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def PhysAddr_as_u64 (self : Int) : Int :=
   self
+
+-- Taut Obligation: PhysAddr_as_u64::ensures_0 [ensures] sha256=bccd0319c8cf8bb2
+theorem taut_obl_PhysAddr_as_u64_ensures_0 (self : Int) : (let result := (PhysAddr_as_u64 self); (result = self)) := by
+  first | rfl | (dsimp only [PhysAddr_as_u64]; rfl)
 
 def VirtAddr_is_page_aligned (self : Int) : Bool :=
   ((tautBand self PAGE_MASK) == 0)
@@ -1832,20 +1862,46 @@ def taut_obl_prop_VirtAddr_vpn2_ensures_0 : Prop :=
 def VirtAddr_as_u64 (self : Int) : Int :=
   self
 
+-- Taut Obligation: VirtAddr_as_u64::ensures_0 [ensures] sha256=85696e83dcba5fb7
+theorem taut_obl_VirtAddr_as_u64_ensures_0 (self : Int) : (let result := (VirtAddr_as_u64 self); (result = self)) := by
+  first | rfl | (dsimp only [VirtAddr_as_u64]; rfl)
+
 def Ppn_to_phys (self : Int) : Int :=
-  (tautShl self PAGE_SHIFT)
+  (tautShl (tautBand self ARCH_PPN_MAX) PAGE_SHIFT)
+
+-- Taut Obligation: Ppn_to_phys::ensures_0 [ensures] sha256=e7e56c2d47be48d2
+def taut_obl_prop_Ppn_to_phys_ensures_0 : Prop :=
+  ∀ (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)), (let result := (Ppn_to_phys self); ((tautBand result PAGE_MASK) = 0))
+
+-- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=43b7d09c1b0ec25f
+def taut_obl_prop_Ppn_to_phys_ensures_1 : Prop :=
+  ∀ (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)), (let result := (Ppn_to_phys self); ((tautUshr result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
 
 def Ppn_fits_mcu32 (self : Int) : Bool :=
   (decide (self ≤ ARCH_MCU32_PPN_MAX))
 
+-- Taut Obligation: Ppn_fits_mcu32::ensures_0 [ensures] sha256=dde34c8cc5426ac4
+theorem taut_obl_Ppn_fits_mcu32_ensures_0 (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)) : (let result := (Ppn_fits_mcu32 self); (result = (decide (self ≤ ARCH_MCU32_PPN_MAX)))) := by
+  first | rfl | (dsimp only [Ppn_fits_mcu32]; rfl)
+
 def Ppn_as_u64 (self : Int) : Int :=
   self
+
+-- Taut Obligation: Ppn_as_u64::ensures_0 [ensures] sha256=8d94efe4a8730308
+theorem taut_obl_Ppn_as_u64_ensures_0 (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)) : (let result := (Ppn_as_u64 self); (result = self)) := by
+  first | rfl | (dsimp only [Ppn_as_u64]; rfl)
 
 def MmioAddr_fits_mcu32 (self : Int) : Bool :=
   (decide (self ≤ ARCH_MCU32_ADDR_MAX))
 
 def MmioAddr_offset (self : Int) (delta : Int) : Int :=
-  (tautWrapAdd self delta)
+  (self + delta)
+
+-- Taut Obligation: MmioAddr_offset::ensures_0 [ensures] sha256=b8ef9576b4b38c46
+theorem taut_obl_MmioAddr_offset_ensures_0 (self : Int) (delta : Int) (h_alias_self : (self ≤ ARCH_CANONICAL_ADDR_MAX)) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result = (self + delta))) := by
+  dsimp only [MmioAddr_offset, ARCH_CANONICAL_ADDR_MAX]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def KernelArena_from_addr (addr : Int) : Int :=
   addr
@@ -1856,8 +1912,30 @@ def KernelArena_addr (self : Int) : Int :=
 def BootInfoPtr_is_null (self : Int) : Bool :=
   (self == 0)
 
+-- Taut Obligation: BootInfoPtr_is_null::ensures_0 [ensures] sha256=4ee44a5deab0165d
+theorem taut_obl_BootInfoPtr_is_null_ensures_0 (self : Int) : (let result := (BootInfoPtr_is_null self); (result = (self == 0))) := by
+  first | rfl | (dsimp only [BootInfoPtr_is_null]; rfl)
+
+def BootInfoPtr_is_valid (self : Int) : Bool :=
+  (((self != 0) && ((tautBand self 7) == 0)) && (decide (self ≤ (ARCH_CANONICAL_ADDR_MAX - 192))))
+
+-- Taut Obligation: BootInfoPtr_is_valid::ensures_0 [ensures] sha256=df11c734b131219e
+theorem taut_obl_BootInfoPtr_is_valid_ensures_0 (self : Int) : (let result := (BootInfoPtr_is_valid self); (result = (((self != 0) && ((tautBand self 7) == 0)) && (decide (self ≤ (ARCH_CANONICAL_ADDR_MAX - 192)))))) := by
+  first | rfl | (dsimp only [BootInfoPtr_is_valid]; rfl)
+
 def TrapFramePtr_is_null (self : Int) : Bool :=
   (self == 0)
+
+-- Taut Obligation: TrapFramePtr_is_null::ensures_0 [ensures] sha256=a409fc5ac2cce749
+theorem taut_obl_TrapFramePtr_is_null_ensures_0 (self : Int) : (let result := (TrapFramePtr_is_null self); (result = (self == 0))) := by
+  first | rfl | (dsimp only [TrapFramePtr_is_null]; rfl)
+
+def TrapFramePtr_is_valid (self : Int) : Bool :=
+  (((self != 0) && ((tautBand self 7) == 0)) && (decide (self ≤ (ARCH_CANONICAL_ADDR_MAX - 320))))
+
+-- Taut Obligation: TrapFramePtr_is_valid::ensures_0 [ensures] sha256=d0b9dab432579685
+theorem taut_obl_TrapFramePtr_is_valid_ensures_0 (self : Int) : (let result := (TrapFramePtr_is_valid self); (result = (((self != 0) && ((tautBand self 7) == 0)) && (decide (self ≤ (ARCH_CANONICAL_ADDR_MAX - 320)))))) := by
+  first | rfl | (dsimp only [TrapFramePtr_is_valid]; rfl)
 
 def arch_uart_base  : Int :=
   268435456
@@ -1889,41 +1967,132 @@ def MmioUart_arch_default  : Int :=
 def hex_nibble_ascii (n : Int) : Int :=
   (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
 
+def a64_raw_ppn (raw : Int) : Int :=
+  (tautBand (tautUshr raw 12) 68719476735)
+
 def a64_make_table_raw (next_table_pa : Int) : Int :=
   (let oa := (tautBand (tautUshr next_table_pa 12) 68719476735); (tautBor 3 (tautShl oa 12)))
 
--- Taut Obligation: a64_make_table_raw::ensures_0 [ensures] sha256=0ac06eeac4782cac
-theorem taut_obl_a64_make_table_raw_ensures_0 (next_table_pa : Int) : (let result := (a64_make_table_raw next_table_pa); ((tautBand result 3) = 3)) := by
+-- Taut Obligation: a64_make_table_raw::ensures_0 [ensures] sha256=86dbb5870f590e12
+theorem taut_obl_a64_make_table_raw_ensures_0 (next_table_pa : Int) (h_req_0 : ((tautBand next_table_pa 4095) = 0)) (h_req_1 : (next_table_pa ≤ A64_PA_MAX)) : (let result := (a64_make_table_raw next_table_pa); ((tautBand result 3) = 3)) := by
   dsimp only [a64_make_table_raw]
   apply taut_bv_band_eq_int _ _ _ (by omega)
   simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, taut_bv_and_or]
   rw [show ((12 : Int)).toNat = 12 from rfl, show BitVec.ofInt 64 3 &&& BitVec.ofInt 64 3 = BitVec.ofInt 64 3 from rfl, show (3 : Int) = ((2^2 - 1 : Nat) : Int) from rfl, show (68719476735 : Int) = ((2^36 - 1 : Nat) : Int) from rfl, taut_bv_disjoint_hi0 _ 12 2 (by omega) (by omega)]
   simp only [BitVec.zero_or, BitVec.or_zero]
 
+-- Taut Obligation: a64_make_table_raw::ensures_1 [ensures] sha256=731476ca9efc8503
+def taut_obl_prop_a64_make_table_raw_ensures_1 : Prop :=
+  ∀ (next_table_pa : Int) (h_req_0 : ((tautBand next_table_pa 4095) = 0)) (h_req_1 : (next_table_pa ≤ A64_PA_MAX)), (let result := (a64_make_table_raw next_table_pa); ((tautBand (tautUshr result 12) 68719476735) = (tautBand (tautUshr next_table_pa 12) 68719476735)))
+
 def a64_make_leaf_raw (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) : Int :=
   (let ap_ro := (if writable then 0 else 2); let ap_el0 := (if user then 1 else 0); let pxn := (if ((¬ executable) ∨ user) then 1 else 0); let uxn := (if ((¬ executable) ∨ (¬ user)) then 1 else 0); let ap := (tautBor ap_ro ap_el0); let oa := (tautBand ppn 68719476735); let q0 := (tautBor (tautBor (tautBor 3 (tautShl ap 6)) (tautShl 3 8)) (tautShl 1 10)); let q1 := (tautBor (tautBor (tautBor (tautShl ap_el0 11) (tautShl oa 12)) (tautShl pxn 53)) (tautShl uxn 54)); (tautBor q0 q1))
 
--- Taut Obligation: a64_make_leaf_raw::ensures_0 [ensures] sha256=9cc77a9ff754f422
+-- Taut Obligation: a64_make_leaf_raw::ensures_0 [ensures] sha256=499999fbc5a7d5c9
 def taut_obl_prop_a64_make_leaf_raw_ensures_0 : Prop :=
-  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); (((tautBand result 128) ≠ 0) ∨ ((tautBand (tautUshr result 53) 3) = 3)))
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); ((tautBand result 3) = 3))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_1 [ensures] sha256=144fe5eacb9f2f7c
+def taut_obl_prop_a64_make_leaf_raw_ensures_1 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); ((tautBand (tautUshr result 2) 7) = 0))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_2 [ensures] sha256=40377f4657c7d1e5
+def taut_obl_prop_a64_make_leaf_raw_ensures_2 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); ((tautBand (tautUshr result 10) 1) = 1))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_3 [ensures] sha256=9cabc4700a861af1
+def taut_obl_prop_a64_make_leaf_raw_ensures_3 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); ((tautBand (tautUshr result 12) 68719476735) = (tautBand ppn 68719476735)))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_4 [ensures] sha256=46452a1c05bedd44
+def taut_obl_prop_a64_make_leaf_raw_ensures_4 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); (((tautBand result 128) ≠ 0) ∨ ((tautBand (tautUshr result 53) 3) = 3)))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_5 [ensures] sha256=5dbcecaad7194695
+def taut_obl_prop_a64_make_leaf_raw_ensures_5 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); (((tautBand result 128) == 0) = writable))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_6 [ensures] sha256=9af0b70a90326957
+def taut_obl_prop_a64_make_leaf_raw_ensures_6 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); (((tautBand result 64) != 0) = user))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_7 [ensures] sha256=354ac7df603e6a4b
+def taut_obl_prop_a64_make_leaf_raw_ensures_7 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); (((tautBand (tautUshr result 53) 1) == 1) = ((!executable) || user)))
+
+-- Taut Obligation: a64_make_leaf_raw::ensures_8 [ensures] sha256=294e8969fcae55cd
+def taut_obl_prop_a64_make_leaf_raw_ensures_8 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_make_leaf_raw ppn writable executable user); (((tautBand (tautUshr result 54) 1) == 1) = ((!executable) || (!user))))
 
 def a64_make_device_leaf_raw (ppn : Int) : Int :=
   (let oa := (tautBand ppn 68719476735); let q0 := (tautBor (tautBor 3 (tautShl 1 2)) (tautShl 1 10)); let q1 := (tautBor (tautBor (tautShl oa 12) (tautShl 1 53)) (tautShl 1 54)); (tautBor q0 q1))
 
--- Taut Obligation: a64_make_device_leaf_raw::ensures_0 [ensures] sha256=72e874c166a8b48e
-def taut_obl_prop_a64_make_device_leaf_raw_ensures_0 : Prop :=
-  ∀ (ppn : Int), (let result := (a64_make_device_leaf_raw ppn); ((tautBand (tautUshr result 53) 3) = 3))
+-- Taut Obligation: a64_make_device_leaf_raw::ensures_0 [ensures] sha256=366122a2d0ded42d
+theorem taut_obl_a64_make_device_leaf_raw_ensures_0 (ppn : Int) (h_req_0 : (ppn ≤ A64_PPN_MAX)) : (let result := (a64_make_device_leaf_raw ppn); ((tautBand result 3) = 3)) := by
+  dsimp only [a64_make_device_leaf_raw]
+  apply taut_bv_band_eq_int _ _ _ (by omega)
+  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, taut_bv_and_or]
+  rw [show ((2 : Int)).toNat = 2 from rfl, show ((10 : Int)).toNat = 10 from rfl, show ((12 : Int)).toNat = 12 from rfl, show ((53 : Int)).toNat = 53 from rfl, show ((54 : Int)).toNat = 54 from rfl, show BitVec.ofInt 64 3 &&& BitVec.ofInt 64 3 = BitVec.ofInt 64 3 from rfl, show (BitVec.ofInt 64 1 <<< 2) &&& BitVec.ofInt 64 3 = 0#64 from rfl, show (BitVec.ofInt 64 1 <<< 10) &&& BitVec.ofInt 64 3 = 0#64 from rfl, show (BitVec.ofInt 64 1 <<< 53) &&& BitVec.ofInt 64 3 = 0#64 from rfl, show (BitVec.ofInt 64 1 <<< 54) &&& BitVec.ofInt 64 3 = 0#64 from rfl, show (3 : Int) = ((2^2 - 1 : Nat) : Int) from rfl, show (68719476735 : Int) = ((2^36 - 1 : Nat) : Int) from rfl, taut_bv_disjoint_hi0 _ 12 2 (by omega) (by omega)]
+  simp only [BitVec.zero_or, BitVec.or_zero]
 
--- Taut Obligation: a64_make_device_leaf_raw::ensures_1 [ensures] sha256=e670dc8b97731d16
+-- Taut Obligation: a64_make_device_leaf_raw::ensures_1 [ensures] sha256=504994f738249ccd
 def taut_obl_prop_a64_make_device_leaf_raw_ensures_1 : Prop :=
-  ∀ (ppn : Int), (let result := (a64_make_device_leaf_raw ppn); ((tautBand result 64) = 0))
+  ∀ (ppn : Int) (h_req_0 : (ppn ≤ A64_PPN_MAX)), (let result := (a64_make_device_leaf_raw ppn); ((tautBand result 28) = 4))
+
+-- Taut Obligation: a64_make_device_leaf_raw::ensures_2 [ensures] sha256=8d00b38d43869239
+def taut_obl_prop_a64_make_device_leaf_raw_ensures_2 : Prop :=
+  ∀ (ppn : Int) (h_req_0 : (ppn ≤ A64_PPN_MAX)), (let result := (a64_make_device_leaf_raw ppn); ((tautBand result 1024) = 1024))
+
+-- Taut Obligation: a64_make_device_leaf_raw::ensures_3 [ensures] sha256=36f00f10d34f48a9
+def taut_obl_prop_a64_make_device_leaf_raw_ensures_3 : Prop :=
+  ∀ (ppn : Int) (h_req_0 : (ppn ≤ A64_PPN_MAX)), (let result := (a64_make_device_leaf_raw ppn); ((tautBand result 281474976706560) = (tautShl (tautBand ppn 68719476735) 12)))
+
+-- Taut Obligation: a64_make_device_leaf_raw::ensures_4 [ensures] sha256=15870567726a06ac
+def taut_obl_prop_a64_make_device_leaf_raw_ensures_4 : Prop :=
+  ∀ (ppn : Int) (h_req_0 : (ppn ≤ A64_PPN_MAX)), (let result := (a64_make_device_leaf_raw ppn); ((tautBand (tautUshr result 53) 3) = 3))
+
+-- Taut Obligation: a64_make_device_leaf_raw::ensures_5 [ensures] sha256=d1e39c83504081ff
+def taut_obl_prop_a64_make_device_leaf_raw_ensures_5 : Prop :=
+  ∀ (ppn : Int) (h_req_0 : (ppn ≤ A64_PPN_MAX)), (let result := (a64_make_device_leaf_raw ppn); ((tautBand result 64) = 0))
 
 def a64_pte_record_raw (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) : Int :=
   (let ap_ro := (if writable then 0 else 2); let ap_el0 := (if user then 1 else 0); let pxn_b := (if ((¬ executable) ∨ user) then 1 else 0); let uxn_b := (if ((¬ executable) ∨ (¬ user)) then 1 else 0); let pte := ({ valid := 1, page := 1, attr_idx := 0, ns := 0, ap := (tautBor ap_ro ap_el0), sh := 3, af := 1, ng := ap_el0, oa := (tautBand ppn 68719476735), rsv_hi := 0, pxn := pxn_b, uxn := uxn_b, sw := 0 } : A64Pte); (pte.raw))
 
--- Taut Obligation: a64_pte_record_raw::ensures_0 [ensures] sha256=9df31acfb4971bec
+-- Taut Obligation: a64_pte_record_raw::ensures_0 [ensures] sha256=66b3d3dc3db8fca9
 def taut_obl_prop_a64_pte_record_raw_ensures_0 : Prop :=
-  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); (((tautBand result 128) ≠ 0) ∨ ((tautBand (tautUshr result 53) 3) = 3)))
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); ((tautBand result 3) = 3))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_1 [ensures] sha256=91382edc36762b6b
+def taut_obl_prop_a64_pte_record_raw_ensures_1 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); ((tautBand (tautUshr result 2) 7) = 0))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_2 [ensures] sha256=20607fa0c51c8a2a
+def taut_obl_prop_a64_pte_record_raw_ensures_2 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); ((tautBand (tautUshr result 10) 1) = 1))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_3 [ensures] sha256=6c649ed8db3e70e8
+def taut_obl_prop_a64_pte_record_raw_ensures_3 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); ((tautBand (tautUshr result 12) 68719476735) = (tautBand ppn 68719476735)))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_4 [ensures] sha256=07107a57e2b4b169
+def taut_obl_prop_a64_pte_record_raw_ensures_4 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); (((tautBand result 128) ≠ 0) ∨ ((tautBand (tautUshr result 53) 3) = 3)))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_5 [ensures] sha256=51525476d243ca71
+def taut_obl_prop_a64_pte_record_raw_ensures_5 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); (((tautBand result 128) == 0) = writable))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_6 [ensures] sha256=c4c5e8934f95b2a9
+def taut_obl_prop_a64_pte_record_raw_ensures_6 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); (((tautBand result 64) != 0) = user))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_7 [ensures] sha256=bc40efe1af35a1c4
+def taut_obl_prop_a64_pte_record_raw_ensures_7 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); (((tautBand (tautUshr result 53) 1) == 1) = ((!executable) || user)))
+
+-- Taut Obligation: a64_pte_record_raw::ensures_8 [ensures] sha256=da42c0029b2dd553
+def taut_obl_prop_a64_pte_record_raw_ensures_8 : Prop :=
+  ∀ (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) (h_req_0 : (ppn ≤ A64_PPN_MAX)) (h_req_1 : (¬ (writable ∧ executable))), (let result := (a64_pte_record_raw ppn writable executable user); (((tautBand (tautUshr result 54) 1) == 1) = ((!executable) || (!user))))
 
 def a64_raw_is_wx_safe (raw : Int) : Bool :=
   (let is_ro := ((tautBand raw 128) != 0); let is_nx := ((tautBand (tautUshr raw 53) 3) == 3); (is_ro || is_nx))
@@ -1935,11 +2104,8 @@ def taut_obl_prop_a64_raw_is_wx_safe_ensures_0 : Prop :=
 def a64_raw_is_user (raw : Int) : Bool :=
   ((tautBand raw 64) != 0)
 
-def a64_raw_ppn (raw : Int) : Int :=
-  (tautBand (tautUshr raw 12) 68719476735)
-
 def A64Pte_leaf (ppn : Int) (writable : Bool) (executable : Bool) (user : Bool) : A64Pte :=
-  (let ap_ro := (if writable then 0 else 2); let ap_el0 := (if user then 1 else 0); let pxn_b := (if ((¬ executable) ∨ user) then 1 else 0); let uxn_b := (if ((¬ executable) ∨ (¬ user)) then 1 else 0); ({ valid := 1, page := 1, attr_idx := 0, ns := 0, ap := (tautBor ap_ro ap_el0), sh := 3, af := 1, ng := ap_el0, oa := (tautBand (Ppn_as_u64 ppn) 68719476735), rsv_hi := 0, pxn := pxn_b, uxn := uxn_b, sw := 0 } : A64Pte))
+  (let ap_ro := (if writable then 0 else 2); let ap_el0 := (if user then 1 else 0); let pxn_b := (if ((¬ executable) ∨ user) then 1 else 0); let uxn_b := (if ((¬ executable) ∨ (¬ user)) then 1 else 0); ({ valid := 1, page := 1, attr_idx := 0, ns := 0, ap := (tautBor ap_ro ap_el0), sh := 3, af := 1, ng := ap_el0, oa := ppn, rsv_hi := 0, pxn := pxn_b, uxn := uxn_b, sw := 0 } : A64Pte))
 
 def A64Pte_is_wx_safe (self : A64Pte) : Bool :=
   (a64_raw_is_wx_safe (self.raw))
@@ -2102,11 +2268,11 @@ theorem taut_obl_arch_abi_layouts_valid_ensures_0  : (let result := arch_abi_lay
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def armv7m_mpu_rasr_wx_safe (rasr : Int) : Bool :=
-  (let ap := (tautBand (tautUshr rasr 24) 7); let is_ro := (decide (ap ≥ 4)); let is_xn := ((tautBand rasr ARMV7M_MPU_XN_BIT) != 0); (is_ro || is_xn))
+  (let ap := (tautBand (tautUshr rasr 24) 7); let is_reserved := (ap == 4); let is_ro := (((ap == 5) || (ap == 6)) || (ap == 7)); let is_xn := ((tautBand rasr ARMV7M_MPU_XN_BIT) != 0); ((!is_reserved) && (is_ro || is_xn)))
 
--- Taut Obligation: armv7m_mpu_rasr_wx_safe::ensures_0 [ensures] sha256=6afcae6cb73d1e1c
+-- Taut Obligation: armv7m_mpu_rasr_wx_safe::ensures_0 [ensures] sha256=10a611e66ab71f56
 def taut_obl_prop_armv7m_mpu_rasr_wx_safe_ensures_0 : Prop :=
-  ∀ (rasr : Int), (let result := (armv7m_mpu_rasr_wx_safe rasr); (result = ((decide ((tautBand (tautUshr rasr 24) 7) ≥ 4)) || ((tautBand rasr ARMV7M_MPU_XN_BIT) != 0))))
+  ∀ (rasr : Int), (let result := (armv7m_mpu_rasr_wx_safe rasr); (result = (((tautBand (tautUshr rasr 24) 7) != 4) && (((((tautBand (tautUshr rasr 24) 7) == 5) || ((tautBand (tautUshr rasr 24) 7) == 6)) || ((tautBand (tautUshr rasr 24) 7) == 7)) || ((tautBand rasr ARMV7M_MPU_XN_BIT) != 0)))))
 
 def armv7m_mpu_make_rasr (size_enc : Int) (writable : Bool) (executable : Bool) (unpriv : Bool) : Int :=
   (let ap_val := (if writable then (if unpriv then ARMV7M_MPU_AP_FULL_RW else ARMV7M_MPU_AP_PRIV_RW) else (if unpriv then ARMV7M_MPU_AP_FULL_RO else ARMV7M_MPU_AP_PRIV_RO)); let xn_val := (if executable then 0 else 1); let reg := ({ enable := 1, size_enc := size_enc, res0 := 0, srd := 0, b := 0, c := 1, s := 0, tex := 0, res1 := 0, ap := ap_val, res2 := 0, xn := xn_val, res3 := 0 } : Armv7mMpuRasr); (reg.raw))
@@ -2213,42 +2379,98 @@ def taut_obl_prop_sv39_vpn2_raw_ensures_0 : Prop :=
 def sv39_make_branch_raw (next_table_pa : Int) : Int :=
   (let ppn := (tautBand (tautUshr next_table_pa 12) 17592186044415); (tautBor 1 (tautShl ppn 10)))
 
--- Taut Obligation: sv39_make_branch_raw::ensures_0 [ensures] sha256=92ff79f45c8d28a9
-theorem taut_obl_sv39_make_branch_raw_ensures_0 (next_table_pa : Int) : (let result := (sv39_make_branch_raw next_table_pa); ((tautBand result 15) = 1)) := by
+-- Taut Obligation: sv39_make_branch_raw::ensures_0 [ensures] sha256=c4032debc7fc49e5
+theorem taut_obl_sv39_make_branch_raw_ensures_0 (next_table_pa : Int) (h_req_0 : ((tautBand next_table_pa 4095) = 0)) (h_req_1 : (next_table_pa ≤ SV39_PA_MAX)) : (let result := (sv39_make_branch_raw next_table_pa); ((tautBand result 15) = 1)) := by
   dsimp only [sv39_make_branch_raw]
   apply taut_bv_band_eq_int _ _ _ (by omega)
   simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, taut_bv_and_or]
   rw [show ((10 : Int)).toNat = 10 from rfl, show BitVec.ofInt 64 1 &&& BitVec.ofInt 64 15 = BitVec.ofInt 64 1 from rfl, show (15 : Int) = ((2^4 - 1 : Nat) : Int) from rfl, show (17592186044415 : Int) = ((2^44 - 1 : Nat) : Int) from rfl, taut_bv_disjoint_hi0 _ 10 4 (by omega) (by omega)]
   simp only [BitVec.zero_or, BitVec.or_zero]
 
+-- Taut Obligation: sv39_make_branch_raw::ensures_1 [ensures] sha256=384581f92e073b07
+def taut_obl_prop_sv39_make_branch_raw_ensures_1 : Prop :=
+  ∀ (next_table_pa : Int) (h_req_0 : ((tautBand next_table_pa 4095) = 0)) (h_req_1 : (next_table_pa ≤ SV39_PA_MAX)), (let result := (sv39_make_branch_raw next_table_pa); ((tautBand (tautUshr result 10) 17592186044415) = (tautBand (tautUshr next_table_pa 12) 17592186044415)))
+
+-- Taut Obligation: sv39_make_branch_raw::ensures_2 [ensures] sha256=d9f21bdeefab44e7
+def taut_obl_prop_sv39_make_branch_raw_ensures_2 : Prop :=
+  ∀ (next_table_pa : Int) (h_req_0 : ((tautBand next_table_pa 4095) = 0)) (h_req_1 : (next_table_pa ≤ SV39_PA_MAX)), (let result := (sv39_make_branch_raw next_table_pa); ((tautUshr result 54) = 0))
+
 def sv39_make_leaf_raw (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) : Int :=
   (let rb := (if r then 1 else 0); let wb := (if w then 1 else 0); let xb := (if x then 1 else 0); let ub := (if u then 1 else 0); let masked_ppn := (tautBand ppn 17592186044415); let p0 := (tautBor (tautBor (tautBor 1 (tautShl rb 1)) (tautShl wb 2)) (tautShl xb 3)); let p1 := (tautBor (tautBor (tautShl ub 4) (tautShl 1 6)) (tautShl wb 7)); (tautBor (tautBor p0 p1) (tautShl masked_ppn 10)))
 
--- Taut Obligation: sv39_make_leaf_raw::ensures_0 [ensures] sha256=9b01c74d27ab29d3
+-- Taut Obligation: sv39_make_leaf_raw::ensures_0 [ensures] sha256=6e9da0fd038abbe5
 def taut_obl_prop_sv39_make_leaf_raw_ensures_0 : Prop :=
-  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (¬ (w ∧ x))) (h_req_1 : (¬ (w ∧ (¬ r)))) (h_req_2 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 4) = 0) ∨ ((tautBand result 8) = 0)))
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 4) = 0) ∨ ((tautBand result 8) = 0)))
 
--- Taut Obligation: sv39_make_leaf_raw::ensures_1 [ensures] sha256=d8a66ca3fc4dccaa
+-- Taut Obligation: sv39_make_leaf_raw::ensures_1 [ensures] sha256=53d9a51f289d0d97
 def taut_obl_prop_sv39_make_leaf_raw_ensures_1 : Prop :=
-  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (¬ (w ∧ x))) (h_req_1 : (¬ (w ∧ (¬ r)))) (h_req_2 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 1) = 1) ∧ ((tautBand result 14) ≠ 0)))
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 1) = 1) ∧ ((tautBand result 14) ≠ 0)))
+
+-- Taut Obligation: sv39_make_leaf_raw::ensures_2 [ensures] sha256=4c2c9da9638d0573
+def taut_obl_prop_sv39_make_leaf_raw_ensures_2 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); ((tautUshr result 54) = 0))
+
+-- Taut Obligation: sv39_make_leaf_raw::ensures_3 [ensures] sha256=a1d14a98368c5b5c
+def taut_obl_prop_sv39_make_leaf_raw_ensures_3 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); ((tautBand (tautUshr result 10) 17592186044415) = (tautBand ppn 17592186044415)))
+
+-- Taut Obligation: sv39_make_leaf_raw::ensures_4 [ensures] sha256=5625c101b228d852
+def taut_obl_prop_sv39_make_leaf_raw_ensures_4 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 2) != 0) = r))
+
+-- Taut Obligation: sv39_make_leaf_raw::ensures_5 [ensures] sha256=07626c1b878e3bb3
+def taut_obl_prop_sv39_make_leaf_raw_ensures_5 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 4) != 0) = w))
+
+-- Taut Obligation: sv39_make_leaf_raw::ensures_6 [ensures] sha256=3c928b17e9cb7d04
+def taut_obl_prop_sv39_make_leaf_raw_ensures_6 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 8) != 0) = x))
+
+-- Taut Obligation: sv39_make_leaf_raw::ensures_7 [ensures] sha256=a622180e927144cb
+def taut_obl_prop_sv39_make_leaf_raw_ensures_7 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_make_leaf_raw ppn r w x u); (((tautBand result 16) != 0) = u))
 
 def sv39_pte_record_raw (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) : Int :=
   (let rb := (if r then 1 else 0); let wb := (if w then 1 else 0); let xb := (if x then 1 else 0); let ub := (if u then 1 else 0); let pte := ({ valid := 1, read := rb, write := wb, exec := xb, user := ub, global := 0, accessed := 1, dirty := wb, rsw := 0, ppn := (tautBand ppn 17592186044415), reserved := 0 } : Sv39Pte); (pte.raw))
 
--- Taut Obligation: sv39_pte_record_raw::ensures_0 [ensures] sha256=c2f3da0c622e5ebe
+-- Taut Obligation: sv39_pte_record_raw::ensures_0 [ensures] sha256=e6c7dcea3a65e80d
 def taut_obl_prop_sv39_pte_record_raw_ensures_0 : Prop :=
-  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (¬ (w ∧ x))) (h_req_1 : (¬ (w ∧ (¬ r)))) (h_req_2 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 4) = 0) ∨ ((tautBand result 8) = 0)))
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 4) = 0) ∨ ((tautBand result 8) = 0)))
 
--- Taut Obligation: sv39_pte_record_raw::ensures_1 [ensures] sha256=3cacf65b7258fc3c
+-- Taut Obligation: sv39_pte_record_raw::ensures_1 [ensures] sha256=ccf14dfcbafee3d8
 def taut_obl_prop_sv39_pte_record_raw_ensures_1 : Prop :=
-  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (¬ (w ∧ x))) (h_req_1 : (¬ (w ∧ (¬ r)))) (h_req_2 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 1) = 1) ∧ ((tautBand result 14) ≠ 0)))
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 1) = 1) ∧ ((tautBand result 14) ≠ 0)))
+
+-- Taut Obligation: sv39_pte_record_raw::ensures_2 [ensures] sha256=b3175dd8e27e72b0
+def taut_obl_prop_sv39_pte_record_raw_ensures_2 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); ((tautUshr result 54) = 0))
+
+-- Taut Obligation: sv39_pte_record_raw::ensures_3 [ensures] sha256=e7607ca44c4e0cdc
+def taut_obl_prop_sv39_pte_record_raw_ensures_3 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); ((tautBand (tautUshr result 10) 17592186044415) = (tautBand ppn 17592186044415)))
+
+-- Taut Obligation: sv39_pte_record_raw::ensures_4 [ensures] sha256=0ed7e3ed2b05175c
+def taut_obl_prop_sv39_pte_record_raw_ensures_4 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 2) != 0) = r))
+
+-- Taut Obligation: sv39_pte_record_raw::ensures_5 [ensures] sha256=47dc142fc9d836b4
+def taut_obl_prop_sv39_pte_record_raw_ensures_5 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 4) != 0) = w))
+
+-- Taut Obligation: sv39_pte_record_raw::ensures_6 [ensures] sha256=785a90ad868f0c4b
+def taut_obl_prop_sv39_pte_record_raw_ensures_6 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 8) != 0) = x))
+
+-- Taut Obligation: sv39_pte_record_raw::ensures_7 [ensures] sha256=43f7767ef0ff0dbc
+def taut_obl_prop_sv39_pte_record_raw_ensures_7 : Prop :=
+  ∀ (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) (h_req_0 : (ppn ≤ SV39_PPN_MAX)) (h_req_1 : (¬ (w ∧ x))) (h_req_2 : (¬ (w ∧ (¬ r)))) (h_req_3 : (r ∨ x)), (let result := (sv39_pte_record_raw ppn r w x u); (((tautBand result 16) != 0) = u))
 
 def sv39_raw_is_valid_leaf (raw : Int) : Bool :=
-  (let v := ((tautBand raw 1) == 1); let rwx_nonempty := ((tautBand raw 14) != 0); let bad_wr := (((tautBand raw 4) != 0) && ((tautBand raw 2) == 0)); ((v && rwx_nonempty) && (!bad_wr)))
+  (let v := ((tautBand raw 1) == 1); let rwx_nonempty := ((tautBand raw 14) != 0); let bad_wr := (((tautBand raw 4) != 0) && ((tautBand raw 2) == 0)); let rsv_zero := ((tautUshr raw 54) == 0); (((v && rwx_nonempty) && (!bad_wr)) && rsv_zero))
 
--- Taut Obligation: sv39_raw_is_valid_leaf::ensures_0 [ensures] sha256=070e615bf9cab047
+-- Taut Obligation: sv39_raw_is_valid_leaf::ensures_0 [ensures] sha256=54933c463d7bd4d6
 def taut_obl_prop_sv39_raw_is_valid_leaf_ensures_0 : Prop :=
-  ∀ (raw : Int), (let result := (sv39_raw_is_valid_leaf raw); (result = ((((tautBand raw 1) == 1) && ((tautBand raw 14) != 0)) && (!(((tautBand raw 4) != 0) && ((tautBand raw 2) == 0))))))
+  ∀ (raw : Int), (let result := (sv39_raw_is_valid_leaf raw); (result = (((((tautBand raw 1) == 1) && ((tautBand raw 14) != 0)) && (!(((tautBand raw 4) != 0) && ((tautBand raw 2) == 0)))) && ((tautUshr raw 54) == 0))))
 
 def sv39_raw_is_wx_safe (raw : Int) : Bool :=
   (let w := ((tautBand raw 4) != 0); let x := ((tautBand raw 8) != 0); (!(w && x)))
@@ -2264,7 +2486,7 @@ def sv39_raw_ppn (raw : Int) : Int :=
   (tautBand (tautUshr raw 10) 17592186044415)
 
 def Sv39Pte_leaf (ppn : Int) (r : Bool) (w : Bool) (x : Bool) (u : Bool) : Sv39Pte :=
-  (let rb := (if r then 1 else 0); let wb := (if w then 1 else 0); let xb := (if x then 1 else 0); let ub := (if u then 1 else 0); ({ valid := 1, read := rb, write := wb, exec := xb, user := ub, global := 0, accessed := 1, dirty := wb, rsw := 0, ppn := (tautBand (Ppn_as_u64 ppn) 17592186044415), reserved := 0 } : Sv39Pte))
+  (let rb := (if r then 1 else 0); let wb := (if w then 1 else 0); let xb := (if x then 1 else 0); let ub := (if u then 1 else 0); ({ valid := 1, read := rb, write := wb, exec := xb, user := ub, global := 0, accessed := 1, dirty := wb, rsw := 0, ppn := ppn, reserved := 0 } : Sv39Pte))
 
 def Sv39Pte_is_wx_safe (self : Sv39Pte) : Bool :=
   (sv39_raw_is_wx_safe (self.raw))
@@ -2275,13 +2497,17 @@ def Sv39Pte_is_valid_leaf (self : Sv39Pte) : Bool :=
 def rv64_satp_make_sv39 (root_pt_pa : Int) (asid : Int) : Int :=
   (let reg := ({ ppn := (tautBand (tautUshr root_pt_pa 12) 17592186044415), asid := (tautBand asid 65535), mode := RV64_SATP_MODE_SV39 } : Rv64Satp); (reg.raw))
 
--- Taut Obligation: rv64_satp_make_sv39::ensures_0 [ensures] sha256=670d98320c344735
+-- Taut Obligation: rv64_satp_make_sv39::ensures_0 [ensures] sha256=6278d9ab329243be
 def taut_obl_prop_rv64_satp_make_sv39_ensures_0 : Prop :=
-  ∀ (root_pt_pa : Int) (asid : Int), (let result := (rv64_satp_make_sv39 root_pt_pa asid); ((tautBand (tautUshr result 60) 15) = 8))
+  ∀ (root_pt_pa : Int) (asid : Int) (h_req_0 : ((tautBand root_pt_pa 4095) = 0)) (h_req_1 : (root_pt_pa ≤ SV39_PA_MAX)) (h_req_2 : (asid ≤ 65535)), (let result := (rv64_satp_make_sv39 root_pt_pa asid); ((tautBand (tautUshr result 60) 15) = 8))
 
--- Taut Obligation: rv64_satp_make_sv39::ensures_1 [ensures] sha256=e9cd770c38a19fda
+-- Taut Obligation: rv64_satp_make_sv39::ensures_1 [ensures] sha256=a1a461de47078944
 def taut_obl_prop_rv64_satp_make_sv39_ensures_1 : Prop :=
-  ∀ (root_pt_pa : Int) (asid : Int), (let result := (rv64_satp_make_sv39 root_pt_pa asid); ((tautBand result 17592186044415) = (tautBand (tautUshr root_pt_pa 12) 17592186044415)))
+  ∀ (root_pt_pa : Int) (asid : Int) (h_req_0 : ((tautBand root_pt_pa 4095) = 0)) (h_req_1 : (root_pt_pa ≤ SV39_PA_MAX)) (h_req_2 : (asid ≤ 65535)), (let result := (rv64_satp_make_sv39 root_pt_pa asid); ((tautBand result 17592186044415) = (tautBand (tautUshr root_pt_pa 12) 17592186044415)))
+
+-- Taut Obligation: rv64_satp_make_sv39::ensures_2 [ensures] sha256=fa925b68e4ff17db
+def taut_obl_prop_rv64_satp_make_sv39_ensures_2 : Prop :=
+  ∀ (root_pt_pa : Int) (asid : Int) (h_req_0 : ((tautBand root_pt_pa 4095) = 0)) (h_req_1 : (root_pt_pa ≤ SV39_PA_MAX)) (h_req_2 : (asid ≤ 65535)), (let result := (rv64_satp_make_sv39 root_pt_pa asid); ((tautBand (tautUshr result 44) 65535) = (tautBand asid 65535)))
 
 def rv64_satp_is_sv39 (satp : Int) : Bool :=
   ((tautBand (tautUshr satp 60) 15) == 8)
@@ -2291,7 +2517,7 @@ theorem taut_obl_rv64_satp_is_sv39_ensures_0 (satp : Int) : (let result := (rv64
   first | rfl | (dsimp only [rv64_satp_is_sv39]; rfl)
 
 def Rv64Satp_sv39 (root_pt : Int) (asid : Int) : Rv64Satp :=
-  ({ ppn := (tautBand (tautShr (PhysAddr_as_u64 root_pt) 12) 17592186044415), asid := (tautBand asid 65535), mode := RV64_SATP_MODE_SV39 } : Rv64Satp)
+  ({ ppn := (tautUshr root_pt 12), asid := asid, mode := RV64_SATP_MODE_SV39 } : Rv64Satp)
 
 def Rv64Satp_is_sv39 (self : Rv64Satp) : Bool :=
   (rv64_satp_is_sv39 (self.raw))
@@ -2687,7 +2913,7 @@ def AddrOffset_try_from (v : Int) : (Option Int) :=
   (if ((v ≥ ARCH_ADDR_OFFSET_MIN) ∧ (v ≤ ARCH_ADDR_OFFSET_MAX)) then (Option.some v) else Option.none)
 
 def Ppn_try_from (v : Int) : (Option Int) :=
-  (if (v ≤ ARCH_64_PPN_MAX) then (Option.some v) else Option.none)
+  (if (v ≤ ARCH_PPN_MAX) then (Option.some v) else Option.none)
 
 def Mcu32Ppn_try_from (v : Int) : (Option Int) :=
   (if (v ≤ ARCH_MCU32_PPN_MAX) then (Option.some v) else Option.none)
