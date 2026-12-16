@@ -1,10 +1,10 @@
 # Keel
 
-**A formally verified, zero-kernel-heap (`@mem.no_heap`) tiered capability OS (`keel-core` + `keel-arch` + `keel-mcu32` + `keel-bare` + `keel-micro`) written in Pure Taut — scaling from ultra-tiny 32-bit MCUs (`keel-mcu32` on RISC-V RV32IMAC & ARM Cortex-M4: 4.58–5.33 KB Flash, 2,560 B SRAM, 0 B RamFS, real `@embed(...)` XIP ROMFS) and 64-bit bare-metal flat images (`keel-bare`) up to a full hardware-MMU microkernel (`keel-micro`, interactive `ksh` in `U-mode` / `EL0`, MCS `SchedContext`, zero-copy `SharedRing` SQ/CQ, verified RamFS, and 8/8 exploit-rejection proofs) with a 70/30 formally verified `arch/` layer on live QEMU (`10/10` images, `0` Python/Shell/C files!).**
+**A formally verified, zero-kernel-heap (`@mem.no_heap`) tiered capability OS (`keel-core` + `keel-arch` + `keel-mcu32` + `keel-bare` + `keel-micro`) written in Pure Taut — scaling from ultra-tiny 32-bit MCUs (`keel-mcu32` on RISC-V RV32IMAC & ARM Cortex-M4: 3.88–4.25 KB Flash, 2,560 B SRAM, 0 B RamFS, real `@embed(...)` XIP ROMFS) and 64-bit bare-metal flat images (`keel-bare`) up to a full hardware-MMU microkernel (`keel-micro`, interactive `ksh` in `U-mode` / `EL0`, MCS `SchedContext`, zero-copy `SharedRing` SQ/CQ, verified RamFS, and 8/8 exploit-rejection proofs) with a 70/30 formally verified `arch/` layer on live QEMU (`10/10` images, `0` Python/Shell/C files!).**
 
 Keel is the flagship systems-programming proof point of the [Taut](https://github.com/taut-lang/taut) language and [Kova](https://github.com/taut-lang/kova) compiler backend: **Tier-0 shared `core/`** (target-width `USize`/`ISize` nominal `type ... where` addresses & sizes, real `@embed("assets/mcu32_romfs.bin")` static `.rodata` XIP `core/romfs.taut`, optional `core/ramfs.taut`, MCS `SchedContext`, and `SharedRing`) + **70/30 Formal `arch/`** (`70%` Pure-Taut verified ABI layouts, CSR/sysreg/MPU/PMP bitfields, Sv39/AArch64 PTE builders, and trap decoders; `30%` minimal hardware-mandatory `kova as`/MCU `.S` stubs) + **Tier-0.5 32-bit MCU `profiles/mcu32/` (`keel-mcu32`)** + **Tier-1 64-bit no-MMU `profiles/bare/` (`keel-bare`)** + **Tier-2 MMU microkernel `kernel/` (`keel-micro`)** + **Pure-Taut interactive userspace shell (`user/ksh.taut`)** + **Pure-Taut build/QEMU/proof/hygiene tooling (`tools/`, `0 .py/.sh/.c` files!)**, compiled to freestanding ELF32/ELF64 objects with **zero undefined runtime symbols**, **zero kernel heap allocations**, and **three orthogonal formal verification tiers** (L0/L1-SMT + `96/96` strict-wired pins + `30/30` exhaustive `@verify.model_check` + `582/582` audited direct-production Lean 4 theorems covering `214/214` manifest obligations per target with `0` stripped).
 
-> See **[`docs/OS_TIERS.md`](docs/OS_TIERS.md)** for the full tiered static OS architecture (`keel-mcu32` / `keel-bare` / `keel-micro` / future `keel-server`), target-width `USize`/`ISize` memory model, real `@embed(...)` XIP ROMFS, 70/30 formal `arch/` split, and exact measured footprint comparison (`4.58–5.33 KB` Flash & `2.50 KiB` SRAM on `keel-mcu32`, `-99.8%` static RAM vs `keel-micro`), and **[`docs/WHY_FORMAL_OS.md`](docs/WHY_FORMAL_OS.md)** for the CVE-elimination matrix and empirical bug ledger.
+> See **[`docs/OS_TIERS.md`](docs/OS_TIERS.md)** for the full tiered static OS architecture (`keel-mcu32` / `keel-bare` / `keel-micro` / future `keel-server`), target-width `USize`/`ISize` memory model, real `@embed(...)` XIP ROMFS, 70/30 formal `arch/` split, and exact measured footprint comparison (`3.88–4.25 KB` Flash & `2.50 KiB` SRAM on `keel-mcu32`, `-99.8%` static RAM vs `keel-micro`), and **[`docs/WHY_FORMAL_OS.md`](docs/WHY_FORMAL_OS.md)** for the CVE-elimination matrix and empirical bug ledger.
 
 ---
 
@@ -73,8 +73,8 @@ All freestanding objects and final linked ELF32/ELF64 images are gated by `tools
 
 | Target Architecture | Backend | Profile | Final ELF Undef | `.text` | `.rodata` | `.user.text` | `.user.rodata` | `.bss` (+ `.user.bss`) | Live QEMU Verification |
 |---|---|---|---:|---:|---:|---:|---:|---:|---|
-| **ARM Cortex-M4 (`thumbv7em`)** | LLVM `-Oz` | **`keel-mcu32`** | **0** | **4,084 B** | **604 B** | **0 B** | **0 B** | **2,560 B (2.50 KiB)** | **PASS 4/4** (`mps2-an386`, Flash `4.58 KB`, `ramfs=0B`, `[KEEL-MCU32] ALL_PASS`) |
-| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **0** | **4,786 B** | **672 B** | **0 B** | **0 B** | **2,560 B (2.50 KiB)** | **PASS 4/4** (`virt`, Flash `5.33 KB`, `ramfs=0B`, `[KEEL-MCU32] ALL_PASS`) |
+| **ARM Cortex-M4 (`thumbv7em`)** | LLVM `-Oz` | **`keel-mcu32`** | **0** | **3,550 B** | **424 B** | **0 B** | **0 B** | **2,560 B (2.50 KiB)** | **PASS 4/4** (`mps2-an386`, Flash `3.88 KB`, `ramfs=0B`, `[KEEL-MCU32] ALL_PASS`) |
+| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **0** | **3,924 B** | **424 B** | **0 B** | **0 B** | **2,560 B (2.50 KiB)** | **PASS 4/4** (`virt`, Flash `4.25 KB`, `ramfs=0B`, `[KEEL-MCU32] ALL_PASS`) |
 | **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **29,782 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
 | **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **0** | **25,284 B** | **928 B** | **0 B** | **0 B** | **24,576 B** | **PASS 5/5** (`mmu=off`, `hal_imports=0`, `[KEEL-BARE] ALL_PASS`) |
 | **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | **0** | 84,854 B | 2,806 B | 12,596 B | 3,200 B | 126,976 B (+24,576 B) | **PASS 11/11 + HAL ABI + 15 cmds + 8/8 audit** (`satp=0x800000000008001c`) |
@@ -86,7 +86,7 @@ All freestanding objects and final linked ELF32/ELF64 images are gated by `tools
 
 ### Actual Captured Live `keel-mcu32` 32-Bit MCU QEMU Transcripts
 
-**ARM Cortex-M4 (`qemu-system-arm -machine mps2-an386 -nographic -semihosting-config enable=on,target=native`, Flash `4,688 B`, SRAM `2,560 B`)**:
+**ARM Cortex-M4 (`qemu-system-arm -machine mps2-an386 -nographic -semihosting-config enable=on,target=native`, Flash `3,976 B`, SRAM `2,560 B`)**:
 ```text
 [KEEL-MCU32] BOOT profile=mcu32 arch=armv7em sram=2560B ramfs=0B arena=0x20000000
 [KEEL-MCU32] PASS romfs xip=Keel MCU32 XIP cfg=sram=2560B;ramfs=0B crc=0x258abad9
@@ -96,7 +96,7 @@ All freestanding objects and final linked ELF32/ELF64 images are gated by `tools
 [KEEL-MCU32] ALL_PASS tests=4/4 arch_id=0x00000002
 ```
 
-**RISC-V 32-bit RV32IMAC (`qemu-system-riscv32 -machine virt -bios none -nographic -m 4M`, Flash `5,460 B`, SRAM `2,560 B`)**:
+**RISC-V 32-bit RV32IMAC (`qemu-system-riscv32 -machine virt -bios none -nographic -m 4M`, Flash `4,348 B`, SRAM `2,560 B`)**:
 ```text
 [KEEL-MCU32] BOOT profile=mcu32 arch=riscv32 sram=2560B ramfs=0B arena=0x80010000
 [KEEL-MCU32] PASS romfs xip=Keel MCU32 XIP cfg=sram=2560B;ramfs=0B crc=0x258abad9
@@ -274,7 +274,7 @@ mkdir -p build/tools \
 - **M3 Minimal Slice (Done)**: 3-tier static OS architecture ([`docs/OS_TIERS.md`](docs/OS_TIERS.md)) factoring Tier-0 `@mem.no_heap` `keel-core` (`core/`), Tier-1 no-MMU flat-physical `keel-bare` (`profiles/bare/` + `arch/*/hal_bare.S`), and Tier-2 `keel-micro` extended with MCS `SchedContext` time-budget capability attenuation and zero-copy `SharedRing` SQ/CQ 32-bit rollover channels.
 - **M4 Low-End 32-Bit MCU Profile & Ecosystem Convergence `v0.4.0` (Done)**:
   - **Upgrade #1 — True Target-Width `USize`/`ISize`**: All pointer-width addresses & byte sizes in `core/types.taut` (`PhysAddr`, `VirtAddr`, `MmioAddr`, `Mcu32Addr`, `ByteLen`, `AddrOffset`, `Ppn`, `Mcu32Ppn`, `BootInfoPtr`, `TrapFramePtr`, `MmioUart`) use target-width `USize`/`ISize` (`32-bit` on RV32/Cortex-M4, `64-bit` on RV64/AArch64), keeping `UInt64` strictly for genuinely 64-bit architectural registers/PTEs/CSRs/timers/IPC words.
-  - **Upgrade #2 — Real `@embed(...)` XIP ROMFS**: `core/romfs.taut` embeds `core/assets/mcu32_romfs.bin` (`72 B`) directly into static `.rodata` via real `@embed("assets/mcu32_romfs.bin")` with `0 B` SRAM, `0 B` RamFS, `4,688 B` Flash on ARM Cortex-M4, `5,460 B` Flash on RISC-V RV32IMAC, `2,560 B` total SRAM, and byte-for-byte Lean 4 correspondence enforced by `tools/lint_hygiene`.
+  - **Upgrade #2 — Real `@embed(...)` XIP ROMFS**: `core/romfs.taut` embeds `core/assets/mcu32_romfs.bin` (`72 B`) directly into static `.rodata` via real `@embed("assets/mcu32_romfs.bin")` with `0 B` SRAM, `0 B` RamFS, `3,976 B` Flash on ARM Cortex-M4, `4,348 B` Flash on RISC-V RV32IMAC, `2,560 B` total SRAM, and byte-for-byte Lean 4 correspondence enforced by `tools/lint_hygiene`.
   - **Upgrade #3 — 70/30 Formal `arch/` Architecture**: Lifted ABI layout `comptime size_of`/`offset_of` proofs, Sv39/AArch64 PTE builders, RV64/AArch64 CSR/sysreg bitfields, Cortex-M4 MPU & RV32 PMP bitfields, and trap decoding into formally verified Pure-Taut `arch/{layout,riscv64,aarch64,mcu32,hal}.taut` (`70%` Pure-Taut LOC), shrinking `arch/*/*.S` strictly to minimal hardware-mandatory stubs (`30%` LOC) assembled via Zero-Clang `kova as` (64-bit) / `clang` (32-bit).
   - **Full `D-54`/`D-76` & OOP Convergence**: Nominal `type`/`alias`, chained `.as(T)`/`.wrapping_as(T)`, D-76 `impl Trait for Type {}`, OOP `impl Type` constructors/methods, Pure-Taut `tools/lint_hygiene` CI gate, **10/10** live QEMU boots, **25/25** unit tests, **96/96** strict-wired pins, **30/30** model checks, and **582/582** audited direct-production Lean 4 theorems (`214/214` obls/target, `0` stripped).
 

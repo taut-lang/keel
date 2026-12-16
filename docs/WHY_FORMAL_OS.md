@@ -2,7 +2,7 @@
 
 Traditional C/C++ kernels rely on code review, fuzzing, and post-mortem CVE patching to defend against memory corruption, integer wraparound, privilege escalation, and path traversal. Even memory-safe systems languages eliminate spatial/temporal UB in safe subsets, yet still leave **logical privilege escalation, W^X page-table/MPU/PMP misconfiguration, CSR/sysreg return-privilege leaks, double-free in physical frame allocators, integer overflow in user-pointer bounds checks, and CWE-22 path traversal** as silent runtime bugs.
 
-**Keel** demonstrates that a real, interactive, multi-architecture tiered OS — scaling from 32-bit MCUs (`keel-mcu32`, `4.58–5.33 KB` Flash / `2,560 B` SRAM) and 64-bit bare-metal controllers (`keel-bare`) up to a live hardware-MMU microkernel (`keel-micro`, `Sv39` / `EL1 Stage-1`, `U-mode` / `EL0`, interactive `ksh`, verified RamFS) — can eliminate entire CVE classes **by mathematical construction** with **zero kernel heap (`@mem.no_heap`)**, **zero Python/Shell/C build glue**, **70/30 formally verified architecture kernels (`arch/*.taut`)**, and **zero proof-to-code split-brain**.
+**Keel** demonstrates that a real, interactive, multi-architecture tiered OS — scaling from 32-bit MCUs (`keel-mcu32`, `3.88–4.25 KB` Flash / `2,560 B` SRAM) and 64-bit bare-metal controllers (`keel-bare`) up to a live hardware-MMU microkernel (`keel-micro`, `Sv39` / `EL1 Stage-1`, `U-mode` / `EL0`, interactive `ksh`, verified RamFS) — can eliminate entire CVE classes **by mathematical construction** with **zero kernel heap (`@mem.no_heap`)**, **zero Python/Shell/C build glue**, **70/30 formally verified architecture kernels (`arch/*.taut`)**, and **zero proof-to-code split-brain**.
 
 ---
 

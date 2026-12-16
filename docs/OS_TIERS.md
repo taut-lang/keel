@@ -27,7 +27,7 @@ Keel scales from **low-end 8–20 KiB SRAM / 32–64 KB Flash 32-bit MCUs (`keel
 │   Ultra-tiny 32-bit low-end MCU profile (RV32IMAC & ARM Cortex-M4):       │
 │   ZERO RamFS (`0 B` RamFS RAM/Flash/symbols!), real `@embed(...)` static  │
 │   `.rodata` XIP `core/romfs.taut`, compact 512 B 32-bit state + 2 KiB     │
-│   stack = 2,560 B SRAM (<= 4 KiB budget), 4.58–5.33 KB Flash (<= 6 KB)!   │
+│   stack = 2,560 B SRAM (<= 4 KiB budget), 3.88–4.25 KB Flash (<= 6 KB)!   │
 ├───────────────────────────────────────────────────────────────────────────┤
 │ 70/30 Formal `arch/` (`arch/*.taut` 70% + `arch/*/*.S` 30%):              │
 │   • `arch/layout.taut`    `comptime size_of`/`offset_of` ABI proof checks │
@@ -80,8 +80,8 @@ All **10** freestanding ELF images below are freshly built via `./build/tools/bu
 
 | Target Architecture | Backend | Profile | `.text` | `.rodata` | Flash (`.text`+`.rodata`+pad) | `.user.text` / `.user.rodata` | Static RAM (`.data`+`.bss`+stack) | `.frame.pool` | Final ELF Undef | Budget / Reduction |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| **ARM Cortex-M4 (`thumbv7em`)** | LLVM `-Oz` | **`keel-mcu32`** | **4,084 B** | **604 B** | **4,688 B (4.58 KB)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
-| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **4,786 B** | **672 B** | **5,460 B (5.33 KB, +2 B `.rodata` pad)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
+| **ARM Cortex-M4 (`thumbv7em`)** | LLVM `-Oz` | **`keel-mcu32`** | **3,550 B** | **424 B** | **3,976 B (3.88 KB, +2 B `.rodata` pad)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
+| **RISC-V 32 (`rv32imac`)** | LLVM `-Oz` | **`keel-mcu32`** | **3,924 B** | **424 B** | **4,348 B (4.25 KB)** | **0 B / 0 B** | **2,560 B (2.50 KiB)** | **0 B** | **0** | **PASS** (`<= 6 KB` Flash, `<= 4 KiB` SRAM, `0 B` RamFS) |
 | **RISC-V 64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **29,782 B** | **928 B** | 30,710 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-64.9%** code vs `keel-micro` |
 | **RISC-V 64** | **Kova (Zero-LLVM)** | `keel-micro` | 84,854 B | 2,806 B | 87,660 B | 12,596 B / 3,200 B | 126,976 B (+24,576 B) | 1,048,576 B | 0 | 64-bit Kova baseline |
 | **AArch64** | **Kova (Zero-LLVM)** | **`keel-bare`** | **25,284 B** | **928 B** | 26,212 B | 0 B / 0 B | **24,576 B (24 KiB)** | 0 B | 0 | **-61.4%** code vs `keel-micro` |
