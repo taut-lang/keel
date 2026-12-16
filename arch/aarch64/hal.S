@@ -1,5 +1,7 @@
-/* Keel Microkernel — AArch64 Minimal Assembly HAL (250 LOC; EL1->EL0 + Stage-1 MMU + svc #0)
- * Target: QEMU `virt` (`-machine virt -cpu cortex-a72 -nographic -kernel build/keel-aarch64.elf`)
+/* Keel Microkernel — AArch64 Minimal Hardware-Mandatory Assembly Stubs (70/30 Formal Arch)
+ * All sysreg encodings (`MAIR_EL1`, `TCR_EL1`, `SCTLR_EL1`, `SPSR_EL1`, `ESR_EL1`) & frame layouts
+ * (`A64KernelSaveAbi=176B`, `A64TrapFrameAbi=832B`) are formally verified in Pure Taut
+ * (`arch/aarch64.taut`, `arch/layout.taut`). Assembled natively by `kova as` (zero Clang!) for QEMU `virt`.
  */
 
 .macro A64_STORE_BOOT off, sym
@@ -17,20 +19,15 @@ _start:
     cbnz    x20, _keel_park
     mov     x19, x0
 
-    /* KEEL-07: Enable FP/SIMD at EL1/EL0 (required for AArch64 LLVM NEON ops) while strictly
-     * scrubbing v0..v31/fpcr/fpsr on every ring entry/exit & context-saving them across EL0 traps! */
     mov     x1, #(3 << 20)
     msr     cpacr_el1, x1
     isb
-
-    /* Select SP_EL1 for kernel execution & install 2048B-aligned vector table */
     msr     spsel, #1
     adrp    x1, _keel_vectors
     add     x1, x1, :lo12:_keel_vectors
     msr     vbar_el1, x1
     isb
 
-    /* Zero kernel BSS and user BSS separately (preserving any initialized `.user.data`) */
     adrp    x1, __bss_start
     add     x1, x1, :lo12:__bss_start
     adrp    x2, __kbss_end
@@ -51,7 +48,7 @@ _start:
     add     x1, x1, :lo12:__stack_top
     mov     sp, x1
 
-    /* Populate 24-word `BootInfo` in `.bss` for Pure-Taut `keel_main` */
+    /* Populate `BootInfoAbi` (192B, verified by `arch/layout.taut`) */
     adrp    x0, __keel_boot_info
     add     x0, x0, :lo12:__keel_boot_info
     A64_STORE_BOOT   0, __keel_state_start
@@ -86,13 +83,11 @@ _start:
     mov     x1, x19
     bl      keel_main
 
-    /* KEEL-01: If kernel returned KEEL_RET_PARK (`0x5041524B`), park CPU — NEVER power off! */
     movz    x1, #0x524B
     movk    x1, #0x5041, lsl #16
     cmp     x0, x1
     b.eq    _keel_park
 
-    /* Clean QEMU `virt` shutdown via PSCI 0.2 SYSTEM_OFF (ONLY on authorized SYS_HALT!) */
 _keel_poweroff:
     movz    x0, #0x0008
     movk    x0, #0x8400, lsl #16
@@ -102,34 +97,28 @@ _keel_park:
     wfe
     b       _keel_park
 
-    /* Activate 39-bit VA (T0SZ=25) EL1 Stage-1 TTBR0 MMU (Attr0=Normal WB, Attr1=Device-nGnRnE) */
+    .global keel_arch_read_mmfr0
+keel_arch_read_mmfr0:
+    mrs     x0, id_aa64mmfr0_el1
+    ret
+
+    /* `keel_arch_enable_mmu(ttbr0=x0, mair=x1, tcr=x2, sctlr_mask=x3)` — all sysregs verified in Pure Taut! */
     .global keel_arch_enable_mmu
 keel_arch_enable_mmu:
-    mov     x1, #0xFF
     msr     mair_el1, x1
-    movz    x1, #0x3519
-    movk    x1, #0x0080, lsl #16
-    mrs     x2, id_aa64mmfr0_el1
-    and     x2, x2, #7
-    orr     x1, x1, x2, lsl #32
-    msr     tcr_el1, x1
+    msr     tcr_el1, x2
     msr     ttbr0_el1, x0
     dsb     ish
     tlbi    vmalle1
     dsb     sy
     isb
-    mrs     x1, sctlr_el1
-    orr     x1, x1, #(1 << 0)
-    orr     x1, x1, #(1 << 2)
-    orr     x1, x1, #(1 << 12)
-    /* KEEL-07: Enable hardware SCTLR_EL1.WXN (Write-implies-eXecute-Never) */
-    orr     x1, x1, #(1 << 19)
-    msr     sctlr_el1, x1
+    mrs     x4, sctlr_el1
+    orr     x4, x4, x3
+    msr     sctlr_el1, x4
     isb
     mrs     x0, sctlr_el1
     ret
 
-    /* KEEL-07: Unprivileged EL0-permission user memory accessors (`ldtrb`/`sttr`/`sttrb`) */
     .global keel_arch_read_user_u8
 keel_arch_read_user_u8:
     ldtrb   w0, [x0]
@@ -145,9 +134,9 @@ keel_arch_write_user_u8:
     sttrb   w1, [x0]
     ret
 
+    /* `keel_arch_enter_user(entry=x0, usp=x1, arg0=x2, verified_spsr=x3)` (`A64KernelSaveAbi=176B`) */
     .global keel_arch_enter_user
 keel_arch_enter_user:
-    /* P0-01 (AAPCS64): 176B 16-byte-aligned save frame preserving x19-x30, d8-d15, fpcr, fpsr */
     sub     sp, sp, #176
     stp     x19, x20, [sp, #0]
     stp     x21, x22, [sp, #16]
@@ -159,19 +148,17 @@ keel_arch_enter_user:
     stp     d10, d11, [sp, #112]
     stp     d12, d13, [sp, #128]
     stp     d14, d15, [sp, #144]
-    mrs     x3, fpcr
-    mrs     x4, fpsr
-    stp     x3, x4, [sp, #160]
-    adrp    x4, _keel_saved_ksp
-    add     x4, x4, :lo12:_keel_saved_ksp
-    mov     x3, sp
-    str     x3, [x4]
+    mrs     x5, fpcr
+    mrs     x6, fpsr
+    stp     x5, x6, [sp, #160]
+    adrp    x6, _keel_saved_ksp
+    add     x6, x6, :lo12:_keel_saved_ksp
+    mov     x5, sp
+    str     x5, [x6]
     msr     elr_el1, x0
     msr     sp_el0, x1
     mov     x0, x2
-    mov     x2, #0x3C0
-    msr     spsr_el1, x2
-    /* KEEL-07: Scrub ALL FP/SIMD registers + fpcr/fpsr before EL0 entry (zero kernel->user leak!) */
+    msr     spsr_el1, x3
     msr     fpcr, xzr
     msr     fpsr, xzr
     .irp v, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31
@@ -182,8 +169,7 @@ keel_arch_enter_user:
     .endr
     eret
 
-    /* P0-01 Live Boot Self-Test: seeds distinct 64-bit canaries in d8..d15 across `keel_arch_enter_user`
-     * and writes 1 to `[x3]` iff all 8 callee-saved FP/SIMD registers return bit-for-bit intact! */
+    /* `keel_arch_enter_user_check_abi(entry=x0, usp=x1, arg0=x2, verified_spsr=x3, ok_out=x4)` */
     .global keel_arch_enter_user_check_abi
 keel_arch_enter_user_check_abi:
     sub     sp, sp, #160
@@ -193,7 +179,7 @@ keel_arch_enter_user_check_abi:
     stp     d10, d11, [sp, #48]
     stp     d12, d13, [sp, #64]
     stp     d14, d15, [sp, #80]
-    mov     x19, x3
+    mov     x19, x4
     movz    x9, #0x4408
     movk    x9, #0x3333, lsl #16
     movk    x9, #0x2222, lsl #32
@@ -242,7 +228,7 @@ _keel_abi_done:
     add     sp, sp, #160
     ret
 
-    /* Lower-EL AArch64 synchronous trap entry (`svc #0` from EL0) */
+    /* `A64TrapFrameAbi` (832B): `spsr_el1` @ 288 is sanitized in Pure Taut before `eret` */
 _keel_el0_sync_entry:
     sub     sp, sp, #832
     .set _ao, 0
@@ -263,7 +249,6 @@ _keel_el0_sync_entry:
     str     x9, [sp, #64]
     mrs     x9, sp_el0
     str     x9, [sp, #72]
-    /* KEEL-07: Save spsr_el1 + full FP/SIMD state (fpcr, fpsr, q0..q31) across trap dispatch */
     mrs     x9, spsr_el1
     str     x9, [sp, #288]
     mrs     x9, fpcr
@@ -311,13 +296,11 @@ _keel_el0_sync_entry:
     eret
 
 _keel_user_exit_to_kernel:
-    /* Step 1 (KEEL-07): Scrub ALL user FP/SIMD registers independently before kernel restoration */
     msr     fpcr, xzr
     msr     fpsr, xzr
     .irp v, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31
     movi    \v\().16b, #0
     .endr
-    /* Step 2 (P0-01): Restore kernel SP and AAPCS64 callee-saved fpcr/fpsr, d8-d15, x19-x30 */
     adrp    x1, _keel_saved_ksp
     add     x1, x1, :lo12:_keel_saved_ksp
     ldr     x2, [x1]
@@ -360,7 +343,6 @@ _keel_vectors:
     .balign 128
     .endr
 
-    /* Userspace hardware `svc #0` trampoline (placed in EL0 `.user.text` page!) */
     .section .user.text, "ax"
     .global keel_ecall
     .type keel_ecall, @function

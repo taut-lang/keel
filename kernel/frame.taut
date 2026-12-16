@@ -1,9 +1,13 @@
 // Keel Microkernel — Zero-Heap Physical Frame Bitmap Allocator (MAX_FRAMES = 256)
 // Enforces non-double-allocation, non-double-free, and exact `free + used == total` conservation.
 
+import arch.*
 import core.*
 import std.mem
 import std.verify
+
+// Nominal zero-cost OOP handle over the static `.bss` 256-frame bitmap allocator (`kmem[0..8)`).
+pub type FrameAllocator = MutPtr[UInt64]
 
 @mem.no_heap
 @verify.checkfree
@@ -64,8 +68,8 @@ pub pure fn frame_free_next_free(free_n Int, used_n Int, total_n Int) Int
 pub pure fn frame_bit_is_set(word UInt64, bit Int) Bool
     requires bit >= 0 && bit < 64
 {
-    let mask = (1 as UInt64) << (bit as UInt64)
-    (word & mask) != (0 as UInt64)
+    let mask = 1.as(UInt64) << bit.as(UInt64)
+    (word & mask) != 0.as(UInt64)
 }
 
 @mem.no_heap
@@ -73,7 +77,7 @@ pub pure fn frame_bit_is_set(word UInt64, bit Int) Bool
 pub pure fn frame_bit_set(word UInt64, bit Int) UInt64
     requires bit >= 0 && bit < 64
 {
-    let mask = (1 as UInt64) << (bit as UInt64)
+    let mask = 1.as(UInt64) << bit.as(UInt64)
     word | mask
 }
 
@@ -82,12 +86,12 @@ pub pure fn frame_bit_set(word UInt64, bit Int) UInt64
 pub pure fn frame_bit_clear(word UInt64, bit Int) UInt64
     requires bit >= 0 && bit < 64
 {
-    let mask = (1 as UInt64) << (bit as UInt64)
+    let mask = 1.as(UInt64) << bit.as(UInt64)
     word & (~mask)
 }
 
 // P2-07: Single-source pure 4-word (256-frame) bitmap query & transition functions
-// executed directly by production `frame_alloc`/`frame_free` AND imported directly into
+// executed directly by production `FrameAllocator.{alloc,free}` AND imported directly into
 // `KeelMetatheory.lean` via `TautSpecDefs.lean` (zero manually duplicated transition logic!).
 @mem.no_heap
 @verify.checkfree
@@ -212,7 +216,7 @@ pub pure fn frame_free_can_release(
     }
 }
 
-pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFF as UInt64
+pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFF.as(UInt64)
 
 // P2-03: Validates that `[base_phys, base_phys + total * 4096)` is non-zero, 4 KiB-aligned,
 // bounded (`1..=256`), and strictly overflow-free inside the 48-bit physical address space.
@@ -221,16 +225,16 @@ pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFF as UInt64
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_range_valid_sound")
 pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
     ensures !result
-    || (total > 0 && total <= 256 && is_page_aligned(base_phys) && base_phys > (0 as UInt64)
+    || (total > 0 && total <= 256 && is_page_aligned(base_phys) && base_phys > 0.as(UInt64)
     && base_phys <= FRAME_MAX_PHYS_END
-    && ((total as UInt64) * (4096 as UInt64)) <= (FRAME_MAX_PHYS_END - base_phys))
+    && (total.as(UInt64) * 4096.as(UInt64)) <= (FRAME_MAX_PHYS_END - base_phys))
 {
-    if total <= 0 || total > 256 || !is_page_aligned(base_phys) || base_phys <= (0 as UInt64)
+    if total <= 0 || total > 256 || !is_page_aligned(base_phys) || base_phys <= 0.as(UInt64)
         || base_phys > FRAME_MAX_PHYS_END
     {
         false
     } else {
-        let pool_bytes = (total as UInt64) * (4096 as UInt64)
+        let pool_bytes = total.as(UInt64) * 4096.as(UInt64)
         pool_bytes <= (FRAME_MAX_PHYS_END - base_phys)
     }
 }
@@ -243,154 +247,168 @@ pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
 pub pure fn frame_pool_in_ram(base_phys UInt64, total Int, ram_lo UInt64, ram_hi UInt64) Bool
     ensures !result
     || (frame_range_valid(base_phys, total) && ram_lo <= ram_hi && ram_hi <= FRAME_MAX_PHYS_END
-    && base_phys >= ram_lo && (base_phys + ((total as UInt64) * (4096 as UInt64))) <= ram_hi)
+    && base_phys >= ram_lo && (base_phys + (total.as(UInt64) * 4096.as(UInt64))) <= ram_hi)
 {
     if total <= 0 || total > 256 || base_phys > FRAME_MAX_PHYS_END || !frame_range_valid(base_phys, total)
         || ram_lo > ram_hi || ram_hi > FRAME_MAX_PHYS_END || base_phys < ram_lo
     {
         false
     } else {
-        let pool_bytes = (total as UInt64) * (4096 as UInt64)
+        let pool_bytes = total.as(UInt64) * 4096.as(UInt64)
         (base_phys + pool_bytes) <= ram_hi
     }
 }
 
-@mem.no_heap
-pub fn frame_init(kmem MutPtr[UInt64], base_phys PhysAddr, total Int) KernelErr {
-    if total <= 0 || total > 256 {
-        return KernelErr.InvalidSlot
+impl FrameAllocator {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) FrameAllocator {
+        FrameAllocator.from(arena.raw())
     }
-    if !is_page_aligned(base_phys.raw()) {
-        return KernelErr.Unaligned
-    }
-    if !frame_range_valid(base_phys.raw(), total) {
-        return KernelErr.InvalidSlot
-    }
-    kmem_store(kmem, FRAME_OFF_BASE_PHYS, base_phys.raw())
-    kmem_store(kmem, FRAME_OFF_TOTAL, total as UInt64)
-    kmem_store(kmem, FRAME_OFF_FREE, total as UInt64)
-    kmem_store(kmem, FRAME_OFF_USED, 0 as UInt64)
-    var w Int = 0
-    while w < 4
-        invariant w >= 0 && w <= 4
-        decreases 4 - w
-    {
-        kmem_store(kmem, FRAME_OFF_BITMAP + w, 0 as UInt64)
-        w = w + 1
-    }
-    KernelErr.Ok
-}
 
-@mem.no_heap
-pub fn frame_total_count(kmem MutPtr[UInt64]) Int
-    ensures result >= 0 && result <= 256
-{
-    let raw = kmem_load(kmem, FRAME_OFF_TOTAL)
-    if raw > (256 as UInt64) {
-        256
-    } else {
-        raw as Int
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
     }
-}
 
-@mem.no_heap
-pub fn frame_free_count(kmem MutPtr[UInt64]) Int
-    ensures result >= 0 && result <= 256
-{
-    let raw = kmem_load(kmem, FRAME_OFF_FREE)
-    if raw > (256 as UInt64) {
-        256
-    } else {
-        raw as Int
-    }
-}
-
-@mem.no_heap
-pub fn frame_used_count(kmem MutPtr[UInt64]) Int
-    ensures result >= 0 && result <= 256
-{
-    let raw = kmem_load(kmem, FRAME_OFF_USED)
-    if raw > (256 as UInt64) {
-        256
-    } else {
-        raw as Int
-    }
-}
-
-// P2-03: Enforces `0 <= idx < total` and non-wrapping pool range; returns `PhysAddr(0)` on invalid index.
-@mem.no_heap
-pub fn frame_to_phys(kmem MutPtr[UInt64], idx Int) PhysAddr {
-    let total = frame_total_count(kmem)
-    if idx < 0 || idx >= total {
-        return PhysAddr.from(0 as UInt64)
-    }
-    let base = kmem_load(kmem, FRAME_OFF_BASE_PHYS)
-    if !frame_range_valid(base, total) {
-        return PhysAddr.from(0 as UInt64)
-    }
-    let off = (idx as UInt64) * (4096 as UInt64)
-    PhysAddr.from(base + off)
-}
-
-// Allocates the lowest free frame index in [0..total), or returns -1 on OOM.
-@mem.no_heap
-pub fn frame_alloc(kmem MutPtr[UInt64]) Int {
-    let total = frame_total_count(kmem)
-    let free_n = frame_free_count(kmem)
-    let used_n = frame_used_count(kmem)
-    if total <= 0 || free_n <= 0 || used_n < 0 || !frame_conservation_ok(free_n, used_n, total) {
-        return -1
-    }
-    let w0 = kmem_load(kmem, FRAME_OFF_BITMAP)
-    let w1 = kmem_load(kmem, FRAME_OFF_BITMAP + 1)
-    let w2 = kmem_load(kmem, FRAME_OFF_BITMAP + 2)
-    let w3 = kmem_load(kmem, FRAME_OFF_BITMAP + 3)
-    var idx Int = 0
-    while idx < total
-        invariant idx >= 0 && idx <= total && total <= 256
-        decreases total - idx
-    {
-        if frame_alloc_can_take(total, free_n, used_n, w0, w1, w2, w3, idx) {
-            let w = frame_word_idx(idx)
-            kmem_store(
-                kmem,
-                FRAME_OFF_BITMAP + w,
-                frame_bitmap_next_word_after_alloc(w0, w1, w2, w3, idx, w),
-            )
-            let next_free = frame_alloc_next_free(free_n, used_n, total)
-            kmem_store(kmem, FRAME_OFF_FREE, next_free as UInt64)
-            kmem_store(kmem, FRAME_OFF_USED, (used_n + 1) as UInt64)
-            return idx
+    @mem.no_heap
+    pub fn init(self, base_phys PhysAddr, total Int) KernelErr {
+        let base_u64 = base_phys.as_u64()
+        if total <= 0 || total > 256 {
+            return KernelErr.InvalidSlot
         }
-        idx = idx + 1
+        if !is_page_aligned(base_u64) {
+            return KernelErr.Unaligned
+        }
+        if !frame_range_valid(base_u64, total) {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        arena.store(FRAME_OFF_BASE_PHYS, base_u64)
+        arena.store(FRAME_OFF_TOTAL, total.as(UInt64))
+        arena.store(FRAME_OFF_FREE, total.as(UInt64))
+        arena.store(FRAME_OFF_USED, 0.as(UInt64))
+        var w Int = 0
+        while w < 4
+            invariant w >= 0 && w <= 4
+            decreases 4 - w
+        {
+            arena.store(FRAME_OFF_BITMAP + w, 0.as(UInt64))
+            w = w + 1
+        }
+        KernelErr.Ok
     }
-    -1
-}
 
-// Frees an allocated frame index; rejects out-of-range slots and double-free fail-closed.
-@mem.no_heap
-pub fn frame_free(kmem MutPtr[UInt64], idx Int) KernelErr {
-    let total = frame_total_count(kmem)
-    let free_n = frame_free_count(kmem)
-    let used_n = frame_used_count(kmem)
-    if total <= 0 || idx < 0 || idx >= total {
-        return KernelErr.InvalidSlot
+    @mem.no_heap
+    pub fn total_count(self) Int
+        ensures result >= 0 && result <= 256
+    {
+        let raw = self.arena().load(FRAME_OFF_TOTAL)
+        if raw > 256.as(UInt64) {
+            256
+        } else {
+            raw.as(Int)
+        }
     }
-    let w0 = kmem_load(kmem, FRAME_OFF_BITMAP)
-    let w1 = kmem_load(kmem, FRAME_OFF_BITMAP + 1)
-    let w2 = kmem_load(kmem, FRAME_OFF_BITMAP + 2)
-    let w3 = kmem_load(kmem, FRAME_OFF_BITMAP + 3)
-    if !frame_free_can_release(total, free_n, used_n, w0, w1, w2, w3, idx) {
-        return KernelErr.DoubleFree
+
+    @mem.no_heap
+    pub fn free_count(self) Int
+        ensures result >= 0 && result <= 256
+    {
+        let raw = self.arena().load(FRAME_OFF_FREE)
+        if raw > 256.as(UInt64) {
+            256
+        } else {
+            raw.as(Int)
+        }
     }
-    let w = frame_word_idx(idx)
-    kmem_store(
-        kmem,
-        FRAME_OFF_BITMAP + w,
-        frame_bitmap_next_word_after_free(w0, w1, w2, w3, idx, w),
-    )
-    let next_free = frame_free_next_free(free_n, used_n, total)
-    kmem_store(kmem, FRAME_OFF_FREE, next_free as UInt64)
-    kmem_store(kmem, FRAME_OFF_USED, (used_n - 1) as UInt64)
-    KernelErr.Ok
+
+    @mem.no_heap
+    pub fn used_count(self) Int
+        ensures result >= 0 && result <= 256
+    {
+        let raw = self.arena().load(FRAME_OFF_USED)
+        if raw > 256.as(UInt64) {
+            256
+        } else {
+            raw.as(Int)
+        }
+    }
+
+    // P2-03: Enforces `0 <= idx < total` and non-wrapping pool range; returns `PhysAddr(0)` on invalid index.
+    @mem.no_heap
+    pub fn to_phys(self, idx Int) PhysAddr {
+        let total = self.total_count()
+        if idx < 0 || idx >= total {
+            return PhysAddr.from(0.as(USize))
+        }
+        let base = self.arena().load(FRAME_OFF_BASE_PHYS)
+        if !frame_range_valid(base, total) {
+            return PhysAddr.from(0.as(USize))
+        }
+        let off = idx.as(UInt64) * 4096.as(UInt64)
+        PhysAddr.from((base + off).wrapping_as(USize))
+    }
+
+    // Allocates the lowest free frame index in [0..total), or returns -1 on OOM.
+    @mem.no_heap
+    pub fn alloc(self) Int {
+        let total = self.total_count()
+        let free_n = self.free_count()
+        let used_n = self.used_count()
+        if total <= 0 || free_n <= 0 || used_n < 0 || !frame_conservation_ok(free_n, used_n, total) {
+            return -1
+        }
+        let arena = self.arena()
+        let w0 = arena.load(FRAME_OFF_BITMAP)
+        let w1 = arena.load(FRAME_OFF_BITMAP + 1)
+        let w2 = arena.load(FRAME_OFF_BITMAP + 2)
+        let w3 = arena.load(FRAME_OFF_BITMAP + 3)
+        var idx Int = 0
+        while idx < total
+            invariant idx >= 0 && idx <= total && total <= 256
+            decreases total - idx
+        {
+            if frame_alloc_can_take(total, free_n, used_n, w0, w1, w2, w3, idx) {
+                let w = frame_word_idx(idx)
+                arena.store(
+                    FRAME_OFF_BITMAP + w,
+                    frame_bitmap_next_word_after_alloc(w0, w1, w2, w3, idx, w),
+                )
+                let next_free = frame_alloc_next_free(free_n, used_n, total)
+                arena.store(FRAME_OFF_FREE, next_free.as(UInt64))
+                arena.store(FRAME_OFF_USED, (used_n + 1).as(UInt64))
+                return idx
+            }
+            idx = idx + 1
+        }
+        -1
+    }
+
+    // Frees an allocated frame index; rejects out-of-range slots and double-free fail-closed.
+    @mem.no_heap
+    pub fn free(self, idx Int) KernelErr {
+        let total = self.total_count()
+        let free_n = self.free_count()
+        let used_n = self.used_count()
+        if total <= 0 || idx < 0 || idx >= total {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let w0 = arena.load(FRAME_OFF_BITMAP)
+        let w1 = arena.load(FRAME_OFF_BITMAP + 1)
+        let w2 = arena.load(FRAME_OFF_BITMAP + 2)
+        let w3 = arena.load(FRAME_OFF_BITMAP + 3)
+        if !frame_free_can_release(total, free_n, used_n, w0, w1, w2, w3, idx) {
+            return KernelErr.DoubleFree
+        }
+        let w = frame_word_idx(idx)
+        arena.store(
+            FRAME_OFF_BITMAP + w,
+            frame_bitmap_next_word_after_free(w0, w1, w2, w3, idx, w),
+        )
+        let next_free = frame_free_next_free(free_n, used_n, total)
+        arena.store(FRAME_OFF_FREE, next_free.as(UInt64))
+        arena.store(FRAME_OFF_USED, (used_n - 1).as(UInt64))
+        KernelErr.Ok
+    }
 }

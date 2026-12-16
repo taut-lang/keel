@@ -16,7 +16,24 @@ import tools.common
 fn run_verify(taut Text, pins_path Text, root_dir Text, receipt_out Text) process.CommandOutput {
     process.Process.spawn_capture(
         taut,
-        ["verify-proofs", "--pins", pins_path, "--root", root_dir, "--report-json", receipt_out],
+        [
+            "verify-proofs",
+            "--pins",
+            pins_path,
+            "--root",
+            root_dir,
+            "--scan",
+            "core",
+            "--scan",
+            "arch",
+            "--scan",
+            "kernel",
+            "--scan",
+            "profiles",
+            "--strict-wired",
+            "--report-json",
+            receipt_out,
+        ],
     )
 }
 
@@ -61,7 +78,9 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
     discard fs.remove_dir_all(tmp)
     discard fs.mkdir_all(tmp)
     discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
+    discard common.copy_dir_recursive(f"{cwd}/arch", f"{tmp}/arch")?
     discard common.copy_dir_recursive(f"{cwd}/kernel", f"{tmp}/kernel")?
+    discard common.copy_dir_recursive(f"{cwd}/profiles", f"{tmp}/profiles")?
     discard common.copy_dir_recursive(f"{cwd}/proofs", f"{tmp}/proofs")?
     discard common.copy_dir_recursive(f"{cwd}/verify", f"{tmp}/verify")?
 
@@ -73,8 +92,8 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
             return Err(e.message())
         }
     }
-    let needle = "(parent & requested) & (63 as UInt64)"
-    let commented = orig.replace_first(needle, "(parent & requested) & (63 as UInt64)  // whitespace + comment invariance test")
+    let needle = "(parent & requested) & 63.as(UInt64)"
+    let commented = orig.replace_first(needle, "(parent & requested) & 63.as(UInt64)  // whitespace + comment invariance test")
     if commented == orig {
         discard fs.remove_dir_all(tmp)
         return Err("self-test setup failed: cap_attenuate_rights pattern not found")
@@ -92,7 +111,7 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
         return Err(f"self-test FAILED: comment edit unexpectedly broke pin:\n{r1.stdout}\n{r1.stderr}")
     }
 
-    let tampered = orig.replace_first(needle, "(parent | requested) & (63 as UInt64)")
+    let tampered = orig.replace_first(needle, "(parent | requested) & 63.as(UInt64)")
     if tampered == orig {
         discard fs.remove_dir_all(tmp)
         return Err("self-test setup failed: tamper pattern not found")
@@ -163,6 +182,7 @@ pure fn expected_safety_models() List[Text] {
         "keel_mpsc_publish_torn_snapshot_safe",
         "keel_romfs_xip_safe",
         "keel_romfs_readonly_safe",
+        "keel_arch_csr_mpu_safe",
     ]
 }
 
@@ -182,6 +202,7 @@ pure fn expected_fault_models() List[Text] {
         "keel_mpsc_publish_torn_snapshot_fault",
         "keel_romfs_xip_fault_oob",
         "keel_romfs_readonly_fault_sram_write",
+        "keel_arch_csr_mpu_fault_escalate",
     ]
 }
 
@@ -207,105 +228,107 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
     None
 }
 
-fn collect_model_check_inventory(verify_dir Text) Result[ModelCheckInventory, Text] {
-    let required_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m4.taut"]
-    var ri = 0
-    while ri < len(required_files) {
-        let req_path = f"{verify_dir}/{required_files[ri]}"
-        if !fs.is_file(req_path) {
-            return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
-        }
-        ri = ri + 1
-    }
-
-    let entries = fs.read_dir(verify_dir)
-    var safety_names List[Text] = []
-    var fault_names List[Text] = []
-    var all_names List[Text] = []
-    var ei = 0
-    while ei < len(entries) {
-        let name = entries[ei]
-        if name.ends_with(".taut") {
-            let src = match fs.read(f"{verify_dir}/{name}") {
-                Ok(s) => s
-                Err(e) => { return Err(e.message()) }
+impl ModelCheckInventory {
+    pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text] {
+        let required_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m4.taut"]
+        var ri = 0
+        while ri < len(required_files) {
+            let req_path = f"{verify_dir}/{required_files[ri]}"
+            if !fs.is_file(req_path) {
+                return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
             }
-            let lines = src.lines()
-            var in_attr = false
-            var cur_fault = false
-            var cur_name = ""
-            var i = 0
-            while i < len(lines) {
-                let ln = lines[i].trim()
-                if ln.starts_with("@verify.model_check(") {
-                    in_attr = true
-                    cur_fault = false
-                    cur_name = ""
-                } else if in_attr {
-                    match extract_quoted_model_name(ln) {
-                        Some(nm) => { cur_name = nm }
-                        None => {}
-                    }
-                    if ln.contains("expect_violation") {
-                        cur_fault = true
-                    }
-                    if ln == ")" {
-                        if len(cur_name) == 0 {
-                            return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
-                        }
-                        if list_has_text(all_names, cur_name) {
-                            return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
-                        }
-                        all_names.push(cur_name)
-                        if cur_fault {
-                            fault_names.push(cur_name)
-                        } else {
-                            safety_names.push(cur_name)
-                        }
-                        in_attr = false
-                    }
+            ri = ri + 1
+        }
+
+        let entries = fs.read_dir(verify_dir)
+        var safety_names List[Text] = []
+        var fault_names List[Text] = []
+        var all_names List[Text] = []
+        var ei = 0
+        while ei < len(entries) {
+            let name = entries[ei]
+            if name.ends_with(".taut") {
+                let src = match fs.read(f"{verify_dir}/{name}") {
+                    Ok(s) => s
+                    Err(e) => { return Err(e.message()) }
                 }
-                i = i + 1
+                let lines = src.lines()
+                var in_attr = false
+                var cur_fault = false
+                var cur_name = ""
+                var i = 0
+                while i < len(lines) {
+                    let ln = lines[i].trim()
+                    if ln.starts_with("@verify.model_check(") {
+                        in_attr = true
+                        cur_fault = false
+                        cur_name = ""
+                    } else if in_attr {
+                        match extract_quoted_model_name(ln) {
+                            Some(nm) => { cur_name = nm }
+                            None => {}
+                        }
+                        if ln.contains("expect_violation") {
+                            cur_fault = true
+                        }
+                        if ln == ")" {
+                            if len(cur_name) == 0 {
+                                return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
+                            }
+                            if list_has_text(all_names, cur_name) {
+                                return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
+                            }
+                            all_names.push(cur_name)
+                            if cur_fault {
+                                fault_names.push(cur_name)
+                            } else {
+                                safety_names.push(cur_name)
+                            }
+                            in_attr = false
+                        }
+                    }
+                    i = i + 1
+                }
             }
+            ei = ei + 1
         }
-        ei = ei + 1
+        let total = len(safety_names) + len(fault_names)
+        Ok(ModelCheckInventory {
+                total = total,
+                safety = len(safety_names),
+                fault = len(fault_names),
+                safety_names = safety_names,
+                fault_names = fault_names,
+        })
     }
-    let total = len(safety_names) + len(fault_names)
-    Ok(ModelCheckInventory {
-            total = total,
-            safety = len(safety_names),
-            fault = len(fault_names),
-            safety_names = safety_names,
-            fault_names = fault_names,
-    })
-}
 
-fn verify_model_check_bijection(inv ModelCheckInventory) Result[Int, Text] {
-    let exp_safety = expected_safety_models()
-    let exp_fault = expected_fault_models()
-    let exp_total = len(exp_safety) + len(exp_fault)
-    if inv.total != exp_total || inv.safety != len(exp_safety) || inv.fault != len(exp_fault) {
-        return Err(
-            f"FAIL-CLOSED: verify/*.taut inventory mismatch (got total={inv.total} safety={inv.safety} fault={inv.fault}, expected total={exp_total} safety={len(exp_safety)} fault={len(exp_fault)})"
-        )
-    }
-    var i = 0
-    while i < len(exp_safety) {
-        let nm = exp_safety[i]
-        if !list_has_text(inv.safety_names, nm) {
-            return Err(f"FAIL-CLOSED: missing expected safety model `{nm}` in verify/*.taut")
+    pub fn verify_bijection(self) Result[Int, Text] {
+        let exp_safety = expected_safety_models()
+        let exp_fault = expected_fault_models()
+        let exp_total = len(exp_safety) + len(exp_fault)
+        if self.total != exp_total || self.safety != len(exp_safety) || self.fault != len(exp_fault) {
+            return Err(
+                f"FAIL-CLOSED: verify/*.taut inventory mismatch (got total={self.total} safety={self.safety} fault={self.fault}, expected total={exp_total} safety={len(exp_safety)} fault={len(exp_fault)})"
+            )
         }
-        i = i + 1
-    }
-    var j = 0
-    while j < len(exp_fault) {
-        let nm = exp_fault[j]
-        if !list_has_text(inv.fault_names, nm) {
-            return Err(f"FAIL-CLOSED: missing expected fault-injected model `{nm}` in verify/*.taut")
+        var i = 0
+        while i < len(exp_safety) {
+            let nm = exp_safety[i]
+            if !list_has_text(self.safety_names, nm) {
+                return Err(f"FAIL-CLOSED: missing expected safety model `{nm}` in verify/*.taut")
+            }
+            i = i + 1
         }
-        j = j + 1
+        var j = 0
+        while j < len(exp_fault) {
+            let nm = exp_fault[j]
+            if !list_has_text(self.fault_names, nm) {
+                return Err(f"FAIL-CLOSED: missing expected fault-injected model `{nm}` in verify/*.taut")
+            }
+            j = j + 1
+        }
+        Ok(exp_total)
     }
-    Ok(exp_total)
 }
 
 fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
@@ -321,8 +344,8 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
             f"taut modelcheck {rel}",
             false
         )?
-        if !out.contains("ALL 28 PROTOCOL CHECKS PASSED") {
-            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 28 PROTOCOL CHECKS PASSED`")
+        if !out.contains("ALL 30 PROTOCOL CHECKS PASSED") {
+            return Err(f"FAIL-CLOSED: `{rel}` did not report `ALL 30 PROTOCOL CHECKS PASSED`")
         }
         let lines = out.lines()
         var si = 0
@@ -365,16 +388,16 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
         ti = ti + 1
     }
-    io.println("[pins]  modelcheck PASS: 28/28 exact models verified & executed (14 safety + 14 fault-injected across model_check{,_m2,_m3,_m4}.taut)")
-    Ok(28)
+    io.println("[pins]  modelcheck PASS: 30/30 exact models verified & executed (15 safety + 15 fault-injected across model_check{,_m2,_m3,_m4}.taut)")
+    Ok(30)
 }
 
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 77) {
+    let min_pins = match parsed.get_int_opt("min-pins", 96) {
         Ok(v) => v
-        Err(_) => 77
+        Err(_) => 96
     }
 
     let cwd = env.Env.cwd()
@@ -420,11 +443,12 @@ fn run_main() Result[Int, Text] {
     }
     let verified_pins = validate_receipt(receipt, min_pins)?
     let core_pins = count_kernel_pin_annotations(f"{cwd}/core")?
+    let arch_pins = count_kernel_pin_annotations(f"{cwd}/arch")?
     let kern_pins = count_kernel_pin_annotations(f"{cwd}/kernel")?
-    let annotated_pins = core_pins + kern_pins
+    let annotated_pins = core_pins + arch_pins + kern_pins
     if verified_pins != annotated_pins {
         return Err(
-            f"FAIL-CLOSED: core/+kernel/@verify.pin inventory mismatch (pins.txt verified={verified_pins}, core+kernel @verify.pin={annotated_pins})"
+            f"FAIL-CLOSED: core/+arch/+kernel/ @verify.pin inventory mismatch (pins.txt verified={verified_pins}, core+arch+kernel @verify.pin={annotated_pins})"
         )
     }
     let ramfs_src = match fs.read(f"{cwd}/core/ramfs.taut") {
@@ -437,8 +461,8 @@ fn run_main() Result[Int, Text] {
             f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)"
         )
     }
-    let mc = collect_model_check_inventory(f"{cwd}/verify")?
-    discard verify_model_check_bijection(mc)?
+    let mc = ModelCheckInventory.collect(f"{cwd}/verify")?
+    discard mc.verify_bijection()?
     discard verify_modelcheck_execution(taut, cwd)?
     let expected_mc_banner = f"Tier-2 ModelCheck: {mc.total}/{mc.total} exhaustive BFS ({mc.safety} safety + {mc.fault} fault-injected)"
     if !ramfs_src.contains(expected_mc_banner) {

@@ -42,14 +42,14 @@ pub record SchedCtxModelState {
 
 pub pure fn init_sched_ctx_model() SchedCtxModelState {
     SchedCtxModelState {
-        parent_budget = 100 as UInt64,
-        parent_period = 1000 as UInt64,
-        consumed = 0 as UInt64,
+        parent_budget = 100.as(UInt64),
+        parent_period = 1000.as(UInt64),
+        consumed = 0.as(UInt64),
         refills = 0,
         saw_exhaust = false,
         child_live = false,
-        child_budget = 0 as UInt64,
-        child_period = 0 as UInt64,
+        child_budget = 0.as(UInt64),
+        child_period = 0.as(UInt64),
         overrun_bug = false,
     }
 }
@@ -89,7 +89,7 @@ pub pure fn inv_sched_child_utilization_mono(s SchedCtxModelState) Bool {
 }
 
 pub pure fn witness_sched_exhaust_refill_derive(s SchedCtxModelState) Bool {
-    s.saw_exhaust && s.refills >= 1 && s.child_live && s.consumed == (0 as UInt64)
+    s.saw_exhaust && s.refills >= 1 && s.child_live && s.consumed == 0.as(UInt64)
 }
 
 @verify.model_check(
@@ -121,14 +121,14 @@ impl StateMachine for SchedCtxModelState {
                     self.parent_budget,
                     self.parent_period,
                     self.consumed,
-                    25 as UInt64
+                    25.as(UInt64)
                 )
                 if dec == kernel.SchedChargeDecision.Charged {
                     let next_c = kernel.sched_ctx_next_consumed(
                         self.parent_budget,
                         self.parent_period,
                         self.consumed,
-                        25 as UInt64
+                        25.as(UInt64)
                     )
                     Ok(SchedCtxModelState { ..self, consumed = next_c })
                 } else {
@@ -140,14 +140,14 @@ impl StateMachine for SchedCtxModelState {
                     self.parent_budget,
                     self.parent_period,
                     self.consumed,
-                    50 as UInt64
+                    50.as(UInt64)
                 )
                 if dec == kernel.SchedChargeDecision.Charged {
                     let next_c = kernel.sched_ctx_next_consumed(
                         self.parent_budget,
                         self.parent_period,
                         self.consumed,
-                        50 as UInt64
+                        50.as(UInt64)
                     )
                     Ok(SchedCtxModelState { ..self, consumed = next_c })
                 } else {
@@ -162,7 +162,7 @@ impl StateMachine for SchedCtxModelState {
                         self.parent_budget,
                         self.parent_period,
                         self.consumed,
-                        50 as UInt64
+                        50.as(UInt64)
                     )
                     if dec == kernel.SchedChargeDecision.BudgetExhausted {
                         Ok(SchedCtxModelState { ..self, saw_exhaust = true })
@@ -173,17 +173,17 @@ impl StateMachine for SchedCtxModelState {
             },
             SchedCtxEvent.RefillEarlyAttempt => {
                 // Elapsed 999 < period 1000 MUST be rejected by `sched_ctx_can_refill`!
-                if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 999 as UInt64) {
+                if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 999.as(UInt64)) {
                     Ok(SchedCtxModelState { ..self, overrun_bug = true })
                 } else {
                     Err(ModelReject.Disabled)
                 }
             },
             SchedCtxEvent.RefillFullPeriod => {
-                if self.refills >= 2 || self.consumed == (0 as UInt64) {
+                if self.refills >= 2 || self.consumed == 0.as(UInt64) {
                     Err(ModelReject.Disabled)
-                } else if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 1000 as UInt64) {
-                    Ok(SchedCtxModelState { ..self, consumed = 0 as UInt64, refills = self.refills + 1 })
+                } else if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 1000.as(UInt64)) {
+                    Ok(SchedCtxModelState { ..self, consumed = 0.as(UInt64), refills = self.refills + 1 })
                 } else {
                     Err(ModelReject.Disabled)
                 }
@@ -196,11 +196,11 @@ impl StateMachine for SchedCtxModelState {
                     let cb = kernel.sched_ctx_attenuate_budget(
                         self.parent_budget,
                         self.parent_period,
-                        150 as UInt64,
-                        2000 as UInt64
+                        150.as(UInt64),
+                        2000.as(UInt64)
                     )
-                    if cb > (0 as UInt64) {
-                        Ok(SchedCtxModelState { ..self, child_live = true, child_budget = cb, child_period = 2000 as UInt64 })
+                    if cb > 0.as(UInt64) {
+                        Ok(SchedCtxModelState { ..self, child_live = true, child_budget = cb, child_period = 2000.as(UInt64) })
                     } else {
                         Err(ModelReject.Disabled)
                     }
@@ -214,10 +214,10 @@ impl StateMachine for SchedCtxModelState {
                     let cb = kernel.sched_ctx_attenuate_budget(
                         self.parent_budget,
                         self.parent_period,
-                        50 as UInt64,
-                        500 as UInt64
+                        50.as(UInt64),
+                        500.as(UInt64)
                     )
-                    if cb != (0 as UInt64) {
+                    if cb != 0.as(UInt64) {
                         Ok(SchedCtxModelState { ..self, overrun_bug = true })
                     } else {
                         Err(ModelReject.Disabled)
@@ -226,7 +226,7 @@ impl StateMachine for SchedCtxModelState {
             },
             SchedCtxEvent.FaultChargePastBudget => {
                 // Negative-control bug: bypass `sched_ctx_decide_charge` and charge past budget!
-                Ok(SchedCtxModelState { ..self, consumed = 125 as UInt64, overrun_bug = true })
+                Ok(SchedCtxModelState { ..self, consumed = 125.as(UInt64), overrun_bug = true })
             },
         }
     }
@@ -265,11 +265,11 @@ pub record SharedRingModelState {
 // (`0xFFFFFFF8 -> 0x00000008`) directly exercises wraparound, full-ring rejection, and MPSC claims!
 pub pure fn init_shared_ring_model() SharedRingModelState {
     SharedRingModelState {
-        head = 0xFFFFFFF8 as UInt64,
-        tail = 0xFFFFFFF8 as UInt64,
-        claim_tail = 0xFFFFFFF8 as UInt64,
-        model_count = 0 as UInt64,
-        in_flight = 0 as UInt64,
+        head = 0xFFFFFFF8.as(UInt64),
+        tail = 0xFFFFFFF8.as(UInt64),
+        claim_tail = 0xFFFFFFF8.as(UInt64),
+        model_count = 0.as(UInt64),
+        in_flight = 0.as(UInt64),
         total_ops = 0,
         wrapped = false,
         mpsc_used = false,
@@ -308,22 +308,22 @@ pub pure fn inv_ring_count_conservation(s SharedRingModelState) Bool {
 }
 
 pub pure fn inv_ring_mpsc_bounded(s SharedRingModelState) Bool {
-    s.model_count <= (16 as UInt64)
-        && s.in_flight <= (16 as UInt64)
+    s.model_count <= 16.as(UInt64)
+        && s.in_flight <= 16.as(UInt64)
         && kernel.ring_count_raw(s.tail, s.claim_tail) == s.in_flight
-        && (s.model_count + s.in_flight) <= (16 as UInt64)
+        && (s.model_count + s.in_flight) <= 16.as(UInt64)
 }
 
 pub pure fn witness_ring_reaches_full_16(s SharedRingModelState) Bool {
-    s.model_count == (16 as UInt64) && s.in_flight == (0 as UInt64) && s.wrapped && s.saw_full_reject
+    s.model_count == 16.as(UInt64) && s.in_flight == 0.as(UInt64) && s.wrapped && s.saw_full_reject
 }
 
 pub pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
     s.wrapped
         && s.mpsc_used
         && s.saw_full_mpsc_reject
-        && s.model_count == (0 as UInt64)
-        && s.in_flight == (0 as UInt64)
+        && s.model_count == 0.as(UInt64)
+        && s.in_flight == 0.as(UInt64)
 }
 
 @verify.model_check(
@@ -352,22 +352,22 @@ impl StateMachine for SharedRingModelState {
         match ev {
             SharedRingEvent.PushEntry => {
                 // Single-step SPSC push (requires no uncommitted MPSC claims ahead of tail)
-                if self.total_ops >= 17 || self.in_flight != (0 as UInt64) || self.model_count >= (16 as UInt64) {
+                if self.total_ops >= 17 || self.in_flight != 0.as(UInt64) || self.model_count >= 16.as(UInt64) {
                     Err(ModelReject.Disabled)
                 } else if kernel.ring_can_push(self.head, self.tail)
                     && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
                 {
                     let slot = kernel.ring_slot_raw(self.tail)
                     let next_t = kernel.ring_next_pos(self.tail)
-                    let did_wrap = self.wrapped || next_t == (0 as UInt64)
-                    if slot >= (16 as UInt64) {
+                    let did_wrap = self.wrapped || next_t == 0.as(UInt64)
+                    if slot >= 16.as(UInt64) {
                         Ok(SharedRingModelState { ..self, corrupted = true })
                     } else {
                         Ok(SharedRingModelState {
                                 ..self,
                                 tail = next_t,
                                 claim_tail = next_t,
-                                model_count = self.model_count + (1 as UInt64),
+                                model_count = self.model_count + 1.as(UInt64),
                                 total_ops = self.total_ops + 1,
                                 wrapped = did_wrap,
                         })
@@ -377,15 +377,15 @@ impl StateMachine for SharedRingModelState {
                 }
             },
             SharedRingEvent.MpscClaimSlot => {
-                if self.total_ops >= 17 || self.in_flight >= (2 as UInt64) {
+                if self.total_ops >= 17 || self.in_flight >= 2.as(UInt64) {
                     Err(ModelReject.Disabled)
                 } else if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
                     let next_c = kernel.ring_next_pos(self.claim_tail)
-                    let did_wrap = self.wrapped || next_c == (0 as UInt64)
+                    let did_wrap = self.wrapped || next_c == 0.as(UInt64)
                     Ok(SharedRingModelState {
                             ..self,
                             claim_tail = next_c,
-                            in_flight = self.in_flight + (1 as UInt64),
+                            in_flight = self.in_flight + 1.as(UInt64),
                             total_ops = self.total_ops + 1,
                             wrapped = did_wrap,
                             mpsc_used = true,
@@ -395,29 +395,29 @@ impl StateMachine for SharedRingModelState {
                 }
             },
             SharedRingEvent.MpscCommitClaim => {
-                if self.in_flight == (0 as UInt64) || self.model_count >= (16 as UInt64)
+                if self.in_flight == 0.as(UInt64) || self.model_count >= 16.as(UInt64)
                     || !kernel.ring_can_push(self.head, self.tail) {
                     Err(ModelReject.Disabled)
                 } else {
                     let next_t = kernel.ring_next_pos(self.tail)
-                    let did_wrap = self.wrapped || next_t == (0 as UInt64)
+                    let did_wrap = self.wrapped || next_t == 0.as(UInt64)
                     Ok(SharedRingModelState {
                             ..self,
                             tail = next_t,
-                            model_count = self.model_count + (1 as UInt64),
-                            in_flight = self.in_flight - (1 as UInt64),
+                            model_count = self.model_count + 1.as(UInt64),
+                            in_flight = self.in_flight - 1.as(UInt64),
                             wrapped = did_wrap,
                     })
                 }
             },
             SharedRingEvent.PopEntry => {
-                if self.model_count > (0 as UInt64) && kernel.ring_can_pop(self.head, self.tail) {
+                if self.model_count > 0.as(UInt64) && kernel.ring_can_pop(self.head, self.tail) {
                     let next_h = kernel.ring_next_pos(self.head)
-                    let did_wrap = self.wrapped || next_h == (0 as UInt64)
+                    let did_wrap = self.wrapped || next_h == 0.as(UInt64)
                     Ok(SharedRingModelState {
                             ..self,
                             head = next_h,
-                            model_count = self.model_count - (1 as UInt64),
+                            model_count = self.model_count - 1.as(UInt64),
                             wrapped = did_wrap,
                     })
                 } else {
@@ -427,7 +427,7 @@ impl StateMachine for SharedRingModelState {
             SharedRingEvent.RejectPushWhenFull => {
                 // Real reachable full-ring boundary test: at `model_count == 16`, a 17th push AND
                 // a 17th MPSC claim on `(self.head, self.tail, self.claim_tail)` MUST be rejected!
-                if self.model_count == (16 as UInt64) && self.in_flight == (0 as UInt64) && !self.saw_full_reject {
+                if self.model_count == 16.as(UInt64) && self.in_flight == 0.as(UInt64) && !self.saw_full_reject {
                     if kernel.ring_can_push(self.head, self.tail)
                         || kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
                     {
@@ -442,10 +442,10 @@ impl StateMachine for SharedRingModelState {
             SharedRingEvent.RejectMpscWhenFull => {
                 // Real reachable MPSC full-capacity boundary test: when `model_count + in_flight == 16`
                 // with active in-flight MPSC claims, another MPSC claim MUST be rejected!
-                if self.in_flight > (0 as UInt64)
-                    && self.model_count <= (16 as UInt64)
-                    && self.in_flight <= (16 as UInt64)
-                    && (self.model_count + self.in_flight) == (16 as UInt64)
+                if self.in_flight > 0.as(UInt64)
+                    && self.model_count <= 16.as(UInt64)
+                    && self.in_flight <= 16.as(UInt64)
+                    && (self.model_count + self.in_flight) == 16.as(UInt64)
                     && !self.saw_full_mpsc_reject
                 {
                     if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
@@ -458,7 +458,7 @@ impl StateMachine for SharedRingModelState {
                 }
             },
             SharedRingEvent.RejectPopWhenEmpty => {
-                if self.model_count == (0 as UInt64) && kernel.ring_can_pop(self.head, self.tail) {
+                if self.model_count == 0.as(UInt64) && kernel.ring_can_pop(self.head, self.tail) {
                     Ok(SharedRingModelState { ..self, corrupted = true })
                 } else {
                     Err(ModelReject.Disabled)
@@ -468,9 +468,9 @@ impl StateMachine for SharedRingModelState {
                 // Transition-injected negative-control bug: ONLY fires when the ring has genuinely
                 // reached full capacity `16` via real pushes, omitting the `ring_can_push` guard
                 // so the push transition itself corrupts occupancy (`ring_count_raw == 17`)!
-                if self.model_count == (16 as UInt64)
-                    && self.in_flight == (0 as UInt64)
-                    && self.tail <= (0xFFFFFFFF as UInt64)
+                if self.model_count == 16.as(UInt64)
+                    && self.in_flight == 0.as(UInt64)
+                    && self.tail <= 0xFFFFFFFF.as(UInt64)
                     && self.total_ops < 100
                 {
                     let next_t = kernel.ring_next_pos(self.tail)
@@ -478,7 +478,7 @@ impl StateMachine for SharedRingModelState {
                             ..self,
                             tail = next_t,
                             claim_tail = next_t,
-                            model_count = self.model_count + (1 as UInt64),
+                            model_count = self.model_count + 1.as(UInt64),
                             total_ops = self.total_ops + 1,
                     })
                 } else {
@@ -528,14 +528,14 @@ pub record MpscPublishTornState {
 
 pub pure fn init_mpsc_publish_torn_model() MpscPublishTornState {
     MpscPublishTornState {
-        head = 0 as UInt64,
-        tail = 15 as UInt64,
-        claim = 16 as UInt64,
-        ticket_a = 15 as UInt64,
+        head = 0.as(UInt64),
+        tail = 15.as(UInt64),
+        claim = 16.as(UInt64),
+        ticket_a = 15.as(UInt64),
         phase = 0,
-        snap_head = 0 as UInt64,
-        snap_tail = 0 as UInt64,
-        snap_claim = 0 as UInt64,
+        snap_head = 0.as(UInt64),
+        snap_tail = 0.as(UInt64),
+        snap_claim = 0.as(UInt64),
         saw_torn_retry = false,
         spurious_invalid = false,
     }
@@ -567,14 +567,14 @@ pub pure fn mpsc_publish_fault_events(s MpscPublishTornState) List[MpscPublishEv
 
 pub pure fn inv_mpsc_valid_ticket_never_invalid(s MpscPublishTornState) Bool {
     !s.spurious_invalid
-        && s.head <= (16 as UInt64)
+        && s.head <= 16.as(UInt64)
         && s.head <= s.tail
         && s.tail <= s.claim
-        && s.claim <= (s.head + (16 as UInt64))
+        && s.claim <= (s.head + 16.as(UInt64))
 }
 
 pub pure fn witness_mpsc_torn_retry_and_publish(s MpscPublishTornState) Bool {
-    s.saw_torn_retry && s.phase == 4 && s.tail == (16 as UInt64) && s.claim >= (17 as UInt64)
+    s.saw_torn_retry && s.phase == 4 && s.tail == 16.as(UInt64) && s.claim >= 17.as(UInt64)
 }
 
 @verify.model_check(
@@ -602,18 +602,18 @@ impl StateMachine for MpscPublishTornState {
     pub pure fn step(self, ev MpscPublishEvent) Result[MpscPublishTornState, ModelReject] {
         match ev {
             MpscPublishEvent.ConsumerPop => {
-                if self.head < self.tail && self.head < (2 as UInt64) {
-                    Ok(MpscPublishTornState { ..self, head = self.head + (1 as UInt64) })
+                if self.head < self.tail && self.head < 2.as(UInt64) {
+                    Ok(MpscPublishTornState { ..self, head = self.head + 1.as(UInt64) })
                 } else {
                     Err(ModelReject.Disabled)
                 }
             },
             MpscPublishEvent.ProdBClaim => {
-                if self.head <= (16 as UInt64)
-                    && self.claim < (self.head + (16 as UInt64))
-                    && self.claim < (18 as UInt64)
+                if self.head <= 16.as(UInt64)
+                    && self.claim < (self.head + 16.as(UInt64))
+                    && self.claim < 18.as(UInt64)
                 {
-                    Ok(MpscPublishTornState { ..self, claim = self.claim + (1 as UInt64) })
+                    Ok(MpscPublishTornState { ..self, claim = self.claim + 1.as(UInt64) })
                 } else {
                     Err(ModelReject.Disabled)
                 }
@@ -640,7 +640,7 @@ impl StateMachine for MpscPublishTornState {
                 }
             },
             MpscPublishEvent.ProdAEvalSafe => {
-                if self.phase != 3 || self.tail > (18 as UInt64) {
+                if self.phase != 3 || self.tail > 18.as(UInt64) {
                     Err(ModelReject.Disabled)
                 } else {
                     // Production 4th load (`head2 = self.head`) + production snapshot classifier!
@@ -651,19 +651,19 @@ impl StateMachine for MpscPublishTornState {
                         self.head,
                         self.ticket_a
                     )
-                    if cls == (0 as UInt64) {
+                    if cls == 0.as(UInt64) {
                         if self.tail == self.ticket_a {
                             Ok(MpscPublishTornState {
                                     ..self,
-                                    tail = self.tail + (1 as UInt64),
+                                    tail = self.tail + 1.as(UInt64),
                                     phase = 4,
                             })
                         } else {
                             Ok(MpscPublishTornState { ..self, phase = 0 })
                         }
-                    } else if cls == (1 as UInt64) {
+                    } else if cls == 1.as(UInt64) {
                         Ok(MpscPublishTornState { ..self, phase = 0 })
-                    } else if cls == (2 as UInt64) {
+                    } else if cls == 2.as(UInt64) {
                         Ok(MpscPublishTornState { ..self, saw_torn_retry = true, phase = 0 })
                     } else {
                         Ok(MpscPublishTornState { ..self, spurious_invalid = true })
@@ -674,7 +674,7 @@ impl StateMachine for MpscPublishTornState {
                 // Reproduces the exact R4 bug: evaluate `(snap_head, snap_tail, snap_claim)`
                 // without re-reading `head2` (`head2 = snap_head`), causing torn `(0, 15, 17)`
                 // to spuriously fail closed with `InvalidSlot (3)` for valid ticket `15`!
-                if self.phase != 3 || self.tail > (18 as UInt64) {
+                if self.phase != 3 || self.tail > 18.as(UInt64) {
                     Err(ModelReject.Disabled)
                 } else {
                     let cls = kernel.ring_classify_publish_snapshot(
@@ -684,19 +684,19 @@ impl StateMachine for MpscPublishTornState {
                         self.snap_head,
                         self.ticket_a
                     )
-                    if cls == (0 as UInt64) {
+                    if cls == 0.as(UInt64) {
                         if self.tail == self.ticket_a {
                             Ok(MpscPublishTornState {
                                     ..self,
-                                    tail = self.tail + (1 as UInt64),
+                                    tail = self.tail + 1.as(UInt64),
                                     phase = 4,
                             })
                         } else {
                             Ok(MpscPublishTornState { ..self, phase = 0 })
                         }
-                    } else if cls == (1 as UInt64) {
+                    } else if cls == 1.as(UInt64) {
                         Ok(MpscPublishTornState { ..self, phase = 0 })
-                    } else if cls == (2 as UInt64) {
+                    } else if cls == 2.as(UInt64) {
                         Ok(MpscPublishTornState { ..self, saw_torn_retry = true, phase = 0 })
                     } else {
                         Ok(MpscPublishTornState { ..self, spurious_invalid = true })

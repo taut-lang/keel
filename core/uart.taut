@@ -2,6 +2,9 @@
 //   - RISC-V 64 QEMU `virt`: NS16550A @ 0x1000_0000 (THR/RBR + LSR bit 5 THRE / bit 0 DR)
 //   - AArch64   QEMU `virt`: ARM PL011 @ 0x0900_0000 (UARTDR + UARTFR bit 5 TXFF / bit 4 RXFE)
 //   - Hosted unit tests:     silent no-op console with non-blocking EOF Rx
+//
+// Uses target-width `USize` (`MmioUart = USize where self <= ARCH_CANONICAL_ADDR_MAX`),
+// canonical OOP methods on `impl MmioUart`, and D-76 `impl Console for MmioUart {}` aggregation!
 
 import std.mem
 
@@ -15,32 +18,33 @@ pub trait ConsoleRx {
     fn next_byte(self) UInt8
 }
 
-// Nominal zero-cost UART handle (`@distinct`, 100% `@mem.no_heap`, zero allocation).
-@distinct
-pub type MmioUart = UInt64
+// Nominal zero-cost target-width UART MMIO handle (`USize`, 100% `@mem.no_heap`, zero allocation).
+pub type MmioUart = USize where self <= ARCH_CANONICAL_ADDR_MAX
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub pure fn arch_uart_base() UInt64 {
-    0x10000000 as UInt64
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0x10000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub pure fn arch_ram_base() UInt64 {
-    0x80000000 as UInt64
+pub pure fn arch_ram_base() USize {
+    0x80000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub pure fn arch_ram_end() UInt64 {
-    0x88000000 as UInt64
+pub pure fn arch_ram_end() USize {
+    0x88000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub pure fn arch_default_frame_pool_base() UInt64 {
-    0x80100000 as UInt64
+pub pure fn arch_default_frame_pool_base() USize {
+    0x80100000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv64")
@@ -52,23 +56,23 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_id_code() UInt64 {
-    243 as UInt64
+    243.as(UInt64)
 }
 
 // P2-02: Never write blindly to THR after TX-readiness timeout; return `false` so caller can propagate failure.
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
     unsafe {
-        let thr = base as MutPtr[UInt8]
-        let lsr = wrapping { base + (5 as UInt64) } as MutPtr[UInt8]
+        let thr = base.as(MutPtr[UInt8])
+        let lsr = wrapping { base + 5.as(USize) }.as(MutPtr[UInt8])
         var spin Int = 0
         while spin < 65536
             invariant spin >= 0 && spin <= 65536
             decreases 65536 - spin
         {
             let st = lsr.read_volatile()
-            if (st & (0x20 as UInt8)) != (0 as UInt8) {
+            if (st & 0x20.as(UInt8)) != 0.as(UInt8) {
                 thr.write_volatile(b)
                 atomic_fence(4)
                 return true
@@ -82,61 +86,63 @@ pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
 // Non-blocking NS16550A Rx poll: returns `-1` if FIFO empty, else `0..=255`.
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub fn uart_hw_try_getc(base UInt64) Int {
+pub fn uart_hw_try_getc(base USize) Int {
     unsafe {
-        let rbr = base as Ptr[UInt8]
-        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        let rbr = base.as(Ptr[UInt8])
+        let lsr = wrapping { base + 5.as(USize) }.as(Ptr[UInt8])
         let st = lsr.read_volatile()
-        if (st & (0x01 as UInt8)) == (0 as UInt8) {
+        if (st & 0x01.as(UInt8)) == 0.as(UInt8) {
             return -1
         }
         let b = rbr.read_volatile()
         atomic_fence(4)
-        b as Int
+        b.as(Int)
     }
 }
 
 // Blocking NS16550A Rx read: polls LSR bit 0 (DR) until a byte arrives.
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
     unsafe {
-        let rbr = base as Ptr[UInt8]
-        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        let rbr = base.as(Ptr[UInt8])
+        let lsr = wrapping { base + 5.as(USize) }.as(Ptr[UInt8])
         while true {
             let st = lsr.read_volatile()
-            if (st & (0x01 as UInt8)) != (0 as UInt8) {
+            if (st & 0x01.as(UInt8)) != 0.as(UInt8) {
                 let b = rbr.read_volatile()
                 atomic_fence(4)
                 return b
             }
         }
-        0 as UInt8
+        0.as(UInt8)
     }
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub pure fn arch_uart_base() UInt64 {
-    0x09000000 as UInt64
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0x09000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub pure fn arch_ram_base() UInt64 {
-    0x40000000 as UInt64
+pub pure fn arch_ram_base() USize {
+    0x40000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub pure fn arch_ram_end() UInt64 {
-    0x48000000 as UInt64
+pub pure fn arch_ram_end() USize {
+    0x48000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub pure fn arch_default_frame_pool_base() UInt64 {
-    0x40100000 as UInt64
+pub pure fn arch_default_frame_pool_base() USize {
+    0x40100000.as(USize)
 }
 
 @target(os = "freestanding", arch = "aarch64")
@@ -148,24 +154,24 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_id_code() UInt64 {
-    183 as UInt64
+    183.as(UInt64)
 }
 
 // P2-02: Never write blindly to PL011 UARTDR after TXFF timeout; return `false` on timeout.
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
     unsafe {
-        let dr = base as MutPtr[UInt32]
-        let fr = wrapping { base + (0x18 as UInt64) } as MutPtr[UInt32]
+        let dr = base.as(MutPtr[UInt32])
+        let fr = wrapping { base + 0x18.as(USize) }.as(MutPtr[UInt32])
         var spin Int = 0
         while spin < 65536
             invariant spin >= 0 && spin <= 65536
             decreases 65536 - spin
         {
             let st = fr.read_volatile()
-            if (st & (0x20 as UInt32)) == (0 as UInt32) {
-                dr.write_volatile(b as UInt32)
+            if (st & 0x20.as(UInt32)) == 0.as(UInt32) {
+                dr.write_volatile(b.as(UInt32))
                 atomic_fence(4)
                 return true
             }
@@ -178,62 +184,64 @@ pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
 // Non-blocking ARM PL011 Rx poll: checks UARTFR bit 4 (RXFE == 0) before reading UARTDR.
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub fn uart_hw_try_getc(base UInt64) Int {
+pub fn uart_hw_try_getc(base USize) Int {
     unsafe {
-        let dr = base as Ptr[UInt32]
-        let fr = wrapping { base + (0x18 as UInt64) } as Ptr[UInt32]
+        let dr = base.as(Ptr[UInt32])
+        let fr = wrapping { base + 0x18.as(USize) }.as(Ptr[UInt32])
         let st = fr.read_volatile()
-        if (st & (0x10 as UInt32)) != (0 as UInt32) {
+        if (st & 0x10.as(UInt32)) != 0.as(UInt32) {
             return -1
         }
-        let v = dr.read_volatile() & (0xFF as UInt32)
+        let v = dr.read_volatile() & 0xFF.as(UInt32)
         atomic_fence(4)
-        v as Int
+        v.as(Int)
     }
 }
 
 // Blocking ARM PL011 Rx read: polls UARTFR bit 4 (RXFE) until a byte is ready.
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
     unsafe {
-        let dr = base as Ptr[UInt32]
-        let fr = wrapping { base + (0x18 as UInt64) } as Ptr[UInt32]
+        let dr = base.as(Ptr[UInt32])
+        let fr = wrapping { base + 0x18.as(USize) }.as(Ptr[UInt32])
         while true {
             let st = fr.read_volatile()
-            if (st & (0x10 as UInt32)) == (0 as UInt32) {
-                let v = dr.read_volatile() & (0xFF as UInt32)
+            if (st & 0x10.as(UInt32)) == 0.as(UInt32) {
+                let v = dr.read_volatile() & 0xFF.as(UInt32)
                 atomic_fence(4)
-                return v as UInt8
+                return v.as(UInt8)
             }
         }
-        0 as UInt8
+        0.as(UInt8)
     }
 }
 
 // RISC-V 32-bit QEMU `virt` (`riscv32-unknown-none-elf`): NS16550A @ 0x1000_0000
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub pure fn arch_uart_base() UInt64 {
-    0x10000000 as UInt64
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0x10000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub pure fn arch_ram_base() UInt64 {
-    0x80000000 as UInt64
+pub pure fn arch_ram_base() USize {
+    0x80000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub pure fn arch_ram_end() UInt64 {
-    0x80014000 as UInt64
+pub pure fn arch_ram_end() USize {
+    0x80014000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub pure fn arch_default_frame_pool_base() UInt64 {
-    0x80010000 as UInt64
+pub pure fn arch_default_frame_pool_base() USize {
+    0x80010000.as(USize)
 }
 
 @target(os = "freestanding", arch = "riscv32")
@@ -245,22 +253,22 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
 pub pure fn arch_id_code() UInt64 {
-    243 as UInt64
+    243.as(UInt64)
 }
 
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
     unsafe {
-        let thr = base as MutPtr[UInt8]
-        let lsr = wrapping { base + (5 as UInt64) } as MutPtr[UInt8]
+        let thr = base.as(MutPtr[UInt8])
+        let lsr = wrapping { base + 5.as(USize) }.as(MutPtr[UInt8])
         var spin Int = 0
         while spin < 65536
             invariant spin >= 0 && spin <= 65536
             decreases 65536 - spin
         {
             let st = lsr.read_volatile()
-            if (st & (0x20 as UInt8)) != (0 as UInt8) {
+            if (st & 0x20.as(UInt8)) != 0.as(UInt8) {
                 thr.write_volatile(b)
                 return true
             }
@@ -272,58 +280,59 @@ pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
 
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub fn uart_hw_try_getc(base UInt64) Int {
+pub fn uart_hw_try_getc(base USize) Int {
     unsafe {
-        let rbr = base as Ptr[UInt8]
-        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        let rbr = base.as(Ptr[UInt8])
+        let lsr = wrapping { base + 5.as(USize) }.as(Ptr[UInt8])
         let st = lsr.read_volatile()
-        if (st & (0x01 as UInt8)) == (0 as UInt8) {
+        if (st & 0x01.as(UInt8)) == 0.as(UInt8) {
             return -1
         }
-        rbr.read_volatile() as Int
+        rbr.read_volatile().as(Int)
     }
 }
 
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
     unsafe {
-        let rbr = base as Ptr[UInt8]
-        let lsr = wrapping { base + (5 as UInt64) } as Ptr[UInt8]
+        let rbr = base.as(Ptr[UInt8])
+        let lsr = wrapping { base + 5.as(USize) }.as(Ptr[UInt8])
         while true {
             let st = lsr.read_volatile()
-            if (st & (0x01 as UInt8)) != (0 as UInt8) {
+            if (st & 0x01.as(UInt8)) != 0.as(UInt8) {
                 return rbr.read_volatile()
             }
         }
-        0 as UInt8
+        0.as(UInt8)
     }
 }
 
-// Generic freestanding fallback for other targets (e.g. x86_64 host resolving thumbv7em-none-eabi;
-// `keel-mcu32` drives MMIO UART directly from its HAL-supplied descriptor, so these remain unused).
+// Generic freestanding fallback for other targets (e.g. x86_64 host resolving thumbv7em-none-eabi).
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub pure fn arch_uart_base() UInt64 {
-    0x40004000 as UInt64
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0x40004000.as(USize)
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub pure fn arch_ram_base() UInt64 {
-    0x20000000 as UInt64
+pub pure fn arch_ram_base() USize {
+    0x20000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub pure fn arch_ram_end() UInt64 {
-    0x20004000 as UInt64
+pub pure fn arch_ram_end() USize {
+    0x20004000.as(USize)
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub pure fn arch_default_frame_pool_base() UInt64 {
-    0x20000000 as UInt64
+pub pure fn arch_default_frame_pool_base() USize {
+    0x20000000.as(USize)
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -335,12 +344,12 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_id_code() UInt64 {
-    40 as UInt64
+    40.as(UInt64)
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
     discard base
     discard b
     true
@@ -348,40 +357,42 @@ pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub fn uart_hw_try_getc(base UInt64) Int {
+pub fn uart_hw_try_getc(base USize) Int {
     discard base
     -1
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
     discard base
-    10 as UInt8
+    10.as(UInt8)
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_uart_base() UInt64 {
-    0 as UInt64
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0.as(USize)
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_ram_base() UInt64 {
-    0x80000000 as UInt64
+pub pure fn arch_ram_base() USize {
+    0x80000000.as(USize)
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_ram_end() UInt64 {
-    0x88000000 as UInt64
+pub pure fn arch_ram_end() USize {
+    0x88000000.as(USize)
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_default_frame_pool_base() UInt64 {
-    0x80100000 as UInt64
+pub pure fn arch_default_frame_pool_base() USize {
+    0x80100000.as(USize)
 }
 
 @target(os = "unix")
@@ -393,12 +404,12 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_id_code() UInt64 {
-    0 as UInt64
+    0.as(UInt64)
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
     discard base
     discard b
     true
@@ -406,40 +417,42 @@ pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
 
 @target(os = "unix")
 @mem.no_heap
-pub fn uart_hw_try_getc(base UInt64) Int {
+pub fn uart_hw_try_getc(base USize) Int {
     discard base
     -1
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
     discard base
-    10 as UInt8
+    10.as(UInt8)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_uart_base() UInt64 {
-    0 as UInt64
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0.as(USize)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_ram_base() UInt64 {
-    0x80000000 as UInt64
+pub pure fn arch_ram_base() USize {
+    0x80000000.as(USize)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_ram_end() UInt64 {
-    0x88000000 as UInt64
+pub pure fn arch_ram_end() USize {
+    0x88000000.as(USize)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_default_frame_pool_base() UInt64 {
-    0x80100000 as UInt64
+pub pure fn arch_default_frame_pool_base() USize {
+    0x80100000.as(USize)
 }
 
 @target(os = "windows")
@@ -451,12 +464,12 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 @target(os = "windows")
 @mem.no_heap
 pub pure fn arch_id_code() UInt64 {
-    0 as UInt64
+    0.as(UInt64)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
     discard base
     discard b
     true
@@ -464,63 +477,75 @@ pub fn uart_hw_putc(base UInt64, b UInt8) Bool {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn uart_hw_try_getc(base UInt64) Int {
+pub fn uart_hw_try_getc(base USize) Int {
     discard base
     -1
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base UInt64) UInt8 {
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
     discard base
-    10 as UInt8
+    10.as(UInt8)
 }
 
-impl Console for MmioUart {
+// Canonical OOP inherent methods + D-76 `impl Trait for Type {}` aggregation!
+impl MmioUart {
     @mem.no_heap
-    fn put_byte(self, b UInt8) Bool {
+    pub pure fn arch_default() MmioUart {
+        MmioUart.from(arch_uart_base())
+    }
+
+    @mem.no_heap
+    pub fn put_byte(self, b UInt8) Bool {
         uart_hw_putc(self.raw(), b)
     }
-}
 
-impl ConsoleRx for MmioUart {
     @mem.no_heap
-    fn next_byte(self) UInt8 {
+    pub fn next_byte(self) UInt8 {
         uart_hw_getc_blocking(self.raw())
     }
+
+    @mem.no_heap
+    pub fn try_getc(self) Int {
+        uart_hw_try_getc(self.raw())
+    }
 }
+
+impl Console for MmioUart {}
+impl ConsoleRx for MmioUart {}
 
 @mem.no_heap
 pub pure fn hex_nibble_ascii(n UInt64) UInt8 {
-    let d = n & (15 as UInt64)
-    if d < (10 as UInt64) {
-        ((48 as UInt64) + d) as UInt8
+    let d = n & 15.as(UInt64)
+    if d < 10.as(UInt64) {
+        (48.as(UInt64) + d).as(UInt8)
     } else {
-        ((87 as UInt64) + d) as UInt8
+        (87.as(UInt64) + d).as(UInt8)
     }
 }
 
 // Generic static `trait Console` writers (monomorphized; zero vtable, zero heap).
 @mem.no_heap
 pub fn console_try_puts[C Console](con C, s Ptr[UInt8]) Bool {
-    var i UInt64 = 0 as UInt64
-    let base = s as UInt64
-    while i < (1024 as UInt64)
-        invariant i <= (1024 as UInt64)
-        decreases 1024 - (i as Int)
+    var i USize = 0.as(USize)
+    let base = s.as(USize)
+    while i < 1024.as(USize)
+        invariant i <= 1024.as(USize)
+        decreases 1024 - i.as(Int)
     {
-        var ch UInt8 = 0 as UInt8
+        var ch UInt8 = 0.as(UInt8)
         unsafe {
-            let p = wrapping { base + i } as Ptr[UInt8]
+            let p = wrapping { base + i }.as(Ptr[UInt8])
             ch = p.read()
         }
-        if ch == (0 as UInt8) {
+        if ch == 0.as(UInt8) {
             return true
         }
         if !con.put_byte(ch) {
             return false
         }
-        i = i + (1 as UInt64)
+        i = i + 1.as(USize)
     }
     true
 }
@@ -532,15 +557,15 @@ pub fn console_puts[C Console](con C, s Ptr[UInt8]) {
 
 @mem.no_heap
 pub fn console_put_nl[C Console](con C) {
-    discard con.put_byte(10 as UInt8)
+    discard con.put_byte(10.as(UInt8))
 }
 
 @mem.no_heap
 pub fn console_put_hex[C Console](con C, val UInt64) {
-    if !con.put_byte(48 as UInt8) {
+    if !con.put_byte(48.as(UInt8)) {
         return
     }
-    if !con.put_byte(120 as UInt8) {
+    if !con.put_byte(120.as(UInt8)) {
         return
     }
     var shift Int = 60
@@ -548,7 +573,7 @@ pub fn console_put_hex[C Console](con C, val UInt64) {
         invariant shift >= -4 && shift <= 60
         decreases shift + 4
     {
-        let nib = (val >> (shift as UInt64)) & (15 as UInt64)
+        let nib = (val >> shift.as(UInt64)) & 15.as(UInt64)
         if !con.put_byte(hex_nibble_ascii(nib)) {
             return
         }

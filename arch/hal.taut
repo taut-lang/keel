@@ -1,0 +1,449 @@
+// Keel Arch (70/30 Formal Architecture) — Target-Dispatched Hardware HAL & Assembly FFI Bindings
+// Bridges formally verified Pure-Taut CSR/sysreg/PTE builders (`arch/{riscv64,aarch64}.taut`)
+// directly into the minimal hardware-mandatory entry/CSR/eret/sret stubs in `arch/{riscv64,aarch64}/hal.S`,
+// keeping `kernel/*` 100% architecture-independent!
+
+import core.*
+import std.mem
+
+// ============================================================================
+// RISC-V 64 Freestanding Hardware HAL (`arch/riscv64/hal.S`)
+// ============================================================================
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_enable_mmu(satp_val UInt64) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_read_sstatus() UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_enter_user(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    user_sstatus UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_enter_user_check_abi(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    user_sstatus UInt64,
+    out_ok_ptr UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_write_user_u64(addr UInt64, val UInt64)
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_write_user_u8(addr UInt64, val UInt64)
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+    cause == RV64_SCAUSE_ECALL_U
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    if cause == RV64_SCAUSE_ECALL_U { 4.as(UInt64) } else { 0.as(UInt64) }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+    let root = sv39_build_boot_tables(info)
+    if root.raw() == 0.as(USize) {
+        return 0.as(UInt64)
+    }
+    let satp_req = rv64_satp_make_sv39(root.as_u64(), 0.as(UInt64))
+    let satp = unsafe { keel_arch_enable_mmu(satp_req) }
+    if !rv64_satp_is_sv39(satp) {
+        return 0.as(UInt64)
+    }
+    satp
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+    let cur = unsafe { keel_arch_read_sstatus() }
+    let sstatus = rv64_sstatus_user_entry(cur)
+    unsafe { keel_arch_enter_user(user_entry.as_u64(), user_sp.as_u64(), user_scratch.as_u64(), sstatus) }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    out_ok_ptr USize,
+) UInt64 {
+    let cur = unsafe { keel_arch_read_sstatus() }
+    let sstatus = rv64_sstatus_user_entry(cur)
+    unsafe {
+        keel_arch_enter_user_check_abi(
+            user_entry.as_u64(),
+            user_sp.as_u64(),
+            user_scratch.as_u64(),
+            sstatus,
+            out_ok_ptr.as(UInt64),
+        )
+    }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    let off = RV64_TF_SSTATUS_OFF.as(USize)
+    let saved = tf.load_word_at(off)
+    tf.store_word_at(off, rv64_sstatus_sanitize_return(saved))
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_read_user_u8(addr USize) UInt8 {
+    let v = unsafe { keel_arch_read_user_u8(addr.as(UInt64)) }
+    (v & 255.as(UInt64)).as(UInt8)
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_write_user_u64(addr USize, val UInt64) {
+    unsafe { keel_arch_write_user_u64(addr.as(UInt64), val) }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_write_user_u8(addr USize, val UInt8) {
+    unsafe { keel_arch_write_user_u8(addr.as(UInt64), val.as(UInt64)) }
+}
+
+// ============================================================================
+// AArch64 Freestanding Hardware HAL (`arch/aarch64/hal.S`)
+// ============================================================================
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_read_mmfr0() UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_enable_mmu(
+    ttbr0 UInt64,
+    mair UInt64,
+    tcr UInt64,
+    sctlr_mask UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_enter_user(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    user_spsr UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_enter_user_check_abi(
+    user_entry UInt64,
+    user_sp UInt64,
+    user_scratch UInt64,
+    user_spsr UInt64,
+    out_ok_ptr UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_write_user_u64(addr UInt64, val UInt64)
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_write_user_u8(addr UInt64, val UInt64)
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+    ((cause >> 26.as(UInt64)) & 63.as(UInt64)) == A64_ESR_EC_SVC64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    0.as(UInt64)
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+    let root = a64_build_boot_tables(info)
+    if root.raw() == 0.as(USize) {
+        return 0.as(UInt64)
+    }
+    let mmfr0 = unsafe { keel_arch_read_mmfr0() }
+    let mair = A64MairEl1.keel_default()
+    let tcr = A64TcrEl1.stage1_39bit(mmfr0)
+    let sctlr_mask = A64SctlrEl1.mmu_wxn_mask()
+    let sctlr = unsafe { keel_arch_enable_mmu(root.as_u64(), mair, tcr, sctlr_mask) }
+    if !a64_sctlr_has_mmu_and_wxn(sctlr) {
+        return 0.as(UInt64)
+    }
+    sctlr
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+    let spsr = A64SpsrEl1.el0t_masked()
+    unsafe { keel_arch_enter_user(user_entry.as_u64(), user_sp.as_u64(), user_scratch.as_u64(), spsr) }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    out_ok_ptr USize,
+) UInt64 {
+    let spsr = A64SpsrEl1.el0t_masked()
+    unsafe {
+        keel_arch_enter_user_check_abi(
+            user_entry.as_u64(),
+            user_sp.as_u64(),
+            user_scratch.as_u64(),
+            spsr,
+            out_ok_ptr.as(UInt64),
+        )
+    }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    let off = A64_TF_SPSR_OFF.as(USize)
+    let saved = tf.load_word_at(off)
+    tf.store_word_at(off, a64_spsr_sanitize_el0(saved))
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_read_user_u8(addr USize) UInt8 {
+    let v = unsafe { keel_arch_read_user_u8(addr.as(UInt64)) }
+    (v & 255.as(UInt64)).as(UInt8)
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_write_user_u64(addr USize, val UInt64) {
+    unsafe { keel_arch_write_user_u64(addr.as(UInt64), val) }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_write_user_u8(addr USize, val UInt8) {
+    unsafe { keel_arch_write_user_u8(addr.as(UInt64), val.as(UInt64)) }
+}
+
+@target(os = "freestanding")
+@mem.no_heap
+pub pure fn arch_is_freestanding() Bool {
+    true
+}
+
+// ============================================================================
+// Hosted Unit-Test Implementations (`unix` & `windows`)
+// ============================================================================
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_is_freestanding() Bool {
+    false
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+    rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause)
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    if a64_esr_is_svc64(cause) {
+        0.as(UInt64)
+    } else {
+        4.as(UInt64)
+    }
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+    let root = sv39_build_boot_tables(info)
+    if root.raw() == 0.as(USize) {
+        0.as(UInt64)
+    } else {
+        rv64_satp_make_sv39(root.as_u64(), 0.as(UInt64))
+    }
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    out_ok_ptr USize,
+) UInt64 {
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    if out_ok_ptr != 0.as(USize) {
+        unsafe {
+            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1.as(UInt64))
+        }
+    }
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    discard tf
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_read_user_u8(addr USize) UInt8 {
+    unsafe {
+        let p = addr.as(Ptr[UInt8])
+        p.read()
+    }
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_write_user_u64(addr USize, val UInt64) {
+    unsafe {
+        let p = addr.as(MutPtr[UInt64])
+        p.write_volatile(val)
+    }
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_write_user_u8(addr USize, val UInt8) {
+    unsafe {
+        let p = addr.as(MutPtr[UInt8])
+        p.write_volatile(val)
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_is_freestanding() Bool {
+    false
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+    rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause)
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    if a64_esr_is_svc64(cause) {
+        0.as(UInt64)
+    } else {
+        4.as(UInt64)
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+    let root = sv39_build_boot_tables(info)
+    if root.raw() == 0.as(USize) {
+        0.as(UInt64)
+    } else {
+        rv64_satp_make_sv39(root.as_u64(), 0.as(UInt64))
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    out_ok_ptr USize,
+) UInt64 {
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    if out_ok_ptr != 0.as(USize) {
+        unsafe {
+            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1.as(UInt64))
+        }
+    }
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    discard tf
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_read_user_u8(addr USize) UInt8 {
+    unsafe {
+        let p = addr.as(Ptr[UInt8])
+        p.read()
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_write_user_u64(addr USize, val UInt64) {
+    unsafe {
+        let p = addr.as(MutPtr[UInt64])
+        p.write_volatile(val)
+    }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_write_user_u8(addr USize, val UInt8) {
+    unsafe {
+        let p = addr.as(MutPtr[UInt8])
+        p.write_volatile(val)
+    }
+}

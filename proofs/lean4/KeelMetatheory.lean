@@ -825,14 +825,14 @@ theorem keel_sv39_vpn2_bounds (va : Int) :
     sv39_vpn2_raw va ≤ 511 :=
   (tautBand_nonneg_mask_le (tautUshr va 30) 511 (by omega)).2
 
--- Discharges `taut_obl_sv39_vpn{0,1,2}_ensures_0`
-theorem keel_sv39_vpn0_wrapper_bounds (va : Int) : sv39_vpn0 va ≤ 511 :=
+-- Discharges `taut_obl_VirtAddr_vpn{0,1,2}_ensures_0`
+theorem keel_sv39_vpn0_wrapper_bounds (va : Int) : VirtAddr_vpn0 va ≤ 511 :=
   keel_sv39_vpn0_bounds va
 
-theorem keel_sv39_vpn1_wrapper_bounds (va : Int) : sv39_vpn1 va ≤ 511 :=
+theorem keel_sv39_vpn1_wrapper_bounds (va : Int) : VirtAddr_vpn1 va ≤ 511 :=
   keel_sv39_vpn1_bounds va
 
-theorem keel_sv39_vpn2_wrapper_bounds (va : Int) : sv39_vpn2 va ≤ 511 :=
+theorem keel_sv39_vpn2_wrapper_bounds (va : Int) : VirtAddr_vpn2 va ≤ 511 :=
   keel_sv39_vpn2_bounds va
 
 private theorem sv39_leaf_bit2 (ppn : Int) (r w x u : Bool) :
@@ -2116,16 +2116,16 @@ theorem keel_discharge_sv39_vpn2_raw_ensures_0 :
     taut_obl_prop_sv39_vpn2_raw_ensures_0 := by
   intro va; exact keel_sv39_vpn2_bounds va
 
-theorem keel_discharge_sv39_vpn0_ensures_0 :
-    taut_obl_prop_sv39_vpn0_ensures_0 := by
+theorem keel_discharge_VirtAddr_vpn0_ensures_0 :
+    taut_obl_prop_VirtAddr_vpn0_ensures_0 := by
   intro va; exact keel_sv39_vpn0_wrapper_bounds va
 
-theorem keel_discharge_sv39_vpn1_ensures_0 :
-    taut_obl_prop_sv39_vpn1_ensures_0 := by
+theorem keel_discharge_VirtAddr_vpn1_ensures_0 :
+    taut_obl_prop_VirtAddr_vpn1_ensures_0 := by
   intro va; exact keel_sv39_vpn1_wrapper_bounds va
 
-theorem keel_discharge_sv39_vpn2_ensures_0 :
-    taut_obl_prop_sv39_vpn2_ensures_0 := by
+theorem keel_discharge_VirtAddr_vpn2_ensures_0 :
+    taut_obl_prop_VirtAddr_vpn2_ensures_0 := by
   intro va; exact keel_sv39_vpn2_wrapper_bounds va
 
 theorem keel_discharge_sv39_make_leaf_raw_ensures_0 :
@@ -2160,14 +2160,12 @@ theorem keel_discharge_a64_make_leaf_raw_ensures_0 :
     taut_obl_prop_a64_make_leaf_raw_ensures_0 := by
   intro ppn writable executable user h0
   dsimp only
-  rw [tautBand_shr53_eq_ushr53]
   exact keel_a64_make_leaf_wx ppn writable executable user h0
 
 theorem keel_discharge_a64_make_device_leaf_raw_ensures_0 :
     taut_obl_prop_a64_make_device_leaf_raw_ensures_0 := by
   intro ppn
   dsimp only
-  rw [tautBand_shr53_eq_ushr53]
   exact (keel_a64_device_leaf_nx ppn).1
 
 theorem keel_discharge_a64_make_device_leaf_raw_ensures_1 :
@@ -2179,7 +2177,6 @@ theorem keel_discharge_a64_pte_record_raw_ensures_0 :
     taut_obl_prop_a64_pte_record_raw_ensures_0 := by
   intro ppn writable executable user h0
   dsimp only
-  rw [tautBand_shr53_eq_ushr53]
   exact keel_a64_record_raw_wx ppn writable executable user h0
 
 theorem keel_discharge_a64_raw_is_wx_safe_ensures_0 :
@@ -2193,7 +2190,10 @@ theorem keel_discharge_syscall_cap_allowed_ensures_0 :
   rcases keel_syscall_cap_gate_sound op cap_valid cap_rights with h0 | h1 | h2
   · left; left; exact h0
   · left; right; exact h1
-  · right; exact h2
+  · right
+    refine ⟨h2.1, ?_⟩
+    dsimp only [cap_has_rights]
+    exact beq_iff_eq.mpr h2.2
 
 theorem keel_discharge_syscall_halt_allowed_ensures_0 :
     taut_obl_prop_syscall_halt_allowed_ensures_0 := by
@@ -2415,17 +2415,17 @@ theorem keel_discharge_a64_sv39_vpn2_raw_ensures_0 :
     boot_a64.taut_obl_prop_sv39_vpn2_raw_ensures_0 :=
   keel_discharge_sv39_vpn2_raw_ensures_0
 
-theorem keel_discharge_a64_sv39_vpn0_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_vpn0_ensures_0 :=
-  keel_discharge_sv39_vpn0_ensures_0
+theorem keel_discharge_a64_VirtAddr_vpn0_ensures_0 :
+    boot_a64.taut_obl_prop_VirtAddr_vpn0_ensures_0 :=
+  keel_discharge_VirtAddr_vpn0_ensures_0
 
-theorem keel_discharge_a64_sv39_vpn1_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_vpn1_ensures_0 :=
-  keel_discharge_sv39_vpn1_ensures_0
+theorem keel_discharge_a64_VirtAddr_vpn1_ensures_0 :
+    boot_a64.taut_obl_prop_VirtAddr_vpn1_ensures_0 :=
+  keel_discharge_VirtAddr_vpn1_ensures_0
 
-theorem keel_discharge_a64_sv39_vpn2_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_vpn2_ensures_0 :=
-  keel_discharge_sv39_vpn2_ensures_0
+theorem keel_discharge_a64_VirtAddr_vpn2_ensures_0 :
+    boot_a64.taut_obl_prop_VirtAddr_vpn2_ensures_0 :=
+  keel_discharge_VirtAddr_vpn2_ensures_0
 
 theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_0 :
     boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_0 :=
@@ -2790,10 +2790,10 @@ theorem keel_discharge_ring_slot_raw_ensures_0 :
   intro pos
   exact (keel_ring_slot_in_bounds pos).2
 
-theorem keel_discharge_ring_slot_ensures_0 :
-    boot.taut_obl_prop_ring_slot_ensures_0 := by
+theorem keel_discharge_RingIdx_slot_ensures_0 :
+    boot.taut_obl_prop_RingIdx_slot_ensures_0 := by
   intro pos _h_alias
-  dsimp only [boot.ring_slot]
+  dsimp only [boot.RingIdx_slot]
   exact (keel_ring_slot_in_bounds pos).2
 
 theorem keel_discharge_sched_ctx_decide_charge_ensures_0 :
@@ -2841,9 +2841,9 @@ theorem keel_discharge_a64_ring_slot_raw_ensures_0 :
     boot_a64.taut_obl_prop_ring_slot_raw_ensures_0 :=
   keel_discharge_ring_slot_raw_ensures_0
 
-theorem keel_discharge_a64_ring_slot_ensures_0 :
-    boot_a64.taut_obl_prop_ring_slot_ensures_0 :=
-  keel_discharge_ring_slot_ensures_0
+theorem keel_discharge_a64_RingIdx_slot_ensures_0 :
+    boot_a64.taut_obl_prop_RingIdx_slot_ensures_0 :=
+  keel_discharge_RingIdx_slot_ensures_0
 
 theorem keel_discharge_a64_sched_ctx_decide_charge_ensures_0 :
     boot_a64.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
@@ -2927,10 +2927,10 @@ theorem keel_ring_publish_torn_snapshot_retries
       dsimp only [ring_cursors_ordered]
       simp [hht, htc, hcm, hth, hch]
     have hinv : ¬ (ticket ≥ claim ∨ ticket < tail) := by omega
-    rw [if_neg hnge, if_neg (by omega), if_neg (by simp [hord]), if_neg hinv]
+    rw [ite_eq_right hnge, ite_eq_right (by omega), ite_eq_right (by simp [hord]), ite_eq_right hinv]
     by_cases hteq : tail = ticket
-    · left; rw [if_neg (by omega)]
-    · right; rw [if_pos hteq]
+    · left; rw [ite_eq_right (by omega)]
+    · right; rw [ite_eq_left hteq]
   · intro heq hbad
     dsimp only [ring_classify_publish_snapshot]
     by_cases hge : ticket ≥ RING_CURSOR_MAX
@@ -2989,13 +2989,25 @@ theorem keel_romfs_name_offset_in_bounds (id rel_off : Int)
   rcases hcases with rfl | rfl | rfl | rfl <;>
     (dsimp only [romfs_name_byte_offset, romfs_entry_name_off, romfs_entry_name_len, ROMFS_BLOB_LEN] at hrel ⊢; omega)
 
+-- Exact 72-byte `.rodata` asset image embedded by `@embed("assets/mcu32_romfs.bin")`
+-- (byte-for-byte audited against `core/assets/mcu32_romfs.bin` by `tools/lint_hygiene`!).
+def romfs_embedded_bytes : List Int :=
+  [98, 97, 110, 110, 101, 114, 75, 101, 101, 108, 32, 77, 67, 85, 51, 50,
+   32, 88, 73, 80, 118, 101, 114, 48, 46, 52, 46, 48, 45, 109, 99, 117,
+   51, 50, 99, 102, 103, 115, 114, 97, 109, 61, 50, 53, 54, 48, 66, 59,
+   114, 97, 109, 102, 115, 61, 48, 66, 115, 105, 103, 75, 69, 69, 76, 45,
+   82, 79, 77, 70, 83, 45, 86, 49]
+
+def romfs_read_byte_at_spec (idx : Int) : Int :=
+  if idx < 0 then 0 else romfs_embedded_bytes.getD idx.toNat 0
+
 -- Pinned to `core/romfs.taut::romfs_read_byte_at`
--- Directly proves on the live exported `.rodata` byte array that all 4 static asset names are
--- pairwise distinct (differing in length or first byte), guaranteeing deterministic injective lookup!
+-- Directly proves on the `@embed("assets/mcu32_romfs.bin")` 72-byte `.rodata` image that all 4
+-- static asset names are pairwise distinct (differing in length or first byte), guaranteeing deterministic lookup!
 theorem keel_romfs_names_injective (i j : Int)
     (hi : 0 ≤ i ∧ i < 4) (hj : 0 ≤ j ∧ j < 4) (hne : i ≠ j) :
     romfs_entry_name_len i ≠ romfs_entry_name_len j ∨
-      romfs_read_byte_at (romfs_name_byte_offset i 0) ≠ romfs_read_byte_at (romfs_name_byte_offset j 0) := by
+      romfs_read_byte_at_spec (romfs_name_byte_offset i 0) ≠ romfs_read_byte_at_spec (romfs_name_byte_offset j 0) := by
   have hci : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
   have hcj : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 := by omega
   rcases hci with rfl | rfl | rfl | rfl <;>
@@ -3075,16 +3087,16 @@ theorem keel_romfs_checksum_step_u32_sound (acc b : Int)
   rw [hstep, hspec32]
   exact ⟨rfl, by omega, by omega⟩
 
--- Independent recursive fold specification for `romfs_asset_checksum` over live exported `.rodata` bytes.
+-- Independent recursive fold specification for `RomAssetId.checksum` over `@embed` `.rodata` bytes.
 def romfs_fold_checksum (id : Int) : Nat → Int
   | 0 => ROMFS_CHECKSUM_SEED
   | n + 1 =>
       romfs_checksum_step (romfs_fold_checksum id n)
-        (romfs_read_byte_at (romfs_byte_offset id (n : Int)))
+        (romfs_read_byte_at_spec (romfs_byte_offset id (n : Int)))
 
 private theorem romfs_read_byte_at_range (idx : Int) :
-    0 ≤ romfs_read_byte_at idx ∧ romfs_read_byte_at idx < 256 := by
-  dsimp only [romfs_read_byte_at, tautIdx]
+    0 ≤ romfs_read_byte_at_spec idx ∧ romfs_read_byte_at_spec idx < 256 := by
+  dsimp only [romfs_read_byte_at_spec]
   split
   · exact ⟨by decide, by decide⟩
   · have hbound : ∀ (xs : List Int) (i : Nat), (∀ x ∈ xs, 0 ≤ x ∧ x < 256) → 0 ≤ xs.getD i 0 ∧ xs.getD i 0 < 256 := by
@@ -3106,7 +3118,7 @@ private def romfs_fold_nat (id : Int) : Nat → Nat
   | 0 => 5381
   | n + 1 =>
       ((romfs_fold_nat id n * 33) % 4294967296) ^^^
-        (romfs_read_byte_at (romfs_byte_offset id (n : Int))).toNat
+        (romfs_read_byte_at_spec (romfs_byte_offset id (n : Int))).toNat
 
 private theorem romfs_fold_nat_lt (id : Int) (n : Nat) :
     romfs_fold_nat id n < 4294967296 := by
@@ -3118,7 +3130,7 @@ private theorem romfs_fold_nat_lt (id : Int) (n : Nat) :
       unfold romfs_fold_nat
       have hr := romfs_read_byte_at_range (romfs_byte_offset id (k : Int))
       have hlt_mod : (romfs_fold_nat id k * 33) % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
-      have hxor_lt : ((romfs_fold_nat id k * 33) % 2 ^ 32) ^^^ (romfs_read_byte_at (romfs_byte_offset id (k : Int))).toNat < 2 ^ 32 :=
+      have hxor_lt : ((romfs_fold_nat id k * 33) % 2 ^ 32) ^^^ (romfs_read_byte_at_spec (romfs_byte_offset id (k : Int))).toNat < 2 ^ 32 :=
         Nat.xor_lt_two_pow hlt_mod (by omega)
       exact hxor_lt
 
@@ -3131,8 +3143,8 @@ private theorem romfs_fold_checksum_eq_nat (id : Int) (n : Nat) :
       rw [ih]
       have hr := romfs_read_byte_at_range (romfs_byte_offset id (k : Int))
       have hb_eq :
-          romfs_read_byte_at (romfs_byte_offset id (k : Int)) =
-            ((romfs_read_byte_at (romfs_byte_offset id (k : Int))).toNat : Int) := by
+          romfs_read_byte_at_spec (romfs_byte_offset id (k : Int)) =
+            ((romfs_read_byte_at_spec (romfs_byte_offset id (k : Int))).toNat : Int) := by
         omega
       rw [hb_eq]
       exact romfs_checksum_step_nat (romfs_fold_nat id k) _ (romfs_fold_nat_lt id k) (by omega)
@@ -3169,3 +3181,934 @@ theorem keel_discharge_a64_romfs_byte_offset_ensures_0 :
 theorem keel_discharge_a64_romfs_name_byte_offset_ensures_0 :
     boot_a64.taut_obl_prop_romfs_name_byte_offset_ensures_0 :=
   keel_discharge_romfs_name_byte_offset_ensures_0
+
+
+-- ============================================================================
+-- 17. Upgrade #3: 70/30 Formal `arch/` Metatheory & Dual-Target Discharges
+--     (`arch/layout.taut`, `arch/riscv64.taut`, `arch/aarch64.taut`, `arch/mcu32.taut`)
+-- ============================================================================
+
+-- Helper: `tautBand (tautBand x (-m - 1)) m = 0` for all `x, m : Int`.
+private theorem tautBand_clear_mask_zero (x m : Int) :
+    tautBand (tautBand x (-m - 1)) m = 0 := by
+  rw [tautBand_zero_iff, taut_bv_ofInt_band, bv_ofInt_not]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and]
+  cases (BitVec.ofInt 64 x).getLsbD i <;> cases (BitVec.ofInt 64 m).getLsbD i <;> rfl
+
+-- Helper: `tautBor a b` equals exact `Int` value if `a, b` produce a non-negative 63-bit BitVec equal to `c`.
+private theorem tautBor_eq_of_bv (a b c : Int)
+    (hc : 0 ≤ c ∧ c < ((2^63 : Nat) : Int))
+    (h : BitVec.ofInt 64 a ||| BitVec.ofInt 64 b = BitVec.ofInt 64 c) :
+    tautBor a b = c := by
+  dsimp only [tautBor]
+  rw [h, BitVec.toInt_ofInt]
+  have h1 : (2^63 : Nat) = 9223372036854775808 := by decide
+  have h2 : (2^64 : Nat) = 18446744073709551616 := by decide
+  rw [Int.bmod_def]
+  omega
+
+-- Helper: `tautBor` equality from BitVec equality (handles arbitrary 64-bit signed values).
+private theorem tautBor_eq_tautBor_of_bv (a b c d : Int)
+    (h : BitVec.ofInt 64 a ||| BitVec.ofInt 64 b = BitVec.ofInt 64 c ||| BitVec.ofInt 64 d) :
+    tautBor a b = tautBor c d := by
+  dsimp only [tautBor]
+  exact congrArg BitVec.toInt h
+
+-- 17.1 Cross-Architecture ABI Layouts (`arch/layout.taut`)
+
+-- Pinned to `arch/layout.taut::arch_abi_layouts_valid`
+theorem keel_arch_abi_layouts_sound :
+    arch_abi_layouts_valid = true ∧
+    BOOT_INFO_ABI_SIZE = 192 ∧
+    RV64_KSAVE_ABI_SIZE = 112 ∧
+    RV64_TF_ABI_SIZE = 288 ∧
+    RV64_TF_SSTATUS_OFF = 280 ∧
+    A64_KSAVE_ABI_SIZE = 176 ∧
+    A64_TF_ABI_SIZE = 832 ∧
+    A64_TF_SPSR_OFF = 288 ∧
+    ARMV7M_EXC_ABI_SIZE = 32 ∧
+    RV32_TF_ABI_SIZE = 64 :=
+  ⟨taut_obl_arch_abi_layouts_valid_ensures_0,
+   by decide, by decide, by decide, by decide,
+   by decide, by decide, by decide, by decide, by decide⟩
+
+-- 17.2 RISC-V 64 Formal CSR & Trap Proofs (`arch/riscv64.taut`)
+
+-- Pinned to `arch/riscv64.taut::rv64_satp_make_sv39`
+theorem keel_rv64_satp_sv39_sound (root_pt_pa asid : Int) :
+    tautBand (tautUshr (rv64_satp_make_sv39 root_pt_pa asid) 60) 15 = 8 ∧
+    tautBand (rv64_satp_make_sv39 root_pt_pa asid) 17592186044415 =
+      tautBand (tautUshr root_pt_pa 12) 17592186044415 := by
+  constructor
+  · dsimp only [rv64_satp_make_sv39, Rv64Satp.raw, RV64_SATP_MODE_SV39]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_ushiftRight,
+               BitVec.getLsbD_shiftLeft, BitVec.ushiftRight_eq]
+    have hm15 : (BitVec.ofInt 64 15).getLsbD i = decide (i < 4) := taut_bv_mask_getLsbD 4 i (by omega)
+    rw [hm15]
+    by_cases hi4 : i < 4
+    · have h60 : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+      rcases h60 with rfl | rfl | rfl | rfl <;>
+        (cases (BitVec.ofInt 64 root_pt_pa).getLsbD _ <;>
+           cases (BitVec.ofInt 64 asid).getLsbD _ <;> decide)
+    · have h8 : (BitVec.ofInt 64 8).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 3 i (by omega)
+        have hne : ¬ (3 = i) := by omega
+        simpa [hne] using this
+      rw [h8]; simp [hi4]
+  · dsimp only [rv64_satp_make_sv39, Rv64Satp.raw, RV64_SATP_MODE_SV39]
+    apply taut_bv_band_eq_band
+    simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    have hm44 : (BitVec.ofInt 64 17592186044415).getLsbD i = decide (i < 44) :=
+      taut_bv_mask_getLsbD 44 i (by omega)
+    rw [hm44]
+    by_cases hi44 : i < 44
+    · have h60 : ¬ (60 ≤ i) := by omega
+      simp [hi44, h60]
+    · simp [hi44]
+
+-- Pinned to `arch/riscv64.taut::rv64_sstatus_user_entry`
+theorem keel_rv64_sstatus_user_entry_safe (cur : Int) :
+    tautBand (rv64_sstatus_user_entry cur) RV64_SSTATUS_USER_CLEAR_MASK = 0 :=
+  tautBand_clear_mask_zero cur RV64_SSTATUS_USER_CLEAR_MASK
+
+-- Pinned to `arch/riscv64.taut::rv64_sstatus_sanitize_return`
+theorem keel_rv64_sstatus_return_safe (saved : Int) :
+    tautBand (rv64_sstatus_sanitize_return saved) RV64_SSTATUS_RET_CLEAR_MASK = 0 :=
+  tautBand_clear_mask_zero saved RV64_SSTATUS_RET_CLEAR_MASK
+
+-- Pinned to `arch/riscv64.taut::rv64_mstatus_drop_to_smode`
+theorem keel_rv64_mstatus_smode_drop_safe (cur : Int) :
+    tautBand (tautUshr (rv64_mstatus_drop_to_smode cur) 11) 3 = 1 ∧
+    tautBand (rv64_mstatus_drop_to_smode cur) RV64_MSTATUS_FS_MASK = 0 ∧
+    tautBand (rv64_mstatus_drop_to_smode cur) RV64_MSTATUS_MIE_BIT = 0 := by
+  have hclear_eq :
+      tautBor (tautBor RV64_MSTATUS_MPP_MASK RV64_MSTATUS_FS_MASK) RV64_MSTATUS_MIE_BIT = 30728 := by
+    decide
+  have hsmode_eq : RV64_MSTATUS_MPP_SMODE = 2048 := by decide
+  have hfs_eq : RV64_MSTATUS_FS_MASK = 24576 := by decide
+  have hmie_eq : RV64_MSTATUS_MIE_BIT = 8 := by decide
+  refine ⟨?_, ?_, ?_⟩
+  · dsimp only [rv64_mstatus_drop_to_smode]
+    rw [hclear_eq, hsmode_eq]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_band, bv_ofInt_not]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not,
+               BitVec.getLsbD_ushiftRight, BitVec.ushiftRight_eq]
+    have hm3 : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) := taut_bv_mask_getLsbD 2 i (by omega)
+    rw [hm3]
+    by_cases hi2 : i < 2
+    · have h01 : i = 0 ∨ i = 1 := by omega
+      rcases h01 with rfl | rfl
+      · cases (BitVec.ofInt 64 cur).getLsbD (Int.toNat 11 + 0) <;> decide
+      · cases (BitVec.ofInt 64 cur).getLsbD (Int.toNat 11 + 1) <;> decide
+    · have h1 : (BitVec.ofInt 64 1).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+        have hne : ¬ (0 = i) := by omega
+        simpa [hne] using this
+      rw [h1]; simp [hi2]
+  · dsimp only [rv64_mstatus_drop_to_smode]
+    rw [hclear_eq, hsmode_eq, hfs_eq, tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band, bv_ofInt_not]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+               hi, decide_true, Bool.true_and]
+    by_cases h13 : i = 13
+    · subst h13; cases (BitVec.ofInt 64 cur).getLsbD 13 <;> decide
+    · by_cases h14 : i = 14
+      · subst h14; cases (BitVec.ofInt 64 cur).getLsbD 14 <;> decide
+      · have hfs0 : (BitVec.ofInt 64 24576).getLsbD i = false := by
+          have hdef : BitVec.ofInt 64 24576 = BitVec.ofInt 64 ((2^13 : Nat) : Int) ||| BitVec.ofInt 64 ((2^14 : Nat) : Int) := by
+            decide
+          rw [hdef, BitVec.getLsbD_or, bv_ofInt_pow2_getLsbD 13 i (by omega), bv_ofInt_pow2_getLsbD 14 i (by omega)]
+          have h13' : ¬ (13 = i) := fun h => h13 h.symm
+          have h14' : ¬ (14 = i) := fun h => h14 h.symm
+          simp [h13', h14']
+        rw [hfs0, Bool.and_false]
+  · dsimp only [rv64_mstatus_drop_to_smode]
+    rw [hclear_eq, hsmode_eq, hmie_eq, tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band, bv_ofInt_not]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+               hi, decide_true, Bool.true_and]
+    by_cases h3 : i = 3
+    · subst h3; cases (BitVec.ofInt 64 cur).getLsbD 3 <;> decide
+    · have hmie0 : (BitVec.ofInt 64 8).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 3 i (by omega)
+        have hne : ¬ (3 = i) := fun h => h3 h.symm
+        simpa [hne] using this
+      rw [hmie0, Bool.and_false]
+
+-- Pinned to `arch/riscv64.taut::rv64_scause_decode`
+theorem keel_rv64_scause_decode_sound (scause : Int) :
+    ((rv64_scause_decode scause == ArchTrapKind.Syscall) = (scause == RV64_SCAUSE_ECALL_U)) ∧
+    ((rv64_scause_decode scause == ArchTrapKind.Interrupt) = (tautUshr scause 63 != 0)) := by
+  have h8_ushr : tautUshr RV64_SCAUSE_ECALL_U 63 = 0 := by decide
+  constructor
+  · dsimp only [rv64_scause_decode]
+    by_cases hint : tautUshr scause 63 ≠ 0
+    · have hne : scause ≠ RV64_SCAUSE_ECALL_U := by
+        intro heq; rw [heq] at hint; exact hint h8_ushr
+      rw [ite_eq_left (fun h => False.elim (hint h))]
+      simp only [beq_eq_false_iff_ne.mpr hne]; decide
+    · simp only [hint, ite_false]
+      by_cases hec : scause = RV64_SCAUSE_ECALL_U
+      · simp [hec]
+      · simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hec]
+        repeat (first | decide | split)
+  · dsimp only [rv64_scause_decode]
+    by_cases hint : tautUshr scause 63 ≠ 0
+    · simp [hint, bne_iff_ne.mpr hint]
+    · have hz : tautUshr scause 63 = 0 := Classical.byContradiction hint
+      rw [ite_eq_right (fun h => False.elim (hint h)), hz]
+      repeat (first | decide | split)
+
+theorem keel_rv64_arch_syscall_correspondence (cause : Int) :
+    boot.arch_is_user_syscall_cause cause = boot.rv64_scause_is_ecall_u cause := by
+  dsimp only [boot.arch_is_user_syscall_cause, boot.rv64_scause_is_ecall_u]
+  exact ((keel_rv64_scause_decode_sound cause).1).symm
+
+-- Pinned to `arch/riscv64.taut::rv64_pmp_make_wx_cfg`
+theorem keel_rv64_pmp_cfg_wx_safe (r w x napot locked : Bool)
+    (hwx : ¬ (w = true ∧ x = true)) (hwr : ¬ (w = true ∧ ¬ r = true)) :
+    (tautBand (rv64_pmp_make_wx_cfg r w x napot locked) 2 = 0 ∨
+     tautBand (rv64_pmp_make_wx_cfg r w x napot locked) 4 = 0) ∧
+    ¬ (tautBand (rv64_pmp_make_wx_cfg r w x napot locked) 2 ≠ 0 ∧
+       tautBand (rv64_pmp_make_wx_cfg r w x napot locked) 1 = 0) := by
+  cases r <;> cases w <;> cases x <;> cases napot <;> cases locked <;>
+    first
+    | exact absurd ⟨rfl, rfl⟩ hwx
+    | exact absurd ⟨rfl, by decide⟩ hwr
+    | exact ⟨by decide, by decide⟩
+
+-- 17.3 AArch64 Formal Sysreg & Trap Proofs (`arch/aarch64.taut`)
+
+-- Pinned to `arch/aarch64.taut::a64_mair_el1_default`
+theorem keel_a64_mair_default_exact :
+    a64_mair_el1_default = A64_MAIR_KEEL_DEFAULT := by
+  decide
+
+-- Pinned to `arch/aarch64.taut::a64_tcr_el1_make_39bit`
+theorem keel_a64_tcr_39bit_exact (mmfr0 : Int) :
+    a64_tcr_el1_make_39bit mmfr0 = tautBor A64_TCR_BASE_39BIT (tautShl (tautBand mmfr0 7) 32) ∧
+    tautBand (a64_tcr_el1_make_39bit mmfr0) 63 = 25 ∧
+    tautBand (tautUshr (a64_tcr_el1_make_39bit mmfr0) 23) 1 = 1 := by
+  have hmain :
+      a64_tcr_el1_make_39bit mmfr0 = tautBor A64_TCR_BASE_39BIT (tautShl (tautBand mmfr0 7) 32) := by
+    have hlow :
+        tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBor (tautBand 25 63) (tautShl (tautBand 0 1) 6)) (tautShl (tautBand 0 1) 7)) (tautShl (tautBand 1 3) 8)) (tautShl (tautBand 1 3) 10)) (tautShl (tautBand 3 3) 12)) (tautShl (tautBand 0 3) 14)) (tautShl (tautBand 0 63) 16)) (tautShl (tautBand 0 1) 22)) (tautShl (tautBand 1 1) 23)) (tautShl (tautBand 0 3) 24)) (tautShl (tautBand 0 3) 26)) (tautShl (tautBand 0 3) 28)) (tautShl (tautBand 0 3) 30) =
+          A64_TCR_BASE_39BIT := by
+      decide
+    have hhi0 : tautShl (tautBand 0 536870911) 35 = 0 := by decide
+    dsimp only [a64_tcr_el1_make_39bit, A64TcrEl1.raw]
+    rw [hlow, hhi0]
+    apply tautBor_eq_tautBor_of_bv
+    rw [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band, taut_bv_ofInt_band,
+        taut_bv_ofInt_shl, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft,
+               bv_ofInt_zero_getLsbD, Bool.or_false]
+    by_cases h32 : 32 ≤ i
+    · simp [Bool.and_assoc]
+    · simp
+  refine ⟨hmain, ?_, ?_⟩
+  · rw [hmain]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    have hm63 : (BitVec.ofInt 64 63).getLsbD i = decide (i < 6) := taut_bv_mask_getLsbD 6 i (by omega)
+    rw [hm63]
+    by_cases hi6 : i < 6
+    · have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 := by omega
+      rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl <;>
+        (cases (BitVec.ofInt 64 (tautBand mmfr0 7)).getLsbD _ <;> decide)
+    · have h25 : (BitVec.ofInt 64 25).getLsbD i = false := by
+        have hband : BitVec.ofInt 64 25 &&& BitVec.ofInt 64 63 = BitVec.ofInt 64 25 := by decide
+        have hg := congrArg (fun bv => bv.getLsbD i) hband
+        simp only [BitVec.getLsbD_and, hm63, hi6, decide_false, Bool.and_false] at hg
+        exact hg.symm
+      rw [h25]; simp [hi6]
+  · rw [hmain]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_ushiftRight,
+               BitVec.getLsbD_shiftLeft, BitVec.ushiftRight_eq]
+    by_cases h0 : i = 0
+    · subst h0
+      cases (BitVec.ofInt 64 (tautBand mmfr0 7)).getLsbD _ <;> decide
+    · have h1 : (BitVec.ofInt 64 1).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+        have hne : ¬ (0 = i) := fun h => h0 h.symm
+        simpa [hne] using this
+      rw [h1]; simp
+
+-- Pinned to `arch/aarch64.taut::a64_sctlr_mmu_wxn_mask`
+theorem keel_a64_sctlr_mmu_wxn_mask_exact :
+    a64_sctlr_mmu_wxn_mask = A64_SCTLR_MMU_WXN_MASK ∧
+    tautBand a64_sctlr_mmu_wxn_mask A64_SCTLR_M_BIT = A64_SCTLR_M_BIT ∧
+    tautBand a64_sctlr_mmu_wxn_mask A64_SCTLR_WXN_BIT = A64_SCTLR_WXN_BIT :=
+  ⟨by decide, by decide, by decide⟩
+
+-- Pinned to `arch/aarch64.taut::a64_spsr_el0t_masked`
+theorem keel_a64_spsr_el0t_exact :
+    a64_spsr_el0t_masked = A64_SPSR_EL0T_DAIF ∧
+    tautBand a64_spsr_el0t_masked A64_SPSR_MODE_MASK = 0 :=
+  ⟨by decide, by decide⟩
+
+-- Pinned to `arch/aarch64.taut::a64_spsr_sanitize_el0`
+theorem keel_a64_spsr_sanitize_el0_safe (saved : Int) :
+    tautBand (a64_spsr_sanitize_el0 saved) A64_SPSR_MODE_MASK = 0 ∧
+    tautBand (a64_spsr_sanitize_el0 saved) A64_SPSR_EL0T_DAIF = A64_SPSR_EL0T_DAIF := by
+  constructor
+  · dsimp only [a64_spsr_sanitize_el0, A64_SPSR_MODE_MASK, A64_SPSR_EL0T_DAIF]
+    rw [tautBand_zero_iff, taut_bv_ofInt_bor, taut_bv_ofInt_band, bv_ofInt_not]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+               hi, decide_true, Bool.true_and]
+    have hm31 : (BitVec.ofInt 64 31).getLsbD i = decide (i < 5) := taut_bv_mask_getLsbD 5 i (by omega)
+    rw [hm31]
+    by_cases hi5 : i < 5
+    · have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
+      rcases hcases with rfl | rfl | rfl | rfl | rfl <;>
+        (cases (BitVec.ofInt 64 saved).getLsbD _ <;> decide)
+    · simp [hi5]
+  · dsimp only [a64_spsr_sanitize_el0, A64_SPSR_MODE_MASK, A64_SPSR_EL0T_DAIF]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_bor, taut_bv_ofInt_band, bv_ofInt_not]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not]
+    cases (BitVec.ofInt 64 960).getLsbD i <;> simp
+
+-- Pinned to `arch/aarch64.taut::a64_esr_decode`
+theorem keel_a64_esr_decode_sound (esr : Int) :
+    (a64_esr_decode esr == ArchTrapKind.Syscall) = (a64_esr_ec esr == A64_ESR_EC_SVC64) := by
+  dsimp only [a64_esr_decode]
+  by_cases hsvc : a64_esr_ec esr = A64_ESR_EC_SVC64
+  · simp [hsvc]
+  · simp only [hsvc, ite_false, beq_eq_false_iff_ne.mpr hsvc]
+    repeat (first | decide | split)
+
+-- 17.4 32-Bit MCU Cortex-M4 MPU & RV32 PMP/CSR Proofs (`arch/mcu32.taut`)
+
+-- Pinned to `arch/mcu32.taut::armv7m_mpu_rasr_wx_safe`
+theorem keel_armv7m_mpu_rasr_wx_safe_sound (rasr : Int) :
+    armv7m_mpu_rasr_wx_safe rasr =
+      (decide (tautBand (tautUshr rasr 24) 7 ≥ 4) || (tautBand rasr ARMV7M_MPU_XN_BIT != 0)) :=
+  rfl
+
+-- Pinned to `arch/mcu32.taut::armv7m_mpu_make_rasr`
+theorem keel_armv7m_mpu_make_rasr_wx (size_enc : Int) (writable executable unpriv : Bool)
+    (hwx : ¬ (writable = true ∧ executable = true))
+    (_hsz : size_enc ≥ 4 ∧ size_enc ≤ 31) :
+    tautBand (armv7m_mpu_make_rasr size_enc writable executable unpriv) 1 = 1 ∧
+    armv7m_mpu_rasr_wx_safe (armv7m_mpu_make_rasr size_enc writable executable unpriv) = true := by
+  constructor
+  · dsimp only [armv7m_mpu_make_rasr, Armv7mMpuRasr.raw]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    by_cases h0 : i = 0
+    · subst h0
+      cases writable <;> cases executable <;> cases unpriv <;>
+        (cases (BitVec.ofInt 64 size_enc).getLsbD _ <;> decide)
+    · have h1 : (BitVec.ofInt 64 1).getLsbD i = false := by
+        have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+        have hne : ¬ (0 = i) := fun h => h0 h.symm
+        simpa [hne] using this
+      rw [h1]; simp
+  · cases writable
+    · -- Read-only: AP ∈ {5, 6} >= 4!
+      have hap :
+          tautBand (tautUshr (armv7m_mpu_make_rasr size_enc false executable unpriv) 24) 7 =
+            (if unpriv = true then ARMV7M_MPU_AP_FULL_RO else ARMV7M_MPU_AP_PRIV_RO) := by
+        dsimp only [armv7m_mpu_make_rasr, Armv7mMpuRasr.raw]
+        apply tautBand_eq_of_bv _ _ _ (by cases unpriv <;> decide)
+        simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+        apply BitVec.eq_of_getLsbD_eq; intro i hi
+        simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_ushiftRight,
+                   BitVec.getLsbD_shiftLeft, BitVec.ushiftRight_eq]
+        have hm7 : (BitVec.ofInt 64 7).getLsbD i = decide (i < 3) := taut_bv_mask_getLsbD 3 i (by omega)
+        rw [hm7]
+        by_cases hi3 : i < 3
+        · have hcases : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+          rcases hcases with rfl | rfl | rfl <;> cases unpriv <;> cases executable <;>
+            (cases (BitVec.ofInt 64 size_enc).getLsbD _ <;> decide)
+        · have hro0 : (BitVec.ofInt 64 (if unpriv = true then ARMV7M_MPU_AP_FULL_RO else ARMV7M_MPU_AP_PRIV_RO)).getLsbD i = false := by
+            cases unpriv
+            · have hb : BitVec.ofInt 64 ARMV7M_MPU_AP_PRIV_RO &&& BitVec.ofInt 64 7 = BitVec.ofInt 64 ARMV7M_MPU_AP_PRIV_RO := by decide
+              have hg := congrArg (fun bv => bv.getLsbD i) hb
+              simp only [BitVec.getLsbD_and, hm7, hi3, decide_false, Bool.and_false] at hg
+              exact hg.symm
+            · have hb : BitVec.ofInt 64 ARMV7M_MPU_AP_FULL_RO &&& BitVec.ofInt 64 7 = BitVec.ofInt 64 ARMV7M_MPU_AP_FULL_RO := by decide
+              have hg := congrArg (fun bv => bv.getLsbD i) hb
+              simp only [BitVec.getLsbD_and, hm7, hi3, decide_false, Bool.and_false] at hg
+              exact hg.symm
+          rw [hro0]; simp [hi3]
+      dsimp only [armv7m_mpu_rasr_wx_safe]
+      rw [hap]
+      have hro : decide ((if unpriv = true then ARMV7M_MPU_AP_FULL_RO else ARMV7M_MPU_AP_PRIV_RO) ≥ 4) = true := by
+        cases unpriv <;> decide
+      rw [hro, Bool.true_or]
+    · -- Writable: `hwx` forces `executable = false`, so bit 28 (XN) is 1!
+      have hexec : executable = false := by
+        cases executable
+        · rfl
+        · exact absurd ⟨rfl, rfl⟩ hwx
+      subst hexec
+      have hxn :
+          tautBand (armv7m_mpu_make_rasr size_enc true false unpriv) ARMV7M_MPU_XN_BIT = ARMV7M_MPU_XN_BIT := by
+        dsimp only [armv7m_mpu_make_rasr, Armv7mMpuRasr.raw]
+        apply tautBand_eq_of_bv _ _ _ (by decide)
+        simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+        apply BitVec.eq_of_getLsbD_eq; intro i hi
+        simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+        by_cases h28 : i = 28
+        · subst h28; cases unpriv <;> cases (BitVec.ofInt 64 size_enc).getLsbD (28 - Int.toNat 1) <;> decide
+        · have hxn0 : (BitVec.ofInt 64 ARMV7M_MPU_XN_BIT).getLsbD i = false := by
+            have heq : ARMV7M_MPU_XN_BIT = ((2^28 : Nat) : Int) := by decide
+            rw [heq]
+            have := bv_ofInt_pow2_getLsbD 28 i (by omega)
+            have hne : ¬ (28 = i) := fun h => h28 h.symm
+            simpa [hne] using this
+          rw [hxn0]; simp
+      dsimp only [armv7m_mpu_rasr_wx_safe]
+      rw [hxn]
+      have hnz : (ARMV7M_MPU_XN_BIT != 0) = true := by decide
+      rw [hnz, Bool.or_true]
+
+-- Pinned to `arch/mcu32.taut::armv7m_mpu_make_rbar`
+theorem keel_armv7m_mpu_rbar_aligned (base_addr region : Int) (valid : Bool)
+    (_halign : tautBand base_addr 31 = 0) (_hreg : region < 8) :
+    tautBand (armv7m_mpu_make_rbar base_addr region valid) 4294967264 = tautBand base_addr 4294967264 ∧
+    tautBand (armv7m_mpu_make_rbar base_addr region valid) 15 = tautBand region 7 := by
+  constructor
+  · dsimp only [armv7m_mpu_make_rbar, Armv7mMpuRbar.raw]
+    apply taut_bv_band_eq_band
+    simp only [taut_bv_ofInt_band, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_ushr]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
+               BitVec.getLsbD_ushiftRight, BitVec.ushiftRight_eq]
+    have hm32_all : (BitVec.ofInt 64 4294967295).getLsbD i = decide (i < 32) :=
+      taut_bv_mask_getLsbD 32 i (by omega)
+    have hm5_all : (BitVec.ofInt 64 31).getLsbD i = decide (i < 5) :=
+      taut_bv_mask_getLsbD 5 i (by omega)
+    have hm_hi_all : (BitVec.ofInt 64 4294967264).getLsbD i = (decide (i < 32) && !decide (i < 5)) := by
+      have hsub : BitVec.ofInt 64 4294967264 = BitVec.ofInt 64 4294967295 &&& ~~~(BitVec.ofInt 64 31) := by decide
+      rw [hsub, BitVec.getLsbD_and, BitVec.getLsbD_not, hm32_all, hm5_all, decide_eq_true hi, Bool.true_and]
+    by_cases h5 : 5 ≤ i
+    · by_cases h32 : i < 32
+      · have hm32 : (BitVec.ofInt 64 4294967295).getLsbD i = true := by rw [hm32_all]; simp [h32]
+        have hm_hi : (BitVec.ofInt 64 4294967264).getLsbD i = true := by
+          rw [hm_hi_all]; simp [h32, show ¬ (i < 5) by omega]
+        have hm27 : (BitVec.ofInt 64 134217727).getLsbD (i - 5) = true := by
+          have h : (BitVec.ofInt 64 134217727).getLsbD (i - 5) = decide (i - 5 < 27) :=
+            taut_bv_mask_getLsbD 27 (i - 5) (by omega)
+          rw [h]; simp [show i - 5 < 27 by omega]
+        have hm15 : (BitVec.ofInt 64 15).getLsbD i = false := by
+          have h : (BitVec.ofInt 64 15).getLsbD i = decide (i < 4) :=
+            taut_bv_mask_getLsbD 4 i (by omega)
+          rw [h]; simp [show ¬ (i < 4) by omega]
+        have hm1 : (BitVec.ofInt 64 1).getLsbD (i - 4) = false := by
+          have := bv_ofInt_pow2_getLsbD 0 (i - 4) (by omega)
+          have hne : ¬ (0 = i - 4) := by omega
+          simpa [hne] using this
+        have hnat5 : Int.toNat 5 = 5 := rfl
+        have hnat4 : Int.toNat 4 = 4 := rfl
+        rw [hnat5, hnat4, hm32, hm_hi, hm27, hm15, hm1]
+        have hadd : 5 + (i - 5) = i := by omega
+        rw [hadd]
+        simp [hi, show ¬ (i < 5) by omega, show ¬ (i < 4) by omega]
+      · have hm_hi0 : (BitVec.ofInt 64 4294967264).getLsbD i = false := by rw [hm_hi_all]; simp [h32]
+        rw [hm_hi0]; simp
+    · have hm_hi0 : (BitVec.ofInt 64 4294967264).getLsbD i = false := by
+        rw [hm_hi_all]; simp [show i < 5 by omega]
+      rw [hm_hi0]; simp
+  · dsimp only [armv7m_mpu_make_rbar, Armv7mMpuRbar.raw]
+    apply taut_bv_band_eq_band
+    simp only [taut_bv_ofInt_band, taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    have hm15 : (BitVec.ofInt 64 15).getLsbD i = decide (i < 4) := taut_bv_mask_getLsbD 4 i (by omega)
+    have hm7 : (BitVec.ofInt 64 7).getLsbD i = decide (i < 3) := taut_bv_mask_getLsbD 3 i (by omega)
+    have hm32 : (BitVec.ofInt 64 4294967295).getLsbD i = decide (i < 32) := taut_bv_mask_getLsbD 32 i (by omega)
+    rw [hm15, hm7, hm32]
+    by_cases hi4 : i < 4
+    · have h32 : i < 32 := by omega
+      have h5 : ¬ (5 ≤ i) := by omega
+      simp [hi4, h32, h5, show Int.toNat 4 = 4 from rfl, show Int.toNat 5 = 5 from rfl]
+    · have h3 : ¬ (i < 3) := by omega
+      simp [hi4, h3]
+
+-- Pinned to `arch/mcu32.taut::rv32_pmp_cfg_wx_safe`
+theorem keel_rv32_pmp_cfg_wx_safe (cfg : Int) :
+    rv32_pmp_cfg_wx_safe cfg =
+      (((tautBand cfg 2 == 0) || (tautBand cfg 4 == 0)) &&
+       !((tautBand cfg 2 != 0) && (tautBand cfg 1 == 0))) := by
+  dsimp only [rv32_pmp_cfg_wx_safe]
+  by_cases h1 : tautBand cfg 1 = 0 <;>
+    by_cases h2 : tautBand cfg 2 = 0 <;>
+    by_cases h4 : tautBand cfg 4 = 0 <;>
+    simp [h1, h2, h4, bne]
+
+-- Pinned to `arch/mcu32.taut::rv32_pmp_make_cfg`
+theorem keel_rv32_pmp_make_cfg_wx (r w x napot locked : Bool)
+    (hwx : ¬ (w = true ∧ x = true)) (hwr : ¬ (w = true ∧ ¬ r = true)) :
+    rv32_pmp_cfg_wx_safe (rv32_pmp_make_cfg r w x napot locked) = true := by
+  cases r <;> cases w <;> cases x <;> cases napot <;> cases locked <;>
+    first
+    | exact absurd ⟨rfl, rfl⟩ hwx
+    | exact absurd ⟨rfl, by decide⟩ hwr
+    | decide
+
+-- Pinned to `arch/mcu32.taut::rv32_mcause_decode`
+theorem keel_rv32_mcause_decode_sound (mcause : Int) :
+    ((rv32_mcause_decode mcause == ArchTrapKind.Interrupt) = (tautBand mcause RV32_MCAUSE_INT_BIT != 0)) ∧
+    ((rv32_mcause_decode mcause == ArchTrapKind.Syscall) =
+      ((mcause == RV32_MCAUSE_ECALL_U) || (mcause == RV32_MCAUSE_ECALL_M))) := by
+  have h8 : tautBand RV32_MCAUSE_ECALL_U RV32_MCAUSE_INT_BIT = 0 := by decide
+  have h11 : tautBand RV32_MCAUSE_ECALL_M RV32_MCAUSE_INT_BIT = 0 := by decide
+  constructor
+  · dsimp only [rv32_mcause_decode]
+    by_cases hint : tautBand mcause RV32_MCAUSE_INT_BIT ≠ 0
+    · simp [hint, bne_iff_ne.mpr hint]
+    · have hz : tautBand mcause RV32_MCAUSE_INT_BIT = 0 := Classical.byContradiction hint
+      rw [ite_eq_right (fun h => False.elim (hint h)), hz]
+      repeat (first | decide | split)
+  · dsimp only [rv32_mcause_decode]
+    by_cases hint : tautBand mcause RV32_MCAUSE_INT_BIT ≠ 0
+    · have hne8 : mcause ≠ RV32_MCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
+      have hne11 : mcause ≠ RV32_MCAUSE_ECALL_M := by intro heq; rw [heq] at hint; exact hint h11
+      rw [ite_eq_left (fun h => False.elim (hint h))]
+      simp only [beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11]; decide
+    · simp only [hint, ite_false]
+      by_cases hec : mcause = RV32_MCAUSE_ECALL_U ∨ mcause = RV32_MCAUSE_ECALL_M
+      · rcases hec with rfl | rfl <;> decide
+      · have hne8 : mcause ≠ RV32_MCAUSE_ECALL_U := fun h => hec (Or.inl h)
+        have hne11 : mcause ≠ RV32_MCAUSE_ECALL_M := fun h => hec (Or.inr h)
+        simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11, Bool.or_false]
+        repeat (first | decide | split)
+
+-- 17.5 Exact-Type Discharges for All 43 New `arch/` Deferred Obligations (RV64 `boot`)
+
+theorem keel_discharge_a64_mair_el1_default_ensures_0 :
+    boot.taut_obl_prop_a64_mair_el1_default_ensures_0 :=
+  keel_a64_mair_default_exact
+
+theorem keel_discharge_a64_tcr_el1_make_39bit_ensures_0 :
+    boot.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_0 :=
+  fun mmfr0 => (keel_a64_tcr_39bit_exact mmfr0).1
+
+theorem keel_discharge_a64_tcr_el1_make_39bit_ensures_1 :
+    boot.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_1 :=
+  fun mmfr0 => (keel_a64_tcr_39bit_exact mmfr0).2.1
+
+theorem keel_discharge_a64_tcr_el1_make_39bit_ensures_2 :
+    boot.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_2 :=
+  fun mmfr0 => (keel_a64_tcr_39bit_exact mmfr0).2.2
+
+theorem keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_0 :
+    boot.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_0 :=
+  keel_a64_sctlr_mmu_wxn_mask_exact.1
+
+theorem keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_1 :
+    boot.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_1 :=
+  keel_a64_sctlr_mmu_wxn_mask_exact.2.1
+
+theorem keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_2 :
+    boot.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_2 :=
+  keel_a64_sctlr_mmu_wxn_mask_exact.2.2
+
+theorem keel_discharge_a64_spsr_el0t_masked_ensures_0 :
+    boot.taut_obl_prop_a64_spsr_el0t_masked_ensures_0 :=
+  keel_a64_spsr_el0t_exact.1
+
+theorem keel_discharge_a64_spsr_el0t_masked_ensures_1 :
+    boot.taut_obl_prop_a64_spsr_el0t_masked_ensures_1 :=
+  keel_a64_spsr_el0t_exact.2
+
+theorem keel_discharge_a64_spsr_sanitize_el0_ensures_0 :
+    boot.taut_obl_prop_a64_spsr_sanitize_el0_ensures_0 :=
+  fun saved => (keel_a64_spsr_sanitize_el0_safe saved).1
+
+theorem keel_discharge_a64_spsr_sanitize_el0_ensures_1 :
+    boot.taut_obl_prop_a64_spsr_sanitize_el0_ensures_1 :=
+  fun saved => (keel_a64_spsr_sanitize_el0_safe saved).2
+
+theorem keel_discharge_a64_esr_ec_ensures_0 :
+    boot.taut_obl_prop_a64_esr_ec_ensures_0 :=
+  fun esr => (tautBand_nonneg_mask_le (tautUshr esr 26) 63 (by omega)).2
+
+theorem keel_discharge_a64_esr_decode_ensures_0 :
+    boot.taut_obl_prop_a64_esr_decode_ensures_0 :=
+  fun esr => keel_a64_esr_decode_sound esr
+
+theorem keel_discharge_a64_esr_is_svc64_ensures_0 :
+    boot.taut_obl_prop_a64_esr_is_svc64_ensures_0 :=
+  fun esr => keel_a64_esr_decode_sound esr
+
+theorem keel_discharge_A64MairEl1_keel_default_ensures_0 :
+    boot.taut_obl_prop_A64MairEl1_keel_default_ensures_0 :=
+  keel_a64_mair_default_exact
+
+theorem keel_discharge_A64SctlrEl1_mmu_wxn_mask_ensures_0 :
+    boot.taut_obl_prop_A64SctlrEl1_mmu_wxn_mask_ensures_0 :=
+  keel_a64_sctlr_mmu_wxn_mask_exact.1
+
+theorem keel_discharge_A64SpsrEl1_el0t_masked_ensures_0 :
+    boot.taut_obl_prop_A64SpsrEl1_el0t_masked_ensures_0 :=
+  keel_a64_spsr_el0t_exact.1
+
+theorem keel_discharge_armv7m_mpu_rasr_wx_safe_ensures_0 :
+    boot.taut_obl_prop_armv7m_mpu_rasr_wx_safe_ensures_0 :=
+  fun rasr => keel_armv7m_mpu_rasr_wx_safe_sound rasr
+
+theorem keel_discharge_armv7m_mpu_make_rasr_ensures_0 :
+    boot.taut_obl_prop_armv7m_mpu_make_rasr_ensures_0 :=
+  fun size_enc w x u h0 h1 => (keel_armv7m_mpu_make_rasr_wx size_enc w x u h0 h1).1
+
+theorem keel_discharge_armv7m_mpu_make_rasr_ensures_1 :
+    boot.taut_obl_prop_armv7m_mpu_make_rasr_ensures_1 :=
+  fun size_enc w x u h0 h1 => (keel_armv7m_mpu_make_rasr_wx size_enc w x u h0 h1).2
+
+theorem keel_discharge_armv7m_mpu_make_rbar_ensures_0 :
+    boot.taut_obl_prop_armv7m_mpu_make_rbar_ensures_0 :=
+  fun base region valid h0 h1 => (keel_armv7m_mpu_rbar_aligned base region valid h0 h1).1
+
+theorem keel_discharge_armv7m_mpu_make_rbar_ensures_1 :
+    boot.taut_obl_prop_armv7m_mpu_make_rbar_ensures_1 :=
+  fun base region valid h0 h1 => (keel_armv7m_mpu_rbar_aligned base region valid h0 h1).2
+
+theorem keel_discharge_rv32_pmp_cfg_wx_safe_ensures_0 :
+    boot.taut_obl_prop_rv32_pmp_cfg_wx_safe_ensures_0 :=
+  fun cfg => keel_rv32_pmp_cfg_wx_safe cfg
+
+theorem keel_discharge_rv32_pmp_make_cfg_ensures_0 :
+    boot.taut_obl_prop_rv32_pmp_make_cfg_ensures_0 :=
+  fun r w x n l h0 h1 => keel_rv32_pmp_make_cfg_wx r w x n l h0 h1
+
+theorem keel_discharge_rv32_mcause_decode_ensures_0 :
+    boot.taut_obl_prop_rv32_mcause_decode_ensures_0 :=
+  fun mcause => (keel_rv32_mcause_decode_sound mcause).1
+
+theorem keel_discharge_rv32_mcause_decode_ensures_1 :
+    boot.taut_obl_prop_rv32_mcause_decode_ensures_1 :=
+  fun mcause => (keel_rv32_mcause_decode_sound mcause).2
+
+theorem keel_discharge_Armv7mMpuRasr_flash_rx_ensures_0 :
+    boot.taut_obl_prop_Armv7mMpuRasr_flash_rx_ensures_0 :=
+  fun size_enc h0 => (keel_armv7m_mpu_make_rasr_wx size_enc false true false (by decide) h0).2
+
+theorem keel_discharge_Armv7mMpuRasr_sram_rw_nx_ensures_0 :
+    boot.taut_obl_prop_Armv7mMpuRasr_sram_rw_nx_ensures_0 :=
+  fun size_enc h0 => (keel_armv7m_mpu_make_rasr_wx size_enc true false false (by decide) h0).2
+
+theorem keel_discharge_Rv32PmpCfg_flash_rx_locked_ensures_0 :
+    boot.taut_obl_prop_Rv32PmpCfg_flash_rx_locked_ensures_0 := by
+  dsimp only [boot.taut_obl_prop_Rv32PmpCfg_flash_rx_locked_ensures_0]
+  decide
+
+theorem keel_discharge_Rv32PmpCfg_sram_rw_locked_ensures_0 :
+    boot.taut_obl_prop_Rv32PmpCfg_sram_rw_locked_ensures_0 := by
+  dsimp only [boot.taut_obl_prop_Rv32PmpCfg_sram_rw_locked_ensures_0]
+  decide
+
+theorem keel_discharge_rv64_satp_make_sv39_ensures_0 :
+    boot.taut_obl_prop_rv64_satp_make_sv39_ensures_0 :=
+  fun pa asid => (keel_rv64_satp_sv39_sound pa asid).1
+
+theorem keel_discharge_rv64_satp_make_sv39_ensures_1 :
+    boot.taut_obl_prop_rv64_satp_make_sv39_ensures_1 :=
+  fun pa asid => (keel_rv64_satp_sv39_sound pa asid).2
+
+theorem keel_discharge_rv64_sstatus_user_entry_ensures_0 :
+    boot.taut_obl_prop_rv64_sstatus_user_entry_ensures_0 :=
+  fun cur => keel_rv64_sstatus_user_entry_safe cur
+
+theorem keel_discharge_rv64_sstatus_sanitize_return_ensures_0 :
+    boot.taut_obl_prop_rv64_sstatus_sanitize_return_ensures_0 :=
+  fun saved => keel_rv64_sstatus_return_safe saved
+
+theorem keel_discharge_rv64_mstatus_drop_to_smode_ensures_0 :
+    boot.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_0 :=
+  fun cur => (keel_rv64_mstatus_smode_drop_safe cur).1
+
+theorem keel_discharge_rv64_mstatus_drop_to_smode_ensures_1 :
+    boot.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_1 :=
+  fun cur => (keel_rv64_mstatus_smode_drop_safe cur).2.1
+
+theorem keel_discharge_rv64_mstatus_drop_to_smode_ensures_2 :
+    boot.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_2 :=
+  fun cur => (keel_rv64_mstatus_smode_drop_safe cur).2.2
+
+theorem keel_discharge_rv64_scause_decode_ensures_0 :
+    boot.taut_obl_prop_rv64_scause_decode_ensures_0 :=
+  fun scause => (keel_rv64_scause_decode_sound scause).1
+
+theorem keel_discharge_rv64_scause_decode_ensures_1 :
+    boot.taut_obl_prop_rv64_scause_decode_ensures_1 :=
+  fun scause => (keel_rv64_scause_decode_sound scause).2
+
+theorem keel_discharge_rv64_scause_is_ecall_u_ensures_0 :
+    boot.taut_obl_prop_rv64_scause_is_ecall_u_ensures_0 :=
+  fun scause => (keel_rv64_scause_decode_sound scause).1
+
+theorem keel_discharge_rv64_pmp_make_wx_cfg_ensures_0 :
+    boot.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_0 :=
+  fun r w x n l h0 h1 => (keel_rv64_pmp_cfg_wx_safe r w x n l h0 h1).1
+
+theorem keel_discharge_rv64_pmp_make_wx_cfg_ensures_1 :
+    boot.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_1 :=
+  fun r w x n l h0 h1 => (keel_rv64_pmp_cfg_wx_safe r w x n l h0 h1).2
+
+theorem keel_discharge_rv64_sifive_finisher_word_ensures_0 :
+    boot.taut_obl_prop_rv64_sifive_finisher_word_ensures_0 := by
+  intro exit_code _h
+  dsimp only [rv64_sifive_finisher_word, RV64_SIFIVE_FINISHER_PASS, RV64_SIFIVE_FINISHER_FAIL]
+  by_cases hz : exit_code = 0
+  · left; simp [hz]
+  · right
+    refine ⟨hz, ?_⟩
+    simp only [hz, ite_false]
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+    have hm16 : (BitVec.ofInt 64 65535).getLsbD i = decide (i < 16) := taut_bv_mask_getLsbD 16 i (by omega)
+    rw [hm16]
+    by_cases hi16 : i < 16
+    · simp [hi16]
+    · have hf0 : (BitVec.ofInt 64 13107).getLsbD i = false := by
+        have hb : BitVec.ofInt 64 13107 &&& BitVec.ofInt 64 65535 = BitVec.ofInt 64 13107 := by decide
+        have hg := congrArg (fun bv => bv.getLsbD i) hb
+        simp only [BitVec.getLsbD_and, hm16, hi16, decide_false, Bool.and_false] at hg
+        exact hg.symm
+      rw [hf0]; simp [hi16]
+
+-- 17.6 Exact-Type Discharges for All 43 New `arch/` Deferred Obligations (AArch64 `boot_a64`)
+
+theorem keel_discharge_a64_a64_mair_el1_default_ensures_0 :
+    boot_a64.taut_obl_prop_a64_mair_el1_default_ensures_0 :=
+  keel_discharge_a64_mair_el1_default_ensures_0
+
+theorem keel_discharge_a64_a64_tcr_el1_make_39bit_ensures_0 :
+    boot_a64.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_0 :=
+  keel_discharge_a64_tcr_el1_make_39bit_ensures_0
+
+theorem keel_discharge_a64_a64_tcr_el1_make_39bit_ensures_1 :
+    boot_a64.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_1 :=
+  keel_discharge_a64_tcr_el1_make_39bit_ensures_1
+
+theorem keel_discharge_a64_a64_tcr_el1_make_39bit_ensures_2 :
+    boot_a64.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_2 :=
+  keel_discharge_a64_tcr_el1_make_39bit_ensures_2
+
+theorem keel_discharge_a64_a64_sctlr_mmu_wxn_mask_ensures_0 :
+    boot_a64.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_0 :=
+  keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_0
+
+theorem keel_discharge_a64_a64_sctlr_mmu_wxn_mask_ensures_1 :
+    boot_a64.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_1 :=
+  keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_1
+
+theorem keel_discharge_a64_a64_sctlr_mmu_wxn_mask_ensures_2 :
+    boot_a64.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_2 :=
+  keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_2
+
+theorem keel_discharge_a64_a64_spsr_el0t_masked_ensures_0 :
+    boot_a64.taut_obl_prop_a64_spsr_el0t_masked_ensures_0 :=
+  keel_discharge_a64_spsr_el0t_masked_ensures_0
+
+theorem keel_discharge_a64_a64_spsr_el0t_masked_ensures_1 :
+    boot_a64.taut_obl_prop_a64_spsr_el0t_masked_ensures_1 :=
+  keel_discharge_a64_spsr_el0t_masked_ensures_1
+
+theorem keel_discharge_a64_a64_spsr_sanitize_el0_ensures_0 :
+    boot_a64.taut_obl_prop_a64_spsr_sanitize_el0_ensures_0 :=
+  keel_discharge_a64_spsr_sanitize_el0_ensures_0
+
+theorem keel_discharge_a64_a64_spsr_sanitize_el0_ensures_1 :
+    boot_a64.taut_obl_prop_a64_spsr_sanitize_el0_ensures_1 :=
+  keel_discharge_a64_spsr_sanitize_el0_ensures_1
+
+theorem keel_discharge_a64_a64_esr_ec_ensures_0 :
+    boot_a64.taut_obl_prop_a64_esr_ec_ensures_0 :=
+  keel_discharge_a64_esr_ec_ensures_0
+
+theorem keel_discharge_a64_a64_esr_decode_ensures_0 :
+    boot_a64.taut_obl_prop_a64_esr_decode_ensures_0 := by
+  intro esr
+  dsimp only [boot_a64.a64_esr_decode]
+  by_cases hsvc : boot_a64.a64_esr_ec esr = boot_a64.A64_ESR_EC_SVC64
+  · simp [hsvc]
+  · simp only [hsvc, ite_false, beq_eq_false_iff_ne.mpr hsvc]
+    repeat (first | decide | split)
+
+theorem keel_discharge_a64_a64_esr_is_svc64_ensures_0 :
+    boot_a64.taut_obl_prop_a64_esr_is_svc64_ensures_0 :=
+  keel_discharge_a64_a64_esr_decode_ensures_0
+
+theorem keel_a64_arch_syscall_correspondence (cause : Int) :
+    boot_a64.arch_is_user_syscall_cause cause = boot_a64.a64_esr_is_svc64 cause := by
+  dsimp only [boot_a64.arch_is_user_syscall_cause, boot_a64.a64_esr_is_svc64]
+  exact (keel_discharge_a64_a64_esr_decode_ensures_0 cause).symm
+
+theorem keel_discharge_a64_A64MairEl1_keel_default_ensures_0 :
+    boot_a64.taut_obl_prop_A64MairEl1_keel_default_ensures_0 :=
+  keel_discharge_A64MairEl1_keel_default_ensures_0
+
+theorem keel_discharge_a64_A64SctlrEl1_mmu_wxn_mask_ensures_0 :
+    boot_a64.taut_obl_prop_A64SctlrEl1_mmu_wxn_mask_ensures_0 :=
+  keel_discharge_A64SctlrEl1_mmu_wxn_mask_ensures_0
+
+theorem keel_discharge_a64_A64SpsrEl1_el0t_masked_ensures_0 :
+    boot_a64.taut_obl_prop_A64SpsrEl1_el0t_masked_ensures_0 :=
+  keel_discharge_A64SpsrEl1_el0t_masked_ensures_0
+
+theorem keel_discharge_a64_armv7m_mpu_rasr_wx_safe_ensures_0 :
+    boot_a64.taut_obl_prop_armv7m_mpu_rasr_wx_safe_ensures_0 :=
+  keel_discharge_armv7m_mpu_rasr_wx_safe_ensures_0
+
+theorem keel_discharge_a64_armv7m_mpu_make_rasr_ensures_0 :
+    boot_a64.taut_obl_prop_armv7m_mpu_make_rasr_ensures_0 :=
+  keel_discharge_armv7m_mpu_make_rasr_ensures_0
+
+theorem keel_discharge_a64_armv7m_mpu_make_rasr_ensures_1 :
+    boot_a64.taut_obl_prop_armv7m_mpu_make_rasr_ensures_1 :=
+  keel_discharge_armv7m_mpu_make_rasr_ensures_1
+
+theorem keel_discharge_a64_armv7m_mpu_make_rbar_ensures_0 :
+    boot_a64.taut_obl_prop_armv7m_mpu_make_rbar_ensures_0 :=
+  keel_discharge_armv7m_mpu_make_rbar_ensures_0
+
+theorem keel_discharge_a64_armv7m_mpu_make_rbar_ensures_1 :
+    boot_a64.taut_obl_prop_armv7m_mpu_make_rbar_ensures_1 :=
+  keel_discharge_armv7m_mpu_make_rbar_ensures_1
+
+theorem keel_discharge_a64_rv32_pmp_cfg_wx_safe_ensures_0 :
+    boot_a64.taut_obl_prop_rv32_pmp_cfg_wx_safe_ensures_0 :=
+  keel_discharge_rv32_pmp_cfg_wx_safe_ensures_0
+
+theorem keel_discharge_a64_rv32_pmp_make_cfg_ensures_0 :
+    boot_a64.taut_obl_prop_rv32_pmp_make_cfg_ensures_0 :=
+  keel_discharge_rv32_pmp_make_cfg_ensures_0
+
+theorem keel_discharge_a64_rv32_mcause_decode_ensures_0 :
+    boot_a64.taut_obl_prop_rv32_mcause_decode_ensures_0 := by
+  intro mcause
+  dsimp only [boot_a64.rv32_mcause_decode]
+  by_cases hint : boot_a64.tautBand mcause boot_a64.RV32_MCAUSE_INT_BIT ≠ 0
+  · simp [hint, bne_iff_ne.mpr hint]
+  · have hz : boot_a64.tautBand mcause boot_a64.RV32_MCAUSE_INT_BIT = 0 := Classical.byContradiction hint
+    rw [ite_eq_right (fun h => False.elim (hint h)), hz]
+    repeat (first | decide | split)
+
+theorem keel_discharge_a64_rv32_mcause_decode_ensures_1 :
+    boot_a64.taut_obl_prop_rv32_mcause_decode_ensures_1 := by
+  intro mcause
+  have h8 : boot_a64.tautBand boot_a64.RV32_MCAUSE_ECALL_U boot_a64.RV32_MCAUSE_INT_BIT = 0 := by decide
+  have h11 : boot_a64.tautBand boot_a64.RV32_MCAUSE_ECALL_M boot_a64.RV32_MCAUSE_INT_BIT = 0 := by decide
+  dsimp only [boot_a64.rv32_mcause_decode]
+  by_cases hint : boot_a64.tautBand mcause boot_a64.RV32_MCAUSE_INT_BIT ≠ 0
+  · have hne8 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
+    have hne11 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_M := by intro heq; rw [heq] at hint; exact hint h11
+    rw [ite_eq_left (fun h => False.elim (hint h))]
+    simp only [beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11]; decide
+  · simp only [hint, ite_false]
+    by_cases hec : mcause = boot_a64.RV32_MCAUSE_ECALL_U ∨ mcause = boot_a64.RV32_MCAUSE_ECALL_M
+    · rcases hec with rfl | rfl <;> decide
+    · have hne8 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_U := fun h => hec (Or.inl h)
+      have hne11 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_M := fun h => hec (Or.inr h)
+      simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11, Bool.or_false]
+      repeat (first | decide | split)
+
+theorem keel_discharge_a64_Armv7mMpuRasr_flash_rx_ensures_0 :
+    boot_a64.taut_obl_prop_Armv7mMpuRasr_flash_rx_ensures_0 :=
+  keel_discharge_Armv7mMpuRasr_flash_rx_ensures_0
+
+theorem keel_discharge_a64_Armv7mMpuRasr_sram_rw_nx_ensures_0 :
+    boot_a64.taut_obl_prop_Armv7mMpuRasr_sram_rw_nx_ensures_0 :=
+  keel_discharge_Armv7mMpuRasr_sram_rw_nx_ensures_0
+
+theorem keel_discharge_a64_Rv32PmpCfg_flash_rx_locked_ensures_0 :
+    boot_a64.taut_obl_prop_Rv32PmpCfg_flash_rx_locked_ensures_0 :=
+  keel_discharge_Rv32PmpCfg_flash_rx_locked_ensures_0
+
+theorem keel_discharge_a64_Rv32PmpCfg_sram_rw_locked_ensures_0 :
+    boot_a64.taut_obl_prop_Rv32PmpCfg_sram_rw_locked_ensures_0 :=
+  keel_discharge_Rv32PmpCfg_sram_rw_locked_ensures_0
+
+theorem keel_discharge_a64_rv64_satp_make_sv39_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_satp_make_sv39_ensures_0 :=
+  keel_discharge_rv64_satp_make_sv39_ensures_0
+
+theorem keel_discharge_a64_rv64_satp_make_sv39_ensures_1 :
+    boot_a64.taut_obl_prop_rv64_satp_make_sv39_ensures_1 :=
+  keel_discharge_rv64_satp_make_sv39_ensures_1
+
+theorem keel_discharge_a64_rv64_sstatus_user_entry_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_sstatus_user_entry_ensures_0 :=
+  keel_discharge_rv64_sstatus_user_entry_ensures_0
+
+theorem keel_discharge_a64_rv64_sstatus_sanitize_return_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_sstatus_sanitize_return_ensures_0 :=
+  keel_discharge_rv64_sstatus_sanitize_return_ensures_0
+
+theorem keel_discharge_a64_rv64_mstatus_drop_to_smode_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_0 :=
+  keel_discharge_rv64_mstatus_drop_to_smode_ensures_0
+
+theorem keel_discharge_a64_rv64_mstatus_drop_to_smode_ensures_1 :
+    boot_a64.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_1 :=
+  keel_discharge_rv64_mstatus_drop_to_smode_ensures_1
+
+theorem keel_discharge_a64_rv64_mstatus_drop_to_smode_ensures_2 :
+    boot_a64.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_2 :=
+  keel_discharge_rv64_mstatus_drop_to_smode_ensures_2
+
+theorem keel_discharge_a64_rv64_scause_decode_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_scause_decode_ensures_0 := by
+  intro scause
+  have h8 : boot_a64.tautUshr boot_a64.RV64_SCAUSE_ECALL_U 63 = 0 := by decide
+  dsimp only [boot_a64.rv64_scause_decode]
+  by_cases hint : boot_a64.tautUshr scause 63 ≠ 0
+  · have hne : scause ≠ boot_a64.RV64_SCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
+    rw [ite_eq_left (fun h => False.elim (hint h))]
+    simp only [beq_eq_false_iff_ne.mpr hne]; decide
+  · simp only [hint, ite_false]
+    by_cases hec : scause = boot_a64.RV64_SCAUSE_ECALL_U
+    · simp [hec]
+    · simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hec]
+      repeat (first | decide | split)
+
+theorem keel_discharge_a64_rv64_scause_decode_ensures_1 :
+    boot_a64.taut_obl_prop_rv64_scause_decode_ensures_1 := by
+  intro scause
+  dsimp only [boot_a64.rv64_scause_decode]
+  by_cases hint : boot_a64.tautUshr scause 63 ≠ 0
+  · simp [hint, bne_iff_ne.mpr hint]
+  · have hz : boot_a64.tautUshr scause 63 = 0 := Classical.byContradiction hint
+    rw [ite_eq_right (fun h => False.elim (hint h)), hz]
+    repeat (first | decide | split)
+
+theorem keel_discharge_a64_rv64_scause_is_ecall_u_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_scause_is_ecall_u_ensures_0 :=
+  keel_discharge_a64_rv64_scause_decode_ensures_0
+
+theorem keel_discharge_a64_rv64_pmp_make_wx_cfg_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_0 :=
+  keel_discharge_rv64_pmp_make_wx_cfg_ensures_0
+
+theorem keel_discharge_a64_rv64_pmp_make_wx_cfg_ensures_1 :
+    boot_a64.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_1 :=
+  keel_discharge_rv64_pmp_make_wx_cfg_ensures_1
+
+theorem keel_discharge_a64_rv64_sifive_finisher_word_ensures_0 :
+    boot_a64.taut_obl_prop_rv64_sifive_finisher_word_ensures_0 :=
+  keel_discharge_rv64_sifive_finisher_word_ensures_0

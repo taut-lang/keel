@@ -6,9 +6,9 @@ import std.mem
 import std.verify
 
 pub const RAMFS_FILE_COUNT Int = 4
-pub const RAMFS_MAX_PATH_LEN UInt64 = 64 as UInt64
-pub const RAMFS_MAX_READ_LEN UInt64 = 512 as UInt64
-pub const SHELL_MAX_LINE_LEN UInt64 = 128 as UInt64
+pub const RAMFS_MAX_PATH_LEN UInt64 = 64.as(UInt64)
+pub const RAMFS_MAX_READ_LEN UInt64 = 512.as(UInt64)
+pub const SHELL_MAX_LINE_LEN UInt64 = 128.as(UInt64)
 
 // ============================================================================
 // Pure Formally Verified RamFS Path & Shell Bounds (`@verify.checkfree` + Lean 4)
@@ -18,9 +18,9 @@ pub const SHELL_MAX_LINE_LEN UInt64 = 128 as UInt64
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_path_len_bounds")
 pub pure fn ramfs_path_len_ok(path_len UInt64) Bool
-    ensures !result || (path_len >= (2 as UInt64) && path_len <= (64 as UInt64))
+    ensures !result || (path_len >= 2.as(UInt64) && path_len <= 64.as(UInt64))
 {
-    path_len >= (2 as UInt64) && path_len <= (64 as UInt64)
+    path_len >= 2.as(UInt64) && path_len <= 64.as(UInt64)
 }
 
 // Strict ASCII allowlist for RamFS paths: `/`, `.`, `-`, `_`, `0-9`, `A-Z`, `a-z`.
@@ -29,13 +29,13 @@ pub pure fn ramfs_path_len_ok(path_len UInt64) Bool
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_byte_allowed_no_ctrl")
 pub pure fn ramfs_byte_allowed(b UInt8) Bool
-    ensures !result || (b != (0 as UInt8) && b != (92 as UInt8) && b >= (45 as UInt8) && b <= (122 as UInt8))
+    ensures !result || (b != 0.as(UInt8) && b != 92.as(UInt8) && b >= 45.as(UInt8) && b <= 122.as(UInt8))
 {
-    let is_slash_dot_dash = b == (47 as UInt8) || b == (46 as UInt8) || b == (45 as UInt8)
-    let is_digit = b >= (48 as UInt8) && b <= (57 as UInt8)
-    let is_upper = b >= (65 as UInt8) && b <= (90 as UInt8)
-    let is_under = b == (95 as UInt8)
-    let is_lower = b >= (97 as UInt8) && b <= (122 as UInt8)
+    let is_slash_dot_dash = b == 47.as(UInt8) || b == 46.as(UInt8) || b == 45.as(UInt8)
+    let is_digit = b >= 48.as(UInt8) && b <= 57.as(UInt8)
+    let is_upper = b >= 65.as(UInt8) && b <= 90.as(UInt8)
+    let is_under = b == 95.as(UInt8)
+    let is_lower = b >= 97.as(UInt8) && b <= 122.as(UInt8)
     is_slash_dot_dash || is_digit || is_upper || is_under || is_lower
 }
 
@@ -46,16 +46,16 @@ pub pure fn ramfs_byte_allowed(b UInt8) Bool
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_step_rejects_dotdot")
 pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
     ensures !result || (ramfs_byte_allowed(cur)
-    && (idx != (0 as UInt64) || cur == (47 as UInt8))
-    && !(prev == (46 as UInt8) && cur == (46 as UInt8))
-    && !(prev == (47 as UInt8) && cur == (47 as UInt8))
-    && !(prev == (47 as UInt8) && cur == (46 as UInt8)))
+    && (idx != 0.as(UInt64) || cur == 47.as(UInt8))
+    && !(prev == 46.as(UInt8) && cur == 46.as(UInt8))
+    && !(prev == 47.as(UInt8) && cur == 47.as(UInt8))
+    && !(prev == 47.as(UInt8) && cur == 46.as(UInt8)))
 {
     ramfs_byte_allowed(cur)
-        && (idx != (0 as UInt64) || cur == (47 as UInt8))
-        && !(prev == (46 as UInt8) && cur == (46 as UInt8))
-        && !(prev == (47 as UInt8) && cur == (47 as UInt8))
-        && !(prev == (47 as UInt8) && cur == (46 as UInt8))
+        && (idx != 0.as(UInt64) || cur == 47.as(UInt8))
+        && !(prev == 46.as(UInt8) && cur == 46.as(UInt8))
+        && !(prev == 47.as(UInt8) && cur == 47.as(UInt8))
+        && !(prev == 47.as(UInt8) && cur == 46.as(UInt8))
 }
 
 // Pure verified shell line-buffer parser bounds (`user/ksh.taut` 128-byte fixed stack line):
@@ -64,10 +64,10 @@ pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_shell_clamp_line_len_safe")
 pub pure fn shell_clamp_line_len(raw_len UInt64) UInt64
-    ensures result <= (128 as UInt64) && result <= raw_len
+    ensures result <= 128.as(UInt64) && result <= raw_len
 {
-    if raw_len > (128 as UInt64) {
-        128 as UInt64
+    if raw_len > 128.as(UInt64) {
+        128.as(UInt64)
     } else {
         raw_len
     }
@@ -78,9 +78,9 @@ pub pure fn shell_clamp_line_len(raw_len UInt64) UInt64
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_shell_slice_in_bounds")
 pub pure fn shell_slice_in_bounds(start UInt64, slice_len UInt64, line_len UInt64) Bool
     ensures !result
-    || (line_len <= (128 as UInt64) && start <= line_len && slice_len <= line_len && (start + slice_len) <= line_len)
+    || (line_len <= 128.as(UInt64) && start <= line_len && slice_len <= line_len && (start + slice_len) <= line_len)
 {
-    line_len <= (128 as UInt64) && start <= line_len && slice_len <= line_len && (start + slice_len) <= line_len
+    line_len <= 128.as(UInt64) && start <= line_len && slice_len <= line_len && (start + slice_len) <= line_len
 }
 
 // ============================================================================
@@ -106,16 +106,16 @@ pub pure fn ramfs_entry_name(idx Int) Ptr[UInt8]
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_entry_name_len_bounds")
 pub pure fn ramfs_entry_name_len(idx Int) UInt64
     requires idx >= 0 && idx < 4
-    ensures result >= (9 as UInt64) && result <= (16 as UInt64)
+    ensures result >= 9.as(UInt64) && result <= 16.as(UInt64)
 {
     if idx == 0 {
-        9 as UInt64
+        9.as(UInt64)
     } else if idx == 1 {
-        12 as UInt64
+        12.as(UInt64)
     } else if idx == 2 {
-        12 as UInt64
+        12.as(UInt64)
     } else {
-        16 as UInt64
+        16.as(UInt64)
     }
 }
 
@@ -124,67 +124,67 @@ pub pure fn ramfs_entry_body(idx Int) Ptr[UInt8]
     requires idx >= 0 && idx < 4
 {
     if idx == 0 {
-        c"Welcome to Keel M2/M3 — Formally Verified Zero-Heap 3-Tier OS (keel-core + keel-bare + keel-micro).\nType `help`, `cat /proc/proofs`, `sched`, `ring`, or `audit` to test live exploit rejection!\n"
+        c"Welcome to Keel 0.4.0 — Formally Verified Zero-Heap 3-Tier OS (keel-mcu32 + keel-bare + keel-micro).\nType `help`, `cat /proc/proofs`, `sched`, `ring`, or `audit` to test live exploit rejection!\n"
     } else if idx == 1 {
-        c"Keel OS 0.3.0 (M3-Tiered) | Profiles: keel-bare (no-MMU) & keel-micro (Sv39/EL1-Stage1) | Heap: 0 B\n"
+        c"Keel OS 0.4.0 (USize + @embed ROMFS + 70/30 Formal Arch) | Profiles: keel-mcu32, keel-bare, keel-micro | Heap: 0 B\n"
     } else if idx == 2 {
-        c"Tier-1 L0/L1-SMT: 0 Unknown (--strict-overflow) | Native Pins: 77/77\nTier-2 ModelCheck: 28/28 exhaustive BFS (14 safety + 14 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 107/107 obls/target (0 stripped), 61 RV64 + 61 A64 + 221 metatheory = 343 clean\n"
+        c"Tier-1 L0/L1-SMT: 0 Unknown (default checked overflow) | Native Pins: 96/96\nTier-2 ModelCheck: 30/30 exhaustive BFS (15 safety + 15 fault-injected)\nTier-3 Direct Lean 4 v4.36.0: 162/162 obls/target (0 stripped), 73 RV64 + 73 A64 + 328 metatheory = 474 clean\n"
     } else {
-        c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: --strict-overflow + wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + SchedContext + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass & Ring Wrap Corruption: Sv39/A64 PTE + SharedRing proofs\n"
+        c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: default checked arithmetic + explicit wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + SchedContext + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass & Ring Wrap Corruption: Sv39/A64 PTE + Arch CSR/MPU + SharedRing proofs\n"
     }
 }
 
 @mem.no_heap
 pub fn cstr_len_bounded(s Ptr[UInt8], cap UInt64) UInt64
-    requires cap <= (512 as UInt64)
+    requires cap <= 512.as(UInt64)
     ensures result <= cap
 {
-    var i UInt64 = 0 as UInt64
-    let base = s as UInt64
+    var i UInt64 = 0.as(UInt64)
+    let base = s.as(USize)
     while i < cap
         invariant i <= cap
-        decreases (cap as Int) - (i as Int)
+        decreases cap.as(Int) - i.as(Int)
     {
-        var ch UInt8 = 0 as UInt8
+        var ch UInt8 = 0.as(UInt8)
         unsafe {
-            let p = wrapping { base + i } as Ptr[UInt8]
+            let p = wrapping { base + i.as(USize) }.as(Ptr[UInt8])
             ch = p.read()
         }
-        if ch == (0 as UInt8) {
+        if ch == 0.as(UInt8) {
             break
         }
-        i = i + (1 as UInt64)
+        i = i + 1.as(UInt64)
     }
     i
 }
 
 @mem.no_heap
-pub fn ramfs_kbuf_matches_entry(kbuf_addr UInt64, path_len UInt64, idx Int) Bool
+pub fn ramfs_kbuf_matches_entry(kbuf_addr USize, path_len UInt64, idx Int) Bool
     requires idx >= 0 && idx < 4
-    requires path_len >= (2 as UInt64) && path_len <= (64 as UInt64)
+    requires path_len >= 2.as(UInt64) && path_len <= 64.as(UInt64)
 {
     let expected_len = ramfs_entry_name_len(idx)
     if path_len != expected_len {
         return false
     }
-    let name_base = ramfs_entry_name(idx) as UInt64
-    var i UInt64 = 0 as UInt64
-    while i < path_len && i < (64 as UInt64)
-        invariant i <= (64 as UInt64)
-        decreases 64 - (i as Int)
+    let name_base = ramfs_entry_name(idx).as(USize)
+    var i UInt64 = 0.as(UInt64)
+    while i < path_len && i < 64.as(UInt64)
+        invariant i <= 64.as(UInt64)
+        decreases 64 - i.as(Int)
     {
-        var ub UInt8 = 0 as UInt8
-        var kb UInt8 = 0 as UInt8
+        var ub UInt8 = 0.as(UInt8)
+        var kb UInt8 = 0.as(UInt8)
         unsafe {
-            let up = wrapping { kbuf_addr + i } as Ptr[UInt8]
+            let up = wrapping { kbuf_addr + i.as(USize) }.as(Ptr[UInt8])
             ub = up.read()
-            let kp = wrapping { name_base + i } as Ptr[UInt8]
+            let kp = wrapping { name_base + i.as(USize) }.as(Ptr[UInt8])
             kb = kp.read()
         }
         if ub != kb {
             return false
         }
-        i = i + (1 as UInt64)
+        i = i + 1.as(UInt64)
     }
     true
 }
@@ -195,31 +195,31 @@ pub fn ramfs_kbuf_matches_entry(kbuf_addr UInt64, path_len UInt64, idx Int) Bool
 //   `-1`   -> valid path, file not found (`KernelErr.NotFound`)
 //   `-2`   -> invalid / traversal path (`KernelErr.InvalidPath`)
 @mem.no_heap
-pub fn ramfs_validate_and_lookup_flat(kbuf_addr UInt64, path_len UInt64) Int
+pub fn ramfs_validate_and_lookup_flat(kbuf_addr USize, path_len UInt64) Int
     ensures result >= -2 && result < 4
 {
     if !ramfs_path_len_ok(path_len) {
         return -2
     }
-    var prev UInt8 = 0 as UInt8
-    var i UInt64 = 0 as UInt64
-    while i < path_len && i < (64 as UInt64)
-        invariant i <= (64 as UInt64)
-        decreases 64 - (i as Int)
+    var prev UInt8 = 0.as(UInt8)
+    var i UInt64 = 0.as(UInt64)
+    while i < path_len && i < 64.as(UInt64)
+        invariant i <= 64.as(UInt64)
+        decreases 64 - i.as(Int)
     {
-        var cur UInt8 = 0 as UInt8
+        var cur UInt8 = 0.as(UInt8)
         unsafe {
-            let src = wrapping { kbuf_addr + i } as Ptr[UInt8]
+            let src = wrapping { kbuf_addr + i.as(USize) }.as(Ptr[UInt8])
             cur = src.read()
         }
         if !ramfs_path_step_safe(i, prev, cur) {
             return -2
         }
         prev = cur
-        i = i + (1 as UInt64)
+        i = i + 1.as(UInt64)
     }
     // Reject trailing `/` (directory slash without filename)
-    if prev == (47 as UInt8) {
+    if prev == 47.as(UInt8) {
         return -2
     }
     var idx Int = 0

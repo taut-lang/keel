@@ -166,16 +166,16 @@ pub fn run_tty_passthrough(cmd Text) Int {
     let bytes = Bytes.from_text(cmd)
     let n = bytes.len()
     let buf = unsafe { mem.alloc(n + 1) }
-    if (buf as Int) == 0 {
+    if buf.as(Int) == 0 {
         return 1
     }
     var i = 0
     while i < n {
-        unsafe { (((buf as Int) + i) as MutPtr[UInt8]).write(bytes.get(i)) }
+        unsafe { (buf.as(Int) + i).as(MutPtr[UInt8]).write(bytes.get(i)) }
         i = i + 1
     }
-    unsafe { (((buf as Int) + n) as MutPtr[UInt8]).write(0 as UInt8) }
-    let rc = unsafe { system(buf as Ptr[UInt8]) as Int }
+    unsafe { (buf.as(Int) + n).as(MutPtr[UInt8]).write(0.as(UInt8)) }
+    let rc = unsafe { system(buf.as(Ptr[UInt8])).as(Int) }
     unsafe { mem.free(buf, n + 1) }
     rc
 }

@@ -1,0 +1,457 @@
+// Keel Arch (70/30 Formal Architecture) — Cross-Architecture ABI Layouts, Alignment & Disjointness
+// Formally verifies exact C-ABI sizes, 16-byte stack alignment, register save-slot offsets
+// matching `arch/{riscv64,aarch64,riscv32,armv7em}/*.S` via `T.type.size`, `T.type.align`, and
+// `comptime offset_of[T, field]()`, plus shared page-table W^X, alignment, and range-isolation contracts.
+
+import core.*
+import std.ffi
+import std.mem
+import std.verify
+
+// Unified cross-architecture hardware trap classification decoded in Pure Taut from
+// RISC-V 64 `scause`, AArch64 `esr_el1`, RISC-V 32 `mcause`, or Cortex-M4 `ipsr`.
+@ffi.repr(UInt8)
+pub enum ArchTrapKind {
+    Syscall = 0,
+    PageFault = 1,
+    AccessFault = 2,
+    IllegalInst = 3,
+    Interrupt = 4,
+    HardFault = 5,
+    Other = 6,
+}
+
+// ============================================================================
+// Pure Formally Verified Page Alignment, W^X & Range Isolation Predicates
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_wx_policy_sound")
+pub pure fn wx_policy_ok(writable Bool, executable Bool) Bool
+    ensures result == !(writable && executable)
+{
+    !(writable && executable)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_page_aligned_sound")
+pub pure fn is_page_aligned(addr UInt64) Bool
+    ensures result == ((addr & 4095.as(UInt64)) == 0.as(UInt64))
+{
+    (addr & 4095.as(UInt64)) == 0.as(UInt64)
+}
+
+// Address-space isolation predicate: half-open intervals [a_start, a_end) and [b_start, b_end)
+// have zero overlapping bytes (used to prove zero user/kernel page-table aliasing before MMU ON).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_addr_ranges_disjoint_sound")
+pub pure fn addr_ranges_disjoint(
+    a_start UInt64,
+    a_end UInt64,
+    b_start UInt64,
+    b_end UInt64,
+) Bool
+    ensures result == ((a_start <= a_end) && (b_start <= b_end) && ((a_end <= b_start) || (b_end <= a_start)))
+{
+    (a_start <= a_end) && (b_start <= b_end) && ((a_end <= b_start) || (b_end <= a_start))
+}
+
+@mem.no_heap
+pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
+    requires page_count >= 0 && page_count <= 8
+{
+    let total_words = page_count * 512
+    var i Int = 0
+    while i < total_words
+        invariant i >= 0 && i <= total_words && total_words <= 4096
+        decreases total_words - i
+    {
+        unsafe {
+            let off = i.as(USize) * 8.as(USize)
+            let p = wrapping { pt_base.raw() + off }.as(MutPtr[UInt64])
+            p.write_volatile(0.as(UInt64))
+        }
+        i = i + 1
+    }
+}
+
+@mem.no_heap
+pub fn pt_write_entry(table_pa PhysAddr, idx UInt64, pte UInt64)
+    requires idx <= 511.as(UInt64)
+{
+    unsafe {
+        let off = idx.as(USize) * 8.as(USize)
+        let p = wrapping { table_pa.raw() + off }.as(MutPtr[UInt64])
+        p.write_volatile(pte)
+    }
+}
+
+// Verifies strict 4 KiB alignment and pairwise disjointness between kernel, user, and frame-pool sections.
+@mem.no_heap
+pub fn boot_layout_isolated(info BootInfoPtr) Bool {
+    let kt0 = info.load(BOOT_KTEXT_START)
+    let kt1 = info.load(BOOT_KTEXT_END)
+    let kr0 = info.load(BOOT_KRO_START)
+    let kr1 = info.load(BOOT_KRO_END)
+    let kd0 = info.load(BOOT_KDATA_START)
+    let kd1 = info.load(BOOT_KDATA_END)
+    let ut0 = info.load(BOOT_UTEXT_START)
+    let ut1 = info.load(BOOT_UTEXT_END)
+    let ur0 = info.load(BOOT_URO_START)
+    let ur1 = info.load(BOOT_URO_END)
+    let ud0 = info.load(BOOT_UDATA_START)
+    let ud1 = info.load(BOOT_UDATA_END)
+    if !is_page_aligned(kt0) || !is_page_aligned(kt1)
+        || !is_page_aligned(kr0) || !is_page_aligned(kr1)
+        || !is_page_aligned(kd0) || !is_page_aligned(kd1)
+        || !is_page_aligned(ut0) || !is_page_aligned(ut1)
+        || !is_page_aligned(ur0) || !is_page_aligned(ur1)
+        || !is_page_aligned(ud0) || !is_page_aligned(ud1)
+    {
+        return false
+    }
+    if kt0 >= kt1 || kd0 >= kd1 || ut0 >= ut1 || ud0 >= ud1 {
+        return false
+    }
+    let k_ok = addr_ranges_disjoint(kt0, kt1, kr0, kr1)
+        && addr_ranges_disjoint(kt0, kt1, kd0, kd1)
+        && addr_ranges_disjoint(kr0, kr1, kd0, kd1)
+    let u_ok = addr_ranges_disjoint(ut0, ut1, ur0, ur1)
+        && addr_ranges_disjoint(ut0, ut1, ud0, ud1)
+        && addr_ranges_disjoint(ur0, ur1, ud0, ud1)
+    let ku_ok = addr_ranges_disjoint(kt0, kt1, ut0, ut1)
+        && addr_ranges_disjoint(kt0, kt1, ur0, ur1)
+        && addr_ranges_disjoint(kt0, kt1, ud0, ud1)
+        && addr_ranges_disjoint(kr0, kr1, ut0, ut1)
+        && addr_ranges_disjoint(kr0, kr1, ur0, ur1)
+        && addr_ranges_disjoint(kr0, kr1, ud0, ud1)
+        && addr_ranges_disjoint(kd0, kd1, ut0, ut1)
+        && addr_ranges_disjoint(kd0, kd1, ur0, ur1)
+        && addr_ranges_disjoint(kd0, kd1, ud0, ud1)
+    let fp0 = info.load(BOOT_FRAME_POOL_START)
+    let fp1 = info.load(BOOT_FRAME_POOL_END)
+    let fp_ok = fp0 != 0.as(UInt64)
+        && fp1 > fp0
+        && is_page_aligned(fp0)
+        && is_page_aligned(fp1)
+        && addr_ranges_disjoint(fp0, fp1, kt0, kt1)
+        && addr_ranges_disjoint(fp0, fp1, kr0, kr1)
+        && addr_ranges_disjoint(fp0, fp1, kd0, kd1)
+        && addr_ranges_disjoint(fp0, fp1, ut0, ut1)
+        && addr_ranges_disjoint(fp0, fp1, ur0, ur1)
+        && addr_ranges_disjoint(fp0, fp1, ud0, ud1)
+    k_ok && u_ok && ku_ok && fp_ok
+}
+
+// ============================================================================
+// Verified `@ffi.repr(C)` Cross-Architecture Hardware / HAL ABI Frame Layouts
+// ============================================================================
+
+// 24-word static BootInfo descriptor populated by `arch/{riscv64,aarch64}/hal.S` (192 bytes).
+@ffi.repr(C)
+pub record BootInfoAbi {
+    kmem_base UInt64
+    kmem_bytes UInt64
+    pt_base UInt64
+    ktext_start UInt64
+    ktext_end UInt64
+    kro_start UInt64
+    kro_end UInt64
+    kdata_start UInt64
+    kdata_end UInt64
+    utext_start UInt64
+    utext_end UInt64
+    uro_start UInt64
+    uro_end UInt64
+    udata_start UInt64
+    udata_end UInt64
+    user_entry UInt64
+    user_sp UInt64
+    active_tid UInt64
+    kstack_guard UInt64
+    ustack_guard UInt64
+    user_scratch UInt64
+    frame_pool_start UInt64
+    frame_pool_end UInt64
+    user_scratch_end UInt64
+}
+
+// Unified 10-word syscall/exception header shared by RV64 & AArch64 trap frames (80 bytes).
+@ffi.repr(C)
+pub record TrapFrameHeaderAbi {
+    op UInt64
+    a0 UInt64
+    a1 UInt64
+    a2 UInt64
+    a3 UInt64
+    a4 UInt64
+    epc UInt64
+    cause UInt64
+    tval UInt64
+    usp UInt64
+}
+
+// RV64 kernel callee-saved register frame across `keel_arch_enter_user` (`addi sp, sp, -112`).
+@ffi.repr(C)
+pub record Rv64KernelSaveAbi {
+    ra UInt64
+    s0 UInt64
+    s1 UInt64
+    s2 UInt64
+    s3 UInt64
+    s4 UInt64
+    s5 UInt64
+    s6 UInt64
+    s7 UInt64
+    s8 UInt64
+    s9 UInt64
+    s10 UInt64
+    s11 UInt64
+    pad UInt64
+}
+
+// RV64 U-mode trap frame (`addi sp, sp, -288` in `arch/riscv64/hal.S`).
+@ffi.repr(C)
+pub record Rv64TrapFrameAbi {
+    hdr TrapFrameHeaderAbi
+    ra UInt64
+    gp UInt64
+    tp UInt64
+    t0 UInt64
+    t1 UInt64
+    t2 UInt64
+    s0 UInt64
+    s1 UInt64
+    a5 UInt64
+    a6 UInt64
+    s2 UInt64
+    s3 UInt64
+    s4 UInt64
+    s5 UInt64
+    s6 UInt64
+    s7 UInt64
+    s8 UInt64
+    s9 UInt64
+    s10 UInt64
+    s11 UInt64
+    t3 UInt64
+    t4 UInt64
+    t5 UInt64
+    t6 UInt64
+    pad0 UInt64
+    sstatus UInt64
+}
+
+// AArch64 AAPCS64 callee-saved GPR + FP/SIMD kernel save frame (`sub sp, sp, #176` in `arch/aarch64/hal.S`).
+@ffi.repr(C)
+pub record A64KernelSaveAbi {
+    x19 UInt64
+    x20 UInt64
+    x21 UInt64
+    x22 UInt64
+    x23 UInt64
+    x24 UInt64
+    x25 UInt64
+    x26 UInt64
+    x27 UInt64
+    x28 UInt64
+    x29 UInt64
+    x30 UInt64
+    d8 UInt64
+    d9 UInt64
+    d10 UInt64
+    d11 UInt64
+    d12 UInt64
+    d13 UInt64
+    d14 UInt64
+    d15 UInt64
+    fpcr UInt64
+    fpsr UInt64
+}
+
+// 128-bit NEON Q-register pair (`[lo, hi]`) inside AArch64 EL0 trap frame (16 bytes).
+@ffi.repr(C)
+pub record A64QRegAbi {
+    lo UInt64
+    hi UInt64
+}
+
+// AArch64 EL0 synchronous trap frame (`sub sp, sp, #832` in `arch/aarch64/hal.S`).
+@ffi.repr(C)
+pub record A64TrapFrameAbi {
+    hdr TrapFrameHeaderAbi
+    x5 UInt64
+    x6 UInt64
+    x7 UInt64
+    x9 UInt64
+    x10 UInt64
+    x11 UInt64
+    x12 UInt64
+    x13 UInt64
+    x14 UInt64
+    x15 UInt64
+    x16 UInt64
+    x17 UInt64
+    x18 UInt64
+    x19 UInt64
+    x20 UInt64
+    x21 UInt64
+    x22 UInt64
+    x23 UInt64
+    x24 UInt64
+    x25 UInt64
+    x26 UInt64
+    x27 UInt64
+    x28 UInt64
+    x29 UInt64
+    x30 UInt64
+    pad0 UInt64
+    spsr_el1 UInt64
+    fpcr UInt64
+    fpsr UInt64
+    pad1 UInt64
+    q0 A64QRegAbi
+    q1 A64QRegAbi
+    q2 A64QRegAbi
+    q3 A64QRegAbi
+    q4 A64QRegAbi
+    q5 A64QRegAbi
+    q6 A64QRegAbi
+    q7 A64QRegAbi
+    q8 A64QRegAbi
+    q9 A64QRegAbi
+    q10 A64QRegAbi
+    q11 A64QRegAbi
+    q12 A64QRegAbi
+    q13 A64QRegAbi
+    q14 A64QRegAbi
+    q15 A64QRegAbi
+    q16 A64QRegAbi
+    q17 A64QRegAbi
+    q18 A64QRegAbi
+    q19 A64QRegAbi
+    q20 A64QRegAbi
+    q21 A64QRegAbi
+    q22 A64QRegAbi
+    q23 A64QRegAbi
+    q24 A64QRegAbi
+    q25 A64QRegAbi
+    q26 A64QRegAbi
+    q27 A64QRegAbi
+    q28 A64QRegAbi
+    q29 A64QRegAbi
+    q30 A64QRegAbi
+    q31 A64QRegAbi
+}
+
+// ARMv7E-M (Cortex-M4) hardware-stacked 8-word basic exception frame (32 bytes, ARMv7-M B1.5.6).
+@ffi.repr(C)
+pub record Armv7mHwExcFrameAbi {
+    r0 UInt32
+    r1 UInt32
+    r2 UInt32
+    r3 UInt32
+    r12 UInt32
+    lr UInt32
+    pc UInt32
+    xpsr UInt32
+}
+
+// RISC-V 32-bit (RV32IMAC) 16-byte-aligned machine trap frame layout (64 bytes).
+@ffi.repr(C)
+pub record Rv32TrapFrameAbi {
+    ra UInt32
+    t0 UInt32
+    t1 UInt32
+    t2 UInt32
+    a0 UInt32
+    a1 UInt32
+    a2 UInt32
+    a3 UInt32
+    a4 UInt32
+    a5 UInt32
+    a6 UInt32
+    a7 UInt32
+    mepc UInt32
+    mcause UInt32
+    mtval UInt32
+    mstatus UInt32
+}
+
+// Compile-time layout constants verified against `arch/{riscv64,aarch64,riscv32,armv7em}/*.S`.
+pub const BOOT_INFO_ABI_SIZE Int = comptime size_of[BootInfoAbi]()
+pub const BOOT_INFO_ABI_ALIGN Int = comptime align_of[BootInfoAbi]()
+pub const BOOT_INFO_USER_SCRATCH_END_OFF Int = comptime offset_of[BootInfoAbi, user_scratch_end]()
+
+pub const TRAP_HDR_ABI_SIZE Int = comptime size_of[TrapFrameHeaderAbi]()
+pub const TRAP_HDR_EPC_OFF Int = comptime offset_of[TrapFrameHeaderAbi, epc]()
+pub const TRAP_HDR_CAUSE_OFF Int = comptime offset_of[TrapFrameHeaderAbi, cause]()
+pub const TRAP_HDR_TVAL_OFF Int = comptime offset_of[TrapFrameHeaderAbi, tval]()
+pub const TRAP_HDR_USP_OFF Int = comptime offset_of[TrapFrameHeaderAbi, usp]()
+
+pub const RV64_KSAVE_ABI_SIZE Int = comptime size_of[Rv64KernelSaveAbi]()
+pub const RV64_TF_ABI_SIZE Int = comptime size_of[Rv64TrapFrameAbi]()
+pub const RV64_TF_GPRS_OFF Int = comptime offset_of[Rv64TrapFrameAbi, ra]()
+pub const RV64_TF_SSTATUS_OFF Int = comptime offset_of[Rv64TrapFrameAbi, sstatus]()
+
+pub const A64_KSAVE_ABI_SIZE Int = comptime size_of[A64KernelSaveAbi]()
+pub const A64_KSAVE_D8_OFF Int = comptime offset_of[A64KernelSaveAbi, d8]()
+pub const A64_KSAVE_FPCR_OFF Int = comptime offset_of[A64KernelSaveAbi, fpcr]()
+pub const A64_TF_ABI_SIZE Int = comptime size_of[A64TrapFrameAbi]()
+pub const A64_TF_GPRS_OFF Int = comptime offset_of[A64TrapFrameAbi, x5]()
+pub const A64_TF_SPSR_OFF Int = comptime offset_of[A64TrapFrameAbi, spsr_el1]()
+pub const A64_TF_FPCR_OFF Int = comptime offset_of[A64TrapFrameAbi, fpcr]()
+pub const A64_TF_Q0_OFF Int = comptime offset_of[A64TrapFrameAbi, q0]()
+
+pub const ARMV7M_EXC_ABI_SIZE Int = comptime size_of[Armv7mHwExcFrameAbi]()
+pub const ARMV7M_EXC_PC_OFF Int = comptime offset_of[Armv7mHwExcFrameAbi, pc]()
+pub const ARMV7M_EXC_XPSR_OFF Int = comptime offset_of[Armv7mHwExcFrameAbi, xpsr]()
+
+pub const RV32_TF_ABI_SIZE Int = comptime size_of[Rv32TrapFrameAbi]()
+pub const RV32_TF_MEPC_OFF Int = comptime offset_of[Rv32TrapFrameAbi, mepc]()
+pub const RV32_TF_MCAUSE_OFF Int = comptime offset_of[Rv32TrapFrameAbi, mcause]()
+
+// Formally verified compile-time + runtime ABI layout contracts (0 magic drift vs `.S`!).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_arch_abi_layouts_sound")
+pub pure fn arch_abi_layouts_valid() Bool
+    ensures result == true
+{
+    let boot_ok = BOOT_INFO_ABI_SIZE == 192
+        && BOOT_INFO_ABI_ALIGN == 8
+        && BOOT_INFO_USER_SCRATCH_END_OFF == 184
+    let hdr_ok = TRAP_HDR_ABI_SIZE == 80
+        && TRAP_HDR_EPC_OFF == 48
+        && TRAP_HDR_CAUSE_OFF == 56
+        && TRAP_HDR_TVAL_OFF == 64
+        && TRAP_HDR_USP_OFF == 72
+    let rv64_ok = RV64_KSAVE_ABI_SIZE == 112
+        && (RV64_KSAVE_ABI_SIZE % 16) == 0
+        && RV64_TF_ABI_SIZE == 288
+        && (RV64_TF_ABI_SIZE % 16) == 0
+        && RV64_TF_GPRS_OFF == 80
+        && RV64_TF_SSTATUS_OFF == 280
+    let a64_ok = A64_KSAVE_ABI_SIZE == 176
+        && (A64_KSAVE_ABI_SIZE % 16) == 0
+        && A64_KSAVE_D8_OFF == 96
+        && A64_KSAVE_FPCR_OFF == 160
+        && A64_TF_ABI_SIZE == 832
+        && (A64_TF_ABI_SIZE % 16) == 0
+        && A64_TF_GPRS_OFF == 80
+        && A64_TF_SPSR_OFF == 288
+        && A64_TF_FPCR_OFF == 296
+        && A64_TF_Q0_OFF == 320
+    let mcu_ok = ARMV7M_EXC_ABI_SIZE == 32
+        && (ARMV7M_EXC_ABI_SIZE % 8) == 0
+        && ARMV7M_EXC_PC_OFF == 24
+        && ARMV7M_EXC_XPSR_OFF == 28
+        && RV32_TF_ABI_SIZE == 64
+        && (RV32_TF_ABI_SIZE % 16) == 0
+        && RV32_TF_MEPC_OFF == 48
+        && RV32_TF_MCAUSE_OFF == 52
+    boot_ok && hdr_ok && rv64_ok && a64_ok && mcu_ok
+}
