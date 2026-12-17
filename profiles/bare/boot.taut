@@ -98,46 +98,58 @@ fn bare_test_ring(arena KernelArena) UInt64 {
     var c0 UInt64 = RING_CLAIM_NONE
     let r0 = rings.mpsc_claim(RING_SQ_OFF, c0)
     if c0 >= RING_CURSOR_MAX {
-        r0.release_empty(c0)
+        r0.release_empty()
         return 35u64
     }
     let tk0 = RingTicket.from(c0)
     var c1 UInt64 = RING_CLAIM_NONE
     let r1 = rings.mpsc_claim(RING_SQ_OFF, c1)
     if c1 >= RING_CURSOR_MAX {
-        r1.release_empty(c1)
-        let w_abort = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
-        w_abort.abort_unpublished(KernelErr.RingFull)
+        r1.release_empty()
+        let w_drain = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
+        discard rings.mpsc_publish_retry(RING_SQ_OFF, w_drain, tk0, 4)
         return 35u64
     }
     let tk1 = RingTicket.from(c1)
     var w1 = rings.mpsc_write(RING_SQ_OFF, r1, tk1, 0xB1u64, 0x22u64)
     var w0 = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0xA0u64, 0x11u64)
     if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
-        w1.abort_unpublished(KernelErr.InvalidSlot)
-        w0.abort_unpublished(KernelErr.InvalidSlot)
+        discard rings.mpsc_publish_retry(RING_SQ_OFF, w0, tk0, 4)
+        discard rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, 4)
         return 35u64
     }
-    // Out-of-order publish of c1 BEFORE c0 returns `WouldBlock` while keeping `w1` live (`E0821`)!
+    // Out-of-order publish of c1 BEFORE c0 returns `WouldBlock` while keeping `w1` live (`E0821` + `V1003`)!
     let wb = rings.mpsc_try_publish(RING_SQ_OFF, w1, tk1)
     if wb != KernelErr.WouldBlock {
-        w1.abort_unpublished(KernelErr.InvalidSlot)
-        w0.abort_unpublished(KernelErr.InvalidSlot)
+        if wb == KernelErr.Ok {
+            w1.finish_published()
+        } else {
+            w1.finish_aborted()
+        }
+        discard rings.mpsc_publish_retry(RING_SQ_OFF, w0, tk0, 4)
         return 38u64
     }
     let p0 = rings.mpsc_try_publish(RING_SQ_OFF, w0, tk0)
     if p0 != KernelErr.Ok {
-        w0.abort_unpublished(p0)
-        w1.abort_unpublished(KernelErr.WouldBlock)
+        if p0 == KernelErr.WouldBlock {
+            discard rings.mpsc_publish_retry(RING_SQ_OFF, w0, tk0, 4)
+        } else {
+            w0.finish_aborted()
+        }
+        discard rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, 4)
         return 39u64
     }
-    w0.finish_published(p0)
+    w0.finish_published()
     let p1 = rings.mpsc_try_publish(RING_SQ_OFF, w1, tk1)
     if p1 != KernelErr.Ok {
-        w1.abort_unpublished(p1)
+        if p1 == KernelErr.WouldBlock {
+            discard rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, 4)
+        } else {
+            w1.finish_aborted()
+        }
         return 39u64
     }
-    w1.finish_published(p1)
+    w1.finish_published()
     if rings.peek(RING_SQ_OFF, 0) != 0xA0u64
         || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
         || rings.peek(RING_SQ_OFF, 0) != 0xB1u64

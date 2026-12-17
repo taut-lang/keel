@@ -7347,3 +7347,126 @@ theorem keel_ring_r4_trace_linearizable (st : RingMpscState) (ops : List RingMps
                 refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, hrec.2.2.2.2.1,
                   hrec.2.2.2.2.2.1, hrec.2.2.2.2.2.2.1, ?_⟩
                 rw [hrec.2.2.2.2.2.2.2]
+
+-- ============================================================================
+-- 22. Phase 3D.3 — R3 Sealed `@linear` Reservation Typestate Soundness
+--     (`core/types.taut` + `core/ring.taut`: anti-forgery & MPSC refinement)
+-- ============================================================================
+
+def ringResCanReleaseEmpty (r : RingReservation) : Prop :=
+  r.ticket ≥ RING_CURSOR_MAX
+
+def ringWrittenStep (w : WrittenReservation) (err : KernelErr) : WrittenReservation :=
+  { ring := w.ring,
+    ticket := w.ticket,
+    published := decide (err = KernelErr.Ok),
+    aborted := ring_publish_err_is_terminal err }
+
+def ringWrittenCanFinishPublished (w : WrittenReservation) : Prop :=
+  w.published = true ∧ w.aborted = false
+
+def ringWrittenCanFinishAborted (w : WrittenReservation) : Prop :=
+  w.aborted = true ∧ w.published = false
+
+-- Pinned to `core/ring.taut::ring_publish_err_is_terminal`:
+-- Exact trichotomy over all 19 `KernelErr` variants separating `Ok`, `WouldBlock` (retry),
+-- and terminal publish errors (`InvalidSlot`, etc.).
+theorem keel_ring_publish_err_terminal_sound (err : KernelErr) :
+    ring_publish_err_is_terminal KernelErr.Ok = false ∧
+    ring_publish_err_is_terminal KernelErr.WouldBlock = false ∧
+    ring_publish_err_is_terminal KernelErr.InvalidSlot = true ∧
+    (ring_publish_err_is_terminal err = true ↔
+      err ≠ KernelErr.Ok ∧ err ≠ KernelErr.WouldBlock) := by
+  cases err <;> decide
+
+-- Anti-Forgery #1: A live claimed `RingReservation` (`ticket < RING_CURSOR_MAX`) can NEVER
+-- satisfy `RingReservation.release_empty`'s precondition (`self.ticket ≥ RING_CURSOR_MAX`),
+-- while an empty claim sentinel (`RING_CLAIM_NONE`) ALWAYS satisfies it.
+theorem keel_ring_r3_live_claim_forbids_release_empty (ring_off ticket : Int)
+    (hlive : ticket < RING_CURSOR_MAX) :
+    ¬ ringResCanReleaseEmpty { ring := ring_off, ticket := ticket } ∧
+    ringResCanReleaseEmpty { ring := ring_off, ticket := RING_CLAIM_NONE } := by
+  dsimp only [ringResCanReleaseEmpty, RING_CURSOR_MAX, RING_CLAIM_NONE] at hlive ⊢
+  omega
+
+-- Anti-Forgery #2: Immediately after `mpsc_write`, a fresh `WrittenReservation`
+-- (`published = false, aborted = false`) enables NEITHER `finish_published` NOR `finish_aborted`.
+theorem keel_ring_r3_initial_written_forbids_premature_discharge (ring_off ticket : Int) :
+    let w0 : WrittenReservation :=
+      { ring := ring_off, ticket := ticket, published := false, aborted := false }
+    ¬ ringWrittenCanFinishPublished w0 ∧
+    ¬ ringWrittenCanFinishAborted w0 := by
+  dsimp only [ringWrittenCanFinishPublished, ringWrittenCanFinishAborted]
+  decide
+
+-- Anti-Forgery #3 & #4: Complete `mpsc_try_publish` ghost-state trichotomy:
+--   (1) `finish_published` and `finish_aborted` are mutually exclusive for EVERY `KernelErr`;
+--   (2) `finish_published` is enabled IFF `err = KernelErr.Ok`;
+--   (3) On `KernelErr.WouldBlock`, NEITHER `finish_published` NOR `finish_aborted` is enabled
+--       (caller is statically forced to retry or hand to `mpsc_publish_retry`);
+--   (4) `(ring, ticket)` binding is preserved across every transition.
+theorem keel_ring_r3_written_step_trichotomy (w : WrittenReservation) (err : KernelErr) :
+    let w' := ringWrittenStep w err
+    ¬ (ringWrittenCanFinishPublished w' ∧ ringWrittenCanFinishAborted w') ∧
+    (ringWrittenCanFinishPublished w' ↔ err = KernelErr.Ok) ∧
+    (ringWrittenCanFinishAborted w' ↔ err ≠ KernelErr.Ok ∧ err ≠ KernelErr.WouldBlock) ∧
+    (err = KernelErr.WouldBlock →
+      ¬ ringWrittenCanFinishPublished w' ∧ ¬ ringWrittenCanFinishAborted w') ∧
+    w'.ring = w.ring ∧
+    w'.ticket = w.ticket := by
+  dsimp only [ringWrittenStep, ringWrittenCanFinishPublished, ringWrittenCanFinishAborted,
+    ring_publish_err_is_terminal]
+  cases err <;> simp
+
+-- R3 <-> R4 Refinement Bridge: connects the sealed `WrittenReservation` ghost transition
+-- directly to Section 21's concrete atomic MPSC commit step (`ringMpscPublishStep`):
+--   (1) `finish_published` is unlocked IFF `st.tail = ticket` (exact ordered CAS commit),
+--       in which case `tail` advances and `ringMpscAlpha` appends `v`;
+--   (2) Whenever `st.tail ≠ ticket`, `ringMpscPublishStep` returns `WouldBlock`, leaves concrete
+--       memory & `st.active` completely unchanged, and locks BOTH `finish_published` & `finish_aborted`.
+theorem keel_ring_r3_written_transition_refines_mpsc (st : RingMpscState)
+    (ring_off : Int) (pid : Nat) (ticket : Int) (v : Int × Int)
+    (hinv : RingMpscInv st)
+    (hmem : { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st.active) :
+    let (st', valOpt, err) := ringMpscPublishStep st pid ticket st.head st.tail st.claim st.head
+    let w0 : WrittenReservation :=
+      { ring := ring_off, ticket := ticket, published := false, aborted := false }
+    let w' := ringWrittenStep w0 err
+    (ringWrittenCanFinishPublished w' ↔ st.tail = ticket) ∧
+    (st.tail = ticket →
+      err = KernelErr.Ok ∧
+      valOpt = some v ∧
+      st'.tail = ring_cursor_next ticket ∧
+      ringMpscAlpha st' = ringMpscAlpha st ++ [v]) ∧
+    (st.tail ≠ ticket →
+      err = KernelErr.WouldBlock ∧
+      st' = st ∧
+      ¬ ringWrittenCanFinishPublished w' ∧
+      ¬ ringWrittenCanFinishAborted w' ∧
+      { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st'.active) := by
+  have hpub := keel_ring_r4_publish_ordered_iff st pid ticket v hinv hmem
+  have hwb := (keel_ring_r4_publish_wouldblock_preserves st pid ticket v hinv hmem).1
+  cases hp : ringMpscPublishStep st pid ticket st.head st.tail st.claim st.head with
+  | mk st' res =>
+    cases res with
+    | mk valOpt err =>
+      rw [hp] at hpub
+      dsimp only at hpub ⊢
+      have htri := keel_ring_r3_written_step_trichotomy
+        { ring := ring_off, ticket := ticket, published := false, aborted := false } err
+      dsimp only at htri
+      refine ⟨htri.2.1.trans hpub.1, ?_, ?_⟩
+      · intro heq
+        have hok := hpub.2 heq
+        exact ⟨hok.2.2.1, hok.2.1, hok.2.2.2.1, hok.2.2.2.2.1⟩
+      · intro hne
+        have hw := hwb hne
+        rw [hp] at hw
+        have hpair := Prod.mk.inj hw.1
+        have hres := Prod.mk.inj hpair.2
+        have herr : err = KernelErr.WouldBlock := hres.2
+        have hst : st' = st := hpair.1
+        have hlocks := htri.2.2.2.1 herr
+        refine ⟨herr, hst, hlocks.1, hlocks.2, ?_⟩
+        rw [hst]
+        exact hw.2.1

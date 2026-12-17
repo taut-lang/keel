@@ -177,14 +177,15 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
     var w1 = rings.mpsc_write(core.RING_SQ_OFF, r1, tk1, 0xBB01u64, 0x2222u64)
     var w0 = rings.mpsc_write(core.RING_SQ_OFF, r0, tk0, 0xAA00u64, 0x1111u64)
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1) == core.KernelErr.WouldBlock
+    let wb1 = rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1)
+    assert wb1 == core.KernelErr.WouldBlock
     assert rings.len(core.RING_SQ_OFF) == 0u64
     let pub0 = rings.mpsc_try_publish(core.RING_SQ_OFF, w0, tk0)
     assert pub0 == core.KernelErr.Ok
-    w0.finish_published(pub0)
+    w0.finish_published()
     let pub1 = rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1)
     assert pub1 == core.KernelErr.Ok
-    w1.finish_published(pub1)
+    w1.finish_published()
     assert rings.len(core.RING_SQ_OFF) == 2u64
     assert rings.push(core.RING_SQ_OFF, 0xCC02u64, 0x3333u64).tag() == core.KernelErr.Ok.tag()
     assert rings.len(core.RING_SQ_OFF) == 3u64
@@ -199,12 +200,18 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
     assert rings.len(core.RING_SQ_OFF) == 0u64
 
-    // Fill all 16 MPSC reservations (explicitly consuming each linear WrittenReservation on retry-exhausted
-    // abort since we intentionally hold head/tail stalled to verify full-claim rejection on the 17th claim).
+    // Fill all 16 MPSC reservations: hold slot 0 (`stall_w`) unpublished so reservations 1..15 genuinely
+    // hit `WouldBlock` on `mpsc_publish_retry(..., 1)` (exhausting bounded retry cleanly inside `core`),
+    // verify the 17th claim returns `RING_CLAIM_NONE` and `push` returns `RingFull`, then publish `stall_w`!
     assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFEu64)).tag() == core.KernelErr.Ok.tag()
-    var extra UInt64 = 0u64
+    var stall_ck UInt64 = core.RING_CLAIM_NONE
+    let stall_r = rings.mpsc_claim(core.RING_SQ_OFF, stall_ck)
+    assert stall_ck < core.RING_CURSOR_MAX
+    let stall_tk = core.RingTicket.from(stall_ck)
+    var stall_w = rings.mpsc_write(core.RING_SQ_OFF, stall_r, stall_tk, 0xDD00u64, 0u64)
+    var extra UInt64 = 1u64
     while extra < 16u64
-        invariant extra <= 16u64
+        invariant extra >= 1u64 && extra <= 16u64
         decreases 16 - extra.as(Int)
     {
         var ck UInt64 = core.RING_CLAIM_NONE
@@ -212,14 +219,17 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
         assert ck < core.RING_CURSOR_MAX
         let tkk = core.RingTicket.from(ck)
         let wk = rings.mpsc_write(core.RING_SQ_OFF, rk, tkk, 0xDD00u64 + extra, extra)
-        wk.abort_unpublished(core.KernelErr.WouldBlock)
+        assert rings.mpsc_publish_retry(core.RING_SQ_OFF, wk, tkk, 1) == core.KernelErr.WouldBlock
         extra = extra + 1u64
     }
     var full_ck UInt64 = core.RING_CLAIM_NONE
     let full_res = rings.mpsc_claim(core.RING_SQ_OFF, full_ck)
     assert full_ck == core.RING_CLAIM_NONE
-    full_res.release_empty(full_ck)
+    full_res.release_empty()
     assert rings.push(core.RING_SQ_OFF, 0xDEADu64, 0xBEEFu64).tag() == core.KernelErr.RingFull.tag()
+    let stall_pub = rings.mpsc_try_publish(core.RING_SQ_OFF, stall_w, stall_tk)
+    assert stall_pub == core.KernelErr.Ok
+    stall_w.finish_published()
 
     assert core.ring_mpsc_can_claim(0xFFFFFFFEu64, 0u64, 1u64)
     assert !core.ring_mpsc_can_claim(0xFFFFFFF0u64, 0u64, 0u64)
@@ -266,7 +276,7 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     var max_ck UInt64 = core.RING_CLAIM_NONE
     let max_res = rings.mpsc_claim(core.RING_SQ_OFF, max_ck)
     assert max_ck == core.RING_CLAIM_NONE
-    max_res.release_empty(max_ck)
+    max_res.release_empty()
     assert rings.get_head(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert rings.get_tail(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
@@ -334,17 +344,18 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert t16 == 16u64
     let tk16 = core.RingTicket.from(t16)
     var w16 = rings.mpsc_write(core.RING_SQ_OFF, r16, tk16, 0x1616u64, 0xBBBBu64)
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, w16, tk16) == core.KernelErr.WouldBlock
+    let wb16 = rings.mpsc_try_publish(core.RING_SQ_OFF, w16, tk16)
+    assert wb16 == core.KernelErr.WouldBlock
     let p15 = rings.mpsc_try_publish(core.RING_SQ_OFF, w15, tk15)
     assert p15 == core.KernelErr.Ok
-    w15.finish_published(p15)
+    w15.finish_published()
     let p16 = rings.mpsc_try_publish(core.RING_SQ_OFF, w16, tk16)
     assert p16 == core.KernelErr.Ok
-    w16.finish_published(p16)
+    w16.finish_published()
     assert rings.len(core.RING_SQ_OFF) == 16u64
 
     // Corrupted `.bss` cursors `(head=0, tail=15, claim=17)` must still fail closed with `InvalidSlot`
-    // and force explicit `abort_unpublished` consumption of the held `WrittenReservation`!
+    // and force explicit `finish_aborted` consumption of the held `WrittenReservation`!
     assert rings.init(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
     var k2 UInt64 = 0u64
     while k2 < 15u64
@@ -364,7 +375,7 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     arena.store_rel(core.RING_SQ_OFF + 3, 17u64)
     let corrupt_err = rings.mpsc_try_publish(core.RING_SQ_OFF, corrupt_w, corrupt_tk)
     assert corrupt_err == core.KernelErr.InvalidSlot
-    corrupt_w.abort_unpublished(corrupt_err)
+    corrupt_w.finish_aborted()
 
     free_buf(kmem_raw)
 }
@@ -570,7 +581,10 @@ fn test_phase3d2_ring_r4_cas_helpers_and_rollover_linearizability() {
     let arena = core.KernelArena.from_addr(kmem_raw)
     let rings = core.SharedRingArena.from_arena(arena)
 
-    // Verify single-source R4 CAS guard & slot helpers across 32-bit `0xFFFFFFFF -> 0x100000000` rollover
+    // Verify single-source R3/R4 CAS guard & slot helpers across 32-bit `0xFFFFFFFF -> 0x100000000` rollover
+    assert !core.ring_publish_err_is_terminal(core.KernelErr.Ok)
+    assert !core.ring_publish_err_is_terminal(core.KernelErr.WouldBlock)
+    assert core.ring_publish_err_is_terminal(core.KernelErr.InvalidSlot)
     assert core.ring_ticket_slot(0xFFFFFFFFu64) == 15
     assert core.ring_ticket_slot(0x100000000u64) == 0
     assert core.ring_ticket_slot(0x100000001u64) == 1
@@ -597,14 +611,15 @@ fn test_phase3d2_ring_r4_cas_helpers_and_rollover_linearizability() {
     assert rings.len(core.RING_SQ_OFF) == 0u64
     assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.RingEmpty
     // Producer 1 publishing out of order MUST hit WouldBlock with zero state mutation
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1) == core.KernelErr.WouldBlock
+    let wb1 = rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1)
+    assert wb1 == core.KernelErr.WouldBlock
     assert rings.get_tail(core.RING_SQ_OFF).raw() == 0xFFFFFFFFu64
 
     // Producer 0 writes & publishes first, unblocking Producer 1 retry
     var w0 = rings.mpsc_write(core.RING_SQ_OFF, r0, tk0, 0x1111u64, 0xAAAAu64)
     let e0 = rings.mpsc_try_publish(core.RING_SQ_OFF, w0, tk0)
     assert e0 == core.KernelErr.Ok
-    w0.finish_published(e0)
+    w0.finish_published()
     assert rings.len(core.RING_SQ_OFF) == 1u64
 
     // Consumer pops item 0 while item 1 is still unpublished (interleaved pop + publish!)
@@ -616,7 +631,7 @@ fn test_phase3d2_ring_r4_cas_helpers_and_rollover_linearizability() {
     // Producer 1 retries & publishes cleanly, then consumer pops exact FIFO item 1!
     let e1 = rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1)
     assert e1 == core.KernelErr.Ok
-    w1.finish_published(e1)
+    w1.finish_published()
     assert rings.len(core.RING_SQ_OFF) == 1u64
     assert rings.peek(core.RING_SQ_OFF, 0) == 0x2222u64
     assert rings.peek(core.RING_SQ_OFF, 1) == 0xBBBBu64

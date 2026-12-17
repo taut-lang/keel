@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 70/30 Formal arch/, 4-Profile OS mcu32+bare+micro, Lean 4 582 Thms / 0 Stripped, Pins 96/96, ModelCheck 30/30, Live QEMU RV32+CM4+RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Zero-Clang kova as, 70/30 Formal arch/, 4-Profile OS mcu32+bare+micro, Lean 4 635 Thms / 0 Stripped, Pins 108/108, ModelCheck 34/34, Live QEMU RV32+CM4+RV64+A64, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -75,7 +75,7 @@ jobs:
           taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (30/30 Models + Fault Injection across split verify/ suites)
+      - name: Tier-2 Exhaustive State-Space Model Checking (34/34 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
@@ -86,10 +86,10 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (214/214 Obls/Target 0 Stripped, 582/582 Axioms, 0 sorry) & Native Pins (96/96 + Strict-Wired + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Lean 4 Audit (224/224 Obls/Target 0 Stripped, 635/635 Axioms, 0 sorry) & Native Pins (108/108 + Strict-Wired + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 96 --self-test
+          ./build/tools/check_pins --min-pins 108 --self-test
 
       - name: Build Freestanding ELF64 Bare + Micro (Kova + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |
@@ -105,7 +105,7 @@ jobs:
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
           ./build/tools/boot_qemu --profile mcu32 --arch all
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 25/25 live=0)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 27/27 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -126,7 +126,7 @@ jobs:
           cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   linux-arm64:
-    name: Linux AArch64 (0 Python, Hygiene Gate, Tier 1+2 Verify 30/30, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 25/25)
+    name: Linux AArch64 (0 Python, Hygiene Gate, Tier 1+2 Verify 34/34, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 27/27)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -170,7 +170,7 @@ jobs:
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 30/30 ModelCheck)
+      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 34/34 ModelCheck)
         run: |
           ./build/tools/lint_hygiene
           taut fmt --check .
@@ -202,7 +202,7 @@ jobs:
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
           ./build/tools/boot_qemu --profile mcu32 --arch all
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 25/25)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 27/27)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -212,7 +212,7 @@ jobs:
           taut test tests/mcu32_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (0 Python, Hygiene Gate, Fmt, Tier 1+2 Verify 30/30, Kova Cross-ELF64 0-Undef Gate, Unit Tests 25/25)
+    name: macOS ARM64 (0 Python, Hygiene Gate, Fmt, Tier 1+2 Verify 34/34, Kova Cross-ELF64 0-Undef Gate, Unit Tests 27/27)
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -242,7 +242,7 @@ jobs:
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           ./build/tools/boot_qemu --self-test
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 30/30 ModelCheck)
+      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 34/34 ModelCheck)
         run: |
           ./build/tools/lint_hygiene
           taut fmt --check .
@@ -267,7 +267,7 @@ jobs:
         run: |
           ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 25/25)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 27/27)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
