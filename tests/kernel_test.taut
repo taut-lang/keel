@@ -1397,3 +1397,88 @@ fn test_r2_console_echo_timeout_8191_boundaries_and_partial_tx_write() {
     free_buf(rx_buf)
     free_buf(kmem_raw)
 }
+
+@test
+fn test_phase3d2_frame_concrete_arena_refinement_and_noninterference() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let frames = kernel.FrameAllocator.from_arena(arena)
+
+    // Verify pure single-source concrete-memory helpers directly
+    assert kernel.frame_clamp_count(0u64) == 0u64
+    assert kernel.frame_clamp_count(256u64) == 256u64
+    assert kernel.frame_clamp_count(9999u64) == 256u64
+    assert kernel.frame_bitmap_arena_off(0) == 4
+    assert kernel.frame_bitmap_arena_off(63) == 4
+    assert kernel.frame_bitmap_arena_off(64) == 5
+    assert kernel.frame_bitmap_arena_off(193) == 7
+    assert kernel.frame_init_validate(0x80200000u64, 256) == kernel.KernelErr.Ok
+    assert kernel.frame_init_validate(0x80200001u64, 256) == kernel.KernelErr.Unaligned
+    assert kernel.frame_init_validate(0x80200000u64, 0) == kernel.KernelErr.InvalidSlot
+    assert kernel.frame_init_validate(0x80200000u64, 257) == kernel.KernelErr.InvalidSlot
+
+    // Plant canary sentinels in non-frame kernel arena regions (CSpace, Tasks, SharedRing)
+    let canary_cspace = 0xCAFEBABE00000008u64
+    let canary_task = 0xDEADBEEF00000264u64
+    let canary_ring = 0x0123456789ABCDEFu64
+    arena.store(8, canary_cspace)
+    arena.store(264, canary_task)
+    arena.store(632, canary_ring)
+
+    // Init establishes concrete memory layout while preserving kmem[8..1024) identically
+    assert frames.init(kernel.PhysAddr.from(0x80200000usize), 256) == kernel.KernelErr.Ok
+    assert arena.load(kernel.FRAME_OFF_BASE_PHYS) == 0x80200000u64
+    assert arena.load(kernel.FRAME_OFF_TOTAL) == 256u64
+    assert arena.load(kernel.FRAME_OFF_FREE) == 256u64
+    assert arena.load(kernel.FRAME_OFF_USED) == 0u64
+    assert arena.load(8) == canary_cspace
+    assert arena.load(264) == canary_task
+    assert arena.load(632) == canary_ring
+
+    // Allocate all 256 frames (no double-allocation, lowest-free order, exact conservation)
+    var i Int = 0
+    while i < 256
+        invariant i >= 0 && i <= 256
+        decreases 256 - i
+    {
+        let idx = frames.alloc()
+        assert idx == i
+        assert frames.free_count() + frames.used_count() == 256
+        assert frames.used_count() == i + 1
+        i = i + 1
+    }
+    // 257th alloc -> OOM (-1) with zero state mutation
+    assert frames.alloc() == -1
+    assert frames.free_count() == 0
+    assert frames.used_count() == 256
+
+    // Free frame 130 (word 2 -> arena offset 6) and check exact frame non-interference on words 4, 5, 7!
+    let w4_before = arena.load(4)
+    let w5_before = arena.load(5)
+    let w7_before = arena.load(7)
+    assert frames.free(130) == kernel.KernelErr.Ok
+    assert arena.load(4) == w4_before
+    assert arena.load(5) == w5_before
+    assert arena.load(7) == w7_before
+    assert frames.free_count() == 1
+    assert frames.used_count() == 255
+
+    // Double-free & out-of-range rejection with zero state mutation
+    let w6_after_free = arena.load(6)
+    assert frames.free(130) == kernel.KernelErr.DoubleFree
+    assert frames.free(-1) == kernel.KernelErr.InvalidSlot
+    assert frames.free(256) == kernel.KernelErr.InvalidSlot
+    assert arena.load(6) == w6_after_free
+    assert frames.free_count() == 1
+    assert frames.used_count() == 255
+
+    // Re-allocating MUST return exactly 130 (lowest free frame) and leave non-frame canaries untouched!
+    assert frames.alloc() == 130
+    assert frames.free_count() == 0
+    assert frames.used_count() == 256
+    assert arena.load(8) == canary_cspace
+    assert arena.load(264) == canary_task
+    assert arena.load(632) == canary_ring
+
+    free_buf(kmem_raw)
+}

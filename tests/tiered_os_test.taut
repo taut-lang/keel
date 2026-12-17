@@ -563,3 +563,65 @@ fn test_m3_keel_bare_profile_main_e2e() {
     assert rc == 0u64
     free_buf(arena_raw)
 }
+
+@test
+fn test_phase3d2_ring_r4_cas_helpers_and_rollover_linearizability() {
+    let kmem_raw = alloc_words(1024u64)
+    let arena = core.KernelArena.from_addr(kmem_raw)
+    let rings = core.SharedRingArena.from_arena(arena)
+
+    // Verify single-source R4 CAS guard & slot helpers across 32-bit `0xFFFFFFFF -> 0x100000000` rollover
+    assert core.ring_ticket_slot(0xFFFFFFFFu64) == 15
+    assert core.ring_ticket_slot(0x100000000u64) == 0
+    assert core.ring_ticket_slot(0x100000001u64) == 1
+    assert core.ring_claim_snapshot_classify(0xFFFFFFFFu64, 0xFFFFFFFFu64, 0xFFFFFFFFu64, 0xFFFFFFFFu64) == 0u64
+    assert core.ring_claim_snapshot_classify(0xFFFFFFFFu64, 0xFFFFFFFFu64, 0xFFFFFFFFu64, 0x100000000u64) == 2u64
+    assert core.ring_claim_snapshot_classify(0u64, 0u64, 16u64, 0u64) == 1u64
+    assert !core.ring_pop_ready(0xFFFFFFFFu64, 0xFFFFFFFFu64)
+    assert core.ring_pop_ready(0xFFFFFFFFu64, 0x100000000u64)
+
+    // Exercise out-of-order writes, WouldBlock retry, uncommitted isolation, and exact FIFO across 0xFFFFFFFF -> 0x100000000
+    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFFu64)) == core.KernelErr.Ok
+    var t0_raw UInt64 = core.RING_CLAIM_NONE
+    var t1_raw UInt64 = core.RING_CLAIM_NONE
+    let r0 = rings.mpsc_claim(core.RING_SQ_OFF, t0_raw)
+    let r1 = rings.mpsc_claim(core.RING_SQ_OFF, t1_raw)
+    assert t0_raw == 0xFFFFFFFFu64
+    assert t1_raw == 0x100000000u64
+    let tk0 = core.RingTicket.from(t0_raw)
+    let tk1 = core.RingTicket.from(t1_raw)
+
+    // Producer 1 writes FIRST (slot 0) before Producer 0 writes (slot 15)
+    var w1 = rings.mpsc_write(core.RING_SQ_OFF, r1, tk1, 0x2222u64, 0xBBBBu64)
+    // Consumer MUST NOT observe uncommitted write from Producer 1!
+    assert rings.len(core.RING_SQ_OFF) == 0u64
+    assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.RingEmpty
+    // Producer 1 publishing out of order MUST hit WouldBlock with zero state mutation
+    assert rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1) == core.KernelErr.WouldBlock
+    assert rings.get_tail(core.RING_SQ_OFF).raw() == 0xFFFFFFFFu64
+
+    // Producer 0 writes & publishes first, unblocking Producer 1 retry
+    var w0 = rings.mpsc_write(core.RING_SQ_OFF, r0, tk0, 0x1111u64, 0xAAAAu64)
+    let e0 = rings.mpsc_try_publish(core.RING_SQ_OFF, w0, tk0)
+    assert e0 == core.KernelErr.Ok
+    w0.finish_published(e0)
+    assert rings.len(core.RING_SQ_OFF) == 1u64
+
+    // Consumer pops item 0 while item 1 is still unpublished (interleaved pop + publish!)
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0x1111u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0xAAAAu64
+    assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.Ok
+    assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.RingEmpty
+
+    // Producer 1 retries & publishes cleanly, then consumer pops exact FIFO item 1!
+    let e1 = rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1)
+    assert e1 == core.KernelErr.Ok
+    w1.finish_published(e1)
+    assert rings.len(core.RING_SQ_OFF) == 1u64
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0x2222u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0xBBBBu64
+    assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.Ok
+    assert rings.len(core.RING_SQ_OFF) == 0u64
+
+    free_buf(kmem_raw)
+}

@@ -940,3 +940,422 @@ impl StateMachine for MpscResRetryState {
         }
     }
 }
+
+// ============================================================================
+// Model 17 (Phase 3D.2 R4): Concurrent MPSC Atomic CAS + Payload FIFO Linearizability
+// ============================================================================
+// Exercises the complete R4 atomic-memory MPSC/SPSC state machine across the 32-bit
+// `0xFFFFFFFF -> 0x100000000` rollover boundary (`slot 15 -> slot 0`):
+//   - Split-step atomic CAS claim (`LoadSnap` -> `CasClaim`) by two competing producers `P0`/`P1`,
+//     directly invoking production `kernel.ring_claim_snapshot_classify` + `kernel.ring_cursor_next`.
+//     When both snapshot the same `claim`, one wins and the other hits CAS contention (`saw_cas_retry`)
+//     with zero mutation and retries cleanly for the next slot.
+//   - Out-of-order concrete slot writes (`P0Write` -> 101, `P1Write` -> 202) indexed by production
+//     `kernel.ring_ticket_slot(ticket)`.
+//   - Ordered CAS commits (`P0TryPublish` / `P1TryPublish`) via production `kernel.ring_classify_publish_snapshot`,
+//     handling `WouldBlock` (`saw_wouldblock`) with zero memory mutation until earlier tickets publish.
+//   - Arbitrary interleaved `ConsumerPop` via production `kernel.ring_pop_ready`, verifying:
+//       (1) consumer NEVER observes uncommitted/in-flight writes (`slot != 0`), AND
+//       (2) every popped value matches the exact abstract FIFO publish order!
+//   - Negative control (`FaultPublishOutOfOrder`): ignores `WouldBlock` when `tail != ticket` and
+//     advances `tail` prematurely, exposing an uncommitted/wrong slot to `ConsumerPop`!
+
+pub enum MpscR4CasEvent {
+    P0LoadClaimSnap,
+    P1LoadClaimSnap,
+    P0CasClaim,
+    P1CasClaim,
+    P0Write,
+    P1Write,
+    P0TryPublish,
+    P1TryPublish,
+    ConsumerPop,
+    FaultPublishOutOfOrder,
+}
+
+// Producer state: 0=Idle, 1=SnapLoaded, 2=Claimed, 3=Written, 4=Published
+pub record MpscR4CasState {
+    head                 UInt64
+    tail                 UInt64
+    claim                UInt64
+    p0_state             Int
+    p0_snap_h            UInt64
+    p0_snap_t            UInt64
+    p0_snap_c            UInt64
+    p0_ticket            UInt64
+    p1_state             Int
+    p1_snap_h            UInt64
+    p1_snap_t            UInt64
+    p1_snap_c            UInt64
+    p1_ticket            UInt64
+    slot15               UInt64
+    slot0                UInt64
+    fifo0                UInt64
+    fifo1                UInt64
+    fifo_head            Int
+    fifo_tail            Int
+    popped_count         Int
+    saw_cas_retry        Bool
+    saw_wouldblock       Bool
+    cas_collision_bug    Bool
+    uncommitted_read_bug Bool
+    fifo_mismatch_bug    Bool
+}
+
+pub pure fn init_mpsc_r4_cas_model() MpscR4CasState {
+    MpscR4CasState {
+        head = 0xFFFFFFFFu64,
+        tail = 0xFFFFFFFFu64,
+        claim = 0xFFFFFFFFu64,
+        p0_state = 0,
+        p0_snap_h = 0u64,
+        p0_snap_t = 0u64,
+        p0_snap_c = 0u64,
+        p0_ticket = 0u64,
+        p1_state = 0,
+        p1_snap_h = 0u64,
+        p1_snap_t = 0u64,
+        p1_snap_c = 0u64,
+        p1_ticket = 0u64,
+        slot15 = 0u64,
+        slot0 = 0u64,
+        fifo0 = 0u64,
+        fifo1 = 0u64,
+        fifo_head = 0,
+        fifo_tail = 0,
+        popped_count = 0,
+        saw_cas_retry = false,
+        saw_wouldblock = false,
+        cas_collision_bug = false,
+        uncommitted_read_bug = false,
+        fifo_mismatch_bug = false,
+    }
+}
+
+pub pure fn mpsc_r4_cas_safe_events(s MpscR4CasState) List[MpscR4CasEvent] {
+    discard s
+    [
+        MpscR4CasEvent.P0LoadClaimSnap,
+        MpscR4CasEvent.P1LoadClaimSnap,
+        MpscR4CasEvent.P0CasClaim,
+        MpscR4CasEvent.P1CasClaim,
+        MpscR4CasEvent.P0Write,
+        MpscR4CasEvent.P1Write,
+        MpscR4CasEvent.P0TryPublish,
+        MpscR4CasEvent.P1TryPublish,
+        MpscR4CasEvent.ConsumerPop,
+    ]
+}
+
+pub pure fn mpsc_r4_cas_fault_events(s MpscR4CasState) List[MpscR4CasEvent] {
+    discard s
+    [
+        MpscR4CasEvent.P0LoadClaimSnap,
+        MpscR4CasEvent.P1LoadClaimSnap,
+        MpscR4CasEvent.P0CasClaim,
+        MpscR4CasEvent.P1CasClaim,
+        MpscR4CasEvent.P0Write,
+        MpscR4CasEvent.P1Write,
+        MpscR4CasEvent.P0TryPublish,
+        MpscR4CasEvent.P1TryPublish,
+        MpscR4CasEvent.ConsumerPop,
+        MpscR4CasEvent.FaultPublishOutOfOrder,
+    ]
+}
+
+pub pure fn inv_mpsc_r4_cas_disjoint_and_bounds(s MpscR4CasState) Bool {
+    let both_claimed = s.p0_state >= 2 && s.p1_state >= 2
+    let disjoint_tickets = !both_claimed
+        || (s.p0_ticket != s.p1_ticket
+        && kernel.ring_ticket_slot(s.p0_ticket) != kernel.ring_ticket_slot(s.p1_ticket))
+    !s.cas_collision_bug
+        && disjoint_tickets
+        && s.head <= s.tail
+        && s.tail <= s.claim
+        && s.claim <= 0x100000001u64
+        && s.claim <= (s.head + 16u64)
+}
+
+pub pure fn inv_mpsc_r4_fifo_linearizable(s MpscR4CasState) Bool {
+    let no_uncommitted_pop = if s.head == s.tail { !kernel.ring_pop_ready(s.head, s.tail) } else { true }
+    !s.uncommitted_read_bug
+        && !s.fifo_mismatch_bug
+        && no_uncommitted_pop
+}
+
+pub pure fn witness_mpsc_r4_cas_race_wouldblock_fifo_complete(s MpscR4CasState) Bool {
+    s.saw_cas_retry
+        && s.saw_wouldblock
+        && s.p0_state == 4
+        && s.p1_state == 4
+        && s.popped_count == 2
+        && s.head == 0x100000001u64
+        && s.tail == 0x100000001u64
+        && s.claim == 0x100000001u64
+}
+
+@verify.model_check(
+    name = "keel_mpsc_r4_cas_linearizable_safe",
+    init = init_mpsc_r4_cas_model,
+    events = mpsc_r4_cas_safe_events,
+    invariants = [inv_mpsc_r4_cas_disjoint_and_bounds, inv_mpsc_r4_fifo_linearizable],
+    witnesses = [witness_mpsc_r4_cas_race_wouldblock_fifo_complete],
+    max_states = 8192
+)
+@verify.model_check(
+    name = "keel_mpsc_r4_cas_linearizable_fault",
+    baseline = keel_mpsc_r4_cas_linearizable_safe,
+    fault_action = FaultPublishOutOfOrder,
+    init = init_mpsc_r4_cas_model,
+    events = mpsc_r4_cas_fault_events,
+    invariants = [inv_mpsc_r4_cas_disjoint_and_bounds, inv_mpsc_r4_fifo_linearizable],
+    expect_violation = "inv_mpsc_r4_fifo_linearizable",
+    max_states = 8192
+)
+impl StateMachine for MpscR4CasState {
+    type Event = MpscR4CasEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev MpscR4CasEvent) Result[MpscR4CasState, ModelReject] {
+        match ev {
+            MpscR4CasEvent.P0LoadClaimSnap => {
+                if self.p0_state == 0 && self.claim < 0x100000001u64 {
+                    Ok(MpscR4CasState {
+                            ..self,
+                            p0_state = 1,
+                            p0_snap_h = self.head,
+                            p0_snap_t = self.tail,
+                            p0_snap_c = self.claim,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscR4CasEvent.P1LoadClaimSnap => {
+                if self.p1_state == 0 && self.claim < 0x100000001u64 {
+                    Ok(MpscR4CasState {
+                            ..self,
+                            p1_state = 1,
+                            p1_snap_h = self.head,
+                            p1_snap_t = self.tail,
+                            p1_snap_c = self.claim,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscR4CasEvent.P0CasClaim => {
+                if self.p0_state != 1 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_claim_snapshot_classify(
+                        self.p0_snap_h,
+                        self.p0_snap_t,
+                        self.p0_snap_c,
+                        self.head,
+                    )
+                    if cls == 0u64 && self.claim == self.p0_snap_c && self.p0_snap_c < 0x100000001u64 {
+                        let next_c = kernel.ring_cursor_next(self.p0_snap_c)
+                        Ok(MpscR4CasState {
+                                ..self,
+                                claim = next_c,
+                                p0_state = 2,
+                                p0_ticket = self.p0_snap_c,
+                        })
+                    } else {
+                        // CAS lost or torn snapshot -> zero memory mutation, retry cleanly!
+                        Ok(MpscR4CasState {
+                                ..self,
+                                p0_state = 0,
+                                p0_snap_h = 0u64,
+                                p0_snap_t = 0u64,
+                                p0_snap_c = 0u64,
+                                saw_cas_retry = true,
+                        })
+                    }
+                }
+            },
+            MpscR4CasEvent.P1CasClaim => {
+                if self.p1_state != 1 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_claim_snapshot_classify(
+                        self.p1_snap_h,
+                        self.p1_snap_t,
+                        self.p1_snap_c,
+                        self.head,
+                    )
+                    if cls == 0u64 && self.claim == self.p1_snap_c && self.p1_snap_c < 0x100000001u64 {
+                        let next_c = kernel.ring_cursor_next(self.p1_snap_c)
+                        Ok(MpscR4CasState {
+                                ..self,
+                                claim = next_c,
+                                p1_state = 2,
+                                p1_ticket = self.p1_snap_c,
+                        })
+                    } else {
+                        // CAS lost or torn snapshot -> zero memory mutation, retry cleanly!
+                        Ok(MpscR4CasState {
+                                ..self,
+                                p1_state = 0,
+                                p1_snap_h = 0u64,
+                                p1_snap_t = 0u64,
+                                p1_snap_c = 0u64,
+                                saw_cas_retry = true,
+                        })
+                    }
+                }
+            },
+            MpscR4CasEvent.P0Write => {
+                if self.p0_state != 2 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let slot = kernel.ring_ticket_slot(self.p0_ticket)
+                    if slot == 15 {
+                        Ok(MpscR4CasState { ..self, slot15 = 101u64, p0_state = 3 })
+                    } else if slot == 0 {
+                        Ok(MpscR4CasState { ..self, slot0 = 101u64, p0_state = 3 })
+                    } else {
+                        Ok(MpscR4CasState { ..self, cas_collision_bug = true })
+                    }
+                }
+            },
+            MpscR4CasEvent.P1Write => {
+                if self.p1_state != 2 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let slot = kernel.ring_ticket_slot(self.p1_ticket)
+                    if slot == 15 {
+                        Ok(MpscR4CasState { ..self, slot15 = 202u64, p1_state = 3 })
+                    } else if slot == 0 {
+                        Ok(MpscR4CasState { ..self, slot0 = 202u64, p1_state = 3 })
+                    } else {
+                        Ok(MpscR4CasState { ..self, cas_collision_bug = true })
+                    }
+                }
+            },
+            MpscR4CasEvent.P0TryPublish => {
+                if self.p0_state != 3 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.p0_ticket,
+                    )
+                    if cls == 0u64 && self.tail == self.p0_ticket && self.tail < 0x100000001u64 {
+                        let next_t = kernel.ring_cursor_next(self.tail)
+                        if self.fifo_tail == 0 {
+                            Ok(MpscR4CasState {
+                                    ..self,
+                                    tail = next_t,
+                                    p0_state = 4,
+                                    fifo0 = 101u64,
+                                    fifo_tail = 1,
+                            })
+                        } else {
+                            Ok(MpscR4CasState {
+                                    ..self,
+                                    tail = next_t,
+                                    p0_state = 4,
+                                    fifo1 = 101u64,
+                                    fifo_tail = 2,
+                            })
+                        }
+                    } else if cls == 1u64 {
+                        Ok(MpscR4CasState { ..self, saw_wouldblock = true })
+                    } else {
+                        Ok(MpscR4CasState { ..self, cas_collision_bug = true })
+                    }
+                }
+            },
+            MpscR4CasEvent.P1TryPublish => {
+                if self.p1_state != 3 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.p1_ticket,
+                    )
+                    if cls == 0u64 && self.tail == self.p1_ticket && self.tail < 0x100000001u64 {
+                        let next_t = kernel.ring_cursor_next(self.tail)
+                        if self.fifo_tail == 0 {
+                            Ok(MpscR4CasState {
+                                    ..self,
+                                    tail = next_t,
+                                    p1_state = 4,
+                                    fifo0 = 202u64,
+                                    fifo_tail = 1,
+                            })
+                        } else {
+                            Ok(MpscR4CasState {
+                                    ..self,
+                                    tail = next_t,
+                                    p1_state = 4,
+                                    fifo1 = 202u64,
+                                    fifo_tail = 2,
+                            })
+                        }
+                    } else if cls == 1u64 {
+                        Ok(MpscR4CasState { ..self, saw_wouldblock = true })
+                    } else {
+                        Ok(MpscR4CasState { ..self, cas_collision_bug = true })
+                    }
+                }
+            },
+            MpscR4CasEvent.ConsumerPop => {
+                if kernel.ring_pop_ready(self.head, self.tail) {
+                    let slot = kernel.ring_ticket_slot(self.head)
+                    let got = if slot == 15 { self.slot15 } else if slot == 0 { self.slot0 } else { 0u64 }
+                    let expected = if self.fifo_head == 0 { self.fifo0 } else { self.fifo1 }
+                    let next_h = kernel.ring_cursor_next(self.head)
+                    let bad_uncommitted = got == 0u64
+                    let bad_fifo = got != expected
+                    Ok(MpscR4CasState {
+                            ..self,
+                            head = next_h,
+                            fifo_head = self.fifo_head + 1,
+                            popped_count = self.popped_count + 1,
+                            uncommitted_read_bug = self.uncommitted_read_bug || bad_uncommitted,
+                            fifo_mismatch_bug = self.fifo_mismatch_bug || bad_fifo,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscR4CasEvent.FaultPublishOutOfOrder => {
+                // Negative-control bug: producer holding the later ticket ignores `WouldBlock`
+                // (`tail != ticket`) and advances `tail` before the earlier producer writes its slot,
+                // allowing `ConsumerPop` to observe an uncommitted/mismatched payload!
+                if self.p1_state == 3 && self.tail != self.p1_ticket && self.tail < 0x100000001u64 {
+                    let next_t = kernel.ring_cursor_next(self.tail)
+                    Ok(MpscR4CasState {
+                            ..self,
+                            tail = next_t,
+                            p1_state = 4,
+                            fifo0 = if self.fifo_tail == 0 { 202u64 } else { self.fifo0 },
+                            fifo1 = if self.fifo_tail == 1 { 202u64 } else { self.fifo1 },
+                            fifo_tail = self.fifo_tail + 1,
+                    })
+                } else if self.p0_state == 3 && self.tail != self.p0_ticket && self.tail < 0x100000001u64 {
+                    let next_t = kernel.ring_cursor_next(self.tail)
+                    Ok(MpscR4CasState {
+                            ..self,
+                            tail = next_t,
+                            p0_state = 4,
+                            fifo0 = if self.fifo_tail == 0 { 101u64 } else { self.fifo0 },
+                            fifo1 = if self.fifo_tail == 1 { 101u64 } else { self.fifo1 },
+                            fifo_tail = self.fifo_tail + 1,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}
