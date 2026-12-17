@@ -3597,7 +3597,21 @@ theorem keel_armv7m_mpu_rasr_wx_safe_sound (rasr : Int) :
         ((((tautBand (tautUshr rasr 24) 7 == 5) ||
            (tautBand (tautUshr rasr 24) 7 == 6)) ||
           (tautBand (tautUshr rasr 24) 7 == 7)) ||
-         (tautBand rasr ARMV7M_MPU_XN_BIT != 0))) :=
+         (tautBand rasr ARMV7M_MPU_XN_BIT != 0))) := by
+  dsimp only [armv7m_mpu_rasr_wx_safe]
+  have hro :
+      (if (tautBand (tautUshr rasr 24) 7 = 5 ∨ tautBand (tautUshr rasr 24) 7 = 6 ∨ tautBand (tautUshr rasr 24) 7 = 7)
+       then true else false) =
+      (((tautBand (tautUshr rasr 24) 7 == 5) || (tautBand (tautUshr rasr 24) 7 == 6)) ||
+        (tautBand (tautUshr rasr 24) 7 == 7)) := by
+    split
+    · next h => rcases h with h | h | h <;> simp [h]
+    · next h =>
+      have h5 : tautBand (tautUshr rasr 24) 7 ≠ 5 := fun eq => h (Or.inl eq)
+      have h6 : tautBand (tautUshr rasr 24) 7 ≠ 6 := fun eq => h (Or.inr (Or.inl eq))
+      have h7 : tautBand (tautUshr rasr 24) 7 ≠ 7 := fun eq => h (Or.inr (Or.inr eq))
+      simp [h5, h6, h7]
+  rw [hro]
   rfl
 
 -- Explicit ARMv7-M hardware safety corollary: reserved `AP = 0b100` (4) is ALWAYS rejected (even with XN=1).

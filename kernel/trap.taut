@@ -36,19 +36,10 @@ pub pure fn syscall_needed_right(op UInt64) UInt64
     } else if op == 4u64 {
         // SyscallOp.IpcReply -> RIGHT_SEND (16)
         16u64
-    } else if op == 7u64
-        || op == 8u64
-        || op == 9u64
-        || op == 10u64
-        || op == 11u64
-        || op == 12u64
-        || op == 16u64
-        || op == 17u64
-        || op == 19u64
-    {
+    } else if op.match(7u64 | 8u64 | 9u64 | 10u64 | 11u64 | 12u64 | 16u64 | 17u64 | 19u64) {
         // SyscallOp.ConsoleRead / MemStats / PsInfo / CapInfo / Ramfs* / SchedInfo / RingStats / RingComplete -> RIGHT_READ (1)
         1u64
-    } else if op == 13u64 || op == 14u64 || op == 15u64 {
+    } else if op.match(13u64 | 14u64 | 15u64) {
         // SyscallOp.Halt / CapDerive / CapRevoke -> RIGHT_GRANT (8)
         8u64
     } else {

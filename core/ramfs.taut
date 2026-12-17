@@ -31,7 +31,7 @@ pub pure fn ramfs_path_len_ok(path_len UInt64) Bool
 pub pure fn ramfs_byte_allowed(b UInt8) Bool
     ensures !result || (b != 0u8 && b != 92u8 && b >= 45u8 && b <= 122u8)
 {
-    let is_slash_dot_dash = b == 47u8 || b == 46u8 || b == 45u8
+    let is_slash_dot_dash = b >= 45u8 && b <= 47u8
     let is_digit = b >= 48u8 && b <= 57u8
     let is_upper = b >= 65u8 && b <= 90u8
     let is_under = b == 95u8

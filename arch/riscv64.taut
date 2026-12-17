@@ -423,10 +423,9 @@ pub pure fn rv64_scause_decode(scause UInt64) ArchTrapKind
         ArchTrapKind.Interrupt
     } else if scause == RV64_SCAUSE_ECALL_U {
         ArchTrapKind.Syscall
-    } else if scause == RV64_SCAUSE_INST_PF || scause == RV64_SCAUSE_LOAD_PF || scause == RV64_SCAUSE_STORE_PF {
+    } else if scause.match(RV64_SCAUSE_INST_PF | RV64_SCAUSE_LOAD_PF | RV64_SCAUSE_STORE_PF) {
         ArchTrapKind.PageFault
-    } else if scause == RV64_SCAUSE_INST_ACCESS || scause == RV64_SCAUSE_LOAD_ACCESS
-        || scause == RV64_SCAUSE_STORE_ACCESS {
+    } else if scause.match(RV64_SCAUSE_INST_ACCESS | RV64_SCAUSE_LOAD_ACCESS | RV64_SCAUSE_STORE_ACCESS) {
         ArchTrapKind.AccessFault
     } else if scause == RV64_SCAUSE_ILLEGAL_INST {
         ArchTrapKind.IllegalInst

@@ -394,37 +394,37 @@ pub record Rv32TrapFrameAbi {
 }
 
 // Compile-time layout constants verified against `arch/{riscv64,aarch64,riscv32,armv7em}/*.S`.
-pub const BOOT_INFO_ABI_SIZE Int = comptime size_of[BootInfoAbi]()
-pub const BOOT_INFO_ABI_ALIGN Int = comptime align_of[BootInfoAbi]()
-pub const BOOT_INFO_USER_SCRATCH_END_OFF Int = comptime offset_of[BootInfoAbi, user_scratch_end]()
+pub const BOOT_INFO_ABI_SIZE Int = comptime BootInfoAbi.type.size
+pub const BOOT_INFO_ABI_ALIGN Int = comptime BootInfoAbi.type.align
+pub const BOOT_INFO_USER_SCRATCH_END_OFF Int = comptime BootInfoAbi.type.offset_of(user_scratch_end)
 
-pub const TRAP_HDR_ABI_SIZE Int = comptime size_of[TrapFrameHeaderAbi]()
-pub const TRAP_HDR_EPC_OFF Int = comptime offset_of[TrapFrameHeaderAbi, epc]()
-pub const TRAP_HDR_CAUSE_OFF Int = comptime offset_of[TrapFrameHeaderAbi, cause]()
-pub const TRAP_HDR_TVAL_OFF Int = comptime offset_of[TrapFrameHeaderAbi, tval]()
-pub const TRAP_HDR_USP_OFF Int = comptime offset_of[TrapFrameHeaderAbi, usp]()
+pub const TRAP_HDR_ABI_SIZE Int = comptime TrapFrameHeaderAbi.type.size
+pub const TRAP_HDR_EPC_OFF Int = comptime TrapFrameHeaderAbi.type.offset_of(epc)
+pub const TRAP_HDR_CAUSE_OFF Int = comptime TrapFrameHeaderAbi.type.offset_of(cause)
+pub const TRAP_HDR_TVAL_OFF Int = comptime TrapFrameHeaderAbi.type.offset_of(tval)
+pub const TRAP_HDR_USP_OFF Int = comptime TrapFrameHeaderAbi.type.offset_of(usp)
 
-pub const RV64_KSAVE_ABI_SIZE Int = comptime size_of[Rv64KernelSaveAbi]()
-pub const RV64_TF_ABI_SIZE Int = comptime size_of[Rv64TrapFrameAbi]()
-pub const RV64_TF_GPRS_OFF Int = comptime offset_of[Rv64TrapFrameAbi, ra]()
-pub const RV64_TF_SSTATUS_OFF Int = comptime offset_of[Rv64TrapFrameAbi, sstatus]()
+pub const RV64_KSAVE_ABI_SIZE Int = comptime Rv64KernelSaveAbi.type.size
+pub const RV64_TF_ABI_SIZE Int = comptime Rv64TrapFrameAbi.type.size
+pub const RV64_TF_GPRS_OFF Int = comptime Rv64TrapFrameAbi.type.offset_of(ra)
+pub const RV64_TF_SSTATUS_OFF Int = comptime Rv64TrapFrameAbi.type.offset_of(sstatus)
 
-pub const A64_KSAVE_ABI_SIZE Int = comptime size_of[A64KernelSaveAbi]()
-pub const A64_KSAVE_D8_OFF Int = comptime offset_of[A64KernelSaveAbi, d8]()
-pub const A64_KSAVE_FPCR_OFF Int = comptime offset_of[A64KernelSaveAbi, fpcr]()
-pub const A64_TF_ABI_SIZE Int = comptime size_of[A64TrapFrameAbi]()
-pub const A64_TF_GPRS_OFF Int = comptime offset_of[A64TrapFrameAbi, x5]()
-pub const A64_TF_SPSR_OFF Int = comptime offset_of[A64TrapFrameAbi, spsr_el1]()
-pub const A64_TF_FPCR_OFF Int = comptime offset_of[A64TrapFrameAbi, fpcr]()
-pub const A64_TF_Q0_OFF Int = comptime offset_of[A64TrapFrameAbi, q0]()
+pub const A64_KSAVE_ABI_SIZE Int = comptime A64KernelSaveAbi.type.size
+pub const A64_KSAVE_D8_OFF Int = comptime A64KernelSaveAbi.type.offset_of(d8)
+pub const A64_KSAVE_FPCR_OFF Int = comptime A64KernelSaveAbi.type.offset_of(fpcr)
+pub const A64_TF_ABI_SIZE Int = comptime A64TrapFrameAbi.type.size
+pub const A64_TF_GPRS_OFF Int = comptime A64TrapFrameAbi.type.offset_of(x5)
+pub const A64_TF_SPSR_OFF Int = comptime A64TrapFrameAbi.type.offset_of(spsr_el1)
+pub const A64_TF_FPCR_OFF Int = comptime A64TrapFrameAbi.type.offset_of(fpcr)
+pub const A64_TF_Q0_OFF Int = comptime A64TrapFrameAbi.type.offset_of(q0)
 
-pub const ARMV7M_EXC_ABI_SIZE Int = comptime size_of[Armv7mHwExcFrameAbi]()
-pub const ARMV7M_EXC_PC_OFF Int = comptime offset_of[Armv7mHwExcFrameAbi, pc]()
-pub const ARMV7M_EXC_XPSR_OFF Int = comptime offset_of[Armv7mHwExcFrameAbi, xpsr]()
+pub const ARMV7M_EXC_ABI_SIZE Int = comptime Armv7mHwExcFrameAbi.type.size
+pub const ARMV7M_EXC_PC_OFF Int = comptime Armv7mHwExcFrameAbi.type.offset_of(pc)
+pub const ARMV7M_EXC_XPSR_OFF Int = comptime Armv7mHwExcFrameAbi.type.offset_of(xpsr)
 
-pub const RV32_TF_ABI_SIZE Int = comptime size_of[Rv32TrapFrameAbi]()
-pub const RV32_TF_MEPC_OFF Int = comptime offset_of[Rv32TrapFrameAbi, mepc]()
-pub const RV32_TF_MCAUSE_OFF Int = comptime offset_of[Rv32TrapFrameAbi, mcause]()
+pub const RV32_TF_ABI_SIZE Int = comptime Rv32TrapFrameAbi.type.size
+pub const RV32_TF_MEPC_OFF Int = comptime Rv32TrapFrameAbi.type.offset_of(mepc)
+pub const RV32_TF_MCAUSE_OFF Int = comptime Rv32TrapFrameAbi.type.offset_of(mcause)
 
 // Formally verified compile-time + runtime ABI layout contracts (0 magic drift vs `.S`!).
 @mem.no_heap

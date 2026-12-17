@@ -380,21 +380,23 @@ pure fn list_has(xs List[Text], needle Text) Bool {
 }
 
 pure fn is_numeric_cast_target(ty Text) Bool {
-    ty == "Int"
-        || ty == "Int8"
-        || ty == "Int16"
-        || ty == "Int32"
-        || ty == "Int64"
-        || ty == "ISize"
-        || ty == "UInt8"
-        || ty == "UInt16"
-        || ty == "UInt32"
-        || ty == "UInt64"
-        || ty == "USize"
-        || ty == "Float16"
-        || ty == "BFloat16"
-        || ty == "Float32"
-        || ty == "Float64"
+    ty.match(
+        "Int"
+        | "Int8"
+        | "Int16"
+        | "Int32"
+        | "Int64"
+        | "ISize"
+        | "UInt8"
+        | "UInt16"
+        | "UInt32"
+        | "UInt64"
+        | "USize"
+        | "Float16"
+        | "BFloat16"
+        | "Float32"
+        | "Float64"
+    )
 }
 
 // S001(literal-cast): detects `<numeric-literal>.as(<NumericType>)` in comment/string-stripped code.
@@ -436,7 +438,7 @@ fn collect_repo_files(root Text, rel_prefix Text, inout out List[Text]) {
     var i = 0
     while i < len(entries) {
         let name = entries[i]
-        if name == "." || name == ".." || name == ".git" || name == "build" || name == ".lake" || name == "target" {
+        if name.match("." | ".." | ".git" | "build" | ".lake" | "target") {
             i = i + 1
             continue
         }
