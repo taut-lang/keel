@@ -91,29 +91,53 @@ fn bare_test_ring(arena KernelArena) UInt64 {
     if rings.len(RING_SQ_OFF) != 0u64 {
         return 29u64
     }
-    // 2. Verify MPSC atomic CAS slot reservation & ordered release publication across rollover
+    // 2. Verify MPSC atomic CAS slot reservation & `@linear` ordered release publication across rollover
     if rings.init_at(RING_SQ_OFF, RingIdx.from(0xFFFFFFFFu64)).tag() != KernelErr.Ok.tag() {
         return 34u64
     }
-    let c0 = rings.mpsc_try_claim(RING_SQ_OFF)
-    let c1 = rings.mpsc_try_claim(RING_SQ_OFF)
-    if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
+    var c0 UInt64 = RING_CLAIM_NONE
+    let r0 = rings.mpsc_claim(RING_SQ_OFF, c0)
+    if c0 >= RING_CURSOR_MAX {
+        r0.release_empty(c0)
         return 35u64
     }
-    if rings.mpsc_write_slot(RING_SQ_OFF, c1, 0xB1u64, 0x22u64).tag() != KernelErr.Ok.tag() {
-        return 36u64
+    let tk0 = RingTicket.from(c0)
+    var c1 UInt64 = RING_CLAIM_NONE
+    let r1 = rings.mpsc_claim(RING_SQ_OFF, c1)
+    if c1 >= RING_CURSOR_MAX {
+        r1.release_empty(c1)
+        let w_abort = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
+        w_abort.abort_unpublished(KernelErr.RingFull)
+        return 35u64
     }
-    if rings.mpsc_write_slot(RING_SQ_OFF, c0, 0xA0u64, 0x11u64).tag() != KernelErr.Ok.tag() {
-        return 37u64
+    let tk1 = RingTicket.from(c1)
+    var w1 = rings.mpsc_write(RING_SQ_OFF, r1, tk1, 0xB1u64, 0x22u64)
+    var w0 = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0xA0u64, 0x11u64)
+    if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
+        w1.abort_unpublished(KernelErr.InvalidSlot)
+        w0.abort_unpublished(KernelErr.InvalidSlot)
+        return 35u64
     }
-    if rings.mpsc_try_publish(RING_SQ_OFF, c1).tag() != KernelErr.WouldBlock.tag() {
+    // Out-of-order publish of c1 BEFORE c0 returns `WouldBlock` while keeping `w1` live (`E0821`)!
+    let wb = rings.mpsc_try_publish(RING_SQ_OFF, w1, tk1)
+    if wb != KernelErr.WouldBlock {
+        w1.abort_unpublished(KernelErr.InvalidSlot)
+        w0.abort_unpublished(KernelErr.InvalidSlot)
         return 38u64
     }
-    if rings.mpsc_try_publish(RING_SQ_OFF, c0).tag() != KernelErr.Ok.tag()
-        || rings.mpsc_try_publish(RING_SQ_OFF, c1).tag() != KernelErr.Ok.tag()
-    {
+    let p0 = rings.mpsc_try_publish(RING_SQ_OFF, w0, tk0)
+    if p0 != KernelErr.Ok {
+        w0.abort_unpublished(p0)
+        w1.abort_unpublished(KernelErr.WouldBlock)
         return 39u64
     }
+    w0.finish_published(p0)
+    let p1 = rings.mpsc_try_publish(RING_SQ_OFF, w1, tk1)
+    if p1 != KernelErr.Ok {
+        w1.abort_unpublished(p1)
+        return 39u64
+    }
+    w1.finish_published(p1)
     if rings.peek(RING_SQ_OFF, 0) != 0xA0u64
         || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
         || rings.peek(RING_SQ_OFF, 0) != 0xB1u64

@@ -156,10 +156,14 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert rings.get_head(core.RING_SQ_OFF).pos32() == 0x0000000Cu64
 
     assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFFu64)).tag() == core.KernelErr.Ok.tag()
-    let c0 = rings.mpsc_try_claim(core.RING_SQ_OFF)
-    let c1 = rings.mpsc_try_claim(core.RING_SQ_OFF)
+    var c0 UInt64 = core.RING_CLAIM_NONE
+    let r0 = rings.mpsc_claim(core.RING_SQ_OFF, c0)
     assert c0 == 0xFFFFFFFFu64
+    let tk0 = core.RingTicket.from(c0)
+    var c1 UInt64 = core.RING_CLAIM_NONE
+    let r1 = rings.mpsc_claim(core.RING_SQ_OFF, c1)
     assert c1 == 0x100000000u64
+    let tk1 = core.RingTicket.from(c1)
     assert core.ring_gen32(c0) == 0u64
     assert core.ring_gen32(c1) == 1u64
     assert core.ring_pos32(c0) == 0xFFFFFFFFu64
@@ -171,22 +175,16 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0x100000001u64
     assert rings.len(core.RING_SQ_OFF) == 0u64
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.RingEmpty.tag()
-    assert rings.mpsc_write_slot(
-        core.RING_SQ_OFF,
-        c1,
-        0xBB01u64,
-        0x2222u64
-    ).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_write_slot(
-        core.RING_SQ_OFF,
-        c0,
-        0xAA00u64,
-        0x1111u64
-    ).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, c1).tag() == core.KernelErr.WouldBlock.tag()
+    var w1 = rings.mpsc_write(core.RING_SQ_OFF, r1, tk1, 0xBB01u64, 0x2222u64)
+    var w0 = rings.mpsc_write(core.RING_SQ_OFF, r0, tk0, 0xAA00u64, 0x1111u64)
+    assert rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1) == core.KernelErr.WouldBlock
     assert rings.len(core.RING_SQ_OFF) == 0u64
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, c0).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, c1).tag() == core.KernelErr.Ok.tag()
+    let pub0 = rings.mpsc_try_publish(core.RING_SQ_OFF, w0, tk0)
+    assert pub0 == core.KernelErr.Ok
+    w0.finish_published(pub0)
+    let pub1 = rings.mpsc_try_publish(core.RING_SQ_OFF, w1, tk1)
+    assert pub1 == core.KernelErr.Ok
+    w1.finish_published(pub1)
     assert rings.len(core.RING_SQ_OFF) == 2u64
     assert rings.push(core.RING_SQ_OFF, 0xCC02u64, 0x3333u64).tag() == core.KernelErr.Ok.tag()
     assert rings.len(core.RING_SQ_OFF) == 3u64
@@ -201,23 +199,26 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
     assert rings.len(core.RING_SQ_OFF) == 0u64
 
+    // Fill all 16 MPSC reservations (explicitly consuming each linear WrittenReservation on retry-exhausted
+    // abort since we intentionally hold head/tail stalled to verify full-claim rejection on the 17th claim).
     assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFEu64)).tag() == core.KernelErr.Ok.tag()
     var extra UInt64 = 0u64
     while extra < 16u64
         invariant extra <= 16u64
         decreases 16 - extra.as(Int)
     {
-        let ck = rings.mpsc_try_claim(core.RING_SQ_OFF)
-        assert ck <= core.RING_CURSOR_MAX
-        assert rings.mpsc_write_slot(
-            core.RING_SQ_OFF,
-            ck,
-            0xDD00u64 + extra,
-            extra
-        ).tag() == core.KernelErr.Ok.tag()
+        var ck UInt64 = core.RING_CLAIM_NONE
+        let rk = rings.mpsc_claim(core.RING_SQ_OFF, ck)
+        assert ck < core.RING_CURSOR_MAX
+        let tkk = core.RingTicket.from(ck)
+        let wk = rings.mpsc_write(core.RING_SQ_OFF, rk, tkk, 0xDD00u64 + extra, extra)
+        wk.abort_unpublished(core.KernelErr.WouldBlock)
         extra = extra + 1u64
     }
-    assert rings.mpsc_try_claim(core.RING_SQ_OFF) == core.RING_CLAIM_NONE
+    var full_ck UInt64 = core.RING_CLAIM_NONE
+    let full_res = rings.mpsc_claim(core.RING_SQ_OFF, full_ck)
+    assert full_ck == core.RING_CLAIM_NONE
+    full_res.release_empty(full_ck)
     assert rings.push(core.RING_SQ_OFF, 0xDEADu64, 0xBEEFu64).tag() == core.KernelErr.RingFull.tag()
 
     assert core.ring_mpsc_can_claim(0xFFFFFFFEu64, 0u64, 1u64)
@@ -225,18 +226,15 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
 
     rings.init_sq_cq()
     assert rings.push(core.RING_SQ_OFF, 0x4B33u64, 0x1234u64).tag() == core.KernelErr.Ok.tag()
-    let cq_pending = rings.mpsc_try_claim(core.RING_CQ_OFF)
+    var cq_pending UInt64 = core.RING_CLAIM_NONE
+    let cq_res = rings.mpsc_claim(core.RING_CQ_OFF, cq_pending)
     assert cq_pending == 0u64
+    let cq_tk = core.RingTicket.from(cq_pending)
     assert rings.process_sq_to_cq_one().tag() == core.KernelErr.WouldBlock.tag()
     assert rings.len(core.RING_SQ_OFF) == 1u64
     assert rings.get_claim_tail(core.RING_CQ_OFF).raw() == 1u64
-    assert rings.mpsc_write_slot(
-        core.RING_CQ_OFF,
-        cq_pending,
-        0x7777u64,
-        0x6666u64
-    ).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_CQ_OFF, cq_pending).tag() == core.KernelErr.Ok.tag()
+    let cq_w = rings.mpsc_write(core.RING_CQ_OFF, cq_res, cq_tk, 0x7777u64, 0x6666u64)
+    assert rings.mpsc_publish_retry(core.RING_CQ_OFF, cq_w, cq_tk, 4) == core.KernelErr.Ok
     var cf UInt64 = 1u64
     while cf < 16u64
         invariant cf >= 1u64 && cf <= 16u64
@@ -263,14 +261,12 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
     assert rings.peek(core.RING_CQ_OFF, 1) == (0x1234u64 ^ 0x5A5Au64)
     assert rings.pop_advance(core.RING_CQ_OFF).tag() == core.KernelErr.Ok.tag()
 
-    assert rings.init(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, 0u64).tag() == core.KernelErr.InvalidSlot.tag()
-    assert rings.get_tail(core.RING_SQ_OFF).raw() == 0u64
-    assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == 0u64
-
     assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(core.RING_CURSOR_MAX)).tag() == core.KernelErr.Ok.tag()
     assert rings.push(core.RING_SQ_OFF, 1u64, 2u64).tag() == core.KernelErr.RingFull.tag()
-    assert rings.mpsc_try_claim(core.RING_SQ_OFF) == core.RING_CLAIM_NONE
+    var max_ck UInt64 = core.RING_CLAIM_NONE
+    let max_res = rings.mpsc_claim(core.RING_SQ_OFF, max_ck)
+    assert max_ck == core.RING_CLAIM_NONE
+    max_res.release_empty(max_ck)
     assert rings.get_head(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert rings.get_tail(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
     assert rings.get_claim_tail(core.RING_SQ_OFF).raw() == core.RING_CURSOR_MAX
@@ -327,32 +323,48 @@ fn test_m3_shared_ring_wraparound_full_empty_mpsc_and_sq_cq() {
         assert rings.push(core.RING_SQ_OFF, k, k).tag() == core.KernelErr.Ok.tag()
         k = k + 1u64
     }
-    let t15 = rings.mpsc_try_claim(core.RING_SQ_OFF)
+    var t15 UInt64 = core.RING_CLAIM_NONE
+    let r15 = rings.mpsc_claim(core.RING_SQ_OFF, t15)
     assert t15 == 15u64
-    assert rings.mpsc_write_slot(
-        core.RING_SQ_OFF,
-        t15,
-        0x1515u64,
-        0xAAAAu64
-    ).tag() == core.KernelErr.Ok.tag()
+    let tk15 = core.RingTicket.from(t15)
+    var w15 = rings.mpsc_write(core.RING_SQ_OFF, r15, tk15, 0x1515u64, 0xAAAAu64)
     assert rings.pop_advance(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
-    let t16 = rings.mpsc_try_claim(core.RING_SQ_OFF)
+    var t16 UInt64 = core.RING_CLAIM_NONE
+    let r16 = rings.mpsc_claim(core.RING_SQ_OFF, t16)
     assert t16 == 16u64
-    assert rings.mpsc_write_slot(
-        core.RING_SQ_OFF,
-        t16,
-        0x1616u64,
-        0xBBBBu64
-    ).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, t16).tag() == core.KernelErr.WouldBlock.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, t15).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, t16).tag() == core.KernelErr.Ok.tag()
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, t15).tag() == core.KernelErr.InvalidSlot.tag()
+    let tk16 = core.RingTicket.from(t16)
+    var w16 = rings.mpsc_write(core.RING_SQ_OFF, r16, tk16, 0x1616u64, 0xBBBBu64)
+    assert rings.mpsc_try_publish(core.RING_SQ_OFF, w16, tk16) == core.KernelErr.WouldBlock
+    let p15 = rings.mpsc_try_publish(core.RING_SQ_OFF, w15, tk15)
+    assert p15 == core.KernelErr.Ok
+    w15.finish_published(p15)
+    let p16 = rings.mpsc_try_publish(core.RING_SQ_OFF, w16, tk16)
+    assert p16 == core.KernelErr.Ok
+    w16.finish_published(p16)
     assert rings.len(core.RING_SQ_OFF) == 16u64
+
+    // Corrupted `.bss` cursors `(head=0, tail=15, claim=17)` must still fail closed with `InvalidSlot`
+    // and force explicit `abort_unpublished` consumption of the held `WrittenReservation`!
+    assert rings.init(core.RING_SQ_OFF).tag() == core.KernelErr.Ok.tag()
+    var k2 UInt64 = 0u64
+    while k2 < 15u64
+        invariant k2 <= 15u64
+        decreases 15 - k2.as(Int)
+    {
+        assert rings.push(core.RING_SQ_OFF, k2, k2).tag() == core.KernelErr.Ok.tag()
+        k2 = k2 + 1u64
+    }
+    var corrupt_t UInt64 = core.RING_CLAIM_NONE
+    let corrupt_r = rings.mpsc_claim(core.RING_SQ_OFF, corrupt_t)
+    assert corrupt_t == 15u64
+    let corrupt_tk = core.RingTicket.from(corrupt_t)
+    var corrupt_w = rings.mpsc_write(core.RING_SQ_OFF, corrupt_r, corrupt_tk, 0x1515u64, 0xAAAAu64)
     arena.store_rel(core.RING_SQ_OFF, 0u64)
     arena.store_rel(core.RING_SQ_OFF + 1, 15u64)
     arena.store_rel(core.RING_SQ_OFF + 3, 17u64)
-    assert rings.mpsc_try_publish(core.RING_SQ_OFF, 15u64).tag() == core.KernelErr.InvalidSlot.tag()
+    let corrupt_err = rings.mpsc_try_publish(core.RING_SQ_OFF, corrupt_w, corrupt_tk)
+    assert corrupt_err == core.KernelErr.InvalidSlot
+    corrupt_w.abort_unpublished(corrupt_err)
 
     free_buf(kmem_raw)
 }
@@ -470,6 +482,71 @@ fn test_m3_trap_dispatch_sched_info_and_shared_ring_syscalls() {
     assert uwords.load(1) == 1u64
     assert uwords.load(2) == 1u64
     assert uwords.load(3) == 1u64
+
+    // Observation Sufficiency test for `SYS_RING_SUBMIT` across all 3 outcomes:
+    //   1. `Ok` (above): enqueued in SQ AND completed into CQ
+    //   2. `RingEnqueuedCqFull`: CQ is full, SQ accepts request (item stays in SQ awaiting CQ drain!)
+    //   3. `RingFull`: both CQ and SQ are full, request is REJECTED (SQ remains 16, untouched!)
+    assert core.ring_submit_classify(core.KernelErr.Ok, core.KernelErr.Ok) == core.KernelErr.Ok
+    assert core.ring_submit_classify(core.KernelErr.Ok, core.KernelErr.RingFull) == core.KernelErr.RingEnqueuedCqFull
+    assert core.ring_submit_classify(core.KernelErr.Ok, core.KernelErr.WouldBlock) == core.KernelErr.RingEnqueuedCqFull
+    assert core.ring_submit_classify(core.KernelErr.RingFull, core.KernelErr.Ok) == core.KernelErr.RingFull
+    assert core.ring_submit_classify(core.KernelErr.WouldBlock, core.KernelErr.Ok) == core.KernelErr.WouldBlock
+
+    rings.init_sq_cq()
+    var fill_cq UInt64 = 0u64
+    while fill_cq < 16u64
+        invariant fill_cq <= 16u64
+        decreases 16 - fill_cq.as(Int)
+    {
+        tf.store(kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag().as(UInt64))
+        tf.store(kernel.TF_A0, 29u64)
+        tf.store(kernel.TF_A1, 0x100u64 + fill_cq)
+        tf.store(kernel.TF_A2, fill_cq)
+        assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+        assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+        fill_cq = fill_cq + 1u64
+    }
+    assert rings.len(core.RING_CQ_OFF) == 16u64
+    assert rings.len(core.RING_SQ_OFF) == 0u64
+
+    // Next 16 submits enqueue into SQ while CQ is full -> MUST return `RingEnqueuedCqFull` (18)!
+    var fill_sq UInt64 = 0u64
+    while fill_sq < 16u64
+        invariant fill_sq <= 16u64
+        decreases 16 - fill_sq.as(Int)
+    {
+        tf.store(kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag().as(UInt64))
+        tf.store(kernel.TF_A0, 29u64)
+        tf.store(kernel.TF_A1, 0x200u64 + fill_sq)
+        tf.store(kernel.TF_A2, 0x900u64 + fill_sq)
+        assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+        assert tf.load(kernel.TF_A0) == kernel.KernelErr.RingEnqueuedCqFull.tag().as(UInt64)
+        fill_sq = fill_sq + 1u64
+    }
+    assert rings.len(core.RING_SQ_OFF) == 16u64
+    assert rings.len(core.RING_CQ_OFF) == 16u64
+
+    // 17th submit while SQ is full -> MUST return `RingFull` (16), leaving SQ untouched at 16!
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingSubmit.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, 0xDEADu64)
+    tf.store(kernel.TF_A2, 0xBEEFu64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.RingFull.tag().as(UInt64)
+    assert rings.len(core.RING_SQ_OFF) == 16u64
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0x200u64
+
+    // Draining one CQ entry frees CQ so the oldest enqueued SQ item (`0x200`) completes cleanly!
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingComplete.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, ubuf_raw.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert uwords.load(0) == 0x100u64
+    assert rings.process_sq_to_cq_one().tag() == core.KernelErr.Ok.tag()
+    assert rings.len(core.RING_SQ_OFF) == 15u64
+    assert rings.len(core.RING_CQ_OFF) == 16u64
 
     free_buf(pt_raw)
     free_buf(ubuf_raw)

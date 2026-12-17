@@ -105,11 +105,12 @@ fn test_types_nominal_target_width_and_native_enum_tags() {
     assert kernel.SyscallOp.RingSubmit.tag() == 18u8
     assert kernel.SyscallOp.RingComplete.tag() == 19u8
     assert kernel.TaskState.COUNT == 6
-    assert kernel.KernelErr.COUNT == 18
+    assert kernel.KernelErr.COUNT == 19
     assert kernel.KernelErr.LineTooLong.tag() == 14u8
     assert kernel.KernelErr.BudgetExhausted.tag() == 15u8
     assert kernel.KernelErr.RingFull.tag() == 16u8
     assert kernel.KernelErr.RingEmpty.tag() == 17u8
+    assert kernel.KernelErr.RingEnqueuedCqFull.tag() == 18u8
     assert kernel.CapKind.Ramfs.tag() == 6u8
     assert kernel.CapKind.Power.tag() == 7u8
     assert kernel.SyscallOp.ConsoleRead.tag() == 7u8

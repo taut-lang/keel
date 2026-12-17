@@ -105,6 +105,63 @@ pub type RingIdx = UInt64 where self <= 0x7FFFFFFFFFFFFFE0u64
 @derive(Eq, Ord)
 pub type RingSlot = UInt64 where self < 16u64
 
+// Strictly bounded MPSC ticket (`< RING_CURSOR_MAX`) with `RING_CLAIM_NONE` (`0x7FFFFFFFFFFFFFFF`)
+// niche sentinel so `Option[RingTicket]` is an 8-byte zero-heap register scalar (`D-78`).
+@derive(Eq, Ord)
+@layout.niche(0x7FFFFFFFFFFFFFFFu64)
+pub type RingTicket = UInt64 where self < 0x7FFFFFFFFFFFFFE0u64
+
+// Zero-overhead compile-time refinements for `.bss` SharedRing SQ (`632`) / CQ (`668`) bases,
+// 4-word headers, and 16 payload slots (eliminating all redundant runtime `ring_base_ok` guards).
+pub alias RingBase = Int where self == 632 || self == 668
+pub alias RingHdrField = Int where self >= 0 && self < 4
+pub alias RingSlotIdx = Int where self >= 0 && self < 16
+
+// Zero-byte, `@mem.no_heap`-compatible `@linear` MPSC typestate tokens (`D-62`, `D-63`):
+// package-private fields block external forgery (`E0235`), while Pass-5 ghost erasure compiles
+// both tokens to 0 bytes / 0 symbols on freestanding ELF64 (`E0821` single-consumption enforced).
+@ffi.repr(C)
+@linear
+pub ghost record RingReservation {
+    ring   RingBase
+    ticket UInt64
+}
+
+@ffi.repr(C)
+@linear
+pub ghost record WrittenReservation {
+    ring   RingBase
+    ticket UInt64
+}
+
+impl RingReservation {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn release_empty(self, raw_ticket UInt64)
+        requires raw_ticket >= 0x7FFFFFFFFFFFFFE0u64
+    {
+        discard raw_ticket
+    }
+}
+
+impl WrittenReservation {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn finish_published(self, err KernelErr)
+        requires err == KernelErr.Ok
+    {
+        discard err
+    }
+
+    @mem.consume
+    @mem.no_heap
+    pub pure fn abort_unpublished(self, err KernelErr)
+        requires err != KernelErr.Ok
+    {
+        discard err
+    }
+}
+
 @derive(Eq, Ord)
 pub type IrqNum = UInt32 where self < 256u32
 
@@ -179,6 +236,7 @@ pub enum KernelErr {
     BudgetExhausted = 15,
     RingFull = 16,
     RingEmpty = 17,
+    RingEnqueuedCqFull = 18,
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).

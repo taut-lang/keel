@@ -345,10 +345,15 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
         return 68u64
     }
     rings.init_sq_cq()
-    let mc0 = rings.mpsc_try_claim(RING_SQ_OFF)
-    if mc0 >= RING_CURSOR_MAX
-        || rings.mpsc_write_slot(RING_SQ_OFF, mc0, 0x10u64, 0x20u64).tag() != KernelErr.Ok.tag()
-        || rings.mpsc_try_publish(RING_SQ_OFF, mc0).tag() != KernelErr.Ok.tag()
+    var mc0_raw UInt64 = RING_CLAIM_NONE
+    let res0 = rings.mpsc_claim(RING_SQ_OFF, mc0_raw)
+    if mc0_raw >= RING_CURSOR_MAX {
+        res0.release_empty(mc0_raw)
+        return 69u64
+    }
+    let tk0 = RingTicket.from(mc0_raw)
+    let w0 = rings.mpsc_write(RING_SQ_OFF, res0, tk0, 0x10u64, 0x20u64)
+    if rings.mpsc_publish_retry(RING_SQ_OFF, w0, tk0, 4).tag() != KernelErr.Ok.tag()
         || rings.process_sq_to_cq_one().tag() != KernelErr.Ok.tag()
         || rings.peek(RING_CQ_OFF, 1) != (0x20u64 ^ 0x5A5Au64)
         || rings.pop_advance(RING_CQ_OFF).tag() != KernelErr.Ok.tag()
