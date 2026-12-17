@@ -4792,3 +4792,370 @@ theorem keel_discharge_a64_a64_pte_record_raw_ensures_7 :
     boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_7 := keel_discharge_a64_pte_record_raw_ensures_7
 theorem keel_discharge_a64_a64_pte_record_raw_ensures_8 :
     boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_8 := keel_discharge_a64_pte_record_raw_ensures_8
+
+-- ============================================================================
+-- 19. Phase 3D.1 — SharedRing R1–R3 Sequential Queue Equivalence,
+--     Failure Preservation & `SYS_RING_SUBMIT` Observation Sufficiency
+-- ============================================================================
+
+-- 19.1 Exact-Type Discharges for `ring_claim_ready` & `ring_pop_ready` (RV64 + AArch64)
+
+theorem keel_discharge_ring_claim_ready_ensures_0 :
+    boot.taut_obl_prop_ring_claim_ready_ensures_0 := by
+  intro head tail claim
+  by_cases h : boot.ring_claim_ready head tail claim = true
+  · right
+    dsimp only [boot.ring_claim_ready] at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨h.1.1.1.1.1.2, h.1.1.1.1.2⟩
+  · left
+    exact h
+
+theorem keel_discharge_ring_pop_ready_ensures_0 :
+    boot.taut_obl_prop_ring_pop_ready_ensures_0 := by
+  intro head tail
+  by_cases h : boot.ring_pop_ready head tail = true
+  · right
+    dsimp only [boot.ring_pop_ready] at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact ⟨h.1.1.1.2, h.1.1.2⟩
+  · left
+    exact h
+
+theorem keel_discharge_a64_ring_claim_ready_ensures_0 :
+    boot_a64.taut_obl_prop_ring_claim_ready_ensures_0 :=
+  keel_discharge_ring_claim_ready_ensures_0
+
+theorem keel_discharge_a64_ring_pop_ready_ensures_0 :
+    boot_a64.taut_obl_prop_ring_pop_ready_ensures_0 :=
+  keel_discharge_ring_pop_ready_ensures_0
+
+-- 19.2 R2 Production-Driven Sequential Queue Model, Capacity Conservation,
+--      FIFO Equivalence (Inductive Trace Refinement) & Failure State Preservation
+
+structure RingSeqState where
+  head  : Int
+  tail  : Int
+  slots : Int → (Int × Int)
+
+inductive RingSeqOp where
+  | push (w0 w1 : Int)
+  | pop
+
+def ringSlotsWrite (slots : Int → (Int × Int)) (idx : Int) (v : Int × Int) : Int → (Int × Int) :=
+  fun i => if i = idx then v else slots i
+
+-- Production-driven sequential ring transition: every guard, slot index, and wrap-safe
+-- cursor advance calls the exact exported production functions from `core/ring.taut`!
+def ringSeqStep (st : RingSeqState) (op : RingSeqOp) :
+    RingSeqState × Option (Int × Int) × KernelErr :=
+  match op with
+  | RingSeqOp.push w0 w1 =>
+      if ring_can_push st.head st.tail = true then
+        let slot := ring_slot_raw st.tail
+        ({ head := st.head,
+           tail := ring_next_pos st.tail,
+           slots := ringSlotsWrite st.slots slot (w0, w1) }, none, KernelErr.Ok)
+      else
+        (st, none, KernelErr.RingFull)
+  | RingSeqOp.pop =>
+      if ring_can_pop st.head st.tail = true then
+        let slot := ring_slot_raw st.head
+        let v := st.slots slot
+        ({ head := ring_next_pos st.head,
+           tail := st.tail,
+           slots := st.slots }, some v, KernelErr.Ok)
+      else
+        (st, none, KernelErr.RingEmpty)
+
+def ringSeqRun (st : RingSeqState) :
+    List RingSeqOp → RingSeqState × List (Option (Int × Int) × KernelErr)
+  | [] => (st, [])
+  | op :: rest =>
+      let (st1, out1) := ringSeqStep st op
+      let (stFinal, outs) := ringSeqRun st1 rest
+      (stFinal, out1 :: outs)
+
+-- Abstract bounded-16 FIFO list specification (`q.length ≤ 16`).
+def fifoSpecStep (q : List (Int × Int)) (op : RingSeqOp) :
+    List (Int × Int) × Option (Int × Int) × KernelErr :=
+  match op with
+  | RingSeqOp.push w0 w1 =>
+      if q.length < 16 then
+        (q ++ [(w0, w1)], none, KernelErr.Ok)
+      else
+        (q, none, KernelErr.RingFull)
+  | RingSeqOp.pop =>
+      match q with
+      | [] => ([], none, KernelErr.RingEmpty)
+      | x :: rest => (rest, some x, KernelErr.Ok)
+
+def fifoSpecRun (q : List (Int × Int)) :
+    List RingSeqOp → List (Int × Int) × List (Option (Int × Int) × KernelErr)
+  | [] => (q, [])
+  | op :: rest =>
+      let (q1, out1) := fifoSpecStep q op
+      let (qFinal, outs) := fifoSpecRun q1 rest
+      (qFinal, out1 :: outs)
+
+-- Concrete-to-abstract FIFO refinement relation across arbitrary 32-bit `0xFFFFFFFF -> 0` wraparound.
+def RingRefines (st : RingSeqState) (q : List (Int × Int)) : Prop :=
+  0 ≤ st.head ∧ st.head ≤ RING_POS_MAX ∧
+  0 ≤ st.tail ∧ st.tail ≤ RING_POS_MAX ∧
+  ring_state_valid st.head st.tail = true ∧
+  ring_count_raw st.head st.tail = (q.length : Int) ∧
+  (∀ (k : Nat) (hk : k < q.length),
+    st.slots (ring_slot_raw ((st.head + (k : Int)) % RING_POS_MOD)) = q[k])
+
+theorem keel_ring_tail_eq_head_add_count (head tail : Int)
+    (hh0 : 0 ≤ head) (hhm : head ≤ RING_POS_MAX)
+    (ht0 : 0 ≤ tail) (htm : tail ≤ RING_POS_MAX)
+    (hcnt : ring_count_raw head tail ≤ 16) :
+    tail = (head + ring_count_raw head tail) % RING_POS_MOD := by
+  dsimp only [ring_count_raw, RING_POS_MAX, RING_POS_MOD] at hhm htm hcnt ⊢
+  repeat (first | omega | split)
+
+theorem keel_ring_seq_push_slot_disjoint (head tail k : Int)
+    (hh0 : 0 ≤ head) (ht0 : 0 ≤ tail)
+    (hpush : ring_can_push head tail = true)
+    (hk0 : 0 ≤ k) (hklt : k < ring_count_raw head tail) :
+    ring_slot_raw tail ≠ ring_slot_raw ((head + k) % RING_POS_MOD) := by
+  have hmpsc : ring_mpsc_can_claim head tail tail = true := by
+    dsimp only [ring_can_push] at hpush
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hpush
+    have hself : ring_count_raw tail tail = 0 := by
+      dsimp only [ring_count_raw, RING_POS_MAX, RING_POS_MOD] at hpush ⊢
+      have h1 : ¬ (tail > 4294967295) := by omega
+      simp [h1]
+    dsimp only [ring_mpsc_can_claim]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, hself]
+    exact ⟨⟨⟨⟨⟨hpush.1.1, hpush.1.2⟩, hpush.1.2⟩, by omega⟩, by omega⟩, hpush.2⟩
+  exact keel_ring_mpsc_claim_disjoint head tail tail k hh0 ht0 ht0 hmpsc hk0 hklt
+
+-- Failure State Preservation (Full): failed push (`RingFull`) leaves ALL queue state
+-- (`head`, `tail`, and ALL 16 slots) byte-for-byte unchanged!
+theorem keel_ring_seq_push_full_preserves_state (st : RingSeqState) (w0 w1 : Int)
+    (hfull : ring_count_raw st.head st.tail = 16) :
+    ringSeqStep st (RingSeqOp.push w0 w1) = (st, none, KernelErr.RingFull) := by
+  dsimp only [ringSeqStep]
+  rw [keel_ring_full_rejects_push st.head st.tail hfull]
+  rfl
+
+-- Failure State Preservation (Empty): failed pop (`RingEmpty`) leaves ALL queue state
+-- (`head`, `tail`, and ALL 16 slots) byte-for-byte unchanged!
+theorem keel_ring_seq_pop_empty_preserves_state (st : RingSeqState)
+    (hempty : ring_count_raw st.head st.tail = 0) :
+    ringSeqStep st RingSeqOp.pop = (st, none, KernelErr.RingEmpty) := by
+  dsimp only [ringSeqStep]
+  have hpop : ring_can_pop st.head st.tail = false := by
+    dsimp only [ring_can_pop]
+    rw [hempty]
+    simp
+  rw [hpop]
+  rfl
+
+theorem keel_ring_seq_init_refines_empty (base : Int) (s0 : Int → (Int × Int))
+    (hlo : 0 ≤ base) (hhi : base ≤ RING_POS_MAX) :
+    RingRefines { head := base, tail := base, slots := s0 } [] := by
+  have hcnt : ring_count_raw base base = 0 := by
+    dsimp only [ring_count_raw, RING_POS_MAX, RING_POS_MOD] at hhi ⊢
+    have h1 : ¬ (base > 4294967295) := by omega
+    simp [h1]
+  refine ⟨hlo, hhi, hlo, hhi, ?_, ?_, ?_⟩
+  · dsimp only [ring_state_valid]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, hcnt]
+    exact ⟨⟨hhi, hhi⟩, by omega⟩
+  · simpa using hcnt
+  · intro k hk
+    cases hk
+
+-- Single-step FIFO refinement & capacity conservation across wraparound.
+theorem keel_ring_seq_step_refines (st : RingSeqState) (q : List (Int × Int)) (op : RingSeqOp)
+    (href : RingRefines st q) :
+    RingRefines (ringSeqStep st op).1 (fifoSpecStep q op).1 ∧
+    (ringSeqStep st op).2 = (fifoSpecStep q op).2 := by
+  rcases href with ⟨hh0, hhm, ht0, htm, hval, hlen, hslots⟩
+  have hvalid_b := (keel_ring_state_valid_sound st.head st.tail).mp hval
+  have hqle : q.length ≤ 16 := by omega
+  cases op with
+  | push w0 w1 =>
+      dsimp only [ringSeqStep, fifoSpecStep]
+      by_cases hlt : q.length < 16
+      · have hpush : ring_can_push st.head st.tail = true := by
+          dsimp only [ring_can_push]
+          simp only [Bool.and_eq_true, decide_eq_true_eq]
+          exact ⟨⟨hhm, htm⟩, by omega⟩
+        simp only [hpush, hlt, ite_true]
+        have hnext := keel_ring_next_pos_wrap st.tail ht0 htm
+        have hcnt' := keel_ring_count_wrap_conservation st.head st.tail hh0 ht0 hpush
+        refine ⟨⟨hh0, hhm, hnext.1, hnext.2.1, ?_, ?_, ?_⟩, trivial⟩
+        · dsimp only
+          exact (keel_ring_state_valid_sound st.head (ring_next_pos st.tail)).mpr
+            ⟨hhm, hnext.2.1, by omega⟩
+        · dsimp only
+          simp only [List.length_append, List.length_singleton]
+          omega
+        · intro k hk
+          simp only [List.length_append, List.length_singleton] at hk
+          dsimp only [ringSlotsWrite]
+          by_cases hk_old : k < q.length
+          · have hneq : ring_slot_raw ((st.head + (k : Int)) % RING_POS_MOD) ≠ ring_slot_raw st.tail := by
+              intro heq
+              exact keel_ring_seq_push_slot_disjoint st.head st.tail (k : Int) hh0 ht0 hpush
+                (by omega) (by omega) heq.symm
+            rw [ite_eq_right hneq, List.getElem_append_left hk_old]
+            exact hslots k hk_old
+          · have hkeq : k = q.length := by omega
+            subst hkeq
+            have htail_eq : st.tail = (st.head + (q.length : Int)) % RING_POS_MOD := by
+              rw [← hlen]
+              exact keel_ring_tail_eq_head_add_count st.head st.tail hh0 hhm ht0 htm hvalid_b.2.2
+            rw [← htail_eq, ite_eq_left rfl]
+            simp
+      · have hnotpush : ring_can_push st.head st.tail = false := by
+          exact keel_ring_full_rejects_push st.head st.tail (by omega)
+        simp only [hnotpush, hlt, Bool.false_eq_true, ite_false]
+        exact ⟨⟨hh0, hhm, ht0, htm, hval, hlen, hslots⟩, trivial⟩
+  | pop =>
+      dsimp only [ringSeqStep, fifoSpecStep]
+      cases q with
+      | nil =>
+          have hnotpop : ring_can_pop st.head st.tail = false := by
+            dsimp only [ring_can_pop]
+            simp only [List.length_nil] at hlen
+            rw [hlen]
+            simp
+          simp only [hnotpop, Bool.false_eq_true, ite_false]
+          exact ⟨⟨hh0, hhm, ht0, htm, hval, hlen, hslots⟩, trivial⟩
+      | cons x rest =>
+          simp only [List.length_cons] at hlen
+          have hpop : ring_can_pop st.head st.tail = true := by
+            dsimp only [ring_can_pop]
+            simp only [Bool.and_eq_true, decide_eq_true_eq]
+            exact ⟨⟨⟨hhm, htm⟩, by omega⟩, by omega⟩
+          simp only [hpop, ite_true]
+          have hnext := keel_ring_next_pos_wrap st.head hh0 hhm
+          have hcnt' := keel_ring_pop_wrap_conservation st.head st.tail hh0 ht0 hpop
+          have hhead0 : st.slots (ring_slot_raw st.head) = x := by
+            have h0 := hslots 0 (by simp)
+            have hmod0 : (st.head + ((0 : Nat) : Int)) % RING_POS_MOD = st.head := by
+              dsimp only [RING_POS_MOD, RING_POS_MAX] at hhm ⊢
+              omega
+            rw [hmod0] at h0
+            simpa using h0
+          refine ⟨⟨hnext.1, hnext.2.1, ht0, htm, ?_, ?_, ?_⟩, ?_⟩
+          · dsimp only
+            exact (keel_ring_state_valid_sound (ring_next_pos st.head) st.tail).mpr
+              ⟨hnext.2.1, htm, by omega⟩
+          · dsimp only
+            omega
+          · intro k hk
+            dsimp only
+            have hk1 : k + 1 < (x :: rest).length := by simp; omega
+            have hshift : (ring_next_pos st.head + (k : Int)) % RING_POS_MOD =
+                (st.head + ((k + 1 : Nat) : Int)) % RING_POS_MOD := by
+              rw [hnext.2.2]
+              have hmod : ((st.head + 1) % RING_POS_MOD + (k : Int)) % RING_POS_MOD =
+                  (st.head + 1 + (k : Int)) % RING_POS_MOD := by
+                rw [Int.add_emod, Int.emod_emod, ← Int.add_emod]
+              rw [hmod]
+              congr 1
+              omega
+            rw [hshift]
+            simpa using hslots (k + 1) hk1
+          · simp [hhead0]
+
+-- Inductive Trace Theorem: across ANY sequence of `push`/`pop` operations (including wraparound
+-- across `0xFFFFFFFF -> 0`), `SharedRing` preserves capacity `0 ≤ len ≤ 16`, maintains exact
+-- `RingRefines`, and produces the IDENTICAL FIFO outputs & error codes as the abstract list queue!
+theorem keel_ring_seq_trace_fifo_conservation
+    (st : RingSeqState) (q : List (Int × Int)) (ops : List RingSeqOp)
+    (href : RingRefines st q) :
+    let res := ringSeqRun st ops
+    let spec := fifoSpecRun q ops
+    RingRefines res.1 spec.1 ∧
+    0 ≤ ring_count_raw res.1.head res.1.tail ∧
+    ring_count_raw res.1.head res.1.tail ≤ 16 ∧
+    ring_state_valid res.1.head res.1.tail = true ∧
+    res.2 = spec.2 := by
+  induction ops generalizing st q with
+  | nil =>
+      dsimp only [ringSeqRun, fifoSpecRun]
+      have hv := (keel_ring_state_valid_sound st.head st.tail).mp href.2.2.2.2.1
+      refine ⟨href, ?_, hv.2.2, href.2.2.2.2.1, rfl⟩
+      have hlen := href.2.2.2.2.2.1
+      omega
+  | cons op rest ih =>
+      dsimp only [ringSeqRun, fifoSpecRun]
+      have hstep := keel_ring_seq_step_refines st q op href
+      have hrec := ih (ringSeqStep st op).1 (fifoSpecStep q op).1 hstep.1
+      refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, ?_⟩
+      rw [hstep.2, hrec.2.2.2.2]
+
+-- 19.3 Deliverable 4 — `SYS_RING_SUBMIT` Observation Sufficiency Proofs (`core/ring.taut`)
+
+structure RingSubmitState where
+  push_err : KernelErr
+  proc_err : KernelErr
+
+def ringSubmitEnqueued (s : RingSubmitState) : Bool :=
+  s.push_err == KernelErr.Ok
+
+def ringSubmitCqAdvanced (s : RingSubmitState) : Bool :=
+  s.push_err == KernelErr.Ok && s.proc_err == KernelErr.Ok
+
+def ringSubmitObserve (s : RingSubmitState) : KernelErr :=
+  ring_submit_classify s.push_err s.proc_err
+
+-- Tripartite characterization of `ring_submit_classify`:
+--   (1) `Ok` iff enqueued in SQ AND completed into CQ;
+--   (2) `RingEnqueuedCqFull` iff enqueued in SQ AND CQ did NOT advance;
+--   (3) SQ full (`RingFull`) and SQ contention (`WouldBlock`) remain strictly distinct from `RingEnqueuedCqFull`.
+theorem keel_ring_submit_tripartite (push_err proc_err : KernelErr) :
+    (ring_submit_classify push_err proc_err = KernelErr.Ok ↔
+      push_err = KernelErr.Ok ∧ proc_err = KernelErr.Ok) ∧
+    (ring_submit_classify push_err proc_err = KernelErr.RingEnqueuedCqFull ↔
+      push_err = KernelErr.Ok ∧ proc_err ≠ KernelErr.Ok) ∧
+    (ring_submit_classify KernelErr.RingFull proc_err = KernelErr.RingFull ∧
+      KernelErr.RingFull ≠ KernelErr.RingEnqueuedCqFull) ∧
+    (ring_submit_classify KernelErr.WouldBlock proc_err = KernelErr.WouldBlock ∧
+      KernelErr.WouldBlock ≠ KernelErr.RingEnqueuedCqFull) := by
+  cases push_err <;> cases proc_err <;> decide
+
+-- Pinned to `core/ring.taut::ring_submit_classify`:
+-- Proves strict Observation Sufficiency directly over the live production classifier:
+-- whenever two `SYS_RING_SUBMIT` executions return the same `KernelErr`, callers can ALWAYS
+-- uniquely determine BOTH (a) whether the request was enqueued into SQ AND (b) whether CQ advanced!
+theorem keel_ring_submit_observation_sufficient (s1 s2 : RingSubmitState)
+    (hobs : ringSubmitObserve s1 = ringSubmitObserve s2) :
+    ringSubmitEnqueued s1 = ringSubmitEnqueued s2 ∧
+    ringSubmitCqAdvanced s1 = ringSubmitCqAdvanced s2 := by
+  have h1 := keel_ring_submit_tripartite s1.push_err s1.proc_err
+  have h2 := keel_ring_submit_tripartite s2.push_err s2.proc_err
+  dsimp only [ringSubmitObserve] at hobs
+  have hcq_iff :
+      (s1.push_err = KernelErr.Ok ∧ s1.proc_err = KernelErr.Ok) ↔
+      (s2.push_err = KernelErr.Ok ∧ s2.proc_err = KernelErr.Ok) := by
+    rw [← h1.1, hobs, h2.1]
+  have henq_cqfull_iff :
+      (s1.push_err = KernelErr.Ok ∧ s1.proc_err ≠ KernelErr.Ok) ↔
+      (s2.push_err = KernelErr.Ok ∧ s2.proc_err ≠ KernelErr.Ok) := by
+    rw [← h1.2.1, hobs, h2.2.1]
+  have henq_iff : s1.push_err = KernelErr.Ok ↔ s2.push_err = KernelErr.Ok := by
+    constructor
+    · intro hp1
+      by_cases hc1 : s1.proc_err = KernelErr.Ok
+      · exact (hcq_iff.mp ⟨hp1, hc1⟩).1
+      · exact (henq_cqfull_iff.mp ⟨hp1, hc1⟩).1
+    · intro hp2
+      by_cases hc2 : s2.proc_err = KernelErr.Ok
+      · exact (hcq_iff.mpr ⟨hp2, hc2⟩).1
+      · exact (henq_cqfull_iff.mpr ⟨hp2, hc2⟩).1
+  dsimp only [ringSubmitEnqueued, ringSubmitCqAdvanced]
+  constructor
+  · apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq]
+    exact henq_iff
+  · apply Bool.eq_iff_iff.mpr
+    simp only [Bool.and_eq_true, beq_iff_eq]
+    exact hcq_iff

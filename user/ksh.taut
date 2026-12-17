@@ -45,7 +45,9 @@ const ERR_BAD_USER_PTR UInt64 = 11u64
 const ERR_INVALID_PATH UInt64 = 12u64
 const ERR_NOT_FOUND UInt64 = 13u64
 const ERR_LINE_TOO_LONG UInt64 = 14u64
+const ERR_RING_FULL UInt64 = 16u64
 const ERR_RING_EMPTY UInt64 = 17u64
+const ERR_RING_ENQUEUED_CQ_FULL UInt64 = 18u64
 const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000u64
 
 // Least-privilege per-task capability slots minted for `ksh` (tid=1):
@@ -574,6 +576,10 @@ fn cmd_ring() {
     let arg = 0x1234u64
     let s_rc = unsafe {
         keel_ecall(SYS_RING_SUBMIT, CAP_SHARED_RING, tag, arg, 0u64, 0u64)
+    }
+    if s_rc == ERR_RING_ENQUEUED_CQ_FULL {
+        ksh_puts(c"[RING] WARN enqueued in SQ, CQ full\n")
+        return
     }
     if s_rc != ERR_OK {
         ksh_puts(c"[RING] FAIL submit\n")

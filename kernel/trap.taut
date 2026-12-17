@@ -806,6 +806,10 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
     }
 
     // 16. SYS_RING_SUBMIT(cap_slot, tag, arg)
+    // Observation-sufficient return code (`ring_submit_classify`):
+    //   - `Ok`: enqueued in SQ AND completed into CQ
+    //   - `RingEnqueuedCqFull`: enqueued in SQ, CQ full/contended (caller should drain CQ, NOT resubmit!)
+    //   - `RingFull` / `WouldBlock`: rejected at SQ (request NOT enqueued; safe to retry submit)
     if op == SyscallOp.RingSubmit.tag().as(UInt64) {
         let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
         if chk.tag() != KernelErr.Ok.tag() {
@@ -814,12 +818,13 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
             return trap_resume(tf)
         }
         let push_err = rings.push(RING_SQ_OFF, a1, a2)
-        if push_err.tag() != KernelErr.Ok.tag() {
-            tf.store(TF_A0, push_err.tag().as(UInt64))
-            return trap_resume(tf)
+        let proc_err = if push_err == KernelErr.Ok {
+            rings.process_sq_to_cq_one()
+        } else {
+            KernelErr.Ok
         }
-        let proc_err = rings.process_sq_to_cq_one()
-        tf.store(TF_A0, proc_err.tag().as(UInt64))
+        let ret_err = ring_submit_classify(push_err, proc_err)
+        tf.store(TF_A0, ret_err.tag().as(UInt64))
         return trap_resume(tf)
     }
 

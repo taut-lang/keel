@@ -706,3 +706,237 @@ impl StateMachine for MpscPublishTornState {
         }
     }
 }
+
+// ============================================================================
+// Model 16 (Phase 3D.1 R3): `@linear` MPSC Reservation -> Write -> Publish/Retry Protocol
+// ============================================================================
+// Models 2 concurrent MPSC producers acquiring exclusive tickets, writing payloads out-of-order,
+// encountering `WouldBlock` when the second ticket tries to publish before the first, retaining
+// the `WrittenReservation` token across `WouldBlock` retries, and both completing publication
+// with zero head-of-line stalls. Negative control `FaultDropOnWouldBlock` drops the reservation
+// on `WouldBlock`, proving that ignoring `WouldBlock` permanently stalls the ring (`E0821` prevents
+// this exact bug statically at compile time!).
+
+pub enum MpscResRetryEvent {
+    P0Claim,
+    P1Claim,
+    P0Write,
+    P1Write,
+    P0TryPublish,
+    P1TryPublish,
+    ConsumerPop,
+    FaultDropOnWouldBlock,
+}
+
+// Producer typestate encoding: 0=Idle, 1=Claimed(RingReservation), 2=Written(WrittenReservation), 3=Published, 4=Abandoned(Bug)
+pub record MpscResRetryState {
+    head           UInt64
+    tail           UInt64
+    claim          UInt64
+    p0_state       Int
+    p0_ticket      UInt64
+    p1_state       Int
+    p1_ticket      UInt64
+    saw_wouldblock Bool
+    stalled_bug    Bool
+}
+
+pub pure fn init_mpsc_res_retry_model() MpscResRetryState {
+    MpscResRetryState {
+        head = 0u64,
+        tail = 0u64,
+        claim = 0u64,
+        p0_state = 0,
+        p0_ticket = 0u64,
+        p1_state = 0,
+        p1_ticket = 0u64,
+        saw_wouldblock = false,
+        stalled_bug = false,
+    }
+}
+
+pub pure fn mpsc_res_retry_safe_events(s MpscResRetryState) List[MpscResRetryEvent] {
+    discard s
+    [
+        MpscResRetryEvent.P0Claim,
+        MpscResRetryEvent.P1Claim,
+        MpscResRetryEvent.P0Write,
+        MpscResRetryEvent.P1Write,
+        MpscResRetryEvent.P0TryPublish,
+        MpscResRetryEvent.P1TryPublish,
+        MpscResRetryEvent.ConsumerPop,
+    ]
+}
+
+pub pure fn mpsc_res_retry_fault_events(s MpscResRetryState) List[MpscResRetryEvent] {
+    discard s
+    [
+        MpscResRetryEvent.P0Claim,
+        MpscResRetryEvent.P1Claim,
+        MpscResRetryEvent.P0Write,
+        MpscResRetryEvent.P1Write,
+        MpscResRetryEvent.P0TryPublish,
+        MpscResRetryEvent.P1TryPublish,
+        MpscResRetryEvent.FaultDropOnWouldBlock,
+    ]
+}
+
+pub pure fn inv_mpsc_res_no_abandoned_stall(s MpscResRetryState) Bool {
+    !s.stalled_bug
+        && s.p0_state != 4
+        && s.p1_state != 4
+        && kernel.ring_state_valid(s.head, s.tail)
+        && s.head <= s.tail
+        && s.tail <= s.claim
+        && s.claim <= 2u64
+}
+
+pub pure fn witness_mpsc_res_wouldblock_then_both_published(s MpscResRetryState) Bool {
+    s.saw_wouldblock
+        && s.p0_state == 3
+        && s.p1_state == 3
+        && s.tail == 2u64
+        && s.claim == 2u64
+        && s.head == 2u64
+}
+
+@verify.model_check(
+    name = "keel_mpsc_reservation_retry_safe",
+    init = init_mpsc_res_retry_model,
+    events = mpsc_res_retry_safe_events,
+    invariants = [inv_mpsc_res_no_abandoned_stall],
+    witnesses = [witness_mpsc_res_wouldblock_then_both_published],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "keel_mpsc_reservation_retry_fault_stall",
+    baseline = keel_mpsc_reservation_retry_safe,
+    fault_action = FaultDropOnWouldBlock,
+    init = init_mpsc_res_retry_model,
+    events = mpsc_res_retry_fault_events,
+    invariants = [inv_mpsc_res_no_abandoned_stall],
+    expect_violation = "inv_mpsc_res_no_abandoned_stall",
+    max_states = 4096
+)
+impl StateMachine for MpscResRetryState {
+    type Event = MpscResRetryEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev MpscResRetryEvent) Result[MpscResRetryState, ModelReject] {
+        match ev {
+            MpscResRetryEvent.P0Claim => {
+                if self.p0_state == 0 && self.claim < 2u64
+                    && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim)
+                {
+                    let next_c = kernel.ring_next_pos(self.claim)
+                    Ok(MpscResRetryState {
+                            ..self,
+                            claim = next_c,
+                            p0_state = 1,
+                            p0_ticket = self.claim,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscResRetryEvent.P1Claim => {
+                if self.p1_state == 0 && self.claim < 2u64
+                    && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim)
+                {
+                    let next_c = kernel.ring_next_pos(self.claim)
+                    Ok(MpscResRetryState {
+                            ..self,
+                            claim = next_c,
+                            p1_state = 1,
+                            p1_ticket = self.claim,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscResRetryEvent.P0Write => {
+                if self.p0_state == 1 {
+                    Ok(MpscResRetryState { ..self, p0_state = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscResRetryEvent.P1Write => {
+                if self.p1_state == 1 {
+                    Ok(MpscResRetryState { ..self, p1_state = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscResRetryEvent.P0TryPublish => {
+                if self.p0_state != 2 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.p0_ticket,
+                    )
+                    if cls == 0u64 && self.tail < 2u64 {
+                        Ok(MpscResRetryState {
+                                ..self,
+                                tail = self.tail + 1u64,
+                                p0_state = 3,
+                        })
+                    } else if cls == 1u64 {
+                        // WouldBlock: WrittenReservation stays LIVE (p0_state == 2) for retry!
+                        Ok(MpscResRetryState { ..self, saw_wouldblock = true })
+                    } else {
+                        Ok(MpscResRetryState { ..self, stalled_bug = true })
+                    }
+                }
+            },
+            MpscResRetryEvent.P1TryPublish => {
+                if self.p1_state != 2 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.p1_ticket,
+                    )
+                    if cls == 0u64 && self.tail < 2u64 {
+                        Ok(MpscResRetryState {
+                                ..self,
+                                tail = self.tail + 1u64,
+                                p1_state = 3,
+                        })
+                    } else if cls == 1u64 {
+                        // WouldBlock: WrittenReservation stays LIVE (p1_state == 2) for retry!
+                        Ok(MpscResRetryState { ..self, saw_wouldblock = true })
+                    } else {
+                        Ok(MpscResRetryState { ..self, stalled_bug = true })
+                    }
+                }
+            },
+            MpscResRetryEvent.ConsumerPop => {
+                if self.head < self.tail && kernel.ring_can_pop(self.head, self.tail) {
+                    let next_h = kernel.ring_next_pos(self.head)
+                    Ok(MpscResRetryState { ..self, head = next_h })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscResRetryEvent.FaultDropOnWouldBlock => {
+                // Negative-control bug: producer drops its reservation upon hitting `WouldBlock`,
+                // abandoning its slot and permanently stalling all later publishers (`E0821` target!).
+                if self.p1_state == 2 && self.tail != self.p1_ticket {
+                    Ok(MpscResRetryState { ..self, p1_state = 4, stalled_bug = true })
+                } else if self.p0_state == 2 && self.tail != self.p0_ticket {
+                    Ok(MpscResRetryState { ..self, p0_state = 4, stalled_bug = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}

@@ -1,11 +1,9 @@
 // Keel Core (Tier 0) — Zero-Copy Static Bounded `SharedRing` SPSC/MPSC Channel
-// Strictly zero heap (`@mem.no_heap`), static-profile agnostic (`keel-bare` & `keel-micro`).
-// Foundation for io_uring-style kernel-bypass IPC and Tier-3 `keel-server` userspace personalities:
-//   - Power-of-2 capacity `RING_CAP = 16` (`RING_MASK = 15`), nominal `RingIdx` indices
-//   - Real io_uring-style 32-bit wrap-safe counter space (`0..=0xFFFFFFFF`, mod `2^32` — multiple of 16!)
-//   - Overflow-free modular occupancy (`ring_count_raw <= 16`) across `0xFFFFFFFF -> 0` rollover,
-//     slot non-aliasing (`tail & 15 != (head + k) & 15` for `k < count`), MPSC two-phase `claim_tail`
-//     reservation, and fail-closed `RingFull` / `RingEmpty` boundaries!
+// Strictly zero heap (`@mem.no_heap`), static-profile agnostic (`keel-bare` & `keel-micro`):
+//   - Power-of-2 capacity `RING_CAP = 16`, refined `RingBase` / `RingIdx` / `RingTicket`
+//   - Real io_uring-style 32-bit wrap-safe counter space (`0..=0xFFFFFFFF`, mod `2^32`)
+//   - 0-byte `@linear` MPSC typestate (`RingReservation` -> `WrittenReservation`, `E0821` + `D-63`)
+//   - Observation-Sufficient `SYS_RING_SUBMIT` (`Ok` vs `RingEnqueuedCqFull` vs `RingFull`)
 
 import std.mem
 import std.verify
@@ -49,9 +47,7 @@ pub pure fn ring_next_pos(pos UInt64) UInt64
     }
 }
 
-// Overflow-free wrap-safe 32-bit modular occupancy `(tail - head) mod 2^32`, clamped to `17`
-// (`RING_COUNT_OVERFLOW`) whenever out of valid capacity `[0..=16]` or out-of-range index.
-// Exact across `0xFFFFFFFF -> 0` rollover!
+// Overflow-free wrap-safe 32-bit modular occupancy `(tail - head) mod 2^32`, clamped to `17`.
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_count_wrap_conservation")
@@ -102,9 +98,6 @@ pub pure fn ring_can_pop(head UInt64, tail UInt64) Bool
     head <= RING_POS_MAX && tail <= RING_POS_MAX && cnt > 0u64 && cnt <= 16u64
 }
 
-// MPSC two-phase reservation guard: checks that `[head, tail)` (committed) and `[tail, claim_tail)`
-// (in-flight producers) stay strictly bounded within 16 slots so claiming `claim_tail` never aliases
-// any live or already-claimed slot!
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_mpsc_claim_disjoint")
@@ -124,7 +117,6 @@ pub pure fn ring_mpsc_can_claim(head UInt64, tail UInt64, claim_tail UInt64) Boo
         && ring_count_raw(head, claim_tail) < 16u64
 }
 
-// Monotonic 64-bit `(gen32 << 32) | pos32` cursor decomposition & ABA-free advancement helpers.
 @mem.no_heap
 pub pure fn ring_pos32(cursor UInt64) UInt64 {
     cursor & RING_POS_MAX
@@ -135,9 +127,6 @@ pub pure fn ring_gen32(cursor UInt64) UInt64 {
     cursor >> 32u64
 }
 
-// Advances a 64-bit monotonic `(gen32 << 32) | pos32` cursor by 1 while proving at compile time
-// (L0Fast/Z3 + direct Lean 4) that the successor NEVER exceeds `RING_CURSOR_MAX` (`0x7FFFFFFFFFFFFFE0`),
-// statically rejecting off-by-one rollover at `taut check`!
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_cursor_next_bounded")
@@ -182,11 +171,7 @@ impl RingIdx {
     }
 }
 
-// Pure snapshot classifier for `SharedRingArena.mpsc_try_publish`:
-//   0 = ReadyToPublish (consistent ordered snapshot, `tail == claimed_ticket < claim`)
-//   1 = WouldBlock     (consistent ordered snapshot, valid reserved ticket waiting: `tail < claimed_ticket < claim`)
-//   2 = RetryTorn      (transient torn snapshot: consumer advanced `head` during `(head, tail, claim)` reads)
-//   3 = InvalidSlot    (ticket out of bounds, unreserved/stale ticket, or invalid cursor ordering with stable `head`)
+// Pure snapshot classifier for MPSC publication (`0=Ready, 1=WouldBlock, 2=RetryTorn, 3=InvalidSlot`).
 @mem.no_heap
 @verify.checkfree
 @verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_publish_torn_snapshot_retries")
@@ -212,37 +197,46 @@ pub pure fn ring_classify_publish_snapshot(
     }
 }
 
+// Pure Observation-Sufficiency classifier for `SYS_RING_SUBMIT`:
+// Disambiguates SQ rejection (`push_err != Ok`, NOT enqueued) from post-enqueue CQ backpressure
+// (`push_err == Ok && proc_err != Ok` -> `RingEnqueuedCqFull`) and full SQ->CQ completion (`Ok`).
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_submit_observation_sufficient")
+pub pure fn ring_submit_classify(push_err KernelErr, proc_err KernelErr) KernelErr {
+    if push_err != KernelErr.Ok {
+        if push_err == KernelErr.RingEnqueuedCqFull {
+            KernelErr.RingFull
+        } else {
+            push_err
+        }
+    } else if proc_err == KernelErr.Ok {
+        KernelErr.Ok
+    } else {
+        KernelErr.RingEnqueuedCqFull
+    }
+}
+
 // ============================================================================
 // Zero-Heap Static `.bss` `SharedRingArena` SQ/CQ Operations (`kmem[632..704)`)
 // ============================================================================
 
 @mem.no_heap
-pure fn ring_base_ok(ring_off Int) Bool {
-    ring_off == RING_SQ_OFF || ring_off == RING_CQ_OFF
-}
-
-@mem.no_heap
-pure fn ring_hdr_word(ring_off Int, field Int) Int
-    requires ring_off == 632 || ring_off == 668
-    requires field >= 0 && field < 4
+pure fn ring_hdr_word(ring_off RingBase, field RingHdrField) Int
     ensures result >= 632 && result < 704
 {
     ring_off + field
 }
 
 @mem.no_heap
-pure fn ring_payload0_word(ring_off Int, slot Int) Int
-    requires ring_off == 632 || ring_off == 668
-    requires slot >= 0 && slot < 16
+pure fn ring_payload0_word(ring_off RingBase, slot RingSlotIdx) Int
     ensures result >= 632 && result < 704
 {
     ring_off + 4 + slot
 }
 
 @mem.no_heap
-pure fn ring_payload1_word(ring_off Int, slot Int) Int
-    requires ring_off == 632 || ring_off == 668
-    requires slot >= 0 && slot < 16
+pure fn ring_payload1_word(ring_off RingBase, slot RingSlotIdx) Int
     ensures result >= 632 && result < 704
 {
     ring_off + 20 + slot
@@ -250,9 +244,7 @@ pure fn ring_payload1_word(ring_off Int, slot Int) Int
 
 @mem.no_heap
 pure fn ring_ht_ordered(head UInt64, tail UInt64) Bool {
-    head <= tail
-        && tail <= RING_CURSOR_MAX
-        && tail <= (head + 16u64)
+    head <= tail && tail <= RING_CURSOR_MAX && tail <= (head + 16u64)
 }
 
 @mem.no_heap
@@ -262,6 +254,35 @@ pure fn ring_cursors_ordered(head UInt64, tail UInt64, claim UInt64) Bool {
         && claim <= RING_CURSOR_MAX
         && tail <= (head + 16u64)
         && claim <= (head + 16u64)
+}
+
+@mem.no_heap
+pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
+    ensures !result || (claim < RING_CURSOR_MAX && tail < RING_CURSOR_MAX)
+{
+    let h32 = ring_pos32(head)
+    let t32 = ring_pos32(tail)
+    let c32 = ring_pos32(claim)
+    ring_cursors_ordered(head, tail, claim)
+        && claim < RING_CURSOR_MAX
+        && tail < RING_CURSOR_MAX
+        && claim < (head + 16u64)
+        && ring_state_valid(h32, t32)
+        && ring_can_push(h32, t32)
+        && ring_mpsc_can_claim(h32, t32, c32)
+}
+
+@mem.no_heap
+pure fn ring_pop_ready(head UInt64, tail UInt64) Bool
+    ensures !result || (head < tail && head < RING_CURSOR_MAX)
+{
+    let h32 = ring_pos32(head)
+    let t32 = ring_pos32(tail)
+    ring_ht_ordered(head, tail)
+        && head < tail
+        && head < RING_CURSOR_MAX
+        && ring_state_valid(h32, t32)
+        && ring_can_pop(h32, t32)
 }
 
 impl SharedRingArena {
@@ -276,10 +297,13 @@ impl SharedRingArena {
     }
 
     @mem.no_heap
-    pub fn init(self, ring_off Int) KernelErr {
-        if !ring_base_ok(ring_off) {
-            return KernelErr.InvalidSlot
-        }
+    fn read_cursor(self, ring_off RingBase, field RingHdrField) RingIdx {
+        let raw = self.arena().load_acq(ring_hdr_word(ring_off, field))
+        if raw <= RING_CURSOR_MAX { RingIdx.from(raw) } else { RingIdx.from(0u64) }
+    }
+
+    @mem.no_heap
+    pub fn init(self, ring_off RingBase) KernelErr {
         let arena = self.arena()
         var s Int = 0
         while s < 16
@@ -297,17 +321,9 @@ impl SharedRingArena {
         KernelErr.Ok
     }
 
-    // Seeds ring head/tail/claim_tail to an arbitrary synchronized monotonic base in `[0, RING_CURSOR_MAX]`
-    // (statically enforced by `RingIdx`'s `where` refinement; used by wraparound tests across `0xFFFFFFFF -> 0x100000000`!).
     @mem.no_heap
-    pub fn init_at(self, ring_off Int, start_pos RingIdx) KernelErr {
-        if !ring_base_ok(ring_off) {
-            return KernelErr.InvalidSlot
-        }
-        let err = self.init(ring_off)
-        if err.tag() != KernelErr.Ok.tag() {
-            return err
-        }
+    pub fn init_at(self, ring_off RingBase, start_pos RingIdx) KernelErr {
+        discard self.init(ring_off)
         let arena = self.arena()
         arena.store_rel(ring_hdr_word(ring_off, 0), start_pos.raw())
         arena.store_rel(ring_hdr_word(ring_off, 1), start_pos.raw())
@@ -321,60 +337,31 @@ impl SharedRingArena {
         discard self.init(RING_CQ_OFF)
     }
 
-    // Diagnostic raw-cursor integrity check: distinguishes corrupted volatile cursors (`> RING_CURSOR_MAX`)
-    // from legitimate initial `0` without allocating `Option[RingIdx]` inside `@mem.no_heap`!
     @mem.no_heap
-    pub fn raw_cursor_valid(self, ring_off Int, field Int) Bool {
-        if !ring_base_ok(ring_off) || (field != 0 && field != 1 && field != 3) {
+    pub fn raw_cursor_valid(self, ring_off RingBase, field Int) Bool {
+        if field != 0 && field != 1 && field != 3 {
             return false
         }
         self.arena().load_acq(ring_hdr_word(ring_off, field)) <= RING_CURSOR_MAX
     }
 
     @mem.no_heap
-    pub fn get_head(self, ring_off Int) RingIdx {
-        if !ring_base_ok(ring_off) {
-            return RingIdx.from(0u64)
-        }
-        let raw = self.arena().load_acq(ring_hdr_word(ring_off, 0))
-        if raw <= RING_CURSOR_MAX {
-            RingIdx.from(raw)
-        } else {
-            RingIdx.from(0u64)
-        }
+    pub fn get_head(self, ring_off RingBase) RingIdx {
+        self.read_cursor(ring_off, 0)
     }
 
     @mem.no_heap
-    pub fn get_tail(self, ring_off Int) RingIdx {
-        if !ring_base_ok(ring_off) {
-            return RingIdx.from(0u64)
-        }
-        let raw = self.arena().load_acq(ring_hdr_word(ring_off, 1))
-        if raw <= RING_CURSOR_MAX {
-            RingIdx.from(raw)
-        } else {
-            RingIdx.from(0u64)
-        }
+    pub fn get_tail(self, ring_off RingBase) RingIdx {
+        self.read_cursor(ring_off, 1)
     }
 
     @mem.no_heap
-    pub fn get_claim_tail(self, ring_off Int) RingIdx {
-        if !ring_base_ok(ring_off) {
-            return RingIdx.from(0u64)
-        }
-        let raw = self.arena().load_acq(ring_hdr_word(ring_off, 3))
-        if raw <= RING_CURSOR_MAX {
-            RingIdx.from(raw)
-        } else {
-            RingIdx.from(0u64)
-        }
+    pub fn get_claim_tail(self, ring_off RingBase) RingIdx {
+        self.read_cursor(ring_off, 3)
     }
 
     @mem.no_heap
-    pub fn len(self, ring_off Int) UInt64 {
-        if !ring_base_ok(ring_off) {
-            return 0u64
-        }
+    pub fn len(self, ring_off RingBase) UInt64 {
         let arena = self.arena()
         var tries Int = 0
         while tries < 16
@@ -395,14 +382,9 @@ impl SharedRingArena {
         RING_COUNT_OVERFLOW
     }
 
-    // Phase 1 (ABA-Free 64-Bit MPSC Atomic Reservation): atomically reserves an exclusive monotonic
-    // 64-bit `(gen32 << 32) | pos32` ticket in `[0..RING_CURSOR_MAX)` via AcqRel/Acquire CAS on
-    // `claim_tail` after Acquire-loading `head` (paired with consumer's Release update of `head`).
+    // Zero-copy atomic synchronous push with ZERO abandoned reservations.
     @mem.no_heap
-    pub fn mpsc_try_claim(self, ring_off Int) UInt64 {
-        if !ring_base_ok(ring_off) {
-            return RING_CLAIM_NONE
-        }
+    pub fn push(self, ring_off RingBase, w0 UInt64, w1 UInt64) KernelErr {
         let arena = self.arena()
         var tries Int = 0
         while tries < 64
@@ -412,61 +394,82 @@ impl SharedRingArena {
             let head = arena.load_acq(ring_hdr_word(ring_off, 0))
             let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
             let claim = arena.load_acq(ring_hdr_word(ring_off, 3))
-            let head2 = arena.load_acq(ring_hdr_word(ring_off, 0))
-            if head2 == head {
-                if !ring_cursors_ordered(head, tail, claim)
-                    || claim >= RING_CURSOR_MAX
-                    || !(claim < (head + 16u64))
-                {
-                    return RING_CLAIM_NONE
+            if arena.load_acq(ring_hdr_word(ring_off, 0)) == head {
+                if !ring_claim_ready(head, tail, claim) {
+                    return KernelErr.RingFull
                 }
-                let h32 = ring_pos32(head)
-                let t32 = ring_pos32(tail)
-                let c32 = ring_pos32(claim)
-                if !ring_state_valid(h32, t32)
-                    || !ring_can_push(h32, t32)
-                    || !ring_mpsc_can_claim(h32, t32, c32)
-                {
-                    return RING_CLAIM_NONE
+                if claim != tail {
+                    return KernelErr.WouldBlock
                 }
-                discard ring_next_pos(c32)
-                let next_claim = ring_cursor_next(claim)
-                if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), claim, next_claim) {
-                    return claim
+                let next_cur = ring_cursor_next(tail)
+                if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), tail, next_cur) {
+                    let slot = ring_slot_raw(ring_pos32(tail)).as(Int)
+                    arena.store(ring_payload0_word(ring_off, slot), w0)
+                    arena.store(ring_payload1_word(ring_off, slot), w1)
+                    if arena.cas_acq_rel(ring_hdr_word(ring_off, 1), tail, next_cur) {
+                        return KernelErr.Ok
+                    }
+                    return KernelErr.WouldBlock
                 }
             }
             tries = tries + 1
         }
-        RING_CLAIM_NONE
+        KernelErr.WouldBlock
     }
 
-    // Phase 2 (Exclusive Slot Write): writes `(w0, w1)` into the producer's exclusively claimed slot.
+    // Peeks the oldest unread payload word (`which == 0` -> w0, `which == 1` -> w1) before `pop_advance`.
     @mem.no_heap
-    pub fn mpsc_write_slot(
-        self,
-        ring_off Int,
-        claimed_ticket UInt64,
-        w0 UInt64,
-        w1 UInt64,
-    ) KernelErr {
-        if !ring_base_ok(ring_off) || claimed_ticket >= RING_CURSOR_MAX {
-            return KernelErr.InvalidSlot
-        }
+    pub fn peek(self, ring_off RingBase, which Int) UInt64 {
         let arena = self.arena()
-        let slot = ring_slot_raw(ring_pos32(claimed_ticket)).as(Int)
-        arena.store(ring_payload0_word(ring_off, slot), w0)
-        arena.store(ring_payload1_word(ring_off, slot), w1)
+        let head = arena.load_acq(ring_hdr_word(ring_off, 0))
+        let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
+        if !ring_pop_ready(head, tail) {
+            return 0u64
+        }
+        let slot = ring_slot_raw(ring_pos32(head)).as(Int)
+        if which == 0 {
+            arena.load(ring_payload0_word(ring_off, slot))
+        } else {
+            arena.load(ring_payload1_word(ring_off, slot))
+        }
+    }
+
+    // Consumes one entry from `ring_off` by Release-storing monotonic 64-bit `head = head + 1`.
+    @mem.no_heap
+    pub fn pop_advance(self, ring_off RingBase) KernelErr {
+        let arena = self.arena()
+        let head = arena.load_acq(ring_hdr_word(ring_off, 0))
+        let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
+        if !ring_pop_ready(head, tail) {
+            return KernelErr.RingEmpty
+        }
+        arena.store_rel(ring_hdr_word(ring_off, 0), ring_cursor_next(head))
         KernelErr.Ok
     }
 
-    // Phase 3 (Non-blocking Ordered Release Publication): publishes `claimed_ticket` by advancing the
-    // monotonic 64-bit `tail` from `claimed_ticket -> claimed_ticket + 1` via AcqRel CAS.
+    // Zero-copy lossless SQ -> CQ completion: publishes into CQ first, pops SQ only on `Ok`.
     @mem.no_heap
-    pub fn mpsc_try_publish(self, ring_off Int, claimed_ticket UInt64) KernelErr {
-        if !ring_base_ok(ring_off) || claimed_ticket >= RING_CURSOR_MAX {
-            return KernelErr.InvalidSlot
-        }
+    pub fn process_sq_to_cq_one(self) KernelErr {
         let arena = self.arena()
+        let sq_h = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 0))
+        let sq_t = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 1))
+        if !ring_pop_ready(sq_h, sq_t) {
+            return KernelErr.RingEmpty
+        }
+        let tag = self.peek(RING_SQ_OFF, 0)
+        let arg = self.peek(RING_SQ_OFF, 1)
+        let push_err = self.push(RING_CQ_OFF, tag, arg ^ 0x5A5Au64)
+        if push_err.tag() != KernelErr.Ok.tag() {
+            return push_err
+        }
+        self.pop_advance(RING_SQ_OFF)
+    }
+
+    // Internal Phase-3 CAS step shared by `mpsc_try_publish` and `mpsc_publish_retry`.
+    @mem.no_heap
+    fn mpsc_publish_step_raw(self, ring_off RingBase, ticket RingTicket) KernelErr {
+        let arena = self.arena()
+        let claimed_ticket = ticket.raw()
         var tries Int = 0
         while tries < 64
             invariant tries >= 0 && tries <= 64
@@ -481,19 +484,18 @@ impl SharedRingArena {
                 let next_t = ring_cursor_next(claimed_ticket)
                 if arena.cas_acq_rel(ring_hdr_word(ring_off, 1), claimed_ticket, next_t) {
                     return KernelErr.Ok
-                } else {
-                    return KernelErr.WouldBlock
                 }
+                return KernelErr.WouldBlock
             } else if cls == 1u64 {
                 return KernelErr.WouldBlock
             } else if cls == 3u64 {
                 if claimed_ticket >= claim || claimed_ticket < tail {
                     return KernelErr.InvalidSlot
                 }
-                let head3 = arena.load_acq(ring_hdr_word(ring_off, 0))
-                let tail3 = arena.load_acq(ring_hdr_word(ring_off, 1))
-                let claim3 = arena.load_acq(ring_hdr_word(ring_off, 3))
-                if head3 == head && tail3 == tail && claim3 == claim {
+                if arena.load_acq(ring_hdr_word(ring_off, 0)) == head
+                    && arena.load_acq(ring_hdr_word(ring_off, 1)) == tail
+                    && arena.load_acq(ring_hdr_word(ring_off, 3)) == claim
+                {
                     return KernelErr.InvalidSlot
                 }
             }
@@ -502,13 +504,13 @@ impl SharedRingArena {
         KernelErr.WouldBlock
     }
 
-    // Zero-copy atomic synchronous push with ZERO abandoned reservations.
+    // Phase 1 (Linear MPSC Claim Gate): reserves a monotonic 64-bit ticket into `out_ticket`
+    // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full) and mints `@linear RingReservation`.
+    @verify.gate
     @mem.no_heap
-    pub fn push(self, ring_off Int, w0 UInt64, w1 UInt64) KernelErr {
-        if !ring_base_ok(ring_off) {
-            return KernelErr.InvalidSlot
-        }
+    pub fn mpsc_claim(self, ring_off RingBase, inout out_ticket UInt64) RingReservation {
         let arena = self.arena()
+        var claimed UInt64 = RING_CLAIM_NONE
         var tries Int = 0
         while tries < 64
             invariant tries >= 0 && tries <= 64
@@ -517,109 +519,80 @@ impl SharedRingArena {
             let head = arena.load_acq(ring_hdr_word(ring_off, 0))
             let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
             let claim = arena.load_acq(ring_hdr_word(ring_off, 3))
-            let head2 = arena.load_acq(ring_hdr_word(ring_off, 0))
-            if head2 == head {
-                if !ring_cursors_ordered(head, tail, claim) || claim >= RING_CURSOR_MAX || tail >= RING_CURSOR_MAX {
-                    return KernelErr.RingFull
+            if arena.load_acq(ring_hdr_word(ring_off, 0)) == head {
+                if !ring_claim_ready(head, tail, claim) {
+                    break
                 }
-                let h32 = ring_pos32(head)
-                let t32 = ring_pos32(tail)
-                let c32 = ring_pos32(claim)
-                if !ring_state_valid(h32, t32)
-                    || !ring_can_push(h32, t32)
-                    || !ring_mpsc_can_claim(h32, t32, c32)
-                {
-                    return KernelErr.RingFull
-                }
-                if claim != tail {
-                    return KernelErr.WouldBlock
-                }
-                let next_cur = ring_cursor_next(tail)
-                if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), tail, next_cur) {
-                    let slot = ring_slot_raw(t32).as(Int)
-                    arena.store(ring_payload0_word(ring_off, slot), w0)
-                    arena.store(ring_payload1_word(ring_off, slot), w1)
-                    if arena.cas_acq_rel(ring_hdr_word(ring_off, 1), tail, next_cur) {
-                        return KernelErr.Ok
-                    } else {
-                        return KernelErr.WouldBlock
-                    }
+                discard ring_next_pos(ring_pos32(claim))
+                let next_claim = ring_cursor_next(claim)
+                if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), claim, next_claim) {
+                    claimed = claim
+                    break
                 }
             }
             tries = tries + 1
         }
-        KernelErr.WouldBlock
+        out_ticket = claimed
+        RingReservation { ring = ring_off, ticket = claimed }
     }
 
-    // Peeks the oldest unread payload word (`which == 0` -> w0, `which == 1` -> w1) before `pop_advance`.
+    // Phase 2 (Linear MPSC Write): consumes `RingReservation`, writes `(w0, w1)`, returns `WrittenReservation`.
+    @mem.consume
     @mem.no_heap
-    pub fn peek(self, ring_off Int, which Int) UInt64 {
-        if !ring_base_ok(ring_off) {
-            return 0u64
-        }
+    pub fn mpsc_write(
+        self,
+        ring_off RingBase,
+        res RingReservation,
+        ticket RingTicket,
+        w0 UInt64,
+        w1 UInt64,
+    ) WrittenReservation {
         let arena = self.arena()
-        let head = arena.load_acq(ring_hdr_word(ring_off, 0))
-        let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
-        if !ring_ht_ordered(head, tail) {
-            return 0u64
+        let raw_t = ticket.raw()
+        let slot = ring_slot_raw(ring_pos32(raw_t)).as(Int)
+        arena.store(ring_payload0_word(ring_off, slot), w0)
+        arena.store(ring_payload1_word(ring_off, slot), w1)
+        WrittenReservation { ring = ring_off, ticket = raw_t }
+    }
+
+    // Phase 3 (Linear Non-Blocking Ordered Publish): borrows `inout tok WrittenReservation` so on
+    // `WouldBlock` the token stays live and callers are statically forced (`E0821`) to retry or resolve.
+    @mem.no_heap
+    pub fn mpsc_try_publish(
+        self,
+        ring_off RingBase,
+        inout tok WrittenReservation,
+        ticket RingTicket,
+    ) KernelErr {
+        self.mpsc_publish_step_raw(ring_off, ticket)
+    }
+
+    // Bounded-retry terminal consumer: retries on `WouldBlock` and consumes `tok` on every exit path.
+    @mem.consume
+    @mem.no_heap
+    pub fn mpsc_publish_retry(
+        self,
+        ring_off RingBase,
+        tok WrittenReservation,
+        ticket RingTicket,
+        max_tries Int,
+    ) KernelErr
+        requires max_tries > 0 && max_tries <= 64
+    {
+        var err = KernelErr.WouldBlock
+        var i Int = 0
+        while i < max_tries && err == KernelErr.WouldBlock
+            invariant i >= 0 && i <= max_tries
+            decreases max_tries - i
+        {
+            err = self.mpsc_publish_step_raw(ring_off, ticket)
+            i = i + 1
         }
-        let h32 = ring_pos32(head)
-        let t32 = ring_pos32(tail)
-        if !ring_state_valid(h32, t32) || !ring_can_pop(h32, t32) {
-            return 0u64
-        }
-        let slot = ring_slot_raw(h32).as(Int)
-        if which == 0 {
-            arena.load(ring_payload0_word(ring_off, slot))
+        if err == KernelErr.Ok {
+            tok.finish_published(err)
         } else {
-            arena.load(ring_payload1_word(ring_off, slot))
+            tok.abort_unpublished(err)
         }
-    }
-
-    // Consumes one entry from `ring_off` by Release-storing monotonic 64-bit `head = head + 1`.
-    @mem.no_heap
-    pub fn pop_advance(self, ring_off Int) KernelErr {
-        if !ring_base_ok(ring_off) {
-            return KernelErr.InvalidSlot
-        }
-        let arena = self.arena()
-        let head = arena.load_acq(ring_hdr_word(ring_off, 0))
-        let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
-        if !ring_ht_ordered(head, tail) || head >= tail || head >= RING_CURSOR_MAX {
-            return KernelErr.RingEmpty
-        }
-        let h32 = ring_pos32(head)
-        let t32 = ring_pos32(tail)
-        if !ring_state_valid(h32, t32) || !ring_can_pop(h32, t32) {
-            return KernelErr.RingEmpty
-        }
-        let next_h = ring_cursor_next(head)
-        arena.store_rel(ring_hdr_word(ring_off, 0), next_h)
-        KernelErr.Ok
-    }
-
-    // Zero-copy lossless io_uring-style SQ -> CQ completion stub: peeks `(tag, arg)` from `RING_SQ_OFF`,
-    // atomically publishes `(tag, arg ^ 0x5A5A)` into `RING_CQ_OFF` FIRST, and ONLY pops `RING_SQ_OFF`
-    // after `push` succeeds (`RingFull` / `WouldBlock` leaves SQ 100% untouched!).
-    @mem.no_heap
-    pub fn process_sq_to_cq_one(self) KernelErr {
-        let arena = self.arena()
-        let sq_h = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 0))
-        let sq_t = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 1))
-        if !ring_ht_ordered(sq_h, sq_t) {
-            return KernelErr.RingEmpty
-        }
-        let sq_h32 = ring_pos32(sq_h)
-        let sq_t32 = ring_pos32(sq_t)
-        if !ring_state_valid(sq_h32, sq_t32) || !ring_can_pop(sq_h32, sq_t32) {
-            return KernelErr.RingEmpty
-        }
-        let tag = self.peek(RING_SQ_OFF, 0)
-        let arg = self.peek(RING_SQ_OFF, 1)
-        let push_err = self.push(RING_CQ_OFF, tag, arg ^ 0x5A5Au64)
-        if push_err.tag() != KernelErr.Ok.tag() {
-            return push_err
-        }
-        self.pop_advance(RING_SQ_OFF)
+        err
     }
 }

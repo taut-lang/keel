@@ -619,30 +619,34 @@ def NO_TID : Int := 4294967295
 def NO_EP : Int := 4294967295
 abbrev CSpace := Int
 abbrev SharedRingArena := Int
-def RomAssetId := { value : Int // (value < 4) }
+def RomAssetId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
 abbrev SchedCtxTable := Int
 abbrev PhysAddr := Int
 abbrev VirtAddr := Int
-def MmioAddr := { value : Int // (value ≤ ARCH_CANONICAL_ADDR_MAX) }
-def Mcu32Addr := { value : Int // (value ≤ ARCH_MCU32_ADDR_MAX) }
-def ByteLen := { value : Int // (value ≤ ARCH_CANONICAL_ADDR_MAX) }
+def MmioAddr := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
+def Mcu32Addr := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_MCU32_ADDR_MAX)) }
+def ByteLen := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
 def AddrOffset := { value : Int // ((value ≥ ARCH_ADDR_OFFSET_MIN) ∧ (value ≤ ARCH_ADDR_OFFSET_MAX)) }
-def Ppn := { value : Int // (value ≤ ARCH_PPN_MAX) }
-def Mcu32Ppn := { value : Int // (value ≤ ARCH_MCU32_PPN_MAX) }
+def Ppn := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_PPN_MAX)) }
+def Mcu32Ppn := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_MCU32_PPN_MAX)) }
 abbrev KernelArena := Int
 abbrev BootInfoPtr := Int
 abbrev TrapFramePtr := Int
-def CapId := { value : Int // (value < 64) }
+def CapId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 64)) }
 def CapSlot := { value : Int // ((value ≥ 0) ∧ (value < 64)) }
 def FrameIdx := { value : Int // ((value ≥ 0) ∧ (value < 256)) }
-def TaskId := { value : Int // (value < 16) }
-def EndpointId := { value : Int // (value < 16) }
-def Asid := { value : Int // (value ≤ 65535) }
-def SchedCtxId := { value : Int // (value < 16) }
-def RingIdx := { value : Int // (value ≤ 9223372036854775776) }
-def RingSlot := { value : Int // (value < 16) }
-def IrqNum := { value : Int // (value < 256) }
-def MmioUart := { value : Int // (value ≤ ARCH_CANONICAL_ADDR_MAX) }
+def TaskId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
+def EndpointId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
+def Asid := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 65535)) }
+def SchedCtxId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
+def RingIdx := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 9223372036854775776)) }
+def RingSlot := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
+def RingTicket := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 9223372036854775776)) }
+def RingBase := { value : Int // ((value = 632) ∨ (value = 668)) }
+def RingHdrField := { value : Int // ((value ≥ 0) ∧ (value < 4)) }
+def RingSlotIdx := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
+def IrqNum := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 256)) }
+def MmioUart := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
 abbrev FrameAllocator := Int
 abbrev IpcTable := Int
 
@@ -721,6 +725,7 @@ inductive KernelErr where
   | BudgetExhausted
   | RingFull
   | RingEmpty
+  | RingEnqueuedCqFull
   deriving Inhabited, DecidableEq
 open KernelErr
 
@@ -777,6 +782,16 @@ structure Span (T : Type) where
   len : Int
 def Span.inv (T : Type) (self : (Span T)) : Prop :=
   (self.len ≥ 0)
+
+structure RingReservation where
+  ring : Int
+  ticket : Int
+  deriving Inhabited
+
+structure WrittenReservation where
+  ring : Int
+  ticket : Int
+  deriving Inhabited
 
 structure BootInfoAbi where
   kmem_base : Int
@@ -1275,17 +1290,17 @@ def TaskState_name (self : TaskState) : String :=
   (match self with | TaskState.Free => "Free" | TaskState.Ready => "Ready" | TaskState.Running => "Running" | TaskState.BlockedSend => "BlockedSend" | TaskState.BlockedRecv => "BlockedRecv" | TaskState.Dead => "Dead")
 
 def KernelErr_tag (self : KernelErr) : Int :=
-  (match self with | KernelErr.Ok => 0 | KernelErr.OutOfMemory => 1 | KernelErr.InvalidCap => 2 | KernelErr.PermDenied => 3 | KernelErr.InvalidSlot => 4 | KernelErr.DoubleFree => 5 | KernelErr.WxViolation => 6 | KernelErr.Unaligned => 7 | KernelErr.WouldBlock => 8 | KernelErr.InvalidTask => 9 | KernelErr.InvalidSyscall => 10 | KernelErr.BadUserPtr => 11 | KernelErr.InvalidPath => 12 | KernelErr.NotFound => 13 | KernelErr.LineTooLong => 14 | KernelErr.BudgetExhausted => 15 | KernelErr.RingFull => 16 | KernelErr.RingEmpty => 17)
+  (match self with | KernelErr.Ok => 0 | KernelErr.OutOfMemory => 1 | KernelErr.InvalidCap => 2 | KernelErr.PermDenied => 3 | KernelErr.InvalidSlot => 4 | KernelErr.DoubleFree => 5 | KernelErr.WxViolation => 6 | KernelErr.Unaligned => 7 | KernelErr.WouldBlock => 8 | KernelErr.InvalidTask => 9 | KernelErr.InvalidSyscall => 10 | KernelErr.BadUserPtr => 11 | KernelErr.InvalidPath => 12 | KernelErr.NotFound => 13 | KernelErr.LineTooLong => 14 | KernelErr.BudgetExhausted => 15 | KernelErr.RingFull => 16 | KernelErr.RingEmpty => 17 | KernelErr.RingEnqueuedCqFull => 18)
 
--- Taut Obligation: KernelErr_tag::ensures_0 [ensures] sha256=0918998e198328d7
-theorem taut_obl_KernelErr_tag_ensures_0 (self : KernelErr) : (let result := (KernelErr_tag self); ((result ≥ 0) ∧ (result ≤ 17))) := by
+-- Taut Obligation: KernelErr_tag::ensures_0 [ensures] sha256=31f96d913c3a8bf1
+theorem taut_obl_KernelErr_tag_ensures_0 (self : KernelErr) : (let result := (KernelErr_tag self); ((result ≥ 0) ∧ (result ≤ 18))) := by
   cases self <;> decide
 
 def KernelErr_from_tag (v : Int) : (Option KernelErr) :=
-  (match v with | 0 => (Option.some KernelErr.Ok) | 1 => (Option.some KernelErr.OutOfMemory) | 2 => (Option.some KernelErr.InvalidCap) | 3 => (Option.some KernelErr.PermDenied) | 4 => (Option.some KernelErr.InvalidSlot) | 5 => (Option.some KernelErr.DoubleFree) | 6 => (Option.some KernelErr.WxViolation) | 7 => (Option.some KernelErr.Unaligned) | 8 => (Option.some KernelErr.WouldBlock) | 9 => (Option.some KernelErr.InvalidTask) | 10 => (Option.some KernelErr.InvalidSyscall) | 11 => (Option.some KernelErr.BadUserPtr) | 12 => (Option.some KernelErr.InvalidPath) | 13 => (Option.some KernelErr.NotFound) | 14 => (Option.some KernelErr.LineTooLong) | 15 => (Option.some KernelErr.BudgetExhausted) | 16 => (Option.some KernelErr.RingFull) | 17 => (Option.some KernelErr.RingEmpty) | _ => Option.none)
+  (match v with | 0 => (Option.some KernelErr.Ok) | 1 => (Option.some KernelErr.OutOfMemory) | 2 => (Option.some KernelErr.InvalidCap) | 3 => (Option.some KernelErr.PermDenied) | 4 => (Option.some KernelErr.InvalidSlot) | 5 => (Option.some KernelErr.DoubleFree) | 6 => (Option.some KernelErr.WxViolation) | 7 => (Option.some KernelErr.Unaligned) | 8 => (Option.some KernelErr.WouldBlock) | 9 => (Option.some KernelErr.InvalidTask) | 10 => (Option.some KernelErr.InvalidSyscall) | 11 => (Option.some KernelErr.BadUserPtr) | 12 => (Option.some KernelErr.InvalidPath) | 13 => (Option.some KernelErr.NotFound) | 14 => (Option.some KernelErr.LineTooLong) | 15 => (Option.some KernelErr.BudgetExhausted) | 16 => (Option.some KernelErr.RingFull) | 17 => (Option.some KernelErr.RingEmpty) | 18 => (Option.some KernelErr.RingEnqueuedCqFull) | _ => Option.none)
 
 def KernelErr_name (self : KernelErr) : String :=
-  (match self with | KernelErr.Ok => "Ok" | KernelErr.OutOfMemory => "OutOfMemory" | KernelErr.InvalidCap => "InvalidCap" | KernelErr.PermDenied => "PermDenied" | KernelErr.InvalidSlot => "InvalidSlot" | KernelErr.DoubleFree => "DoubleFree" | KernelErr.WxViolation => "WxViolation" | KernelErr.Unaligned => "Unaligned" | KernelErr.WouldBlock => "WouldBlock" | KernelErr.InvalidTask => "InvalidTask" | KernelErr.InvalidSyscall => "InvalidSyscall" | KernelErr.BadUserPtr => "BadUserPtr" | KernelErr.InvalidPath => "InvalidPath" | KernelErr.NotFound => "NotFound" | KernelErr.LineTooLong => "LineTooLong" | KernelErr.BudgetExhausted => "BudgetExhausted" | KernelErr.RingFull => "RingFull" | KernelErr.RingEmpty => "RingEmpty")
+  (match self with | KernelErr.Ok => "Ok" | KernelErr.OutOfMemory => "OutOfMemory" | KernelErr.InvalidCap => "InvalidCap" | KernelErr.PermDenied => "PermDenied" | KernelErr.InvalidSlot => "InvalidSlot" | KernelErr.DoubleFree => "DoubleFree" | KernelErr.WxViolation => "WxViolation" | KernelErr.Unaligned => "Unaligned" | KernelErr.WouldBlock => "WouldBlock" | KernelErr.InvalidTask => "InvalidTask" | KernelErr.InvalidSyscall => "InvalidSyscall" | KernelErr.BadUserPtr => "BadUserPtr" | KernelErr.InvalidPath => "InvalidPath" | KernelErr.NotFound => "NotFound" | KernelErr.LineTooLong => "LineTooLong" | KernelErr.BudgetExhausted => "BudgetExhausted" | KernelErr.RingFull => "RingFull" | KernelErr.RingEmpty => "RingEmpty" | KernelErr.RingEnqueuedCqFull => "RingEnqueuedCqFull")
 
 def ArchTrapKind_tag (self : ArchTrapKind) : Int :=
   (match self with | ArchTrapKind.Syscall => 0 | ArchTrapKind.PageFault => 1 | ArchTrapKind.AccessFault => 2 | ArchTrapKind.IllegalInst => 3 | ArchTrapKind.Interrupt => 4 | ArchTrapKind.HardFault => 5 | ArchTrapKind.Other => 6)
@@ -1555,9 +1570,9 @@ theorem taut_obl_ring_cursor_next_ensures_0 (cursor : Int) (h_req_0 : (cursor < 
 def RingIdx_slot (self : Int) : Int :=
   (ring_slot_raw self)
 
--- Taut Obligation: RingIdx_slot::ensures_0 [ensures] sha256=c3f2e6914e1b8f0c
+-- Taut Obligation: RingIdx_slot::ensures_0 [ensures] sha256=8df9923045f672d5
 def taut_obl_prop_RingIdx_slot_ensures_0 : Prop :=
-  ∀ (self : Int) (h_alias_self : (self ≤ 9223372036854775776)), (let result := (RingIdx_slot self); (result < 16))
+  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ 9223372036854775776))), (let result := (RingIdx_slot self); (result < 16))
 
 def RingIdx_slot_typed (self : Int) : Int :=
   (ring_slot_raw self)
@@ -1577,14 +1592,14 @@ def ring_cursors_ordered (head : Int) (tail : Int) (claim : Int) : Bool :=
 def ring_classify_publish_snapshot (head : Int) (tail : Int) (claim : Int) (head2 : Int) (claimed_ticket : Int) : Int :=
   (if (claimed_ticket ≥ RING_CURSOR_MAX) then 3 else (if (head2 ≠ head) then 2 else (if (¬ (ring_cursors_ordered head tail claim)) then 3 else (if ((claimed_ticket ≥ claim) ∨ (claimed_ticket < tail)) then 3 else (if (tail ≠ claimed_ticket) then 1 else 0)))))
 
-def ring_base_ok (ring_off : Int) : Bool :=
-  ((ring_off == RING_SQ_OFF) || (ring_off == RING_CQ_OFF))
+def ring_submit_classify (push_err : KernelErr) (proc_err : KernelErr) : KernelErr :=
+  (if (push_err ≠ KernelErr.Ok) then (if (push_err = KernelErr.RingEnqueuedCqFull) then KernelErr.RingFull else push_err) else (if (proc_err = KernelErr.Ok) then KernelErr.Ok else KernelErr.RingEnqueuedCqFull))
 
 def ring_hdr_word (ring_off : Int) (field : Int) : Int :=
   (ring_off + field)
 
--- Taut Obligation: ring_hdr_word::ensures_0 [ensures] sha256=90ebc238f34194ed
-theorem taut_obl_ring_hdr_word_ensures_0 (ring_off : Int) (field : Int) (h_req_0 : ((ring_off = 632) ∨ (ring_off = 668))) (h_req_1 : ((field ≥ 0) ∧ (field < 4))) : (let result := (ring_hdr_word ring_off field); ((result ≥ 632) ∧ (result < 704))) := by
+-- Taut Obligation: ring_hdr_word::ensures_0 [ensures] sha256=b6317749deda7e6c
+theorem taut_obl_ring_hdr_word_ensures_0 (ring_off : Int) (field : Int) (h_alias_ring_off : ((ring_off = 632) ∨ (ring_off = 668))) (h_alias_field : ((field ≥ 0) ∧ (field < 4))) : (let result := (ring_hdr_word ring_off field); ((result ≥ 632) ∧ (result < 704))) := by
   dsimp only [ring_hdr_word]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
@@ -1592,8 +1607,8 @@ theorem taut_obl_ring_hdr_word_ensures_0 (ring_off : Int) (field : Int) (h_req_0
 def ring_payload0_word (ring_off : Int) (slot : Int) : Int :=
   ((ring_off + 4) + slot)
 
--- Taut Obligation: ring_payload0_word::ensures_0 [ensures] sha256=3157e1096fcda8f1
-theorem taut_obl_ring_payload0_word_ensures_0 (ring_off : Int) (slot : Int) (h_req_0 : ((ring_off = 632) ∨ (ring_off = 668))) (h_req_1 : ((slot ≥ 0) ∧ (slot < 16))) : (let result := (ring_payload0_word ring_off slot); ((result ≥ 632) ∧ (result < 704))) := by
+-- Taut Obligation: ring_payload0_word::ensures_0 [ensures] sha256=3b9790529aee8e9c
+theorem taut_obl_ring_payload0_word_ensures_0 (ring_off : Int) (slot : Int) (h_alias_ring_off : ((ring_off = 632) ∨ (ring_off = 668))) (h_alias_slot : ((slot ≥ 0) ∧ (slot < 16))) : (let result := (ring_payload0_word ring_off slot); ((result ≥ 632) ∧ (result < 704))) := by
   dsimp only [ring_payload0_word]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
@@ -1601,14 +1616,28 @@ theorem taut_obl_ring_payload0_word_ensures_0 (ring_off : Int) (slot : Int) (h_r
 def ring_payload1_word (ring_off : Int) (slot : Int) : Int :=
   ((ring_off + 20) + slot)
 
--- Taut Obligation: ring_payload1_word::ensures_0 [ensures] sha256=5b885b64e2cefb92
-theorem taut_obl_ring_payload1_word_ensures_0 (ring_off : Int) (slot : Int) (h_req_0 : ((ring_off = 632) ∨ (ring_off = 668))) (h_req_1 : ((slot ≥ 0) ∧ (slot < 16))) : (let result := (ring_payload1_word ring_off slot); ((result ≥ 632) ∧ (result < 704))) := by
+-- Taut Obligation: ring_payload1_word::ensures_0 [ensures] sha256=37e3808a9e7f64bd
+theorem taut_obl_ring_payload1_word_ensures_0 (ring_off : Int) (slot : Int) (h_alias_ring_off : ((ring_off = 632) ∨ (ring_off = 668))) (h_alias_slot : ((slot ≥ 0) ∧ (slot < 16))) : (let result := (ring_payload1_word ring_off slot); ((result ≥ 632) ∧ (result < 704))) := by
   dsimp only [ring_payload1_word]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ring_ht_ordered (head : Int) (tail : Int) : Bool :=
   (((decide (head ≤ tail)) && (decide (tail ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16))))
+
+def ring_claim_ready (head : Int) (tail : Int) (claim : Int) : Bool :=
+  (let h32 := (ring_pos32 head); let t32 := (ring_pos32 tail); let c32 := (ring_pos32 claim); (((((((ring_cursors_ordered head tail claim) && (decide (claim < RING_CURSOR_MAX))) && (decide (tail < RING_CURSOR_MAX))) && (decide (claim < (head + 16)))) && (ring_state_valid h32 t32)) && (ring_can_push h32 t32)) && (ring_mpsc_can_claim h32 t32 c32)))
+
+-- Taut Obligation: ring_claim_ready::ensures_0 [ensures] sha256=c346a0f585412333
+def taut_obl_prop_ring_claim_ready_ensures_0 : Prop :=
+  ∀ (head : Int) (tail : Int) (claim : Int), (let result := (ring_claim_ready head tail claim); ((¬ result) ∨ ((claim < RING_CURSOR_MAX) ∧ (tail < RING_CURSOR_MAX))))
+
+def ring_pop_ready (head : Int) (tail : Int) : Bool :=
+  (let h32 := (ring_pos32 head); let t32 := (ring_pos32 tail); (((((ring_ht_ordered head tail) && (decide (head < tail))) && (decide (head < RING_CURSOR_MAX))) && (ring_state_valid h32 t32)) && (ring_can_pop h32 t32)))
+
+-- Taut Obligation: ring_pop_ready::ensures_0 [ensures] sha256=e55e00a71dd599ce
+def taut_obl_prop_ring_pop_ready_ensures_0 : Prop :=
+  ∀ (head : Int) (tail : Int), (let result := (ring_pop_ready head tail); ((¬ result) ∨ ((head < tail) ∧ (head < RING_CURSOR_MAX))))
 
 def SharedRingArena_from_arena (arena : Int) : Int :=
   arena
@@ -1695,12 +1724,12 @@ def romfs_checksum_step (acc : Int) (b : Int) : Int :=
 def RomAssetId_data_len (self : Int) : Int :=
   (romfs_entry_data_len self)
 
--- Taut Obligation: RomAssetId_data_len::ensures_0 [ensures] sha256=7474c0f3a00df9ca
-theorem taut_obl_RomAssetId_data_len_ensures_0 (self : Int) (h_alias_self : (self < 4)) : (let result := (RomAssetId_data_len self); (result = (romfs_entry_data_len self))) := by
+-- Taut Obligation: RomAssetId_data_len::ensures_0 [ensures] sha256=702ee06ac1fbe560
+theorem taut_obl_RomAssetId_data_len_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self < 4))) : (let result := (RomAssetId_data_len self); (result = (romfs_entry_data_len self))) := by
   first | rfl | (dsimp only [RomAssetId_data_len]; rfl)
 
--- Taut Obligation: RomAssetId_data_len::ensures_1 [ensures] sha256=c7b8a61b8dd43892
-theorem taut_obl_RomAssetId_data_len_ensures_1 (self : Int) (h_alias_self : (self < 4)) : (let result := (RomAssetId_data_len self); ((result ≥ 11) ∧ (result ≤ 19))) := by
+-- Taut Obligation: RomAssetId_data_len::ensures_1 [ensures] sha256=c074e731d649815b
+theorem taut_obl_RomAssetId_data_len_ensures_1 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self < 4))) : (let result := (RomAssetId_data_len self); ((result ≥ 11) ∧ (result ≤ 19))) := by
   dsimp only [RomAssetId_data_len, romfs_entry_data_len]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
@@ -1708,12 +1737,12 @@ theorem taut_obl_RomAssetId_data_len_ensures_1 (self : Int) (h_alias_self : (sel
 def RomAssetId_name_len (self : Int) : Int :=
   (romfs_entry_name_len self)
 
--- Taut Obligation: RomAssetId_name_len::ensures_0 [ensures] sha256=5b070dbe4ecd34f2
-theorem taut_obl_RomAssetId_name_len_ensures_0 (self : Int) (h_alias_self : (self < 4)) : (let result := (RomAssetId_name_len self); (result = (romfs_entry_name_len self))) := by
+-- Taut Obligation: RomAssetId_name_len::ensures_0 [ensures] sha256=def680ca8121bbf1
+theorem taut_obl_RomAssetId_name_len_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self < 4))) : (let result := (RomAssetId_name_len self); (result = (romfs_entry_name_len self))) := by
   first | rfl | (dsimp only [RomAssetId_name_len]; rfl)
 
--- Taut Obligation: RomAssetId_name_len::ensures_1 [ensures] sha256=02e9f5021840ef1e
-theorem taut_obl_RomAssetId_name_len_ensures_1 (self : Int) (h_alias_self : (self < 4)) : (let result := (RomAssetId_name_len self); ((result ≥ 3) ∧ (result ≤ 6))) := by
+-- Taut Obligation: RomAssetId_name_len::ensures_1 [ensures] sha256=ed6dfa44f0171544
+theorem taut_obl_RomAssetId_name_len_ensures_1 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self < 4))) : (let result := (RomAssetId_name_len self); ((result ≥ 3) ∧ (result ≤ 6))) := by
   dsimp only [RomAssetId_name_len, romfs_entry_name_len]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
@@ -1869,26 +1898,26 @@ theorem taut_obl_VirtAddr_as_u64_ensures_0 (self : Int) : (let result := (VirtAd
 def Ppn_to_phys (self : Int) : Int :=
   (tautShl (tautBand self ARCH_PPN_MAX) PAGE_SHIFT)
 
--- Taut Obligation: Ppn_to_phys::ensures_0 [ensures] sha256=e7e56c2d47be48d2
+-- Taut Obligation: Ppn_to_phys::ensures_0 [ensures] sha256=81cbb15595d39fe4
 def taut_obl_prop_Ppn_to_phys_ensures_0 : Prop :=
-  ∀ (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)), (let result := (Ppn_to_phys self); ((tautBand result PAGE_MASK) = 0))
+  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautBand result PAGE_MASK) = 0))
 
--- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=43b7d09c1b0ec25f
+-- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=689da432b2bc1e7d
 def taut_obl_prop_Ppn_to_phys_ensures_1 : Prop :=
-  ∀ (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)), (let result := (Ppn_to_phys self); ((tautUshr result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
+  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautUshr result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
 
 def Ppn_fits_mcu32 (self : Int) : Bool :=
   (decide (self ≤ ARCH_MCU32_PPN_MAX))
 
--- Taut Obligation: Ppn_fits_mcu32::ensures_0 [ensures] sha256=dde34c8cc5426ac4
-theorem taut_obl_Ppn_fits_mcu32_ensures_0 (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)) : (let result := (Ppn_fits_mcu32 self); (result = (decide (self ≤ ARCH_MCU32_PPN_MAX)))) := by
+-- Taut Obligation: Ppn_fits_mcu32::ensures_0 [ensures] sha256=686682c0164f3dfb
+theorem taut_obl_Ppn_fits_mcu32_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))) : (let result := (Ppn_fits_mcu32 self); (result = (decide (self ≤ ARCH_MCU32_PPN_MAX)))) := by
   first | rfl | (dsimp only [Ppn_fits_mcu32]; rfl)
 
 def Ppn_as_u64 (self : Int) : Int :=
   self
 
--- Taut Obligation: Ppn_as_u64::ensures_0 [ensures] sha256=8d94efe4a8730308
-theorem taut_obl_Ppn_as_u64_ensures_0 (self : Int) (h_alias_self : (self ≤ ARCH_PPN_MAX)) : (let result := (Ppn_as_u64 self); (result = self)) := by
+-- Taut Obligation: Ppn_as_u64::ensures_0 [ensures] sha256=3efe2667e50f73ef
+theorem taut_obl_Ppn_as_u64_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))) : (let result := (Ppn_as_u64 self); (result = self)) := by
   first | rfl | (dsimp only [Ppn_as_u64]; rfl)
 
 def MmioAddr_fits_mcu32 (self : Int) : Bool :=
@@ -1897,8 +1926,8 @@ def MmioAddr_fits_mcu32 (self : Int) : Bool :=
 def MmioAddr_offset (self : Int) (delta : Int) : Int :=
   (self + delta)
 
--- Taut Obligation: MmioAddr_offset::ensures_0 [ensures] sha256=b8ef9576b4b38c46
-theorem taut_obl_MmioAddr_offset_ensures_0 (self : Int) (delta : Int) (h_alias_self : (self ≤ ARCH_CANONICAL_ADDR_MAX)) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result = (self + delta))) := by
+-- Taut Obligation: MmioAddr_offset::ensures_0 [ensures] sha256=7fe9bb42c9f488f0
+theorem taut_obl_MmioAddr_offset_ensures_0 (self : Int) (delta : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_CANONICAL_ADDR_MAX))) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result = (self + delta))) := by
   dsimp only [MmioAddr_offset, ARCH_CANONICAL_ADDR_MAX]
   try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
@@ -2943,6 +2972,9 @@ def RingIdx_try_from (v : Int) : (Option Int) :=
 
 def RingSlot_try_from (v : Int) : (Option Int) :=
   (if (v < 16) then (Option.some v) else Option.none)
+
+def RingTicket_try_from (v : Int) : (Option Int) :=
+  (if (v < 9223372036854775776) then (Option.some v) else Option.none)
 
 def IrqNum_try_from (v : Int) : (Option Int) :=
   (if (v < 256) then (Option.some v) else Option.none)
