@@ -11,7 +11,7 @@ import std.verify
 // requires non-zero bounded `len <= max_cap`, zero 48-bit VA wrap, and containment in `[u_lo, u_hi)`.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_copy_user_bounds_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_copy_user_bounds_sound")
 pub pure fn copy_user_bounds_ok(ptr UInt64, len UInt64, max_cap UInt64, u_lo UInt64, u_hi UInt64) Bool
     ensures !result || (len <= max_cap && user_buf_in_range(ptr, len, u_lo, u_hi))
 {

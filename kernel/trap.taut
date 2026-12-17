@@ -19,7 +19,7 @@ import std.verify
 // strictly require a non-zero capability right owned by the calling task (KEEL-02)!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_needed_right_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_syscall_needed_right_sound")
 pub pure fn syscall_needed_right(op UInt64) UInt64
     ensures result == 0u64 || result == 1u64 || result == 2u64
     || result == 8u64 || result == 16u64 || result == 32u64
@@ -49,7 +49,7 @@ pub pure fn syscall_needed_right(op UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_cap_gate_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_syscall_cap_gate_sound")
 pub pure fn syscall_cap_allowed(op UInt64, cap_valid Bool, cap_rights UInt64) Bool
     ensures !result || (syscall_needed_right(op) == 0u64)
     || (cap_valid && cap_has_rights(cap_rights, syscall_needed_right(op)))
@@ -66,7 +66,7 @@ pub pure fn syscall_cap_allowed(op UInt64, cap_valid Bool, cap_rights UInt64) Bo
 // capability holding `RIGHT_GRANT` (8) — zero ambient shutdown authority!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_syscall_halt_gate_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_syscall_halt_gate_sound")
 pub pure fn syscall_halt_allowed(cap_valid Bool, cap_kind UInt8, cap_rights UInt64) Bool
     ensures !result || (cap_valid && cap_kind == 7u8 && ((cap_rights & 8u64) == 8u64))
 {
@@ -77,7 +77,7 @@ pub pure fn syscall_halt_allowed(cap_valid Bool, cap_kind UInt8, cap_rights UInt
 // `TRAP_RET_EXIT_TAG` (`SYS_EXIT`) and `TRAP_RET_FAULT_TAG` NEVER authorize machine halt!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_trap_ret_is_machine_halt_exclusive")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_trap_ret_is_machine_halt_exclusive")
 pub pure fn trap_ret_is_machine_halt(ret UInt64) Bool
     ensures result == (((ret & TRAP_RET_HALT_TAG) != 0u64) && ((ret & TRAP_RET_EXIT_TAG) == 0u64) && ((ret & TRAP_RET_FAULT_TAG) == 0u64))
 {
@@ -204,7 +204,7 @@ pub enum ConsoleByteAction {
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_discharge_console_line_classify_byte_ensures_0")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_console_line_classify_byte_ensures_0")
 pub pure fn console_line_classify_byte(
     cur_len UInt64,
     max_len UInt64,

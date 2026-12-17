@@ -10,7 +10,7 @@ pub type CSpace = MutPtr[UInt64]
 // Strict capability rights attenuation: derived child can NEVER gain a bit absent from parent.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_attenuate_monotonic")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cap_attenuate_monotonic")
 pub pure fn cap_attenuate_rights(parent UInt64, requested UInt64) UInt64
     ensures (result & (~parent)) == 0u64
     ensures (result & (~63u64)) == 0u64
@@ -20,7 +20,7 @@ pub pure fn cap_attenuate_rights(parent UInt64, requested UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_has_rights")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cap_has_rights")
 pub pure fn cap_has_rights(held UInt64, needed UInt64) Bool
     ensures result == ((held & needed) == needed)
 {
@@ -29,7 +29,7 @@ pub pure fn cap_has_rights(held UInt64, needed UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_pack_unpack_valid")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cap_pack_unpack_valid")
 pub pure fn cap_pack_meta(valid Bool, kind UInt8, rights UInt64) UInt64 {
     let v UInt64 = if valid { 1u64 } else { 0u64 }
     let k UInt64 = kind.as(UInt64) & 255u64
@@ -83,7 +83,7 @@ pub pure fn cap_link_parent(link UInt64) UInt64 {
 // or revocation strictly requires `slot_owner == caller_tid` within `[0, MAX_TASKS)`.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_cap_owner_scoped_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cap_owner_scoped_sound")
 pub pure fn cap_owner_matches(slot_owner UInt64, caller_tid UInt64) Bool
     ensures result == (slot_owner < 16u64 && slot_owner == caller_tid)
 {

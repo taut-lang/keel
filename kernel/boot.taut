@@ -366,7 +366,7 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
 // KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_user_exit_action_no_unauth_halt")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_user_exit_action_no_unauth_halt")
 pub pure fn classify_user_exit_action(ret UInt64) UInt64
     ensures trap_ret_is_machine_halt(ret) || result == KEEL_RET_PARK
 {
@@ -386,7 +386,7 @@ pub pure fn classify_user_exit_action(ret UInt64) UInt64
 // `classify_user_exit_action` so a synchronous fault or unexpected exit NEVER powers off the machine.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_exit_probe_action_never_powers_off")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_exit_probe_action_never_powers_off")
 pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
     ensures result == 0u64 || result == KEEL_RET_PARK
     ensures ((ret & TRAP_RET_FAULT_TAG) == 0u64) || result == KEEL_RET_PARK

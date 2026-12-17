@@ -49,7 +49,7 @@ pub enum IpcReplyDecision {
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_rr_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_rr_bounds")
 pub pure fn sched_advance_rr(cur Int, count Int) Int
     requires count > 0 && count <= 16 && cur >= 0 && cur < count
     ensures result >= 0 && result < count
@@ -63,7 +63,7 @@ pub pure fn sched_advance_rr(cur Int, count Int) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_checksum_deterministic")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_checksum_deterministic")
 pub pure fn ipc_msg_checksum(m0 UInt64, m1 UInt64, m2 UInt64, m3 UInt64) UInt64 {
     let s01 = wrapping { m0 + (m1 * 31u64) }
     let s23 = wrapping { (m2 * 131u64) + (m3 * 1009u64) }
@@ -74,7 +74,7 @@ pub pure fn ipc_msg_checksum(m0 UInt64, m1 UInt64, m2 UInt64, m3 UInt64) UInt64 
 // (`pending_ep == NO_EP`) may initiate an IPC operation — enforces at most 1 pending op per TCB!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_task_can_initiate_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_task_can_initiate_sound")
 pub pure fn ipc_task_can_initiate(task_state UInt8, pending_ep UInt64) Bool
     ensures result == ((task_state == 1u8 || task_state == 2u8) && pending_ep == NO_EP)
 {
@@ -86,7 +86,7 @@ pub pure fn ipc_task_can_initiate(task_state UInt8, pending_ep UInt64) Bool
 // AND `ep_id` is in `EP_SEND_WAIT` pointing back to `target_tid`!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_reply_ep_match_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_reply_ep_match_sound")
 pub pure fn ipc_reply_endpoint_matches(
     target_state UInt8,
     target_pend_ep UInt64,
@@ -111,7 +111,7 @@ pub pure fn ipc_reply_endpoint_matches(
 // P1-03: Determines whether an endpoint holds a stale waiter/sender reference to a terminating task.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_ep_matches_terminated_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_ep_matches_terminated_sound")
 pub pure fn ipc_endpoint_matches_terminated_task(
     ep_state UInt64,
     ep_waiter_tid UInt64,
@@ -128,7 +128,7 @@ pub pure fn ipc_endpoint_matches_terminated_task(
 // Single-source pure Send transition classifier shared by `IpcTable.send_with_cap` & ModelCheck.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_send_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_send_sound")
 pub pure fn ipc_decide_send(
     sender_state UInt8,
     sender_pend_ep UInt64,
@@ -172,7 +172,7 @@ ensures result != IpcSendDecision.BufferInEndpoint
 // Single-source pure Recv transition classifier shared by `IpcTable.recv_with_cap` & ModelCheck.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_recv_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_recv_sound")
 pub pure fn ipc_decide_recv(
     recv_state UInt8,
     recv_pend_ep UInt64,
@@ -214,7 +214,7 @@ ensures result != IpcRecvDecision.ParkBlockedRecv
 // Single-source pure Reply transition classifier shared by `IpcTable.reply` & ModelCheck.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_reply_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ipc_decide_reply_sound")
 pub pure fn ipc_decide_reply(
     caller_state UInt8,
     caller_pend_ep UInt64,

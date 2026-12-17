@@ -23,7 +23,7 @@ pub type SharedRingArena = MutPtr[UInt64]
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_slot_in_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_slot_in_bounds")
 pub pure fn ring_slot_raw(pos UInt64) UInt64
     ensures result < 16u64
 {
@@ -33,7 +33,7 @@ pub pure fn ring_slot_raw(pos UInt64) UInt64
 // Overflow-free exact 32-bit modular successor `(pos + 1) mod 2^32` (`0xFFFFFFFF -> 0`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_next_pos_wrap")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_next_pos_wrap")
 pub pure fn ring_next_pos(pos UInt64) UInt64
     requires pos <= 0xFFFFFFFFu64
     ensures result <= 0xFFFFFFFFu64
@@ -50,7 +50,7 @@ pub pure fn ring_next_pos(pos UInt64) UInt64
 // Overflow-free wrap-safe 32-bit modular occupancy `(tail - head) mod 2^32`, clamped to `17`.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_count_wrap_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_count_wrap_conservation")
 pub pure fn ring_count_raw(head UInt64, tail UInt64) UInt64
     ensures result <= 17u64
 {
@@ -72,7 +72,7 @@ pub pure fn ring_count_raw(head UInt64, tail UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_state_valid_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_state_valid_sound")
 pub pure fn ring_state_valid(head UInt64, tail UInt64) Bool
     ensures result == (head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) <= 16u64)
 {
@@ -81,7 +81,7 @@ pub pure fn ring_state_valid(head UInt64, tail UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_full_rejects_push")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_full_rejects_push")
 pub pure fn ring_can_push(head UInt64, tail UInt64) Bool
     ensures result == (head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) < 16u64)
 {
@@ -90,7 +90,7 @@ pub pure fn ring_can_push(head UInt64, tail UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_empty_rejects_pop")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_empty_rejects_pop")
 pub pure fn ring_can_pop(head UInt64, tail UInt64) Bool
     ensures result == (head <= RING_POS_MAX && tail <= RING_POS_MAX && ring_count_raw(head, tail) > 0u64 && ring_count_raw(head, tail) <= 16u64)
 {
@@ -100,7 +100,7 @@ pub pure fn ring_can_pop(head UInt64, tail UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_mpsc_claim_disjoint")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_mpsc_claim_disjoint")
 pub pure fn ring_mpsc_can_claim(head UInt64, tail UInt64, claim_tail UInt64) Bool
     ensures result == (head <= RING_POS_MAX
     && tail <= RING_POS_MAX
@@ -129,7 +129,7 @@ pub pure fn ring_gen32(cursor UInt64) UInt64 {
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_cursor_next_bounded")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_cursor_next_bounded")
 pub pure fn ring_cursor_next(cursor UInt64) UInt64
     requires cursor < 0x7FFFFFFFFFFFFFE0u64
     ensures result <= 0x7FFFFFFFFFFFFFE0u64 && result == (cursor + 1u64)
@@ -174,7 +174,7 @@ impl RingIdx {
 // Pure snapshot classifier for MPSC publication (`0=Ready, 1=WouldBlock, 2=RetryTorn, 3=InvalidSlot`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_publish_torn_snapshot_retries")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_publish_torn_snapshot_retries")
 pub pure fn ring_classify_publish_snapshot(
     head UInt64,
     tail UInt64,
@@ -202,7 +202,7 @@ pub pure fn ring_classify_publish_snapshot(
 // (`push_err == Ok && proc_err != Ok` -> `RingEnqueuedCqFull`) and full SQ->CQ completion (`Ok`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_submit_observation_sufficient")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_submit_observation_sufficient")
 pub pure fn ring_submit_classify(push_err KernelErr, proc_err KernelErr) KernelErr {
     if push_err != KernelErr.Ok {
         if push_err == KernelErr.RingEnqueuedCqFull {
@@ -258,7 +258,7 @@ pure fn ring_cursors_ordered(head UInt64, tail UInt64, claim UInt64) Bool {
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
 pub pure fn ring_ticket_slot(ticket UInt64) Int
     ensures result >= 0 && result < 16
 {
@@ -267,7 +267,7 @@ pub pure fn ring_ticket_slot(ticket UInt64) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
 pub pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
     ensures !result || (claim < RING_CURSOR_MAX && tail < RING_CURSOR_MAX)
 {
@@ -286,7 +286,7 @@ pub pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
 // Pure snapshot classifier for MPSC claim CAS (`0=ReadyToCas, 1=RingFull, 2=RetryTorn`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
 pub pure fn ring_claim_snapshot_classify(
     head UInt64,
     tail UInt64,
@@ -307,7 +307,7 @@ pub pure fn ring_claim_snapshot_classify(
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_consumer_linearizable")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_consumer_linearizable")
 pub pure fn ring_pop_ready(head UInt64, tail UInt64) Bool
     ensures !result || (head < tail && head < RING_CURSOR_MAX)
 {

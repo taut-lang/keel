@@ -16,7 +16,7 @@ pub const SHELL_MAX_LINE_LEN UInt64 = 128u64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_path_len_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ramfs_path_len_bounds")
 pub pure fn ramfs_path_len_ok(path_len UInt64) Bool
     ensures !result || (path_len >= 2u64 && path_len <= 64u64)
 {
@@ -27,7 +27,7 @@ pub pure fn ramfs_path_len_ok(path_len UInt64) Bool
 // Rejects NUL, whitespace, control characters, backslash `\`, and high bytes!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_byte_allowed_no_ctrl")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ramfs_byte_allowed_no_ctrl")
 pub pure fn ramfs_byte_allowed(b UInt8) Bool
     ensures !result || (b != 0u8 && b != 92u8 && b >= 45u8 && b <= 122u8)
 {
@@ -43,7 +43,7 @@ pub pure fn ramfs_byte_allowed(b UInt8) Bool
 // or `/.` single-dot / dot-segment normalization bypass (KEEL-06).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_step_rejects_dotdot")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ramfs_step_rejects_dotdot")
 pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
     ensures !result || (ramfs_byte_allowed(cur)
     && (idx != 0u64 || cur == 47u8)
@@ -62,7 +62,7 @@ pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
 // guarantees any sliced command or argument `[start, start + slice_len)` stays strictly `<= line_len <= 128`!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_shell_clamp_line_len_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_shell_clamp_line_len_safe")
 pub pure fn shell_clamp_line_len(raw_len UInt64) UInt64
     ensures result <= 128u64 && result <= raw_len
 {
@@ -75,7 +75,7 @@ pub pure fn shell_clamp_line_len(raw_len UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_shell_slice_in_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_shell_slice_in_bounds")
 pub pure fn shell_slice_in_bounds(start UInt64, slice_len UInt64, line_len UInt64) Bool
     ensures !result
     || (line_len <= 128u64 && start <= line_len && slice_len <= line_len && (start + slice_len) <= line_len)
@@ -103,7 +103,7 @@ pub pure fn ramfs_entry_name(idx Int) Ptr[UInt8]
 }
 
 @mem.no_heap
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ramfs_entry_name_len_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ramfs_entry_name_len_bounds")
 pub pure fn ramfs_entry_name_len(idx Int) UInt64
     requires idx >= 0 && idx < 4
     ensures result >= 9u64 && result <= 16u64

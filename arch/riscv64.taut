@@ -119,7 +119,7 @@ pub const RV64_SIFIVE_FINISHER_FAIL UInt32 = 0x3333u32
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn0_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn0_bounds")
 pub pure fn sv39_vpn0_raw(va UInt64) UInt64
     ensures result <= 511u64
 {
@@ -128,7 +128,7 @@ pub pure fn sv39_vpn0_raw(va UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn1_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn1_bounds")
 pub pure fn sv39_vpn1_raw(va UInt64) UInt64
     ensures result <= 511u64
 {
@@ -137,7 +137,7 @@ pub pure fn sv39_vpn1_raw(va UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn2_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_vpn2_bounds")
 pub pure fn sv39_vpn2_raw(va UInt64) UInt64
     ensures result <= 511u64
 {
@@ -153,7 +153,7 @@ pub const SV39_PA_MAX UInt64 = 0x00FFFFFFFFFFFFFFu64
 // Non-leaf Sv39 branch descriptor pointing to next-level 4 KiB table (`V=1, R=W=X=0`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_branch_nonleaf")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_branch_nonleaf")
 pub pure fn sv39_make_branch_raw(next_table_pa UInt64) UInt64
     requires (next_table_pa & 4095u64) == 0u64
     requires next_table_pa <= SV39_PA_MAX
@@ -169,7 +169,7 @@ pub pure fn sv39_make_branch_raw(next_table_pa UInt64) UInt64
 // Requires `ppn <= SV39_PPN_MAX` and `r || x` so V=1 leaf entries NEVER truncate PPN or collapse into branches!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_make_leaf_wx")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_make_leaf_wx")
 pub pure fn sv39_make_leaf_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
     requires ppn <= SV39_PPN_MAX
     requires !(w && x)
@@ -197,7 +197,7 @@ pub pure fn sv39_make_leaf_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt6
 // Register-packed `: N` `Sv39Pte` bitfield constructor proved W^X + exact PPN + valid leaf by L1 QF_BV SMT & Lean 4!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_record_raw_eq_leaf")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_record_raw_eq_leaf")
 pub pure fn sv39_pte_record_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
     requires ppn <= SV39_PPN_MAX
     requires !(w && x)
@@ -235,7 +235,7 @@ pub pure fn sv39_pte_record_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt
 // P2-05 + Sv39 §4.4.1: Valid leaf predicate: V=1, non-empty RWX, not reserved W=1,R=0, AND reserved bits [63:54] == 0.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_valid_leaf_check")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_valid_leaf_check")
 pub pure fn sv39_raw_is_valid_leaf(raw UInt64) Bool
     ensures result
 == (((raw & 1u64) == 1u64)
@@ -252,7 +252,7 @@ pub pure fn sv39_raw_is_valid_leaf(raw UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_wx_check")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sv39_raw_wx_check")
 pub pure fn sv39_raw_is_wx_safe(raw UInt64) Bool
     ensures result == (((raw & 4u64) == 0u64) || ((raw & 8u64) == 0u64))
 {
@@ -321,7 +321,7 @@ impl Sv39Pte {
 // Encodes `satp` CSR for Sv39 (MODE=8) with 4 KiB-aligned 56-bit `root_pt_pa` and 16-bit `asid`.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_satp_sv39_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_satp_sv39_sound")
 pub pure fn rv64_satp_make_sv39(root_pt_pa UInt64, asid UInt64) UInt64
     requires (root_pt_pa & 4095u64) == 0u64
     requires root_pt_pa <= SV39_PA_MAX
@@ -372,7 +372,7 @@ impl Rv64Satp {
 // `FS=00` (FP disabled, KEEL-07), `SPIE=0`, and `SIE=0`.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_sstatus_user_entry_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_sstatus_user_entry_safe")
 pub pure fn rv64_sstatus_user_entry(cur UInt64) UInt64
     ensures (result & RV64_SSTATUS_USER_CLEAR_MASK) == 0u64
 {
@@ -383,7 +383,7 @@ pub pure fn rv64_sstatus_user_entry(cur UInt64) UInt64
 // guarantees `SPP=0` (never returns to S-mode), `SUM=0`, and `FS=00`!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_sstatus_return_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_sstatus_return_safe")
 pub pure fn rv64_sstatus_sanitize_return(saved UInt64) UInt64
     ensures (result & RV64_SSTATUS_RET_CLEAR_MASK) == 0u64
 {
@@ -401,7 +401,7 @@ pub pure fn rv64_sstatus_user_safe(raw UInt64) Bool
 // Computes M-mode -> S-mode `mstatus` transition value (`MPP=01` S-mode, `FS=00`, `MIE=0`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_mstatus_smode_drop_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_mstatus_smode_drop_safe")
 pub pure fn rv64_mstatus_drop_to_smode(cur UInt64) UInt64
     ensures ((result >> 11u64) & 3u64) == 1u64
     ensures (result & RV64_MSTATUS_FS_MASK) == 0u64
@@ -414,7 +414,7 @@ pub pure fn rv64_mstatus_drop_to_smode(cur UInt64) UInt64
 // Formally verified RV64 `scause` decoder (replaces raw magic constants in trap dispatch).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_scause_decode_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_scause_decode_sound")
 pub pure fn rv64_scause_decode(scause UInt64) ArchTrapKind
     ensures (result == ArchTrapKind.Syscall) == (scause == RV64_SCAUSE_ECALL_U)
     ensures (result == ArchTrapKind.Interrupt) == ((scause >> 63u64) != 0u64)
@@ -457,7 +457,7 @@ pub pure fn rv64_pc_step_for_cause(scause UInt64) UInt64
 // Verified RV64 PMP entry builder (enforces W^X and forbids reserved R=0, W=1).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv64_pmp_cfg_wx_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_pmp_cfg_wx_safe")
 pub pure fn rv64_pmp_make_wx_cfg(r Bool, w Bool, x Bool, napot Bool, locked Bool) UInt64
     requires !(w && x)
     requires !(w && !r)
