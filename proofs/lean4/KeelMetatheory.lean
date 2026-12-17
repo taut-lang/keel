@@ -5159,3 +5159,2243 @@ theorem keel_ring_submit_observation_sufficient (s1 s2 : RingSubmitState)
   · apply Bool.eq_iff_iff.mpr
     simp only [Bool.and_eq_true, beq_iff_eq]
     exact hcq_iff
+
+-- ============================================================================
+-- 20. Phase 3D.2 Deliverable 1 — `FrameAllocator` End-to-End Concrete-Memory
+--     Refinement (`kernel/frame.taut`: `KernelArena` words `[0..1024)` -> `frameStep`)
+-- ============================================================================
+
+-- 20.1 Exact-Type Discharges & Pin Theorems for New `kernel/frame.taut` Helpers
+
+theorem keel_discharge_frame_init_validate_ensures_0 :
+    boot.taut_obl_prop_frame_init_validate_ensures_0 := by
+  intro base_phys total
+  dsimp only [boot.frame_init_validate]
+  by_cases h1 : total ≤ 0 ∨ total > 256
+  · simp [h1]
+  · simp only [h1, ite_false]
+    by_cases h2 : ¬ boot.is_page_aligned base_phys = true
+    · simp [h2]
+    · simp only [h2, ite_false]
+      by_cases h3 : ¬ boot.frame_range_valid base_phys total = true
+      · simp [h3]
+      · simp only [h3, ite_false]
+        right
+        have hal : boot.is_page_aligned base_phys = true := by
+          cases hc : boot.is_page_aligned base_phys <;> simp_all
+        have hrv : boot.frame_range_valid base_phys total = true := by
+          cases hc : boot.frame_range_valid base_phys total <;> simp_all
+        exact ⟨⟨⟨by omega, by omega⟩, hal⟩, hrv⟩
+
+theorem keel_discharge_a64_frame_init_validate_ensures_0 :
+    boot_a64.taut_obl_prop_frame_init_validate_ensures_0 := by
+  intro base_phys total
+  dsimp only [boot_a64.frame_init_validate]
+  by_cases h1 : total ≤ 0 ∨ total > 256
+  · simp [h1]
+  · simp only [h1, ite_false]
+    by_cases h2 : ¬ boot_a64.is_page_aligned base_phys = true
+    · simp [h2]
+    · simp only [h2, ite_false]
+      by_cases h3 : ¬ boot_a64.frame_range_valid base_phys total = true
+      · simp [h3]
+      · simp only [h3, ite_false]
+        right
+        have hal : boot_a64.is_page_aligned base_phys = true := by
+          cases hc : boot_a64.is_page_aligned base_phys <;> simp_all
+        have hrv : boot_a64.frame_range_valid base_phys total = true := by
+          cases hc : boot_a64.frame_range_valid base_phys total <;> simp_all
+        exact ⟨⟨⟨by omega, by omega⟩, hal⟩, hrv⟩
+
+-- Pinned to `kernel/frame.taut::frame_clamp_count`
+theorem keel_frame_clamp_count_sound (raw : Int) :
+    frame_clamp_count raw ≤ 256 ∧
+    frame_clamp_count raw ≤ raw ∧
+    (0 ≤ raw → raw ≤ 256 → frame_clamp_count raw = raw) := by
+  dsimp only [frame_clamp_count]
+  refine ⟨?_, ?_, ?_⟩
+  · split <;> omega
+  · split <;> omega
+  · intro _ hle
+    have hng : ¬ raw > 256 := by omega
+    simp [hng]
+
+-- Pinned to `kernel/frame.taut::frame_bitmap_arena_off`
+theorem keel_frame_bitmap_arena_off_bounds (idx : Int) (h : idx ≥ 0 ∧ idx < 256) :
+    frame_bitmap_arena_off idx ≥ 4 ∧
+    frame_bitmap_arena_off idx < 8 ∧
+    frame_bitmap_arena_off idx = FRAME_OFF_BITMAP + frame_word_idx idx := by
+  have hb := taut_obl_frame_bitmap_arena_off_ensures_0 idx h
+  have heq := taut_obl_frame_bitmap_arena_off_ensures_1 idx h
+  exact ⟨hb.1, hb.2, heq⟩
+
+-- 20.2 Concrete `KernelArena` Memory Model, Abstraction `frameAlpha` & Concrete Transitions
+
+-- Concrete 1024-word `.bss` `KernelArena` word memory (`kmem : Int → Int`):
+--   word 0 (`FRAME_OFF_BASE_PHYS`) = base_phys
+--   word 1 (`FRAME_OFF_TOTAL`)     = total (1..=256)
+--   word 2 (`FRAME_OFF_FREE`)      = free count
+--   word 3 (`FRAME_OFF_USED`)      = used count
+--   words 4..7 (`FRAME_OFF_BITMAP + 0..3`) = 4 × UInt64 bitmap words (256 frames)
+--   words 8..1023 = other kernel subsystems (CSpace, Tasks, Endpoints, SchedCtx, SharedRing)
+abbrev ConcreteFrameMem := Int → Int
+
+def frameAlpha (m : ConcreteFrameMem) : FrameBitmapState :=
+  { total := (frame_clamp_count (m FRAME_OFF_TOTAL)).toNat,
+    free  := frame_clamp_count (m FRAME_OFF_FREE),
+    used  := frame_clamp_count (m FRAME_OFF_USED),
+    words := fun j => m (FRAME_OFF_BITMAP + (j.val : Int)) }
+
+def ConcreteFrameInv (m : ConcreteFrameMem) : Prop :=
+  let base_phys := m FRAME_OFF_BASE_PHYS
+  let total := m FRAME_OFF_TOTAL
+  let free_n := m FRAME_OFF_FREE
+  let used_n := m FRAME_OFF_USED
+  let words : Fin 4 → Int := fun j => m (FRAME_OFF_BITMAP + (j.val : Int))
+  frame_range_valid base_phys total = true ∧
+  0 < total ∧ total ≤ 256 ∧
+  0 ≤ free_n ∧ free_n ≤ 256 ∧
+  0 ≤ used_n ∧ used_n ≤ 256 ∧
+  free_n + used_n = total ∧
+  used_n = (bitmapPopcount words total.toNat : Int) ∧
+  (∀ i, total.toNat ≤ i → i < 256 → bitmapGet words i = false)
+
+-- Exact production-driven concrete `FrameAllocator.init` transition over `KernelArena`.
+def concreteFrameInit (m : ConcreteFrameMem) (base_phys total : Int) :
+    ConcreteFrameMem × KernelErr :=
+  let err := frame_init_validate base_phys total
+  if err = KernelErr.Ok then
+    (fun off => frame_arena_init_word base_phys total off (m off), KernelErr.Ok)
+  else
+    (m, err)
+
+-- Exact production-driven concrete scan (`while idx < total { if frame_alloc_can_take(...) return idx }`).
+def concreteScanFree (total free_n used_n w0 w1 w2 w3 : Int) : Nat → Option Nat
+  | 0 => none
+  | n + 1 =>
+      match concreteScanFree total free_n used_n w0 w1 w2 w3 n with
+      | some k => some k
+      | none =>
+          if frame_alloc_can_take total free_n used_n w0 w1 w2 w3 (n : Int) = true then
+            some n
+          else
+            none
+
+-- Exact production-driven concrete `FrameAllocator.alloc` transition over `KernelArena`.
+def concreteFrameAlloc (m : ConcreteFrameMem) : ConcreteFrameMem × Option Nat :=
+  let total := frame_clamp_count (m FRAME_OFF_TOTAL)
+  let free_n := frame_clamp_count (m FRAME_OFF_FREE)
+  let used_n := frame_clamp_count (m FRAME_OFF_USED)
+  if total ≤ 0 ∨ free_n ≤ 0 ∨ used_n < 0 ∨ frame_conservation_ok free_n used_n total = false then
+    (m, none)
+  else
+    let w0 := m FRAME_OFF_BITMAP
+    let w1 := m (FRAME_OFF_BITMAP + 1)
+    let w2 := m (FRAME_OFF_BITMAP + 2)
+    let w3 := m (FRAME_OFF_BITMAP + 3)
+    match concreteScanFree total free_n used_n w0 w1 w2 w3 total.toNat with
+    | some idx =>
+        (fun off => frame_arena_alloc_word total free_n used_n w0 w1 w2 w3 (idx : Int) off (m off),
+         some idx)
+    | none => (m, none)
+
+-- Exact production-driven concrete `FrameAllocator.free` transition over `KernelArena`.
+def concreteFrameFree (m : ConcreteFrameMem) (idx : Int) : ConcreteFrameMem × KernelErr :=
+  let total := frame_clamp_count (m FRAME_OFF_TOTAL)
+  let free_n := frame_clamp_count (m FRAME_OFF_FREE)
+  let used_n := frame_clamp_count (m FRAME_OFF_USED)
+  if total ≤ 0 ∨ idx < 0 ∨ idx ≥ total then
+    (m, KernelErr.InvalidSlot)
+  else
+    let w0 := m FRAME_OFF_BITMAP
+    let w1 := m (FRAME_OFF_BITMAP + 1)
+    let w2 := m (FRAME_OFF_BITMAP + 2)
+    let w3 := m (FRAME_OFF_BITMAP + 3)
+    if frame_free_can_release total free_n used_n w0 w1 w2 w3 idx = false then
+      (m, KernelErr.DoubleFree)
+    else
+      (fun off => frame_arena_free_word total free_n used_n w0 w1 w2 w3 idx off (m off),
+       KernelErr.Ok)
+
+def concreteFrameStep (m : ConcreteFrameMem) (op : FrameOp) : ConcreteFrameMem × Bool :=
+  match op with
+  | FrameOp.alloc =>
+      let (m', res) := concreteFrameAlloc m
+      (m', res.isSome)
+  | FrameOp.free idx =>
+      let (m', err) := concreteFrameFree m (idx : Int)
+      (m', err == KernelErr.Ok)
+
+def concreteFrameRun (m : ConcreteFrameMem) : List FrameOp → ConcreteFrameMem
+  | [] => m
+  | op :: rest => concreteFrameRun (concreteFrameStep m op).1 rest
+
+-- 20.3 Supporting Popcount, Scan Equivalence & Abstraction Lemmas
+
+private theorem bitmapGet_zero_words (i : Nat) :
+    bitmapGet (fun _ => 0) i = false := by
+  dsimp only [bitmapGet]
+  split
+  · dsimp only [frame_bitmap_is_allocated, frame_bitmap_read_word, frame_bit_is_set]
+    have hz : ∀ w : Int, (if w = 0 then (0 : Int) else if w = 1 then 0 else if w = 2 then 0 else 0) = 0 := by
+      intro w; repeat (first | split | rfl)
+    rw [hz]
+    have hband : tautBand 0 (tautShl 1 (frame_bit_pos (i : Int))) = 0 := by
+      rw [tautBand_zero_iff]
+      simp
+    simp [hband]
+  · rfl
+
+private theorem bitmapPopcount_zero (n : Nat) :
+    bitmapPopcount (fun _ => 0) n = 0 := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    dsimp only [bitmapPopcount]
+    rw [ih, bitmapGet_zero_words k]
+    rfl
+
+private theorem bitmapPopcount_le (words : Fin 4 → Int) (n : Nat) :
+    bitmapPopcount words n ≤ n := by
+  induction n with
+  | zero => simp [bitmapPopcount]
+  | succ m ih =>
+    dsimp only [bitmapPopcount]
+    cases bitmapGet words m <;> simp <;> omega
+
+private theorem bitmapPopcount_eq_iff_all_true (words : Fin 4 → Int) (n : Nat) :
+    bitmapPopcount words n = n ↔ (∀ k, k < n → bitmapGet words k = true) := by
+  induction n with
+  | zero =>
+    constructor
+    · intro _ k hk; omega
+    · intro _; rfl
+  | succ m ih =>
+    dsimp only [bitmapPopcount]
+    have hle := bitmapPopcount_le words m
+    constructor
+    · intro heq k hk
+      cases hb : bitmapGet words m with
+      | true =>
+        rw [hb] at heq
+        simp only [ite_true] at heq
+        have hall := ih.mp (by omega)
+        by_cases hkm : k < m
+        · exact hall k hkm
+        · have : k = m := by omega
+          subst this; exact hb
+      | false =>
+        rw [hb] at heq
+        simp only [Bool.false_eq_true, ite_false] at heq
+        omega
+    · intro hall
+      have hm : bitmapGet words m = true := hall m (by omega)
+      have hrest : bitmapPopcount words m = m := ih.mpr (fun k hk => hall k (by omega))
+      rw [hm, hrest]
+      simp
+
+private theorem findFirstFree_isSome_iff (words : Fin 4 → Int) (n : Nat) :
+    (∃ idx, findFirstFree words n = some idx) ↔ (∃ k, k < n ∧ bitmapGet words k = false) := by
+  have hspec := findFirstFree_spec words n
+  cases h : findFirstFree words n with
+  | some idx =>
+    rw [h] at hspec
+    constructor
+    · intro _; exact ⟨idx, hspec.1, hspec.2⟩
+    · intro _; exact ⟨idx, rfl⟩
+  | none =>
+    rw [h] at hspec
+    constructor
+    · rintro ⟨idx, hne⟩; cases hne
+    · rintro ⟨k, hk, hfalse⟩
+      have htrue := hspec k hk
+      rw [hfalse] at htrue
+      exact Bool.noConfusion htrue
+
+private theorem findFirstFree_isSome_iff_popcount_lt (words : Fin 4 → Int) (n : Nat) :
+    (∃ idx, findFirstFree words n = some idx) ↔ bitmapPopcount words n < n := by
+  rw [findFirstFree_isSome_iff]
+  have hle := bitmapPopcount_le words n
+  constructor
+  · rintro ⟨k, hk, hfalse⟩
+    apply Classical.byContradiction
+    intro hge
+    have heq : bitmapPopcount words n = n := by omega
+    have htrue := (bitmapPopcount_eq_iff_all_true words n).mp heq k hk
+    rw [hfalse] at htrue
+    exact Bool.noConfusion htrue
+  · intro hlt
+    apply Classical.byContradiction
+    intro hnone
+    have hall : ∀ k, k < n → bitmapGet words k = true := by
+      intro k hk
+      cases hb : bitmapGet words k with
+      | true => rfl
+      | false => exfalso; exact hnone ⟨k, hk, hb⟩
+    have heq := (bitmapPopcount_eq_iff_all_true words n).mpr hall
+    omega
+
+private theorem findFirstFree_minimal (words : Fin 4 → Int) (n idx : Nat)
+    (h : findFirstFree words n = some idx) :
+    ∀ j, j < idx → bitmapGet words j = true := by
+  induction n with
+  | zero =>
+    dsimp only [findFirstFree] at h
+    cases h
+  | succ m ih =>
+    dsimp only [findFirstFree] at h
+    cases hf : findFirstFree words m with
+    | some k =>
+      rw [hf] at h
+      have hkeq : k = idx := Option.some.inj h
+      subst hkeq
+      exact ih hf
+    | none =>
+      rw [hf] at h
+      have hspec := findFirstFree_spec words m
+      rw [hf] at hspec
+      cases hb : bitmapGet words m with
+      | true =>
+        rw [hb] at h; simp at h
+      | false =>
+        rw [hb] at h; simp at h
+        subst h
+        exact hspec
+
+private theorem frame_alloc_can_take_eq_not_bitmapGet
+    (total free_n used_n : Int) (words : Fin 4 → Int) (idx : Nat)
+    (htot : 0 < total ∧ total ≤ 256)
+    (hfree : 0 < free_n ∧ free_n ≤ 256)
+    (hused : 0 ≤ used_n ∧ used_n ≤ 256)
+    (hcons : free_n + used_n = total)
+    (hidx : idx < total.toNat) :
+    frame_alloc_can_take total free_n used_n (words 0) (words 1) (words 2) (words 3) (idx : Int) =
+      !(bitmapGet words idx) := by
+  dsimp only [frame_alloc_can_take, frame_conservation_ok, bitmapGet]
+  have hcons_b : ((free_n + used_n == total) = true) := by simp [hcons]
+  have hidx256 : idx < 256 := by omega
+  have hnotbad :
+      ¬((((((((total ≤ 0 ∨ total > 256) ∨ (idx : Int) < 0) ∨ (idx : Int) ≥ total) ∨ free_n ≤ 0) ∨
+        free_n > 256) ∨ used_n < 0) ∨ used_n > 256) ∨ ¬((free_n + used_n == total) = true)) := by
+    intro hbad
+    rcases hbad with (((((((h | h) | h) | h) | h) | h) | h) | h) | h
+    · omega
+    · omega
+    · omega
+    · omega
+    · omega
+    · omega
+    · omega
+    · omega
+    · exact h hcons_b
+  simp only [hnotbad, ite_false, hidx256, ite_true]
+
+private theorem concreteScanFree_eq_findFirstFree
+    (total free_n used_n : Int) (words : Fin 4 → Int) (n : Nat)
+    (htot : 0 < total ∧ total ≤ 256)
+    (hfree : 0 < free_n ∧ free_n ≤ 256)
+    (hused : 0 ≤ used_n ∧ used_n ≤ 256)
+    (hcons : free_n + used_n = total)
+    (hn : n ≤ total.toNat) :
+    concreteScanFree total free_n used_n (words 0) (words 1) (words 2) (words 3) n =
+      findFirstFree words n := by
+  induction n with
+  | zero => rfl
+  | succ m ih =>
+    dsimp only [concreteScanFree, findFirstFree]
+    rw [ih (by omega)]
+    cases findFirstFree words m with
+    | some k => rfl
+    | none =>
+      rw [frame_alloc_can_take_eq_not_bitmapGet total free_n used_n words m htot hfree hused hcons (by omega)]
+      cases bitmapGet words m <;> rfl
+
+private theorem frameAlpha_inv_fields (m : ConcreteFrameMem) (hinv : ConcreteFrameInv m) :
+    ((frameAlpha m).total : Int) = m FRAME_OFF_TOTAL ∧
+    (frameAlpha m).free = m FRAME_OFF_FREE ∧
+    (frameAlpha m).used = m FRAME_OFF_USED ∧
+    (frameAlpha m).words = (fun j => m (FRAME_OFF_BITMAP + (j.val : Int))) := by
+  rcases hinv with ⟨_, ht0, ht256, hf0, hf256, hu0, hu256, _, _, _⟩
+  have hct := (keel_frame_clamp_count_sound (m FRAME_OFF_TOTAL)).2.2 (by omega) ht256
+  have hcf := (keel_frame_clamp_count_sound (m FRAME_OFF_FREE)).2.2 hf0 hf256
+  have hcu := (keel_frame_clamp_count_sound (m FRAME_OFF_USED)).2.2 hu0 hu256
+  dsimp only [frameAlpha]
+  rw [hct, hcf, hcu]
+  refine ⟨by omega, rfl, rfl, rfl⟩
+
+private theorem frame_arena_alloc_word_eq_bitmapSet
+    (m : ConcreteFrameMem) (idx : Nat) (_hinv : ConcreteFrameInv m)
+    (htake : frame_alloc_can_take (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+        (idx : Int) = true)
+    (j : Fin 4) :
+    frame_arena_alloc_word (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+        (idx : Int) (FRAME_OFF_BITMAP + (j.val : Int)) (m (FRAME_OFF_BITMAP + (j.val : Int))) =
+      bitmapSetWord (fun k => m (FRAME_OFF_BITMAP + (k.val : Int))) idx
+        (by have hs := frame_alloc_can_take_sound _ _ _ _ _ _ _ _ htake; omega) j := by
+  have hs := frame_alloc_can_take_sound _ _ _ _ _ _ _ _ htake
+  have hidx256 : idx < 256 := by omega
+  dsimp only [frame_arena_alloc_word, FRAME_OFF_FREE, FRAME_OFF_USED, FRAME_OFF_BITMAP, frame_bitmap_arena_off]
+  have hne_free : ¬((4 + (j.val : Int)) = 2) := by omega
+  have hne_used : ¬((4 + (j.val : Int)) = 3) := by omega
+  simp only [hne_free, hne_used, ite_false]
+  rw [bitmapSetWord_eq_ite _ idx hidx256 j]
+  simp only [frame_word_idx_nat idx]
+  by_cases hj : j = ⟨idx / 64, by omega⟩
+  · subst hj
+    simp only [ite_true]
+    dsimp only [frame_bitmap_next_word_after_alloc]
+    rw [frame_word_idx_nat idx]
+    have hread : frame_bitmap_read_word (m 4) (m (4 + 1)) (m (4 + 2)) (m (4 + 3)) ((idx / 64 : Nat) : Int) =
+        m (4 + ((idx / 64 : Nat) : Int)) := by
+      have hq : idx / 64 = 0 ∨ idx / 64 = 1 ∨ idx / 64 = 2 ∨ idx / 64 = 3 := by omega
+      rcases hq with hq | hq | hq | hq <;> simp [hq, frame_bitmap_read_word]
+    rw [hread]
+    simp
+  · have hne : ¬((4 + (j.val : Int)) = 4 + ((idx / 64 : Nat) : Int)) := by
+      intro heq; apply hj; exact Fin.ext (by dsimp; omega)
+    rw [ite_eq_right hne, ite_eq_right hj]
+
+private theorem frame_arena_free_word_eq_bitmapClear
+    (m : ConcreteFrameMem) (idx : Nat) (_hinv : ConcreteFrameInv m)
+    (hrel : frame_free_can_release (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+        (idx : Int) = true)
+    (j : Fin 4) :
+    frame_arena_free_word (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+        (idx : Int) (FRAME_OFF_BITMAP + (j.val : Int)) (m (FRAME_OFF_BITMAP + (j.val : Int))) =
+      bitmapClearWord (fun k => m (FRAME_OFF_BITMAP + (k.val : Int))) idx
+        (by have hs := frame_free_can_release_sound _ _ _ _ _ _ _ _ hrel; omega) j := by
+  have hs := frame_free_can_release_sound _ _ _ _ _ _ _ _ hrel
+  have hidx256 : idx < 256 := by omega
+  dsimp only [frame_arena_free_word, FRAME_OFF_FREE, FRAME_OFF_USED, FRAME_OFF_BITMAP, frame_bitmap_arena_off]
+  have hne_free : ¬((4 + (j.val : Int)) = 2) := by omega
+  have hne_used : ¬((4 + (j.val : Int)) = 3) := by omega
+  simp only [hne_free, hne_used, ite_false]
+  rw [bitmapClearWord_eq_ite _ idx hidx256 j]
+  simp only [frame_word_idx_nat idx]
+  by_cases hj : j = ⟨idx / 64, by omega⟩
+  · subst hj
+    simp only [ite_true]
+    dsimp only [frame_bitmap_next_word_after_free]
+    rw [frame_word_idx_nat idx]
+    have hread : frame_bitmap_read_word (m 4) (m (4 + 1)) (m (4 + 2)) (m (4 + 3)) ((idx / 64 : Nat) : Int) =
+        m (4 + ((idx / 64 : Nat) : Int)) := by
+      have hq : idx / 64 = 0 ∨ idx / 64 = 1 ∨ idx / 64 = 2 ∨ idx / 64 = 3 := by omega
+      rcases hq with hq | hq | hq | hq <;> simp [hq, frame_bitmap_read_word]
+    rw [hread]
+    simp
+  · have hne : ¬((4 + (j.val : Int)) = 4 + ((idx / 64 : Nat) : Int)) := by
+      intro heq; apply hj; exact Fin.ext (by dsimp; omega)
+    rw [ite_eq_right hne, ite_eq_right hj]
+
+-- 20.4 Concrete-to-Abstract Refinement Theorems (`init`, `alloc`, `free`, `trace`)
+
+-- Pinned to `kernel/frame.taut::frame_init_validate` & `frame_arena_init_word`:
+-- Concrete `FrameAllocator.init` establishes `ConcreteFrameInv`, refines the empty abstract
+-- `FrameBitmapState`, leaves `kmem[8..1024)` strictly untouched, and performs zero mutation on error!
+theorem keel_frame_init_refines (m : ConcreteFrameMem) (base_phys total : Int) :
+    (frame_init_validate base_phys total = KernelErr.Ok →
+      let (m', err) := concreteFrameInit m base_phys total
+      err = KernelErr.Ok ∧
+      ConcreteFrameInv m' ∧
+      frameAlpha m' = { total := total.toNat, free := total, used := 0, words := fun _ => 0 } ∧
+      (∀ off, (off < 0 ∨ off ≥ 8) → m' off = m off)) ∧
+    (frame_init_validate base_phys total ≠ KernelErr.Ok →
+      (concreteFrameInit m base_phys total).1 = m) := by
+  constructor
+  · intro hok
+    have hval := keel_discharge_frame_init_validate_ensures_0 base_phys total
+    have hprops : ((total > 0 ∧ total ≤ 256) ∧ is_page_aligned base_phys = true) ∧
+        frame_range_valid base_phys total = true := by
+      rcases hval with hne | hp
+      · exact False.elim (hne hok)
+      · exact hp
+    simp only [concreteFrameInit, hok, ite_true]
+    have hm_base : frame_arena_init_word base_phys total FRAME_OFF_BASE_PHYS (m FRAME_OFF_BASE_PHYS) = base_phys := by
+      dsimp only [frame_arena_init_word, FRAME_OFF_BASE_PHYS]; rfl
+    have hm_tot : frame_arena_init_word base_phys total FRAME_OFF_TOTAL (m FRAME_OFF_TOTAL) = total := by
+      dsimp only [frame_arena_init_word, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL]; rfl
+    have hm_free : frame_arena_init_word base_phys total FRAME_OFF_FREE (m FRAME_OFF_FREE) = total := by
+      dsimp only [frame_arena_init_word, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL, FRAME_OFF_FREE]; rfl
+    have hm_used : frame_arena_init_word base_phys total FRAME_OFF_USED (m FRAME_OFF_USED) = 0 := by
+      dsimp only [frame_arena_init_word, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL, FRAME_OFF_FREE, FRAME_OFF_USED]; rfl
+    have hm_bmp : (fun j : Fin 4 =>
+        frame_arena_init_word base_phys total (FRAME_OFF_BITMAP + (j.val : Int)) (m (FRAME_OFF_BITMAP + (j.val : Int)))) =
+        (fun _ => 0) := by
+      funext j
+      match j with
+      | ⟨0, _⟩ => rfl
+      | ⟨1, _⟩ => rfl
+      | ⟨2, _⟩ => rfl
+      | ⟨3, _⟩ => rfl
+    refine ⟨trivial, ?_, ?_, ?_⟩
+    · dsimp only [ConcreteFrameInv]
+      rw [hm_base, hm_tot, hm_free, hm_used, hm_bmp, bitmapPopcount_zero]
+      refine ⟨hprops.2, hprops.1.1.1, hprops.1.1.2, by omega, by omega, by omega, by omega, by omega, rfl, ?_⟩
+      intro i _ _
+      exact bitmapGet_zero_words i
+    · dsimp only [frameAlpha]
+      rw [hm_tot, hm_free, hm_used, hm_bmp]
+      have hct := (keel_frame_clamp_count_sound total).2.2 (by omega) hprops.1.1.2
+      have hc0 := (keel_frame_clamp_count_sound 0).2.2 (by omega) (by omega)
+      rw [hct, hc0]
+    · intro off hout
+      dsimp only [frame_arena_init_word, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL, FRAME_OFF_FREE, FRAME_OFF_USED, FRAME_OFF_BITMAP]
+      repeat (first | split | omega | rfl)
+  · intro hne
+    dsimp only [concreteFrameInit]
+    simp [hne]
+
+-- Pinned to `kernel/frame.taut::frame_arena_alloc_word`:
+-- Concrete `FrameAllocator.alloc` preserves `ConcreteFrameInv`, commutes with abstract `frameStep`,
+-- returns `some idx` iff a free frame exists, modifies ONLY `{FREE, USED, bitmap[idx/64]}`
+-- (exact frame non-interference for `base_phys`, `total`, other 3 bitmap words, and all `kmem[8..1024)`),
+-- and leaves memory unchanged on OOM!
+theorem keel_frame_alloc_refines (m : ConcreteFrameMem) (hinv : ConcreteFrameInv m) :
+    let (m', res) := concreteFrameAlloc m
+    let (st', ok) := frameStep (frameAlpha m) FrameOp.alloc
+    ConcreteFrameInv m' ∧
+    frameAlpha m' = st' ∧
+    res.isSome = ok ∧
+    ((∃ idx, res = some idx) ↔
+      (∃ k : Nat, k < (frameAlpha m).total ∧ bitmapGet (frameAlpha m).words k = false)) ∧
+    (∀ idx, res = some idx →
+      idx < (frameAlpha m).total ∧
+      bitmapGet (frameAlpha m).words idx = false ∧
+      bitmapGet (frameAlpha m').words idx = true ∧
+      (∀ j, j < idx → bitmapGet (frameAlpha m).words j = true) ∧
+      (∀ off, off ≠ FRAME_OFF_FREE → off ≠ FRAME_OFF_USED →
+        off ≠ frame_bitmap_arena_off (idx : Int) → m' off = m off)) ∧
+    (res = none → m' = m) := by
+  have hfields := frameAlpha_inv_fields m hinv
+  rcases hinv with ⟨hrange, ht0, ht256, hf0, hf256, hu0, hu256, hcons, hpop, hhi⟩
+  have hinv_all : ConcreteFrameInv m := ⟨hrange, ht0, ht256, hf0, hf256, hu0, hu256, hcons, hpop, hhi⟩
+  have hct := (keel_frame_clamp_count_sound (m FRAME_OFF_TOTAL)).2.2 (by omega) ht256
+  have hcf := (keel_frame_clamp_count_sound (m FRAME_OFF_FREE)).2.2 hf0 hf256
+  have hcu := (keel_frame_clamp_count_sound (m FRAME_OFF_USED)).2.2 hu0 hu256
+  let words : Fin 4 → Int := fun j => m (FRAME_OFF_BITMAP + (j.val : Int))
+  have hpop_w : m FRAME_OFF_USED = (bitmapPopcount words (m FRAME_OFF_TOTAL).toNat : Int) := hpop
+  have hw0 : m FRAME_OFF_BITMAP = words 0 := by dsimp only [words]; congr 1
+  have hw1 : m (FRAME_OFF_BITMAP + 1) = words 1 := rfl
+  have hw2 : m (FRAME_OFF_BITMAP + 2) = words 2 := rfl
+  have hw3 : m (FRAME_OFF_BITMAP + 3) = words 3 := rfl
+  have hfa_eq : frameAlpha m =
+      { total := (m FRAME_OFF_TOTAL).toNat,
+        free := m FRAME_OFF_FREE,
+        used := m FRAME_OFF_USED,
+        words := words } := by
+    dsimp only [frameAlpha]
+    rw [hct, hcf, hcu]
+  by_cases hfree_pos : m FRAME_OFF_FREE > 0
+  · -- Case 1: `free > 0` -> popcount < total -> `findFirstFree` returns `some idx`!
+    have hpop_lt : bitmapPopcount words (m FRAME_OFF_TOTAL).toNat < (m FRAME_OFF_TOTAL).toNat := by omega
+    have hex_find := (findFirstFree_isSome_iff_popcount_lt words (m FRAME_OFF_TOTAL).toNat).mpr hpop_lt
+    rcases hex_find with ⟨idx, hfind⟩
+    have hspec := findFirstFree_spec words (m FRAME_OFF_TOTAL).toNat
+    rw [hfind] at hspec
+    have hidx_lt : idx < (m FRAME_OFF_TOTAL).toNat := hspec.1
+    have hidx_free : bitmapGet words idx = false := hspec.2
+    have hidx256 : idx < 256 := by omega
+    have hmin := findFirstFree_minimal words (m FRAME_OFF_TOTAL).toNat idx hfind
+    have hcons_ok : frame_conservation_ok (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL) = true := by
+      dsimp only [frame_conservation_ok]; simp [hcons]
+    have htake : frame_alloc_can_take (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (words 0) (words 1) (words 2) (words 3) (idx : Int) = true := by
+      rw [frame_alloc_can_take_eq_not_bitmapGet (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+            words idx ⟨ht0, ht256⟩ ⟨hfree_pos, hf256⟩ ⟨hu0, hu256⟩ hcons hidx_lt, hidx_free]
+      rfl
+    have htake_raw : frame_alloc_can_take (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+        (idx : Int) = true := by
+      rw [hw0, hw1, hw2, hw3]; exact htake
+    have hscan : concreteScanFree (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (words 0) (words 1) (words 2) (words 3) (m FRAME_OFF_TOTAL).toNat = some idx := by
+      rw [concreteScanFree_eq_findFirstFree (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+            words (m FRAME_OFF_TOTAL).toNat ⟨ht0, ht256⟩ ⟨hfree_pos, hf256⟩ ⟨hu0, hu256⟩ hcons (Nat.le_refl _)]
+      exact hfind
+    have hguard_false : ¬(m FRAME_OFF_TOTAL ≤ 0 ∨ m FRAME_OFF_FREE ≤ 0 ∨ m FRAME_OFF_USED < 0 ∨
+        frame_conservation_ok (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL) = false) := by
+      rw [hcons_ok]
+      intro hb
+      rcases hb with h | h | h | h
+      · omega
+      · omega
+      · omega
+      · exact Bool.noConfusion h
+    have hconc : concreteFrameAlloc m =
+        (fun off => frame_arena_alloc_word (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+          (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+          (idx : Int) off (m off), some idx) := by
+      dsimp only [concreteFrameAlloc]
+      rw [hct, hcf, hcu]
+      simp only [hguard_false, ite_false]
+      rw [hw0, hw1, hw2, hw3, hscan]
+    have habs : frameStep (frameAlpha m) FrameOp.alloc =
+        ({ total := (frameAlpha m).total,
+           free := frame_alloc_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL),
+           used := m FRAME_OFF_USED + 1,
+           words := bitmapSetWord words idx hidx256 }, true) := by
+      rw [hfa_eq]
+      dsimp only [frameStep]
+      rw [hfind]
+      have htot_cast : (((m FRAME_OFF_TOTAL).toNat : Nat) : Int) = m FRAME_OFF_TOTAL := by omega
+      simp only [htot_cast, htake, dite_true]
+    rw [hconc, habs]
+    dsimp only
+    let m' : ConcreteFrameMem := fun off =>
+      frame_arena_alloc_word (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+        (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+        (idx : Int) off (m off)
+    have hoff_bmp := keel_frame_bitmap_arena_off_bounds (idx : Int) ⟨by omega, by omega⟩
+    have hm'_base : m' FRAME_OFF_BASE_PHYS = m FRAME_OFF_BASE_PHYS := by
+      dsimp only [m', frame_arena_alloc_word, FRAME_OFF_BASE_PHYS, FRAME_OFF_FREE, FRAME_OFF_USED]
+      have hne : (0 : Int) ≠ frame_bitmap_arena_off (idx : Int) := by omega
+      simp [hne]
+    have hm'_tot : m' FRAME_OFF_TOTAL = m FRAME_OFF_TOTAL := by
+      dsimp only [m', frame_arena_alloc_word, FRAME_OFF_TOTAL, FRAME_OFF_FREE, FRAME_OFF_USED]
+      have hne : (1 : Int) ≠ frame_bitmap_arena_off (idx : Int) := by omega
+      simp [hne]
+    have hm'_free : m' FRAME_OFF_FREE = frame_alloc_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL) := by
+      dsimp only [m', frame_arena_alloc_word, FRAME_OFF_FREE]; simp
+    have hm'_used : m' FRAME_OFF_USED = m FRAME_OFF_USED + 1 := by
+      dsimp only [m', frame_arena_alloc_word, FRAME_OFF_FREE, FRAME_OFF_USED]; simp
+    have hm'_words : (fun j : Fin 4 => m' (FRAME_OFF_BITMAP + (j.val : Int))) = bitmapSetWord words idx hidx256 := by
+      funext j
+      exact frame_arena_alloc_word_eq_bitmapSet m idx hinv_all htake_raw j
+    have hnf_eq : frame_alloc_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL) =
+        m FRAME_OFF_FREE - 1 := rfl
+    have hinv' : ConcreteFrameInv m' := by
+      dsimp only [ConcreteFrameInv]
+      rw [hm'_base, hm'_tot, hm'_free, hm'_used, hm'_words, hnf_eq]
+      refine ⟨hrange, ht0, ht256, by omega, by omega, by omega, by omega, by omega, ?_, ?_⟩
+      · have hpc := bitmapPopcount_set words (m FRAME_OFF_TOTAL).toNat idx (by omega) hidx_lt hidx_free
+        omega
+      · intro i hige hilt
+        rw [bitmapGet_set_other words idx i hidx256 hilt (by omega)]
+        exact hhi i hige hilt
+    have halpha' : frameAlpha m' =
+        { total := (frameAlpha m).total,
+          free := frame_alloc_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL),
+          used := m FRAME_OFF_USED + 1,
+          words := bitmapSetWord words idx hidx256 } := by
+      dsimp only [frameAlpha]
+      rw [hm'_tot, hm'_free, hm'_used, hm'_words]
+      have hcf' := (keel_frame_clamp_count_sound
+        (frame_alloc_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL))).2.2
+        (by rw [hnf_eq]; omega) (by rw [hnf_eq]; omega)
+      have hcu' := (keel_frame_clamp_count_sound (m FRAME_OFF_USED + 1)).2.2 (by omega) (by omega)
+      rw [hcf', hcu']
+    refine ⟨hinv', halpha', rfl, ?_, ?_, ?_⟩
+    · constructor
+      · intro _; exact ⟨idx, by omega, by rw [hfields.2.2.2]; exact hidx_free⟩
+      · intro _; exact ⟨idx, rfl⟩
+    · intro idx0 heq0
+      have hidx_eq : idx = idx0 := Option.some.inj heq0
+      subst hidx_eq
+      refine ⟨by omega, ?_, ?_, ?_, ?_⟩
+      · rw [hfields.2.2.2]; exact hidx_free
+      · rw [halpha']; exact bitmapGet_set_self words idx hidx256
+      · intro j hj; rw [hfields.2.2.2]; exact hmin j hj
+      · intro off hnf hnu hnb
+        dsimp only [m', frame_arena_alloc_word]
+        simp [hnf, hnu, hnb]
+    · intro hnone; cases hnone
+  · -- Case 2: `free == 0` -> popcount == total -> ALL frames allocated -> OOM (`none`, `m' = m`)!
+    have hfree0 : m FRAME_OFF_FREE = 0 := by omega
+    have hpop_full : bitmapPopcount words (m FRAME_OFF_TOTAL).toNat = (m FRAME_OFF_TOTAL).toNat := by omega
+    have hall_true := (bitmapPopcount_eq_iff_all_true words (m FRAME_OFF_TOTAL).toNat).mp hpop_full
+    have hfind_none : findFirstFree words (m FRAME_OFF_TOTAL).toNat = none := by
+      cases hf : findFirstFree words (m FRAME_OFF_TOTAL).toNat with
+      | none => rfl
+      | some k =>
+        have hspec := findFirstFree_spec words (m FRAME_OFF_TOTAL).toNat
+        rw [hf] at hspec
+        have htr := hall_true k hspec.1
+        rw [hspec.2] at htr
+        exact Bool.noConfusion htr
+    have hconc : concreteFrameAlloc m = (m, none) := by
+      dsimp only [concreteFrameAlloc]
+      rw [hct, hcf, hcu, hfree0]
+      simp
+    have habs : frameStep (frameAlpha m) FrameOp.alloc = (frameAlpha m, false) := by
+      rw [hfa_eq]
+      dsimp only [frameStep]
+      rw [hfind_none]
+    rw [hconc, habs]
+    refine ⟨hinv_all, rfl, rfl, ?_, ?_, fun _ => rfl⟩
+    · constructor
+      · rintro ⟨idx, hne⟩; cases hne
+      · rintro ⟨k, hk, hfalse⟩
+        rw [hfields.2.2.2] at hfalse
+        have htr := hall_true k (by omega)
+        rw [hfalse] at htr
+        exact Bool.noConfusion htr
+    · intro idx hne; cases hne
+
+-- Pinned to `kernel/frame.taut::frame_arena_free_word`:
+-- Concrete `FrameAllocator.free` preserves `ConcreteFrameInv`, commutes with abstract `frameStep`,
+-- rejects out-of-range (`InvalidSlot`) and double-free (`DoubleFree`) with ZERO memory mutation,
+-- and on valid free modifies ONLY `{FREE, USED, bitmap[idx/64]}`!
+theorem keel_frame_free_refines (m : ConcreteFrameMem) (idx : Nat) (hinv : ConcreteFrameInv m) :
+    let (m', err) := concreteFrameFree m (idx : Int)
+    let (st', ok) := frameStep (frameAlpha m) (FrameOp.free idx)
+    ConcreteFrameInv m' ∧
+    frameAlpha m' = st' ∧
+    (err == KernelErr.Ok) = ok ∧
+    (idx ≥ (frameAlpha m).total → err = KernelErr.InvalidSlot ∧ m' = m) ∧
+    (idx < (frameAlpha m).total → bitmapGet (frameAlpha m).words idx = false →
+      err = KernelErr.DoubleFree ∧ m' = m) ∧
+    (idx < (frameAlpha m).total → bitmapGet (frameAlpha m).words idx = true →
+      err = KernelErr.Ok ∧
+      bitmapGet (frameAlpha m').words idx = false ∧
+      (∀ off, off ≠ FRAME_OFF_FREE → off ≠ FRAME_OFF_USED →
+        off ≠ frame_bitmap_arena_off (idx : Int) → m' off = m off)) := by
+  have hfields := frameAlpha_inv_fields m hinv
+  rcases hinv with ⟨hrange, ht0, ht256, hf0, hf256, hu0, hu256, hcons, hpop, hhi⟩
+  have hinv_all : ConcreteFrameInv m := ⟨hrange, ht0, ht256, hf0, hf256, hu0, hu256, hcons, hpop, hhi⟩
+  have hct := (keel_frame_clamp_count_sound (m FRAME_OFF_TOTAL)).2.2 (by omega) ht256
+  have hcf := (keel_frame_clamp_count_sound (m FRAME_OFF_FREE)).2.2 hf0 hf256
+  have hcu := (keel_frame_clamp_count_sound (m FRAME_OFF_USED)).2.2 hu0 hu256
+  let words : Fin 4 → Int := fun j => m (FRAME_OFF_BITMAP + (j.val : Int))
+  have hpop_w : m FRAME_OFF_USED = (bitmapPopcount words (m FRAME_OFF_TOTAL).toNat : Int) := hpop
+  have hw0 : m FRAME_OFF_BITMAP = words 0 := by dsimp only [words]; congr 1
+  have hw1 : m (FRAME_OFF_BITMAP + 1) = words 1 := rfl
+  have hw2 : m (FRAME_OFF_BITMAP + 2) = words 2 := rfl
+  have hw3 : m (FRAME_OFF_BITMAP + 3) = words 3 := rfl
+  have hfa_eq : frameAlpha m =
+      { total := (m FRAME_OFF_TOTAL).toNat,
+        free := m FRAME_OFF_FREE,
+        used := m FRAME_OFF_USED,
+        words := words } := by
+    dsimp only [frameAlpha]
+    rw [hct, hcf, hcu]
+  by_cases hrange_idx : idx < (frameAlpha m).total
+  · have hidx_lt : idx < (m FRAME_OFF_TOTAL).toNat := by omega
+    have hidx256 : idx < 256 := by omega
+    cases hbit : bitmapGet words idx with
+    | false =>
+      -- Double-free case: in-range but bit is 0 -> rejected with `DoubleFree` and `m' = m`!
+      have hrel_false : frame_free_can_release (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+          (words 0) (words 1) (words 2) (words 3) (idx : Int) = false := by
+        cases hr : frame_free_can_release (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+            (words 0) (words 1) (words 2) (words 3) (idx : Int) with
+        | false => rfl
+        | true =>
+          have hs := frame_free_can_release_sound _ _ _ _ _ _ _ _ hr
+          dsimp only [bitmapGet] at hbit
+          simp only [hidx256, ite_true] at hbit
+          rw [hbit] at hs
+          exact Bool.noConfusion hs.2.2.2.2.2.2.2.2
+      have hconc : concreteFrameFree m (idx : Int) = (m, KernelErr.DoubleFree) := by
+        dsimp only [concreteFrameFree]
+        rw [hct, hcf, hcu]
+        have hnotbad : ¬(m FRAME_OFF_TOTAL ≤ 0 ∨ (idx : Int) < 0 ∨ (idx : Int) ≥ m FRAME_OFF_TOTAL) := by omega
+        simp only [hnotbad, ite_false]
+        have hrel_raw : frame_free_can_release (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+            (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+            (idx : Int) = false := by rw [hw0, hw1, hw2, hw3]; exact hrel_false
+        simp [hrel_raw]
+      have habs : frameStep (frameAlpha m) (FrameOp.free idx) = (frameAlpha m, false) :=
+        keel_frame_free_unallocated_rejected (frameAlpha m) idx (Or.inr (by rw [hfields.2.2.2]; exact hbit))
+      rw [hconc, habs]
+      refine ⟨hinv_all, rfl, by decide, fun hge => by omega, fun _ _ => ⟨rfl, rfl⟩, ?_⟩
+      intro _ htr
+      rw [hfields.2.2.2, hbit] at htr
+      exact Bool.noConfusion htr
+    | true =>
+      -- Valid allocated frame -> `used > 0` (since popcount ≥ 1) and `free < total ≤ 256`!
+      have hpop_pos : bitmapPopcount words (m FRAME_OFF_TOTAL).toNat ≥ 1 := by
+        have hge1 : ∀ n, idx < n → bitmapGet words idx = true → bitmapPopcount words n ≥ 1 := by
+          intro n
+          induction n with
+          | zero => intro hlt _; omega
+          | succ r ihr =>
+            intro hlt ht
+            dsimp only [bitmapPopcount]
+            by_cases heq : idx = r
+            · subst heq; rw [ht]; simp
+            · have := ihr (by omega) ht; omega
+        exact hge1 (m FRAME_OFF_TOTAL).toNat hidx_lt hbit
+      have hused_pos : m FRAME_OFF_USED > 0 := by omega
+      have hfree_lt : m FRAME_OFF_FREE < 256 := by omega
+      have hrel_true : frame_free_can_release (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+          (words 0) (words 1) (words 2) (words 3) (idx : Int) = true := by
+        dsimp only [frame_free_can_release, frame_conservation_ok]
+        have hcons_b : ((m FRAME_OFF_FREE + m FRAME_OFF_USED == m FRAME_OFF_TOTAL) = true) := by simp [hcons]
+        have hnotbad :
+            ¬((((((((m FRAME_OFF_TOTAL ≤ 0 ∨ m FRAME_OFF_TOTAL > 256) ∨ (idx : Int) < 0) ∨
+              (idx : Int) ≥ m FRAME_OFF_TOTAL) ∨ m FRAME_OFF_FREE < 0) ∨ m FRAME_OFF_FREE ≥ 256) ∨
+              m FRAME_OFF_USED ≤ 0) ∨ m FRAME_OFF_USED > 256) ∨
+              ¬((m FRAME_OFF_FREE + m FRAME_OFF_USED == m FRAME_OFF_TOTAL) = true)) := by
+          intro hbad
+          rcases hbad with (((((((h | h) | h) | h) | h) | h) | h) | h) | h <;> first | omega | exact h hcons_b
+        simp only [hnotbad, ite_false]
+        dsimp only [bitmapGet] at hbit
+        simp only [hidx256, ite_true] at hbit
+        exact hbit
+      have hrel_raw : frame_free_can_release (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+          (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+          (idx : Int) = true := by rw [hw0, hw1, hw2, hw3]; exact hrel_true
+      have hconc : concreteFrameFree m (idx : Int) =
+          (fun off => frame_arena_free_word (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+            (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+            (idx : Int) off (m off), KernelErr.Ok) := by
+        dsimp only [concreteFrameFree]
+        rw [hct, hcf, hcu]
+        have hnotbad : ¬(m FRAME_OFF_TOTAL ≤ 0 ∨ (idx : Int) < 0 ∨ (idx : Int) ≥ m FRAME_OFF_TOTAL) := by omega
+        simp only [hnotbad, ite_false, hrel_raw, Bool.true_eq_false]
+      have habs : frameStep (frameAlpha m) (FrameOp.free idx) =
+          ({ total := (frameAlpha m).total,
+             free := frame_free_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL),
+             used := m FRAME_OFF_USED - 1,
+             words := bitmapClearWord words idx hidx256 }, true) := by
+        rw [hfa_eq]
+        dsimp only [frameStep]
+        have htot_cast : (((m FRAME_OFF_TOTAL).toNat : Nat) : Int) = m FRAME_OFF_TOTAL := by omega
+        simp only [htot_cast, hrel_true, dite_true]
+      rw [hconc, habs]
+      dsimp only
+      let m' : ConcreteFrameMem := fun off =>
+        frame_arena_free_word (m FRAME_OFF_TOTAL) (m FRAME_OFF_FREE) (m FRAME_OFF_USED)
+          (m FRAME_OFF_BITMAP) (m (FRAME_OFF_BITMAP + 1)) (m (FRAME_OFF_BITMAP + 2)) (m (FRAME_OFF_BITMAP + 3))
+          (idx : Int) off (m off)
+      have hoff_bmp := keel_frame_bitmap_arena_off_bounds (idx : Int) ⟨by omega, by omega⟩
+      have hm'_base : m' FRAME_OFF_BASE_PHYS = m FRAME_OFF_BASE_PHYS := by
+        dsimp only [m', frame_arena_free_word, FRAME_OFF_BASE_PHYS, FRAME_OFF_FREE, FRAME_OFF_USED]
+        have hne : (0 : Int) ≠ frame_bitmap_arena_off (idx : Int) := by omega
+        simp [hne]
+      have hm'_tot : m' FRAME_OFF_TOTAL = m FRAME_OFF_TOTAL := by
+        dsimp only [m', frame_arena_free_word, FRAME_OFF_TOTAL, FRAME_OFF_FREE, FRAME_OFF_USED]
+        have hne : (1 : Int) ≠ frame_bitmap_arena_off (idx : Int) := by omega
+        simp [hne]
+      have hm'_free : m' FRAME_OFF_FREE = frame_free_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL) := by
+        dsimp only [m', frame_arena_free_word, FRAME_OFF_FREE]; simp
+      have hm'_used : m' FRAME_OFF_USED = m FRAME_OFF_USED - 1 := by
+        dsimp only [m', frame_arena_free_word, FRAME_OFF_FREE, FRAME_OFF_USED]; simp
+      have hm'_words : (fun j : Fin 4 => m' (FRAME_OFF_BITMAP + (j.val : Int))) = bitmapClearWord words idx hidx256 := by
+        funext j
+        exact frame_arena_free_word_eq_bitmapClear m idx hinv_all hrel_raw j
+      have hnf_eq : frame_free_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL) =
+          m FRAME_OFF_FREE + 1 := rfl
+      have hinv' : ConcreteFrameInv m' := by
+        dsimp only [ConcreteFrameInv]
+        rw [hm'_base, hm'_tot, hm'_free, hm'_used, hm'_words, hnf_eq]
+        refine ⟨hrange, ht0, ht256, by omega, by omega, by omega, by omega, by omega, ?_, ?_⟩
+        · have hpc := bitmapPopcount_clear words (m FRAME_OFF_TOTAL).toNat idx (by omega) hidx_lt hbit
+          omega
+        · intro i hige hilt
+          rw [bitmapGet_clear_other words idx i hidx256 hilt (by omega)]
+          exact hhi i hige hilt
+      have halpha' : frameAlpha m' =
+          { total := (frameAlpha m).total,
+            free := frame_free_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL),
+            used := m FRAME_OFF_USED - 1,
+            words := bitmapClearWord words idx hidx256 } := by
+        dsimp only [frameAlpha]
+        rw [hm'_tot, hm'_free, hm'_used, hm'_words]
+        have hcf' := (keel_frame_clamp_count_sound
+          (frame_free_next_free (m FRAME_OFF_FREE) (m FRAME_OFF_USED) (m FRAME_OFF_TOTAL))).2.2
+          (by rw [hnf_eq]; omega) (by rw [hnf_eq]; omega)
+        have hcu' := (keel_frame_clamp_count_sound (m FRAME_OFF_USED - 1)).2.2 (by omega) (by omega)
+        rw [hcf', hcu']
+      refine ⟨hinv', halpha', by decide, fun hge => by omega, ?_, ?_⟩
+      · intro _ hfl
+        rw [hfields.2.2.2, hbit] at hfl
+        exact Bool.noConfusion hfl
+      · intro _ _
+        refine ⟨rfl, ?_, ?_⟩
+        · rw [halpha']; exact bitmapGet_clear_self words idx hidx256
+        · intro off hnf hnu hnb
+          dsimp only [m', frame_arena_free_word]
+          simp [hnf, hnu, hnb]
+  · -- Out-of-range case (`idx ≥ total`) -> rejected with `InvalidSlot` and `m' = m`!
+    have hge : idx ≥ (frameAlpha m).total := by omega
+    have hconc : concreteFrameFree m (idx : Int) = (m, KernelErr.InvalidSlot) := by
+      dsimp only [concreteFrameFree]
+      rw [hct, hcf, hcu]
+      have hbad : m FRAME_OFF_TOTAL ≤ 0 ∨ (idx : Int) < 0 ∨ (idx : Int) ≥ m FRAME_OFF_TOTAL := Or.inr (Or.inr (by omega))
+      simp [hbad]
+    have habs : frameStep (frameAlpha m) (FrameOp.free idx) = (frameAlpha m, false) :=
+      keel_frame_free_unallocated_rejected (frameAlpha m) idx (Or.inl hge)
+    rw [hconc, habs]
+    refine ⟨hinv_all, rfl, by decide, fun _ => ⟨rfl, rfl⟩, fun hlt _ => by omega, fun hlt _ => by omega⟩
+
+theorem keel_frame_free_negative_rejected (m : ConcreteFrameMem) (idx : Int)
+    (hinv : ConcreteFrameInv m) (hneg : idx < 0) :
+    concreteFrameFree m idx = (m, KernelErr.InvalidSlot) := by
+  rcases hinv with ⟨_, ht0, ht256, hf0, hf256, hu0, hu256, _, _, _⟩
+  have hct := (keel_frame_clamp_count_sound (m FRAME_OFF_TOTAL)).2.2 (by omega) ht256
+  have hcf := (keel_frame_clamp_count_sound (m FRAME_OFF_FREE)).2.2 hf0 hf256
+  have hcu := (keel_frame_clamp_count_sound (m FRAME_OFF_USED)).2.2 hu0 hu256
+  dsimp only [concreteFrameFree]
+  rw [hct, hcf, hcu]
+  have hbad : m FRAME_OFF_TOTAL ≤ 0 ∨ idx < 0 ∨ idx ≥ m FRAME_OFF_TOTAL := Or.inr (Or.inl hneg)
+  simp [hbad]
+
+-- No-Double-Allocation: two consecutive concrete allocations without an intervening free
+-- ALWAYS return strictly distinct frame indices (`idx1 ≠ idx2`)!
+theorem keel_frame_no_double_alloc (m m1 m2 : ConcreteFrameMem) (idx1 idx2 : Nat)
+    (hinv : ConcreteFrameInv m)
+    (h1 : concreteFrameAlloc m = (m1, some idx1))
+    (h2 : concreteFrameAlloc m1 = (m2, some idx2)) :
+    idx1 ≠ idx2 := by
+  have hr1 := keel_frame_alloc_refines m hinv
+  rw [h1] at hr1
+  have hinv1 : ConcreteFrameInv m1 := hr1.1
+  have hset1 : bitmapGet (frameAlpha m1).words idx1 = true := (hr1.2.2.2.2.1 idx1 rfl).2.2.1
+  have hr2 := keel_frame_alloc_refines m1 hinv1
+  rw [h2] at hr2
+  have hunset2 : bitmapGet (frameAlpha m1).words idx2 = false := (hr2.2.2.2.2.1 idx2 rfl).2.1
+  intro heq
+  subst heq
+  rw [hset1] at hunset2
+  exact Bool.noConfusion hunset2
+
+-- Inductive Concrete-to-Abstract Trace Refinement: across ANY finite sequence of concrete
+-- `alloc`/`free` operations (`ops : List FrameOp`), concrete `KernelArena` memory:
+--   (1) Preserves `ConcreteFrameInv` (`free + used = total`, `used = popcount(w0..w3)`);
+--   (2) Commutes identically with abstract `frameRun (frameAlpha m) ops`;
+--   (3) Leaves `base_phys`, `total`, and ALL other kernel arena words `kmem[8..1024)` strictly untouched!
+theorem keel_frame_trace_refines (m : ConcreteFrameMem) (ops : List FrameOp)
+    (hinv : ConcreteFrameInv m) :
+    let m' := concreteFrameRun m ops
+    ConcreteFrameInv m' ∧
+    frameAlpha m' = frameRun (frameAlpha m) ops ∧
+    m' FRAME_OFF_TOTAL = m FRAME_OFF_TOTAL ∧
+    m' FRAME_OFF_FREE + m' FRAME_OFF_USED = m' FRAME_OFF_TOTAL ∧
+    m' FRAME_OFF_USED = (bitmapPopcount (frameAlpha m').words (frameAlpha m').total : Int) ∧
+    (∀ off, (off < 0 ∨ off = FRAME_OFF_BASE_PHYS ∨ off = FRAME_OFF_TOTAL ∨ off ≥ 8) → m' off = m off) := by
+  induction ops generalizing m with
+  | nil =>
+    dsimp only [concreteFrameRun, frameRun]
+    have hfields := frameAlpha_inv_fields m hinv
+    rcases hinv with ⟨hrange, ht0, ht256, hf0, hf256, hu0, hu256, hcons, hpop, hhi⟩
+    have htot_eq : (frameAlpha m).total = (m FRAME_OFF_TOTAL).toNat := by omega
+    refine ⟨⟨hrange, ht0, ht256, hf0, hf256, hu0, hu256, hcons, hpop, hhi⟩,
+      rfl, rfl, hcons, ?_, fun _ _ => rfl⟩
+    rw [htot_eq, hfields.2.2.2]; exact hpop
+  | cons op rest ih =>
+    dsimp only [concreteFrameRun, frameRun]
+    cases op with
+    | alloc =>
+      dsimp only [concreteFrameStep]
+      have hr := keel_frame_alloc_refines m hinv
+      cases hca : concreteFrameAlloc m with
+      | mk m1 res =>
+        rw [hca] at hr
+        have hstep_frame : ∀ off, (off < 0 ∨ off = FRAME_OFF_BASE_PHYS ∨ off = FRAME_OFF_TOTAL ∨ off ≥ 8) → m1 off = m off := by
+          intro off hout
+          cases res with
+          | none => rw [hr.2.2.2.2.2 rfl]
+          | some idx =>
+            have hidx_props := hr.2.2.2.2.1 idx rfl
+            have hidx_lt := hidx_props.1
+            have htot_le : (frameAlpha m).total ≤ 256 := by
+              have hf := frameAlpha_inv_fields m hinv
+              have ht := hinv.2.2.1
+              omega
+            have hoff_b := keel_frame_bitmap_arena_off_bounds (idx : Int) ⟨by omega, by omega⟩
+            apply hidx_props.2.2.2.2 off
+            · dsimp only [FRAME_OFF_FREE, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL] at hout ⊢; omega
+            · dsimp only [FRAME_OFF_USED, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL] at hout ⊢; omega
+            · dsimp only [FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL] at hout; omega
+        have hrec := ih m1 hr.1
+        rw [hr.2.1] at hrec
+        refine ⟨hrec.1, hrec.2.1, ?_, hrec.2.2.2.1, hrec.2.2.2.2.1, ?_⟩
+        · rw [hrec.2.2.1, hstep_frame FRAME_OFF_TOTAL (Or.inr (Or.inr (Or.inl rfl)))]
+        · intro off hout
+          rw [hrec.2.2.2.2.2 off hout, hstep_frame off hout]
+    | free idx =>
+      dsimp only [concreteFrameStep]
+      have hr := keel_frame_free_refines m idx hinv
+      cases hcf : concreteFrameFree m (idx : Int) with
+      | mk m1 err =>
+        rw [hcf] at hr
+        have hstep_frame : ∀ off, (off < 0 ∨ off = FRAME_OFF_BASE_PHYS ∨ off = FRAME_OFF_TOTAL ∨ off ≥ 8) → m1 off = m off := by
+          intro off hout
+          by_cases hlt : idx < (frameAlpha m).total
+          · cases hbit : bitmapGet (frameAlpha m).words idx with
+            | false => rw [(hr.2.2.2.2.1 hlt hbit).2]
+            | true =>
+              have hvalid := hr.2.2.2.2.2 hlt hbit
+              have htot_le : (frameAlpha m).total ≤ 256 := by
+                have hf := frameAlpha_inv_fields m hinv
+                have ht := hinv.2.2.1
+                omega
+              have hoff_b := keel_frame_bitmap_arena_off_bounds (idx : Int) ⟨by omega, by omega⟩
+              apply hvalid.2.2 off
+              · dsimp only [FRAME_OFF_FREE, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL] at hout ⊢; omega
+              · dsimp only [FRAME_OFF_USED, FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL] at hout ⊢; omega
+              · dsimp only [FRAME_OFF_BASE_PHYS, FRAME_OFF_TOTAL] at hout; omega
+          · rw [(hr.2.2.2.1 (by omega)).2]
+        have hrec := ih m1 hr.1
+        rw [hr.2.1] at hrec
+        refine ⟨hrec.1, hrec.2.1, ?_, hrec.2.2.2.1, hrec.2.2.2.2.1, ?_⟩
+        · rw [hrec.2.2.1, hstep_frame FRAME_OFF_TOTAL (Or.inr (Or.inr (Or.inl rfl)))]
+        · intro off hout
+          rw [hrec.2.2.2.2.2 off hout, hstep_frame off hout]
+
+-- End-to-End 256-Frame Concrete Arena Refinement: starting from ANY dirty `KernelArena` memory `m0`,
+-- initializing with `total = 256` and executing ANY sequence of `alloc`/`free` ops NEVER violates
+-- `free + used = 256`, `used = popcount(w0..w3)`, commutes with abstract `frameRun`, and preserves
+-- all non-frame kernel arena words `kmem[8..1024)` identically!
+theorem keel_frame_init_trace_refines (m0 : ConcreteFrameMem) (base_phys : Int) (ops : List FrameOp)
+    (hok : frame_init_validate base_phys 256 = KernelErr.Ok) :
+    let m1 := (concreteFrameInit m0 base_phys 256).1
+    let m' := concreteFrameRun m1 ops
+    ConcreteFrameInv m' ∧
+    m' FRAME_OFF_FREE + m' FRAME_OFF_USED = 256 ∧
+    m' FRAME_OFF_USED = (bitmapPopcount (frameAlpha m').words 256 : Int) ∧
+    frameAlpha m' = frameRun { total := 256, free := 256, used := 0, words := fun _ => 0 } ops ∧
+    (∀ off, (off < 0 ∨ off ≥ 8) → m' off = m0 off) := by
+  have hi := (keel_frame_init_refines m0 base_phys 256).1 hok
+  cases hci : concreteFrameInit m0 base_phys 256 with
+  | mk m1 err =>
+    rw [hci] at hi
+    dsimp only at hi ⊢
+    have htr := keel_frame_trace_refines m1 ops hi.2.1
+    have hm1_tot : m1 FRAME_OFF_TOTAL = 256 := by
+      have hf := frameAlpha_inv_fields m1 hi.2.1
+      rw [hi.2.2.1] at hf
+      simpa using hf.1.symm
+    have htot' : (concreteFrameRun m1 ops) FRAME_OFF_TOTAL = 256 := by
+      rw [htr.2.2.1, hm1_tot]
+    have halpha_tot : (frameAlpha (concreteFrameRun m1 ops)).total = 256 := by
+      have hf := frameAlpha_inv_fields (concreteFrameRun m1 ops) htr.1
+      rw [htot'] at hf
+      omega
+    refine ⟨htr.1, ?_, ?_, ?_, ?_⟩
+    · rw [htr.2.2.2.1, htot']
+    · rw [← halpha_tot]; exact htr.2.2.2.2.1
+    · rw [htr.2.1, hi.2.2.1]; rfl
+    · intro off hout
+      have h_tr_off := htr.2.2.2.2.2 off (by rcases hout with h | h; exact Or.inl h; exact Or.inr (Or.inr (Or.inr h)))
+      rw [h_tr_off, hi.2.2.2 off hout]
+
+-- ============================================================================
+-- 21. Phase 3D.2 Deliverable 2 — `SharedRing` R4 Atomic CAS-to-Abstract
+--     MPSC/SPSC State-Machine Simulation & Linearizability (`core/ring.taut`)
+-- ============================================================================
+
+-- 21.1 Exact-Type Discharges for New `core/ring.taut` Helpers (RV64 + AArch64)
+
+theorem keel_discharge_ring_ticket_slot_ensures_0 :
+    boot.taut_obl_prop_ring_ticket_slot_ensures_0 := by
+  intro ticket
+  dsimp only [boot.ring_ticket_slot]
+  exact keel_ring_slot_in_bounds (boot.ring_pos32 ticket)
+
+theorem keel_discharge_ring_claim_snapshot_classify_ensures_1 :
+    boot.taut_obl_prop_ring_claim_snapshot_classify_ensures_1 := by
+  intro head tail claim head2
+  dsimp only [boot.ring_claim_snapshot_classify]
+  by_cases hne : head2 ≠ head
+  · left; simp [hne]
+  · simp only [hne, ite_false]
+    by_cases hnr : ¬ boot.ring_claim_ready head tail claim = true
+    · left; simp [hnr]
+    · right
+      have hready : boot.ring_claim_ready head tail claim = true := by
+        cases hc : boot.ring_claim_ready head tail claim <;> simp_all
+      exact ⟨Classical.byContradiction hne, hready⟩
+
+theorem keel_discharge_a64_ring_ticket_slot_ensures_0 :
+    boot_a64.taut_obl_prop_ring_ticket_slot_ensures_0 :=
+  keel_discharge_ring_ticket_slot_ensures_0
+
+theorem keel_discharge_a64_ring_claim_snapshot_classify_ensures_1 :
+    boot_a64.taut_obl_prop_ring_claim_snapshot_classify_ensures_1 :=
+  keel_discharge_ring_claim_snapshot_classify_ensures_1
+
+-- 21.2 64-bit Monotonic Cursor <-> 32-bit Modular & Slot-16 Exact Lemmas
+
+private theorem ring_pos32_eq_mod (x : Int) (hlo : 0 ≤ x) (hhi : x ≤ RING_CURSOR_MAX) :
+    ring_pos32 x = x % RING_POS_MOD := by
+  dsimp only [ring_pos32, tautBand, RING_POS_MAX, RING_POS_MOD, RING_CURSOR_MAX] at hhi ⊢
+  have hx_nat : (BitVec.ofInt 64 x).toNat = x.toNat := by
+    rw [BitVec.toNat_ofInt]
+    omega
+  have hm_nat : (BitVec.ofInt 64 4294967295).toNat = 4294967295 := by decide
+  have hand : (BitVec.ofInt 64 x &&& BitVec.ofInt 64 4294967295).toNat = x.toNat % 4294967296 := by
+    rw [BitVec.toNat_and, hx_nat, hm_nat]
+    simpa using (Nat.and_two_pow_sub_one_eq_mod x.toNat 32)
+  have hlt : x.toNat % 4294967296 < 4294967296 := Nat.mod_lt _ (by decide)
+  rw [BitVec.toInt_eq_toNat_cond, hand]
+  have hcond : 2 * (x.toNat % 4294967296) < 2 ^ 64 := by omega
+  simp only [hcond, ite_true]
+  omega
+
+private theorem ring_ticket_slot_eq_emod16 (x : Int) (hlo : 0 ≤ x) (hhi : x ≤ RING_CURSOR_MAX) :
+    ring_ticket_slot x = x % 16 := by
+  dsimp only [ring_ticket_slot]
+  rw [ring_pos32_eq_mod x hlo hhi]
+  have hmod_b : 0 ≤ x % RING_POS_MOD ∧ x % RING_POS_MOD ≤ RING_POS_MAX := by
+    dsimp only [RING_POS_MOD, RING_POS_MAX]; omega
+  rw [keel_ring_slot_eq_emod16 (x % RING_POS_MOD) hmod_b.1 hmod_b.2]
+  dsimp only [RING_POS_MOD]
+  omega
+
+private theorem ring_ticket_slot_window_injective (base a b : Int)
+    (h0 : 0 ≤ base) (ha : base ≤ a) (hb : base ≤ b)
+    (hac : a < base + 16) (hbc : b < base + 16)
+    (ham : a ≤ RING_CURSOR_MAX) (hbm : b ≤ RING_CURSOR_MAX)
+    (hne : a ≠ b) :
+    ring_ticket_slot a ≠ ring_ticket_slot b := by
+  rw [ring_ticket_slot_eq_emod16 a (by omega) ham, ring_ticket_slot_eq_emod16 b (by omega) hbm]
+  omega
+
+private theorem ring_count_raw_pos32_eq_diff (a b : Int)
+    (h0 : 0 ≤ a) (hab : a ≤ b) (hbm : b ≤ RING_CURSOR_MAX) (hcap : b ≤ a + 16) :
+    ring_count_raw (ring_pos32 a) (ring_pos32 b) = b - a := by
+  rw [ring_pos32_eq_mod a h0 (by omega), ring_pos32_eq_mod b (by omega) hbm]
+  dsimp only [ring_count_raw, RING_POS_MAX, RING_POS_MOD]
+  repeat (first | omega | split)
+
+private theorem ring_claim_ready_iff_ordered (head tail claim : Int)
+    (h0 : 0 ≤ head) (hht : head ≤ tail) (htc : tail ≤ claim)
+    (hcm : claim ≤ RING_CURSOR_MAX) (hcap : claim ≤ head + 16) :
+    ring_claim_ready head tail claim = true ↔ (claim < RING_CURSOR_MAX ∧ claim < head + 16) := by
+  dsimp only [ring_claim_ready, ring_cursors_ordered, ring_state_valid, ring_can_push, ring_mpsc_can_claim]
+  have hh32 : ring_pos32 head = head % RING_POS_MOD := ring_pos32_eq_mod head h0 (by omega)
+  have ht32 : ring_pos32 tail = tail % RING_POS_MOD := ring_pos32_eq_mod tail (by omega) (by omega)
+  have hc32 : ring_pos32 claim = claim % RING_POS_MOD := ring_pos32_eq_mod claim (by omega) hcm
+  have hcnt_ht : ring_count_raw (ring_pos32 head) (ring_pos32 tail) = tail - head :=
+    ring_count_raw_pos32_eq_diff head tail h0 hht (by omega) (by omega)
+  have hcnt_tc : ring_count_raw (ring_pos32 tail) (ring_pos32 claim) = claim - tail :=
+    ring_count_raw_pos32_eq_diff tail claim (by omega) htc hcm (by omega)
+  have hcnt_hc : ring_count_raw (ring_pos32 head) (ring_pos32 claim) = claim - head :=
+    ring_count_raw_pos32_eq_diff head claim h0 (by omega) hcm hcap
+  rw [hcnt_ht, hcnt_tc, hcnt_hc, hh32, ht32, hc32]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  dsimp only [RING_POS_MAX, RING_POS_MOD, RING_CURSOR_MAX] at hcm ⊢
+  constructor
+  · intro h
+    exact ⟨h.1.1.1.1.1.2, h.1.1.1.2⟩
+  · intro ⟨hcm_lt, hcap_lt⟩
+    refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩, hcm_lt⟩, by omega⟩, hcap_lt⟩,
+      ⟨⟨by omega, by omega⟩, by omega⟩⟩, ⟨⟨by omega, by omega⟩, by omega⟩⟩,
+      ⟨⟨⟨⟨⟨by omega, by omega⟩, by omega⟩, by omega⟩, by omega⟩, by omega⟩⟩
+
+private theorem ring_pop_ready_iff_ordered (head tail : Int)
+    (h0 : 0 ≤ head) (hht : head ≤ tail)
+    (htm : tail ≤ RING_CURSOR_MAX) (hcap : tail ≤ head + 16) :
+    ring_pop_ready head tail = true ↔ head < tail := by
+  dsimp only [ring_pop_ready, ring_ht_ordered, ring_state_valid, ring_can_pop]
+  have hh32 : ring_pos32 head = head % RING_POS_MOD := ring_pos32_eq_mod head h0 (by omega)
+  have ht32 : ring_pos32 tail = tail % RING_POS_MOD := ring_pos32_eq_mod tail (by omega) htm
+  have hcnt_ht : ring_count_raw (ring_pos32 head) (ring_pos32 tail) = tail - head :=
+    ring_count_raw_pos32_eq_diff head tail h0 hht htm hcap
+  rw [hcnt_ht, hh32, ht32]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  dsimp only [RING_POS_MAX, RING_POS_MOD, RING_CURSOR_MAX] at htm ⊢
+  constructor
+  · intro h; exact h.1.1.1.2
+  · intro hlt
+    refine ⟨⟨⟨⟨⟨⟨hht, htm⟩, hcap⟩, hlt⟩, by omega⟩, ⟨⟨by omega, by omega⟩, by omega⟩⟩,
+      ⟨⟨⟨by omega, by omega⟩, by omega⟩, by omega⟩⟩
+
+-- 21.3 Concrete Atomic-Memory MPSC/SPSC State Machine & Abstraction `ringMpscAlpha`
+
+inductive ProdPhase where
+  | claimed
+  | written (val : Int × Int)
+deriving DecidableEq
+
+structure ProdRes where
+  pid    : Nat
+  ticket : Int
+  phase  : ProdPhase
+deriving DecidableEq
+
+-- Concrete atomic-memory MPSC/SPSC ring state (`core/ring.taut`):
+--   `head`:   word 0 (consumer cursor)
+--   `tail`:   word 1 (`committed_tail`, published cursor)
+--   `claim`:  word 3 (`claim_tail`, producer CAS reservation cursor)
+--   `slots`:  16 physical payload slots `(w0, w1)` indexed by `ring_ticket_slot`
+--   `active`: live producer reservations holding tickets in `[tail, claim)`
+structure RingMpscState where
+  head   : Int
+  tail   : Int
+  claim  : Int
+  slots  : Int → (Int × Int)
+  active : List ProdRes
+
+-- Abstraction function `α : RingMpscState → List (Int × Int)` extracting committed items `[head, tail)`.
+def ringMpscAlpha (st : RingMpscState) : List (Int × Int) :=
+  (List.range (st.tail - st.head).toNat).map (fun (k : Nat) =>
+    st.slots (ring_ticket_slot (st.head + (k : Int))))
+
+-- Concrete R4 MPSC atomic invariant:
+--   1. `0 ≤ head ≤ tail ≤ claim ≤ RING_CURSOR_MAX` and `claim ≤ head + 16`;
+--   2. Every active reservation has `tail ≤ r.ticket < claim`;
+--   3. Pairwise-disjoint tickets across all active reservations;
+--   4. Bijective coverage: every uncommitted slot `t ∈ [tail, claim)` is owned by an active producer;
+--   5. Written-payload faithfulness: every `.written v` reservation matches concrete `slots[ring_ticket_slot t]`.
+def RingMpscInv (st : RingMpscState) : Prop :=
+  0 ≤ st.head ∧
+  st.head ≤ st.tail ∧
+  st.tail ≤ st.claim ∧
+  st.claim ≤ RING_CURSOR_MAX ∧
+  st.claim ≤ st.head + 16 ∧
+  (∀ r ∈ st.active, st.tail ≤ r.ticket ∧ r.ticket < st.claim) ∧
+  st.active.Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket) ∧
+  (∀ t : Int, st.tail ≤ t → t < st.claim → ∃ r ∈ st.active, r.ticket = t) ∧
+  (∀ r ∈ st.active, ∀ v, r.phase = ProdPhase.written v →
+    st.slots (ring_ticket_slot r.ticket) = v)
+
+inductive RingMpscOp where
+  | claimCas (pid : Nat) (snapHead snapTail snapClaim snapHead2 : Int)
+  | writeSlot (pid : Nat) (ticket : Int) (w0 w1 : Int)
+  | tryPublish (pid : Nat) (ticket : Int) (snapHead snapTail snapClaim snapHead2 : Int)
+  | consumerPop
+
+def ringMpscHasClaimed (pid : Nat) (ticket : Int) : List ProdRes → Bool
+  | [] => false
+  | r :: rs =>
+      if r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed then true
+      else ringMpscHasClaimed pid ticket rs
+
+def ringMpscMarkWritten (pid : Nat) (ticket : Int) (v : Int × Int) : List ProdRes → List ProdRes
+  | [] => []
+  | r :: rs =>
+      if r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed then
+        { r with phase := ProdPhase.written v } :: rs
+      else
+        r :: ringMpscMarkWritten pid ticket v rs
+
+def ringMpscFindWritten (pid : Nat) (ticket : Int) : List ProdRes → Option (Int × Int)
+  | [] => none
+  | r :: rs =>
+      match r.phase with
+      | ProdPhase.written v =>
+          if r.pid == pid && r.ticket == ticket then some v
+          else ringMpscFindWritten pid ticket rs
+      | ProdPhase.claimed => ringMpscFindWritten pid ticket rs
+
+def ringMpscRemoveTicket (ticket : Int) : List ProdRes → List ProdRes
+  | [] => []
+  | r :: rs =>
+      if r.ticket == ticket then rs
+      else r :: ringMpscRemoveTicket ticket rs
+
+-- Phase 1 (`mpsc_claim`): atomic CAS on `claim_tail` guarded by production `ring_claim_snapshot_classify`
+-- and `ring_cursor_next`. Monotonic hardware snapshot condition: `0 ≤ snapHead ≤ st.head`.
+def ringMpscClaimStep (st : RingMpscState) (pid : Nat)
+    (snapHead snapTail snapClaim snapHead2 : Int) : RingMpscState × Option Int :=
+  let cls := ring_claim_snapshot_classify snapHead snapTail snapClaim snapHead2
+  if 0 ≤ snapHead ∧ snapHead ≤ st.head ∧ cls = 0 ∧ st.claim = snapClaim then
+    let next_claim := ring_cursor_next snapClaim
+    ({ head := st.head,
+       tail := st.tail,
+       claim := next_claim,
+       slots := st.slots,
+       active := { pid := pid, ticket := snapClaim, phase := ProdPhase.claimed } :: st.active },
+     some snapClaim)
+  else
+    (st, none)
+
+-- Phase 2 (`mpsc_write`): producer holding `RingReservation` writes `(w0, w1)` to `ring_ticket_slot ticket`
+-- and transitions its reservation to `WrittenReservation` (`ProdPhase.written (w0, w1)`).
+def ringMpscWriteStep (st : RingMpscState) (pid : Nat) (ticket w0 w1 : Int) : RingMpscState :=
+  if ringMpscHasClaimed pid ticket st.active = true then
+    { head := st.head,
+      tail := st.tail,
+      claim := st.claim,
+      slots := ringSlotsWrite st.slots (ring_ticket_slot ticket) (w0, w1),
+      active := ringMpscMarkWritten pid ticket (w0, w1) st.active }
+  else
+    st
+
+-- Phase 3 (`mpsc_try_publish` / `mpsc_publish_step_raw`): ordered CAS on `committed_tail` (`word 1`)
+-- guarded by production `ring_classify_publish_snapshot` and `ring_cursor_next`.
+def ringMpscPublishStep (st : RingMpscState) (pid : Nat) (ticket : Int)
+    (snapHead snapTail snapClaim snapHead2 : Int) :
+    RingMpscState × Option (Int × Int) × KernelErr :=
+  let cls := ring_classify_publish_snapshot snapHead snapTail snapClaim snapHead2 ticket
+  if cls = 0 then
+    match ringMpscFindWritten pid ticket st.active with
+    | some v =>
+        if st.tail = ticket then
+          ({ head := st.head,
+             tail := ring_cursor_next ticket,
+             claim := st.claim,
+             slots := st.slots,
+             active := ringMpscRemoveTicket ticket st.active },
+           some v, KernelErr.Ok)
+        else
+          (st, none, KernelErr.WouldBlock)
+    | none => (st, none, KernelErr.WouldBlock)
+  else if cls = 1 ∨ cls = 2 then
+    (st, none, KernelErr.WouldBlock)
+  else
+    (st, none, KernelErr.InvalidSlot)
+
+-- Consumer (`peek` + `pop_advance`): reads strictly at `ring_ticket_slot st.head` when production
+-- `ring_pop_ready st.head st.tail = true` and advances `head := ring_cursor_next st.head`.
+def ringMpscPopStep (st : RingMpscState) :
+    RingMpscState × Option (Int × Int) × KernelErr :=
+  if ring_pop_ready st.head st.tail = true then
+    let v := st.slots (ring_ticket_slot st.head)
+    ({ head := ring_cursor_next st.head,
+       tail := st.tail,
+       claim := st.claim,
+       slots := st.slots,
+       active := st.active },
+     some v, KernelErr.Ok)
+  else
+    (st, none, KernelErr.RingEmpty)
+
+-- Single concurrent step returning next concrete state, optional linearized FIFO op, and optional observation.
+def ringMpscStep (st : RingMpscState) (op : RingMpscOp) :
+    RingMpscState × List RingSeqOp × List (Option (Int × Int) × KernelErr) :=
+  match op with
+  | RingMpscOp.claimCas pid sh stail sc sh2 =>
+      let (st', _) := ringMpscClaimStep st pid sh stail sc sh2
+      (st', [], [])
+  | RingMpscOp.writeSlot pid ticket w0 w1 =>
+      (ringMpscWriteStep st pid ticket w0 w1, [], [])
+  | RingMpscOp.tryPublish pid ticket sh stail sc sh2 =>
+      let (st', valOpt, err) := ringMpscPublishStep st pid ticket sh stail sc sh2
+      match valOpt, err with
+      | some v, KernelErr.Ok => (st', [RingSeqOp.push v.1 v.2], [(none, KernelErr.Ok)])
+      | _, _ => (st', [], [])
+  | RingMpscOp.consumerPop =>
+      let (st', valOpt, err) := ringMpscPopStep st
+      (st', [RingSeqOp.pop], [(valOpt, err)])
+
+def ringMpscRun (st : RingMpscState) :
+    List RingMpscOp → RingMpscState × List RingSeqOp × List (Option (Int × Int) × KernelErr)
+  | [] => (st, [], [])
+  | op :: rest =>
+      let (st1, lin1, obs1) := ringMpscStep st op
+      let (stFinal, linRest, obsRest) := ringMpscRun st1 rest
+      (stFinal, lin1 ++ linRest, obs1 ++ obsRest)
+
+-- 21.4 Supporting Active-Reservation & List Lemmas
+
+private theorem mem_of_hasClaimed {pid : Nat} {ticket : Int} {xs : List ProdRes}
+    (h : ringMpscHasClaimed pid ticket xs = true) :
+    { pid := pid, ticket := ticket, phase := ProdPhase.claimed } ∈ xs := by
+  induction xs with
+  | nil => simp [ringMpscHasClaimed] at h
+  | cons r rs ih =>
+    dsimp only [ringMpscHasClaimed] at h
+    by_cases hm : (r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed) = true
+    · simp only [Bool.and_eq_true, beq_iff_eq] at hm
+      cases r with
+      | mk rp rt rph =>
+        dsimp only at hm
+        rcases hm with ⟨⟨hp, ht⟩, hph⟩
+        subst hp; subst ht; subst hph
+        exact List.Mem.head rs
+    · have hmf : (r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed) = false := by
+        cases hc : (r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed) <;> simp_all
+      simp only [hmf, Bool.false_eq_true, ite_false] at h
+      exact List.Mem.tail r (ih h)
+
+private theorem markWritten_tickets_eq (pid : Nat) (ticket : Int) (v : Int × Int) (xs : List ProdRes) :
+    (ringMpscMarkWritten pid ticket v xs).map ProdRes.ticket = xs.map ProdRes.ticket := by
+  induction xs with
+  | nil => rfl
+  | cons r rs ih =>
+    dsimp only [ringMpscMarkWritten]
+    split
+    · rfl
+    · simp only [List.map_cons, ih]
+
+private theorem markWritten_mem_imp {pid : Nat} {ticket : Int} {v : Int × Int} {xs : List ProdRes}
+    {r' : ProdRes} (h : r' ∈ ringMpscMarkWritten pid ticket v xs) :
+    r' ∈ xs ∨ (r' = { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∧
+      { pid := pid, ticket := ticket, phase := ProdPhase.claimed } ∈ xs) := by
+  induction xs with
+  | nil => simp [ringMpscMarkWritten] at h
+  | cons r rs ih =>
+    dsimp only [ringMpscMarkWritten] at h
+    by_cases hm : (r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed) = true
+    · simp only [hm, ite_true] at h
+      simp only [Bool.and_eq_true, beq_iff_eq] at hm
+      cases h with
+      | head _ =>
+        right
+        cases r with
+        | mk rp rt rph =>
+          dsimp only at hm ⊢
+          rcases hm with ⟨⟨hp, ht⟩, hph⟩
+          subst hp; subst ht; subst hph
+          exact ⟨rfl, List.Mem.head rs⟩
+      | tail _ hmem => left; exact List.Mem.tail r hmem
+    · have hmf : (r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed) = false := by
+        cases hc : (r.pid == pid && r.ticket == ticket && r.phase == ProdPhase.claimed) <;> simp_all
+      simp only [hmf, Bool.false_eq_true, ite_false] at h
+      cases h with
+      | head _ => left; exact List.Mem.head rs
+      | tail _ hmem =>
+        rcases ih hmem with h1 | ⟨h2, h3⟩
+        · left; exact List.Mem.tail r h1
+        · right; exact ⟨h2, List.Mem.tail r h3⟩
+
+private theorem pairwise_map_iff_ticket (xs : List ProdRes) :
+    xs.Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket) ↔ (xs.map ProdRes.ticket).Pairwise (· ≠ ·) := by
+  induction xs with
+  | nil => simp
+  | cons r rs ih =>
+    simp only [List.map_cons, List.pairwise_cons, List.mem_map, ih]
+    constructor
+    · intro ⟨h1, h2⟩
+      refine ⟨?_, h2⟩
+      rintro t ⟨r2, hr2, rfl⟩
+      exact h1 r2 hr2
+    · intro ⟨h1, h2⟩
+      refine ⟨?_, h2⟩
+      intro r2 hr2
+      exact h1 r2.ticket ⟨r2, hr2, rfl⟩
+
+private theorem markWritten_pairwise (pid : Nat) (ticket : Int) (v : Int × Int) (xs : List ProdRes)
+    (hpw : xs.Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket)) :
+    (ringMpscMarkWritten pid ticket v xs).Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket) := by
+  rw [pairwise_map_iff_ticket] at hpw ⊢
+  rw [markWritten_tickets_eq]
+  exact hpw
+
+private theorem markWritten_preserves_ticket_mem (pid : Nat) (ticket : Int) (v : Int × Int)
+    (xs : List ProdRes) (t : Int) :
+    (∃ r ∈ xs, r.ticket = t) → (∃ r ∈ ringMpscMarkWritten pid ticket v xs, r.ticket = t) := by
+  intro ⟨r, hmem, hrt⟩
+  have hm : t ∈ (ringMpscMarkWritten pid ticket v xs).map ProdRes.ticket := by
+    rw [markWritten_tickets_eq]
+    exact List.mem_map.mpr ⟨r, hmem, hrt⟩
+  rcases List.mem_map.mp hm with ⟨r', hr', hr't⟩
+  exact ⟨r', hr', hr't⟩
+
+private theorem findWritten_some_mem {pid : Nat} {ticket : Int} {v : Int × Int} {xs : List ProdRes}
+    (h : ringMpscFindWritten pid ticket xs = some v) :
+    { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ xs := by
+  induction xs with
+  | nil => simp [ringMpscFindWritten] at h
+  | cons r rs ih =>
+    dsimp only [ringMpscFindWritten] at h
+    cases r with
+    | mk rp rt rph =>
+      cases rph with
+      | claimed => exact List.Mem.tail _ (ih h)
+      | written v0 =>
+        dsimp only at h
+        by_cases hm : (rp == pid && rt == ticket) = true
+        · simp only [hm, ite_true] at h
+          have hv : v0 = v := Option.some.inj h
+          simp only [Bool.and_eq_true, beq_iff_eq] at hm
+          rcases hm with ⟨hp, ht⟩
+          subst hp; subst ht; subst hv
+          exact List.Mem.head rs
+        · have hmf : (rp == pid && rt == ticket) = false := by
+            cases hc : (rp == pid && rt == ticket) <;> simp_all
+          simp only [hmf, Bool.false_eq_true, ite_false] at h
+          exact List.Mem.tail _ (ih h)
+
+private theorem findWritten_of_mem_pairwise {pid : Nat} {ticket : Int} {v : Int × Int} {xs : List ProdRes}
+    (hmem : { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ xs)
+    (hpw : xs.Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket)) :
+    ringMpscFindWritten pid ticket xs = some v := by
+  induction xs with
+  | nil => cases hmem
+  | cons r rs ih =>
+    rw [List.pairwise_cons] at hpw
+    cases hmem with
+    | head _ =>
+      dsimp only [ringMpscFindWritten]
+      simp
+    | tail _ htl =>
+      have hne : r.ticket ≠ ticket := hpw.1 { pid := pid, ticket := ticket, phase := ProdPhase.written v } htl
+      dsimp only [ringMpscFindWritten]
+      cases r with
+      | mk rp rt rph =>
+        dsimp only at hne
+        cases rph with
+        | claimed => exact ih htl hpw.2
+        | written v0 =>
+          have hbf : (rp == pid && rt == ticket) = false := by
+            have htf : (rt == ticket) = false := beq_false_of_ne hne
+            simp [htf]
+          simp only [hbf, Bool.false_eq_true, ite_false]
+          exact ih htl hpw.2
+
+private theorem removeTicket_mem_iff {ticket : Int} {xs : List ProdRes}
+    (hpw : xs.Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket)) (r' : ProdRes) :
+    r' ∈ ringMpscRemoveTicket ticket xs ↔ (r' ∈ xs ∧ r'.ticket ≠ ticket) := by
+  induction xs with
+  | nil => simp [ringMpscRemoveTicket]
+  | cons r rs ih =>
+    rw [List.pairwise_cons] at hpw
+    dsimp only [ringMpscRemoveTicket]
+    by_cases hrt : r.ticket = ticket
+    · have hbt : (r.ticket == ticket) = true := by simp [hrt]
+      simp only [hbt, ite_true]
+      constructor
+      · intro hmem
+        exact ⟨List.Mem.tail r hmem, fun heq => hpw.1 r' hmem (by omega)⟩
+      · intro ⟨hmem, hne⟩
+        cases hmem with
+        | head _ => exfalso; exact hne hrt
+        | tail _ htl => exact htl
+    · have hbf : (r.ticket == ticket) = false := beq_false_of_ne hrt
+      simp only [hbf, Bool.false_eq_true, ite_false]
+      constructor
+      · intro hmem
+        cases hmem with
+        | head _ => exact ⟨List.Mem.head rs, hrt⟩
+        | tail _ htl =>
+          have ⟨h1, h2⟩ := (ih hpw.2).mp htl
+          exact ⟨List.Mem.tail r h1, h2⟩
+      · intro ⟨hmem, hne⟩
+        cases hmem with
+        | head _ => exact List.Mem.head _
+        | tail _ htl => exact List.Mem.tail r ((ih hpw.2).mpr ⟨htl, hne⟩)
+
+private theorem removeTicket_pairwise {ticket : Int} {xs : List ProdRes}
+    (hpw : xs.Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket)) :
+    (ringMpscRemoveTicket ticket xs).Pairwise (fun r1 r2 => r1.ticket ≠ r2.ticket) := by
+  induction xs with
+  | nil => simp [ringMpscRemoveTicket]
+  | cons r rs ih =>
+    rw [List.pairwise_cons] at hpw
+    dsimp only [ringMpscRemoveTicket]
+    by_cases hrt : r.ticket = ticket
+    · have hbt : (r.ticket == ticket) = true := by simp [hrt]
+      simp only [hbt, ite_true]
+      exact hpw.2
+    · have hbf : (r.ticket == ticket) = false := beq_false_of_ne hrt
+      simp only [hbf, Bool.false_eq_true, ite_false]
+      rw [List.pairwise_cons]
+      refine ⟨?_, ih hpw.2⟩
+      intro r' hr'
+      exact hpw.1 r' ((removeTicket_mem_iff hpw.2 r').mp hr').1
+
+private theorem fifoSpecRun_append (q : List (Int × Int)) (ops1 ops2 : List RingSeqOp) :
+    let r1 := fifoSpecRun q ops1
+    let r2 := fifoSpecRun r1.1 ops2
+    fifoSpecRun q (ops1 ++ ops2) = (r2.1, r1.2 ++ r2.2) := by
+  induction ops1 generalizing q with
+  | nil => simp [fifoSpecRun]
+  | cons op rest ih =>
+    dsimp only [List.cons_append, fifoSpecRun]
+    have h := ih (fifoSpecStep q op).1
+    dsimp only at h
+    rw [h]
+
+-- 21.5 Core R4 Simulation & Linearizability Theorems (`core/ring.taut`)
+
+theorem keel_ring_r4_init_refines_empty (base : Int) (s0 : Int → (Int × Int))
+    (hlo : 0 ≤ base) (hhi : base ≤ RING_CURSOR_MAX) :
+    let st0 : RingMpscState := { head := base, tail := base, claim := base, slots := s0, active := [] }
+    RingMpscInv st0 ∧ ringMpscAlpha st0 = [] := by
+  dsimp only [RingMpscInv, ringMpscAlpha]
+  refine ⟨⟨hlo, Int.le_refl base, Int.le_refl base, hhi, by omega, ?_, List.Pairwise.nil, ?_, ?_⟩, ?_⟩
+  · intro r hr; cases hr
+  · intro t h1 h2; omega
+  · intro r hr; cases hr
+  · simp
+
+-- Pinned to `core/ring.taut::ring_ticket_slot`, `ring_claim_ready`, `ring_claim_snapshot_classify`:
+-- R4 Theorem 1 (CAS Claim Disjointness & Invariant Preservation):
+-- Any concurrent `claimCas` step preserves `RingMpscInv`, maintains `tail ≤ claim ≤ head + 16`,
+-- guarantees pairwise-disjoint tickets AND pairwise-disjoint physical slots across all active
+-- reservations (and disjoint from all committed unread slots `[head, tail)`), and stutters on `α`!
+theorem keel_ring_r4_cas_claim_disjoint (st : RingMpscState) (pid : Nat)
+    (snapHead snapTail snapClaim snapHead2 : Int)
+    (hinv : RingMpscInv st) :
+    let (st', ticketOpt) := ringMpscClaimStep st pid snapHead snapTail snapClaim snapHead2
+    RingMpscInv st' ∧
+    st'.tail ≤ st'.claim ∧
+    st'.claim ≤ st'.head + 16 ∧
+    ringMpscAlpha st' = ringMpscAlpha st ∧
+    (∀ r1 ∈ st'.active, ∀ r2 ∈ st'.active, r1.ticket ≠ r2.ticket →
+      ring_ticket_slot r1.ticket ≠ ring_ticket_slot r2.ticket) ∧
+    (∀ r ∈ st'.active, ∀ k : Int, st'.head ≤ k → k < st'.tail →
+      ring_ticket_slot r.ticket ≠ ring_ticket_slot k) ∧
+    (∀ t, ticketOpt = some t →
+      t = st.claim ∧ st'.claim = ring_cursor_next st.claim ∧
+      (∀ r ∈ st.active, r.ticket ≠ t ∧ ring_ticket_slot r.ticket ≠ ring_ticket_slot t)) := by
+  rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  dsimp only [ringMpscClaimStep]
+  by_cases hcas : 0 ≤ snapHead ∧ snapHead ≤ st.head ∧
+      ring_claim_snapshot_classify snapHead snapTail snapClaim snapHead2 = 0 ∧ st.claim = snapClaim
+  · rw [ite_eq_left hcas]
+    rcases hcas with ⟨hsh0, hsh_le, hcls0, hclaim_eq⟩
+    have hcls_sound := keel_discharge_ring_claim_snapshot_classify_ensures_1 snapHead snapTail snapClaim snapHead2
+    have hready : ring_claim_ready snapHead snapTail snapClaim = true := by
+      rcases hcls_sound with hne | ⟨_, hr⟩
+      · exact False.elim (hne hcls0)
+      · exact hr
+    dsimp only [ring_claim_ready, ring_cursors_ordered] at hready
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hready
+    have hsc_lt_max : snapClaim < RING_CURSOR_MAX := hready.1.1.1.1.1.2
+    have hsc_lt_cap : snapClaim < snapHead + 16 := hready.1.1.1.2
+    have hnext_eq : ring_cursor_next snapClaim = st.claim + 1 := by
+      dsimp only [ring_cursor_next]; omega
+    have hst'_inv : RingMpscInv
+        { head := st.head, tail := st.tail, claim := ring_cursor_next snapClaim, slots := st.slots,
+          active := { pid := pid, ticket := snapClaim, phase := ProdPhase.claimed } :: st.active } := by
+      dsimp only [RingMpscInv]
+      rw [hnext_eq]
+      refine ⟨hh0, hht, by omega, by omega, by omega, ?_, ?_, ?_, ?_⟩
+      · intro r hr
+        cases hr with
+        | head _ => dsimp only; omega
+        | tail _ htl =>
+          have hb := hact_b r htl
+          omega
+      · rw [List.pairwise_cons]
+        refine ⟨?_, hpw⟩
+        intro r hr
+        have hb := hact_b r hr
+        dsimp only; omega
+      · intro t ht1 ht2
+        by_cases hteq : t = st.claim
+        · exact ⟨{ pid := pid, ticket := snapClaim, phase := ProdPhase.claimed },
+            List.Mem.head _, by dsimp only; omega⟩
+        · rcases hcov t ht1 (by omega) with ⟨r, hr, hrt⟩
+          exact ⟨r, List.Mem.tail _ hr, hrt⟩
+      · intro r hr v hv
+        cases hr with
+        | head _ => cases hv
+        | tail _ htl => exact hwr r htl v hv
+    dsimp only
+    refine ⟨hst'_inv, ?_, ?_, rfl, ?_, ?_, ?_⟩
+    · rw [hnext_eq]; omega
+    · rw [hnext_eq]; omega
+    · intro r1 hr1 r2 hr2 hne
+      have hb1 := hst'_inv.2.2.2.2.2.1 r1 hr1
+      have hb2 := hst'_inv.2.2.2.2.2.1 r2 hr2
+      have hcap' := hst'_inv.2.2.2.2.1
+      have hcm' := hst'_inv.2.2.2.1
+      dsimp only at hb1 hb2 hcap' hcm'
+      exact ring_ticket_slot_window_injective st.head r1.ticket r2.ticket hh0
+        (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) hne
+    · intro r hr k hk1 hk2
+      have hb := hst'_inv.2.2.2.2.2.1 r hr
+      have hcap' := hst'_inv.2.2.2.2.1
+      have hcm' := hst'_inv.2.2.2.1
+      dsimp only at hb hcap' hcm' hk1 hk2
+      exact ring_ticket_slot_window_injective st.head r.ticket k hh0
+        (by omega) hk1 (by omega) (by omega) (by omega) (by omega) (by omega)
+    · intro t ht
+      have hteq : snapClaim = t := Option.some.inj ht
+      subst hteq
+      refine ⟨hclaim_eq.symm, ?_, ?_⟩
+      · rw [hclaim_eq]
+      · intro r hr
+        have hb := hact_b r hr
+        refine ⟨by omega, ?_⟩
+        exact ring_ticket_slot_window_injective st.head r.ticket snapClaim hh0
+          (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
+  · rw [ite_eq_right hcas]
+    have hinv_all : RingMpscInv st := ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+    dsimp only
+    refine ⟨hinv_all, htc, hcap, rfl, ?_, ?_, ?_⟩
+    · intro r1 hr1 r2 hr2 hne
+      have hb1 := hact_b r1 hr1
+      have hb2 := hact_b r2 hr2
+      exact ring_ticket_slot_window_injective st.head r1.ticket r2.ticket hh0
+        (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) hne
+    · intro r hr k hk1 hk2
+      have hb := hact_b r hr
+      exact ring_ticket_slot_window_injective st.head r.ticket k hh0
+        (by omega) hk1 (by omega) (by omega) (by omega) (by omega) (by omega)
+    · intro t ht; cases ht
+
+-- Two-Producer CAS Claim Race Exclusivity: if Producer `p1` and Producer `p2` BOTH observed the
+-- SAME `snapClaim` and attempt atomic CAS on `claim_tail`, once `p1` succeeds, `p2`'s CAS MUST FAIL
+-- with zero state mutation — they can NEVER claim the same ticket or slot!
+theorem keel_ring_r4_cas_claim_race_exclusive (st st1 : RingMpscState)
+    (p1 p2 : Nat) (sh1 st1_s sh1' sh2 st2_s sh2' snapClaim t1 : Int)
+    (hinv : RingMpscInv st)
+    (hwin : ringMpscClaimStep st p1 sh1 st1_s snapClaim sh1' = (st1, some t1)) :
+    ringMpscClaimStep st1 p2 sh2 st2_s snapClaim sh2' = (st1, none) := by
+  have hd := keel_ring_r4_cas_claim_disjoint st p1 sh1 st1_s snapClaim sh1' hinv
+  rw [hwin] at hd
+  have ht1 := hd.2.2.2.2.2.2 t1 rfl
+  have hclaim_adv : st1.claim = st.claim + 1 := by
+    rw [ht1.2.1]; rfl
+  have hneq : st1.claim ≠ snapClaim := by
+    have hsc : t1 = st.claim := ht1.1
+    dsimp only [ringMpscClaimStep] at hwin
+    split at hwin
+    · next hcas =>
+      have := hcas.2.2.2
+      omega
+    · cases hwin
+  dsimp only [ringMpscClaimStep]
+  have hfail : ¬(0 ≤ sh2 ∧ sh2 ≤ st1.head ∧
+      ring_claim_snapshot_classify sh2 st2_s snapClaim sh2' = 0 ∧ st1.claim = snapClaim) := by
+    intro hc; exact hneq hc.2.2.2
+  simp [hfail]
+
+-- Phase 2 Non-Interference: out-of-order producer payload write (`mpsc_write`) preserves `RingMpscInv`,
+-- leaves `head`/`tail`/`claim` and every other producer's slot untouched, and stutters on `α`!
+theorem keel_ring_r4_write_invisible_to_consumer (st : RingMpscState)
+    (pid : Nat) (ticket w0 w1 : Int) (hinv : RingMpscInv st) :
+    let st' := ringMpscWriteStep st pid ticket w0 w1
+    RingMpscInv st' ∧
+    st'.head = st.head ∧
+    st'.tail = st.tail ∧
+    st'.claim = st.claim ∧
+    ringMpscAlpha st' = ringMpscAlpha st := by
+  rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  dsimp only [ringMpscWriteStep]
+  by_cases hcl : ringMpscHasClaimed pid ticket st.active = true
+  · rw [ite_eq_left hcl]
+    have hmem_cl := mem_of_hasClaimed hcl
+    have htb := hact_b _ hmem_cl
+    dsimp only at htb
+    have hslot_ne_committed : ∀ k : Int, st.head ≤ k → k < st.tail →
+        ring_ticket_slot k ≠ ring_ticket_slot ticket := by
+      intro k hk1 hk2
+      exact ring_ticket_slot_window_injective st.head k ticket hh0
+        hk1 (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
+    have hinv' : RingMpscInv
+        { head := st.head, tail := st.tail, claim := st.claim,
+          slots := ringSlotsWrite st.slots (ring_ticket_slot ticket) (w0, w1),
+          active := ringMpscMarkWritten pid ticket (w0, w1) st.active } := by
+      refine ⟨hh0, hht, htc, hcm, hcap, ?_, markWritten_pairwise pid ticket (w0, w1) st.active hpw,
+        fun t ht1 ht2 => markWritten_preserves_ticket_mem pid ticket (w0, w1) st.active t (hcov t ht1 ht2), ?_⟩
+      · intro r' hr'
+        rcases markWritten_mem_imp hr' with hm | ⟨heq, _⟩
+        · exact hact_b r' hm
+        · subst heq; exact htb
+      · intro r' hr' v hv
+        dsimp only [ringSlotsWrite]
+        rcases markWritten_mem_imp hr' with hm | ⟨heq, _⟩
+        · by_cases hteq : r'.ticket = ticket
+          · have hsame : ∀ xs : List ProdRes, xs.Pairwise (fun a b => a.ticket ≠ b.ticket) →
+                ∀ a b, a ∈ xs → b ∈ xs → a.ticket = b.ticket → a = b := by
+              intro xs hpx
+              induction xs with
+              | nil => intro _ _ ha; cases ha
+              | cons x xs' ih =>
+                rw [List.pairwise_cons] at hpx
+                intro a b ha hb hab
+                cases ha with
+                | head _ =>
+                  cases hb with
+                  | head _ => rfl
+                  | tail _ hbt => exact False.elim (hpx.1 b hbt hab)
+                | tail _ hat =>
+                  cases hb with
+                  | head _ => exact False.elim (hpx.1 a hat hab.symm)
+                  | tail _ hbt => exact ih hpx.2 a b hat hbt hab
+            have heqr := hsame st.active hpw r' { pid := pid, ticket := ticket, phase := ProdPhase.claimed }
+              hm hmem_cl hteq
+            rw [heqr] at hv
+            cases hv
+          · have hrb := hact_b r' hm
+            have hsne : ring_ticket_slot r'.ticket ≠ ring_ticket_slot ticket :=
+              ring_ticket_slot_window_injective st.head r'.ticket ticket hh0
+                (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) hteq
+            simp only [hsne, ite_false]
+            exact hwr r' hm v hv
+        · subst heq
+          dsimp only at hv ⊢
+          have hveq : (w0, w1) = v := ProdPhase.written.inj hv
+          subst hveq
+          simp
+    refine ⟨hinv', rfl, rfl, rfl, ?_⟩
+    dsimp only [ringMpscAlpha]
+    apply List.map_congr_left
+    intro k hk
+    have hk_lt : k < (st.tail - st.head).toNat := List.mem_range.mp hk
+    dsimp only [ringSlotsWrite]
+    have hne := hslot_ne_committed (st.head + (k : Int)) (by omega) (by omega)
+    simp [hne]
+  · rw [ite_eq_right hcl]
+    exact ⟨⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩, rfl, rfl, rfl, rfl⟩
+
+-- R4 Theorem 2a (Ordered Commit Simulation):
+-- For ANY active written producer `{ pid, ticket, .written v } ∈ st.active` evaluated on a consistent
+-- snapshot `(st.head, st.tail, st.claim, st.head)`:
+--   (1) `ringMpscPublishStep` returns `KernelErr.Ok` IFF `st.tail = ticket`;
+--   (2) When `st.tail = ticket`, it preserves `RingMpscInv`, advances `tail := ring_cursor_next ticket`,
+--       and appends `v` to `ringMpscAlpha` (exact FIFO linearization!).
+theorem keel_ring_r4_publish_ordered_iff (st : RingMpscState)
+    (pid : Nat) (ticket : Int) (v : Int × Int)
+    (hinv : RingMpscInv st)
+    (hmem : { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st.active) :
+    let (st', valOpt, err) := ringMpscPublishStep st pid ticket st.head st.tail st.claim st.head
+    (err = KernelErr.Ok ↔ st.tail = ticket) ∧
+    (st.tail = ticket →
+      RingMpscInv st' ∧
+      valOpt = some v ∧
+      err = KernelErr.Ok ∧
+      st'.tail = ring_cursor_next ticket ∧
+      ringMpscAlpha st' = ringMpscAlpha st ++ [v] ∧
+      (ringMpscAlpha st', none, KernelErr.Ok) = fifoSpecStep (ringMpscAlpha st) (RingSeqOp.push v.1 v.2)) := by
+  rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  have htb := hact_b _ hmem
+  dsimp only at htb
+  have hfw := findWritten_of_mem_pairwise hmem hpw
+  have hslot_v := hwr _ hmem v rfl
+  dsimp only at hslot_v
+  have hord : ring_cursors_ordered st.head st.tail st.claim = true := by
+    dsimp only [ring_cursors_ordered]
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩
+  have hcls_eq : ring_classify_publish_snapshot st.head st.tail st.claim st.head ticket =
+      (if st.tail ≠ ticket then 1 else 0) := by
+    dsimp only [ring_classify_publish_snapshot]
+    have h1 : ¬(ticket ≥ RING_CURSOR_MAX) := by omega
+    have h2 : ¬(st.head ≠ st.head) := fun h => h rfl
+    have h3 : ¬(¬ ring_cursors_ordered st.head st.tail st.claim = true) := by simp [hord]
+    have h4 : ¬(ticket ≥ st.claim ∨ ticket < st.tail) := by omega
+    simp only [h1, h2, h3, h4, ite_false]
+  dsimp only [ringMpscPublishStep]
+  rw [hcls_eq]
+  by_cases heq : st.tail = ticket
+  · have hne : ¬(st.tail ≠ ticket) := fun h => h heq
+    rw [ite_eq_right hne, ite_eq_left rfl, hfw]
+    dsimp only
+    rw [ite_eq_left heq]
+    dsimp only
+    have hnext_eq : ring_cursor_next ticket = ticket + 1 := rfl
+    have hinv' : RingMpscInv
+        { head := st.head, tail := ring_cursor_next ticket, claim := st.claim,
+          slots := st.slots, active := ringMpscRemoveTicket ticket st.active } := by
+      dsimp only [RingMpscInv]
+      rw [hnext_eq]
+      refine ⟨hh0, by omega, by omega, hcm, hcap, ?_, removeTicket_pairwise hpw, ?_, ?_⟩
+      · intro r' hr'
+        have ⟨hm', hne'⟩ := (removeTicket_mem_iff hpw r').mp hr'
+        have hb' := hact_b r' hm'
+        omega
+      · intro t' ht1 ht2
+        rcases hcov t' (by omega) ht2 with ⟨r', hr', hr't⟩
+        exact ⟨r', (removeTicket_mem_iff hpw r').mpr ⟨hr', by omega⟩, hr't⟩
+      · intro r' hr' v' hv'
+        exact hwr r' ((removeTicket_mem_iff hpw r').mp hr').1 v' hv'
+    have halpha' : ringMpscAlpha
+        { head := st.head, tail := ring_cursor_next ticket, claim := st.claim,
+          slots := st.slots, active := ringMpscRemoveTicket ticket st.active } =
+        ringMpscAlpha st ++ [v] := by
+      dsimp only [ringMpscAlpha]
+      rw [hnext_eq, heq]
+      have hlen_succ : (ticket + 1 - st.head).toNat = (ticket - st.head).toNat + 1 := by omega
+      rw [hlen_succ, List.range_succ, List.map_append, List.map_singleton]
+      congr 1
+      have harg : st.head + ((ticket - st.head).toNat : Int) = ticket := by omega
+      rw [harg, hslot_v]
+    have hq_lt16 : (ringMpscAlpha st).length < 16 := by
+      dsimp only [ringMpscAlpha]
+      simp only [List.length_map, List.length_range]
+      omega
+    refine ⟨⟨fun _ => heq, fun _ => rfl⟩, fun _ => ⟨hinv', rfl, rfl, rfl, halpha', ?_⟩⟩
+    dsimp only [fifoSpecStep]
+    rw [ite_eq_left hq_lt16, halpha']
+  · have h10 : ¬((1 : Int) = 0) := by omega
+    have h11 : (1 : Int) = 1 ∨ (1 : Int) = 2 := Or.inl rfl
+    rw [ite_eq_left heq, ite_eq_right h10, ite_eq_left h11]
+    dsimp only
+    constructor
+    · constructor
+      · intro h; cases h
+      · intro h; exact False.elim (heq h)
+    · intro h; exact False.elim (heq h)
+
+-- R4 Theorem 2b (`WouldBlock` Memory & Retry Validity Preservation):
+-- Whenever a valid written producer attempts `mpsc_try_publish` out of order (`st.tail ≠ ticket`)
+-- OR encounters a torn snapshot (`snapHead2 ≠ snapHead`), `ringMpscPublishStep` returns `WouldBlock`,
+-- leaves ALL concrete memory `(head, tail, claim, slots, active)` 100% UNCHANGED, and preserves the
+-- producer's active reservation `{ pid, ticket, .written v }` for retry!
+theorem keel_ring_r4_publish_wouldblock_preserves (st : RingMpscState)
+    (pid : Nat) (ticket : Int) (v : Int × Int)
+    (hinv : RingMpscInv st)
+    (hmem : { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st.active) :
+    (st.tail ≠ ticket →
+      ringMpscPublishStep st pid ticket st.head st.tail st.claim st.head =
+        (st, none, KernelErr.WouldBlock) ∧
+      { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st.active ∧
+      st.tail ≤ ticket ∧ ticket < st.claim) ∧
+    (∀ sh stail sc sh2, sh2 ≠ sh →
+      ringMpscPublishStep st pid ticket sh stail sc sh2 =
+        (st, none, KernelErr.WouldBlock)) := by
+  rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  have htb := hact_b _ hmem
+  dsimp only at htb
+  constructor
+  · intro hne
+    have hord : ring_cursors_ordered st.head st.tail st.claim = true := by
+      dsimp only [ring_cursors_ordered]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩
+    have hcls1 : ring_classify_publish_snapshot st.head st.tail st.claim st.head ticket = 1 := by
+      dsimp only [ring_classify_publish_snapshot]
+      have h1 : ¬(ticket ≥ RING_CURSOR_MAX) := by omega
+      have h2 : ¬(st.head ≠ st.head) := fun h => h rfl
+      have h3 : ¬(¬ ring_cursors_ordered st.head st.tail st.claim = true) := by simp [hord]
+      have h4 : ¬(ticket ≥ st.claim ∨ ticket < st.tail) := by omega
+      simp [h1, h2, h3, h4, hne]
+    dsimp only [ringMpscPublishStep]
+    rw [hcls1]
+    simp [hmem, htb.1, htb.2]
+  · intro sh stail sc sh2 hne_sh
+    have hcls2 := (keel_ring_publish_torn_snapshot_retries sh stail sc sh2 ticket).1 (by omega) hne_sh
+    dsimp only [ringMpscPublishStep]
+    rw [hcls2]
+    simp
+
+-- R4 Theorem 2c (Ordered Commit Progress / Retry Unblocking):
+-- Whenever uncommitted reservations exist (`st.tail < st.claim`), the head-of-line ticket `st.tail`
+-- is owned by a unique active reservation `r ∈ st.active`. Once `r` finishes writing its payload,
+-- publishing `r` MUST succeed (`KernelErr.Ok`), advance `st.tail` to `st.tail + 1`, and preserve
+-- every later ticket `t' > st.tail` still live in `st'.active` with `st'.tail ≤ t' < st'.claim`!
+theorem keel_ring_r4_publish_progress_unblocks (st : RingMpscState)
+    (hinv : RingMpscInv st) (hpend : st.tail < st.claim) :
+    ∃ r ∈ st.active, r.ticket = st.tail ∧
+      (∀ v, r.phase = ProdPhase.written v →
+        let (st', valOpt, err) := ringMpscPublishStep st r.pid r.ticket st.head st.tail st.claim st.head
+        err = KernelErr.Ok ∧
+        valOpt = some v ∧
+        st'.tail = st.tail + 1 ∧
+        (∀ rLater ∈ st.active, rLater.ticket > st.tail →
+          rLater ∈ st'.active ∧ st'.tail ≤ rLater.ticket ∧ rLater.ticket < st'.claim)) := by
+  have hcov := hinv.2.2.2.2.2.2.2.1
+  rcases hcov st.tail (Int.le_refl st.tail) hpend with ⟨r, hr, hrt⟩
+  refine ⟨r, hr, hrt, ?_⟩
+  intro v hv
+  have hrm : { pid := r.pid, ticket := r.ticket, phase := ProdPhase.written v } ∈ st.active := by
+    cases r with
+    | mk rp rt rph =>
+      dsimp only at hv ⊢
+      subst hv
+      exact hr
+  have hpub := keel_ring_r4_publish_ordered_iff st r.pid r.ticket v hinv hrm
+  cases hp : ringMpscPublishStep st r.pid r.ticket st.head st.tail st.claim st.head with
+  | mk st' res =>
+    cases res with
+    | mk valOpt err =>
+      rw [hp] at hpub
+      have hok := hpub.2 hrt.symm
+      refine ⟨hok.2.2.1, hok.2.1, ?_, ?_⟩
+      · rw [hok.2.2.2.1, hrt]; rfl
+      · intro rLater hrl hgt
+        have hpw := hinv.2.2.2.2.2.2.1
+        have hact_b := hinv.2.2.2.2.2.1
+        have hfw := findWritten_of_mem_pairwise hrm hpw
+        have hord : ring_cursors_ordered st.head st.tail st.claim = true := by
+          dsimp only [ring_cursors_ordered]
+          simp only [Bool.and_eq_true, decide_eq_true_eq]
+          have hht := hinv.2.1; have htc := hinv.2.2.1
+          have hcm := hinv.2.2.2.1; have hcap := hinv.2.2.2.2.1
+          exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩
+        have hcls0 : ring_classify_publish_snapshot st.head st.tail st.claim st.head r.ticket = 0 := by
+          dsimp only [ring_classify_publish_snapshot]
+          have hcm := hinv.2.2.2.1
+          have h1 : ¬(r.ticket ≥ RING_CURSOR_MAX) := by omega
+          have h2 : ¬(st.head ≠ st.head) := fun h => h rfl
+          have h3 : ¬(¬ ring_cursors_ordered st.head st.tail st.claim = true) := by simp [hord]
+          have h4 : ¬(r.ticket ≥ st.claim ∨ r.ticket < st.tail) := by omega
+          have h5 : ¬(st.tail ≠ r.ticket) := fun h => h hrt.symm
+          simp [h1, h2, h3, h4, h5]
+        dsimp only [ringMpscPublishStep] at hp
+        rw [hcls0, hfw] at hp
+        simp only [ite_true, hrt] at hp
+        have hst'_eq : st' = { head := st.head, tail := ring_cursor_next st.tail, claim := st.claim,
+                               slots := st.slots, active := ringMpscRemoveTicket st.tail st.active } := by
+          have := Prod.mk.inj hp
+          exact this.1.symm
+        rw [hst'_eq]
+        have hlb := hact_b rLater hrl
+        refine ⟨(removeTicket_mem_iff hpw rLater).mpr ⟨hrl, by omega⟩, ?_, hlb.2⟩
+        dsimp only [ring_cursor_next]; omega
+
+-- General safety of `ringMpscPublishStep` for ANY snapshot/arguments (including stale/torn/invalid).
+private theorem ringMpscPublishStep_preserves_inv (st : RingMpscState) (pid : Nat) (ticket : Int)
+    (sh stail sc sh2 : Int) (hinv : RingMpscInv st) :
+    let (st', valOpt, err) := ringMpscPublishStep st pid ticket sh stail sc sh2
+    RingMpscInv st' ∧
+    match valOpt, err with
+    | some v, KernelErr.Ok =>
+        (ringMpscAlpha st', none, KernelErr.Ok) = fifoSpecStep (ringMpscAlpha st) (RingSeqOp.push v.1 v.2)
+    | _, _ => ringMpscAlpha st' = ringMpscAlpha st := by
+  rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  have hinv_all : RingMpscInv st := ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  dsimp only [ringMpscPublishStep]
+  split
+  · cases hfw : ringMpscFindWritten pid ticket st.active with
+    | none => exact ⟨hinv_all, rfl⟩
+    | some v =>
+      by_cases heq : st.tail = ticket
+      · simp only [heq, ite_true]
+        have hmem := findWritten_some_mem hfw
+        have htb := hact_b _ hmem
+        dsimp only at htb
+        have hslot_v := hwr _ hmem v rfl
+        dsimp only at hslot_v
+        have hnext_eq : ring_cursor_next ticket = ticket + 1 := rfl
+        have hinv' : RingMpscInv
+            { head := st.head, tail := ring_cursor_next ticket, claim := st.claim,
+              slots := st.slots, active := ringMpscRemoveTicket ticket st.active } := by
+          dsimp only [RingMpscInv]
+          rw [hnext_eq]
+          refine ⟨hh0, by omega, by omega, hcm, hcap, ?_, removeTicket_pairwise hpw, ?_, ?_⟩
+          · intro r' hr'
+            have ⟨hm', hne'⟩ := (removeTicket_mem_iff hpw r').mp hr'
+            have hb' := hact_b r' hm'
+            omega
+          · intro t' ht1 ht2
+            rcases hcov t' (by omega) ht2 with ⟨r', hr', hr't⟩
+            exact ⟨r', (removeTicket_mem_iff hpw r').mpr ⟨hr', by omega⟩, hr't⟩
+          · intro r' hr' v' hv'
+            exact hwr r' ((removeTicket_mem_iff hpw r').mp hr').1 v' hv'
+        have halpha' : ringMpscAlpha
+            { head := st.head, tail := ring_cursor_next ticket, claim := st.claim,
+              slots := st.slots, active := ringMpscRemoveTicket ticket st.active } =
+            ringMpscAlpha st ++ [v] := by
+          dsimp only [ringMpscAlpha]
+          rw [hnext_eq, heq]
+          have hlen_succ : (ticket + 1 - st.head).toNat = (ticket - st.head).toNat + 1 := by omega
+          rw [hlen_succ, List.range_succ, List.map_append, List.map_singleton]
+          congr 1
+          have harg : st.head + ((ticket - st.head).toNat : Int) = ticket := by omega
+          rw [harg, hslot_v]
+        have hq_lt16 : (ringMpscAlpha st).length < 16 := by
+          dsimp only [ringMpscAlpha]
+          simp only [List.length_map, List.length_range]
+          omega
+        refine ⟨hinv', ?_⟩
+        dsimp only [fifoSpecStep]
+        rw [ite_eq_left hq_lt16, halpha']
+      · dsimp only
+        rw [ite_eq_right heq]
+        exact ⟨hinv_all, rfl⟩
+  · split <;> exact ⟨hinv_all, rfl⟩
+
+-- Pinned to `core/ring.taut::ring_pop_ready`:
+-- R4 Theorem 3a (Consumer Linearizability):
+-- `ringMpscPopStep` preserves `RingMpscInv`, reads strictly inside `[head, committed_tail)`,
+-- NEVER observes uncommitted/in-flight slots `[committed_tail, claim_tail)`, and satisfies the
+-- exact abstract FIFO pop transition `fifoSpecStep (ringMpscAlpha st) RingSeqOp.pop`!
+theorem keel_ring_r4_consumer_linearizable (st : RingMpscState) (hinv : RingMpscInv st) :
+    let (st', valOpt, err) := ringMpscPopStep st
+    RingMpscInv st' ∧
+    (ringMpscAlpha st', valOpt, err) = fifoSpecStep (ringMpscAlpha st) RingSeqOp.pop ∧
+    (err = KernelErr.Ok →
+      st.head < st.tail ∧
+      valOpt = some (st.slots (ring_ticket_slot st.head)) ∧
+      st'.head = ring_cursor_next st.head ∧
+      (∀ r ∈ st.active, ring_ticket_slot st.head ≠ ring_ticket_slot r.ticket)) ∧
+    (err = KernelErr.RingEmpty → st.head = st.tail ∧ valOpt = none ∧ st' = st) := by
+  rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  have hinv_all : RingMpscInv st := ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+  have hpop_iff := ring_pop_ready_iff_ordered st.head st.tail hh0 hht (by omega) (by omega)
+  dsimp only [ringMpscPopStep]
+  by_cases hlt : st.head < st.tail
+  · have hpr : ring_pop_ready st.head st.tail = true := hpop_iff.mpr hlt
+    rw [ite_eq_left hpr]
+    dsimp only
+    have hnext_eq : ring_cursor_next st.head = st.head + 1 := rfl
+    have hinv' : RingMpscInv
+        { head := ring_cursor_next st.head, tail := st.tail, claim := st.claim,
+          slots := st.slots, active := st.active } := by
+      dsimp only [RingMpscInv]
+      rw [hnext_eq]
+      exact ⟨by omega, by omega, htc, hcm, by omega, hact_b, hpw, hcov, hwr⟩
+    have halpha_cons : ringMpscAlpha st =
+        st.slots (ring_ticket_slot st.head) ::
+        ringMpscAlpha { head := ring_cursor_next st.head, tail := st.tail, claim := st.claim,
+                        slots := st.slots, active := st.active } := by
+      dsimp only [ringMpscAlpha]
+      rw [hnext_eq]
+      have hlen : (st.tail - st.head).toNat = (st.tail - (st.head + 1)).toNat + 1 := by omega
+      rw [hlen, List.range_succ_eq_map, List.map_cons, List.map_map]
+      congr 1
+      · congr 1; congr 1; omega
+      · apply List.map_congr_left
+        intro k _
+        dsimp only [Function.comp]
+        congr 1; congr 1; omega
+    refine ⟨hinv', ?_, ?_, ?_⟩
+    · rw [halpha_cons]; rfl
+    · intro _
+      refine ⟨hlt, rfl, rfl, ?_⟩
+      intro r hr
+      have hb := hact_b r hr
+      exact ring_ticket_slot_window_injective st.head st.head r.ticket hh0
+        (Int.le_refl st.head) (by omega) (by omega) (by omega) (by omega) (by omega) (by omega)
+    · intro h; cases h
+  · have hprf : ¬(ring_pop_ready st.head st.tail = true) := by
+      intro hc; exact hlt (hpop_iff.mp hc)
+    rw [ite_eq_right hprf]
+    dsimp only
+    have heq : st.head = st.tail := by omega
+    have halpha_nil : ringMpscAlpha st = [] := by
+      dsimp only [ringMpscAlpha]
+      rw [heq]; simp
+    refine ⟨hinv_all, ?_, ?_, fun _ => ⟨heq, rfl, rfl⟩⟩
+    · rw [halpha_nil]; rfl
+    · intro h; cases h
+
+-- R4 Theorem 3b (Uncommitted/In-Flight Write Isolation):
+-- Even when arbitrary in-flight producers have claimed AND written slots (`st.tail < st.claim`,
+-- `st.active ≠ []`), if `st.head = st.tail`, consumer pop MUST return `RingEmpty` with `none`
+-- and ZERO state mutation — NEVER observing an uncommitted producer write!
+theorem keel_ring_r4_consumer_never_observes_uncommitted (st : RingMpscState)
+    (hinv : RingMpscInv st) (hno_commit : st.head = st.tail) :
+    ringMpscPopStep st = (st, none, KernelErr.RingEmpty) := by
+  have hpop := keel_ring_r4_consumer_linearizable st hinv
+  cases hp : ringMpscPopStep st with
+  | mk st' res =>
+    cases res with
+    | mk valOpt err =>
+      rw [hp] at hpop
+      dsimp only at hpop
+      have halpha_nil : ringMpscAlpha st = [] := by
+        dsimp only [ringMpscAlpha]; rw [hno_commit]; simp
+      rw [halpha_nil] at hpop
+      dsimp only [fifoSpecStep] at hpop
+      have hobs := hpop.2.1
+      have herr : err = KernelErr.RingEmpty := (Prod.mk.inj (Prod.mk.inj hobs).2).2
+      have hrem := hpop.2.2.2 herr
+      rw [hrem.2.1, hrem.2.2, herr]
+
+-- R4 Theorem 4 (Full Inductive Interleaved Trace Linearizability & Slot Conservation):
+-- Across ANY finite concurrent interleaving `ops : List RingMpscOp` of multi-producer CAS claims
+-- (with stale snapshots & CAS races), out-of-order writes, `WouldBlock`/torn-snapshot retries,
+-- ordered CAS commits, and consumer pops:
+--   (1) `RingMpscInv st'` holds at the end of the trace;
+--   (2) Cursor & capacity conservation `0 ≤ head ≤ tail ≤ claim ≤ head + 16` holds;
+--   (3) All remaining active reservations occupy pairwise-disjoint physical slots;
+--   (4) The concrete atomic state refines the abstract FIFO queue (`α(st') = fifoSpecRun(α(st), lin).1`)
+--       and ALL consumer pop observations match the linearized abstract FIFO trace identically!
+theorem keel_ring_r4_trace_linearizable (st : RingMpscState) (ops : List RingMpscOp)
+    (hinv : RingMpscInv st) :
+    let (st', linOps, obs) := ringMpscRun st ops
+    let (q', specObs) := fifoSpecRun (ringMpscAlpha st) linOps
+    RingMpscInv st' ∧
+    0 ≤ st'.head ∧ st'.head ≤ st'.tail ∧ st'.tail ≤ st'.claim ∧ st'.claim ≤ st'.head + 16 ∧
+    (∀ r1 ∈ st'.active, ∀ r2 ∈ st'.active, r1.ticket ≠ r2.ticket →
+      ring_ticket_slot r1.ticket ≠ ring_ticket_slot r2.ticket) ∧
+    ringMpscAlpha st' = q' ∧
+    obs = specObs := by
+  induction ops generalizing st with
+  | nil =>
+    dsimp only [ringMpscRun, fifoSpecRun]
+    rcases hinv with ⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩
+    refine ⟨⟨hh0, hht, htc, hcm, hcap, hact_b, hpw, hcov, hwr⟩, hh0, hht, htc, hcap, ?_, rfl, rfl⟩
+    intro r1 hr1 r2 hr2 hne
+    have hb1 := hact_b r1 hr1
+    have hb2 := hact_b r2 hr2
+    exact ring_ticket_slot_window_injective st.head r1.ticket r2.ticket hh0
+      (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) hne
+  | cons op rest ih =>
+    dsimp only [ringMpscRun]
+    cases op with
+    | claimCas pid sh stail sc sh2 =>
+      dsimp only [ringMpscStep]
+      have hstep := keel_ring_r4_cas_claim_disjoint st pid sh stail sc sh2 hinv
+      cases hc : ringMpscClaimStep st pid sh stail sc sh2 with
+      | mk st1 _ =>
+        rw [hc] at hstep
+        have hrec := ih st1 hstep.1
+        cases hr : ringMpscRun st1 rest with
+        | mk stFinal lr =>
+          cases lr with
+          | mk linRest obsRest =>
+            rw [hr] at hrec
+            simp only [List.nil_append] at hrec ⊢
+            rw [hstep.2.2.2.1] at hrec
+            exact hrec
+    | writeSlot pid ticket w0 w1 =>
+      dsimp only [ringMpscStep]
+      have hstep := keel_ring_r4_write_invisible_to_consumer st pid ticket w0 w1 hinv
+      have hrec := ih (ringMpscWriteStep st pid ticket w0 w1) hstep.1
+      cases hr : ringMpscRun (ringMpscWriteStep st pid ticket w0 w1) rest with
+      | mk stFinal lr =>
+        cases lr with
+        | mk linRest obsRest =>
+          rw [hr] at hrec
+          simp only [List.nil_append] at hrec ⊢
+          rw [hstep.2.2.2.2] at hrec
+          exact hrec
+    | tryPublish pid ticket sh stail sc sh2 =>
+      dsimp only [ringMpscStep]
+      have hstep := ringMpscPublishStep_preserves_inv st pid ticket sh stail sc sh2 hinv
+      cases hp : ringMpscPublishStep st pid ticket sh stail sc sh2 with
+      | mk st1 pRes =>
+        cases pRes with
+        | mk valOpt err =>
+          rw [hp] at hstep
+          have hrec := ih st1 hstep.1
+          cases valOpt with
+          | none =>
+            dsimp only at hstep ⊢
+            cases hr : ringMpscRun st1 rest with
+            | mk stFinal lr =>
+              cases lr with
+              | mk linRest obsRest =>
+                rw [hr] at hrec
+                simp only [List.nil_append] at hrec ⊢
+                rw [hstep.2] at hrec
+                exact hrec
+          | some v =>
+            cases err with
+            | Ok =>
+              dsimp only at hstep ⊢
+              have hfs : (fifoSpecStep (ringMpscAlpha st) (RingSeqOp.push v.1 v.2)).1 = ringMpscAlpha st1 ∧
+                  (fifoSpecStep (ringMpscAlpha st) (RingSeqOp.push v.1 v.2)).2 = (none, KernelErr.Ok) := by
+                have h1 := Prod.mk.inj hstep.2.symm
+                exact ⟨h1.1, h1.2⟩
+              cases hr : ringMpscRun st1 rest with
+              | mk stFinal lr =>
+                cases lr with
+                | mk linRest obsRest =>
+                  rw [hr] at hrec
+                  simp only [List.cons_append, List.nil_append, fifoSpecRun] at hrec ⊢
+                  rw [hfs.1, hfs.2]
+                  cases hfr : fifoSpecRun (ringMpscAlpha st1) linRest with
+                  | mk qFinal specRest =>
+                    rw [hfr] at hrec
+                    dsimp only at hrec ⊢
+                    refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, hrec.2.2.2.2.1,
+                      hrec.2.2.2.2.2.1, hrec.2.2.2.2.2.2.1, ?_⟩
+                    rw [hrec.2.2.2.2.2.2.2]
+            | OutOfMemory | InvalidCap | PermDenied | InvalidSlot | DoubleFree | WxViolation
+            | Unaligned | WouldBlock | InvalidTask | InvalidSyscall | BadUserPtr | InvalidPath
+            | NotFound | LineTooLong | BudgetExhausted | RingFull | RingEmpty | RingEnqueuedCqFull =>
+              dsimp only at hstep ⊢
+              cases hr : ringMpscRun st1 rest with
+              | mk stFinal lr =>
+                cases lr with
+                | mk linRest obsRest =>
+                  rw [hr] at hrec
+                  simp only [List.nil_append] at hrec ⊢
+                  rw [hstep.2] at hrec
+                  exact hrec
+    | consumerPop =>
+      dsimp only [ringMpscStep]
+      have hstep := keel_ring_r4_consumer_linearizable st hinv
+      cases hp : ringMpscPopStep st with
+      | mk st1 pRes =>
+        cases pRes with
+        | mk valOpt err =>
+          rw [hp] at hstep
+          have hrec := ih st1 hstep.1
+          cases hr : ringMpscRun st1 rest with
+          | mk stFinal lr =>
+            cases lr with
+            | mk linRest obsRest =>
+              rw [hr] at hrec
+              dsimp only at hstep hrec ⊢
+              have hfs : (fifoSpecStep (ringMpscAlpha st) RingSeqOp.pop).1 = ringMpscAlpha st1 ∧
+                  (fifoSpecStep (ringMpscAlpha st) RingSeqOp.pop).2 = (valOpt, err) := by
+                have h1 := Prod.mk.inj hstep.2.1.symm
+                exact ⟨h1.1, h1.2⟩
+              simp only [List.cons_append, List.nil_append, fifoSpecRun]
+              rw [hfs.1, hfs.2]
+              cases hfr : fifoSpecRun (ringMpscAlpha st1) linRest with
+              | mk qFinal specRest =>
+                rw [hfr] at hrec
+                dsimp only at hrec ⊢
+                refine ⟨hrec.1, hrec.2.1, hrec.2.2.1, hrec.2.2.2.1, hrec.2.2.2.2.1,
+                  hrec.2.2.2.2.2.1, hrec.2.2.2.2.2.2.1, ?_⟩
+                rw [hrec.2.2.2.2.2.2.2]

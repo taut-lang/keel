@@ -257,7 +257,18 @@ pure fn ring_cursors_ordered(head UInt64, tail UInt64, claim UInt64) Bool {
 }
 
 @mem.no_heap
-pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
+pub pure fn ring_ticket_slot(ticket UInt64) Int
+    ensures result >= 0 && result < 16
+{
+    ring_slot_raw(ring_pos32(ticket)).as(Int)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
+pub pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
     ensures !result || (claim < RING_CURSOR_MAX && tail < RING_CURSOR_MAX)
 {
     let h32 = ring_pos32(head)
@@ -272,8 +283,32 @@ pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
         && ring_mpsc_can_claim(h32, t32, c32)
 }
 
+// Pure snapshot classifier for MPSC claim CAS (`0=ReadyToCas, 1=RingFull, 2=RetryTorn`).
 @mem.no_heap
-pure fn ring_pop_ready(head UInt64, tail UInt64) Bool
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
+pub pure fn ring_claim_snapshot_classify(
+    head UInt64,
+    tail UInt64,
+    claim UInt64,
+    head2 UInt64,
+) UInt64
+    ensures result <= 2u64
+    ensures result != 0u64 || (head2 == head && ring_claim_ready(head, tail, claim))
+{
+    if head2 != head {
+        2u64
+    } else if !ring_claim_ready(head, tail, claim) {
+        1u64
+    } else {
+        0u64
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_consumer_linearizable")
+pub pure fn ring_pop_ready(head UInt64, tail UInt64) Bool
     ensures !result || (head < tail && head < RING_CURSOR_MAX)
 {
     let h32 = ring_pos32(head)
@@ -394,16 +429,17 @@ impl SharedRingArena {
             let head = arena.load_acq(ring_hdr_word(ring_off, 0))
             let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
             let claim = arena.load_acq(ring_hdr_word(ring_off, 3))
-            if arena.load_acq(ring_hdr_word(ring_off, 0)) == head {
-                if !ring_claim_ready(head, tail, claim) {
-                    return KernelErr.RingFull
-                }
+            let head2 = arena.load_acq(ring_hdr_word(ring_off, 0))
+            let cls = ring_claim_snapshot_classify(head, tail, claim, head2)
+            if cls == 1u64 {
+                return KernelErr.RingFull
+            } else if cls == 0u64 {
                 if claim != tail {
                     return KernelErr.WouldBlock
                 }
                 let next_cur = ring_cursor_next(tail)
                 if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), tail, next_cur) {
-                    let slot = ring_slot_raw(ring_pos32(tail)).as(Int)
+                    let slot = ring_ticket_slot(tail)
                     arena.store(ring_payload0_word(ring_off, slot), w0)
                     arena.store(ring_payload1_word(ring_off, slot), w1)
                     if arena.cas_acq_rel(ring_hdr_word(ring_off, 1), tail, next_cur) {
@@ -426,7 +462,7 @@ impl SharedRingArena {
         if !ring_pop_ready(head, tail) {
             return 0u64
         }
-        let slot = ring_slot_raw(ring_pos32(head)).as(Int)
+        let slot = ring_ticket_slot(head)
         if which == 0 {
             arena.load(ring_payload0_word(ring_off, slot))
         } else {
@@ -519,10 +555,11 @@ impl SharedRingArena {
             let head = arena.load_acq(ring_hdr_word(ring_off, 0))
             let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
             let claim = arena.load_acq(ring_hdr_word(ring_off, 3))
-            if arena.load_acq(ring_hdr_word(ring_off, 0)) == head {
-                if !ring_claim_ready(head, tail, claim) {
-                    break
-                }
+            let head2 = arena.load_acq(ring_hdr_word(ring_off, 0))
+            let cls = ring_claim_snapshot_classify(head, tail, claim, head2)
+            if cls == 1u64 {
+                break
+            } else if cls == 0u64 {
                 discard ring_next_pos(ring_pos32(claim))
                 let next_claim = ring_cursor_next(claim)
                 if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), claim, next_claim) {
@@ -549,7 +586,7 @@ impl SharedRingArena {
     ) WrittenReservation {
         let arena = self.arena()
         let raw_t = ticket.raw()
-        let slot = ring_slot_raw(ring_pos32(raw_t)).as(Int)
+        let slot = ring_ticket_slot(raw_t)
         arena.store(ring_payload0_word(ring_off, slot), w0)
         arena.store(ring_payload1_word(ring_off, slot), w1)
         WrittenReservation { ring = ring_off, ticket = raw_t }

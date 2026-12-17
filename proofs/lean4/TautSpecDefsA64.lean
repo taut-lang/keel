@@ -1625,12 +1625,31 @@ theorem taut_obl_ring_payload1_word_ensures_0 (ring_off : Int) (slot : Int) (h_a
 def ring_ht_ordered (head : Int) (tail : Int) : Bool :=
   (((decide (head ≤ tail)) && (decide (tail ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16))))
 
+def ring_ticket_slot (ticket : Int) : Int :=
+  (ring_slot_raw (ring_pos32 ticket))
+
+-- Taut Obligation: ring_ticket_slot::ensures_0 [ensures] sha256=f8c34c3cdc4e200f
+def taut_obl_prop_ring_ticket_slot_ensures_0 : Prop :=
+  ∀ (ticket : Int), (let result := (ring_ticket_slot ticket); ((result ≥ 0) ∧ (result < 16)))
+
 def ring_claim_ready (head : Int) (tail : Int) (claim : Int) : Bool :=
   (let h32 := (ring_pos32 head); let t32 := (ring_pos32 tail); let c32 := (ring_pos32 claim); (((((((ring_cursors_ordered head tail claim) && (decide (claim < RING_CURSOR_MAX))) && (decide (tail < RING_CURSOR_MAX))) && (decide (claim < (head + 16)))) && (ring_state_valid h32 t32)) && (ring_can_push h32 t32)) && (ring_mpsc_can_claim h32 t32 c32)))
 
 -- Taut Obligation: ring_claim_ready::ensures_0 [ensures] sha256=c346a0f585412333
 def taut_obl_prop_ring_claim_ready_ensures_0 : Prop :=
   ∀ (head : Int) (tail : Int) (claim : Int), (let result := (ring_claim_ready head tail claim); ((¬ result) ∨ ((claim < RING_CURSOR_MAX) ∧ (tail < RING_CURSOR_MAX))))
+
+def ring_claim_snapshot_classify (head : Int) (tail : Int) (claim : Int) (head2 : Int) : Int :=
+  (if (head2 ≠ head) then 2 else (if (¬ (ring_claim_ready head tail claim)) then 1 else 0))
+
+-- Taut Obligation: ring_claim_snapshot_classify::ensures_0 [ensures] sha256=affda8f934118d5c
+theorem taut_obl_ring_claim_snapshot_classify_ensures_0 (head : Int) (tail : Int) (claim : Int) (head2 : Int) : (let result := (ring_claim_snapshot_classify head tail claim head2); (result ≤ 2)) := by
+  dsimp only [ring_claim_snapshot_classify]
+  repeat (first | omega | split | decide)
+
+-- Taut Obligation: ring_claim_snapshot_classify::ensures_1 [ensures] sha256=198b146b7ada4c3c
+def taut_obl_prop_ring_claim_snapshot_classify_ensures_1 : Prop :=
+  ∀ (head : Int) (tail : Int) (claim : Int) (head2 : Int), (let result := (ring_claim_snapshot_classify head tail claim head2); ((result ≠ 0) ∨ ((head2 = head) ∧ (ring_claim_ready head tail claim))))
 
 def ring_pop_ready (head : Int) (tail : Int) : Bool :=
   (let h32 := (ring_pos32 head); let t32 := (ring_pos32 tail); (((((ring_ht_ordered head tail) && (decide (head < tail))) && (decide (head < RING_CURSOR_MAX))) && (ring_state_valid h32 t32)) && (ring_can_pop h32 t32)))
@@ -2753,6 +2772,44 @@ def frame_pool_in_ram (base_phys : Int) (total : Int) (ram_lo : Int) (ram_hi : I
 -- Taut Obligation: frame_pool_in_ram::ensures_0 [ensures] sha256=c0c95cc71fbe0897
 def taut_obl_prop_frame_pool_in_ram_ensures_0 : Prop :=
   ∀ (base_phys : Int) (total : Int) (ram_lo : Int) (ram_hi : Int), (let result := (frame_pool_in_ram base_phys total ram_lo ram_hi); ((¬ result) ∨ (((((frame_range_valid base_phys total) ∧ (ram_lo ≤ ram_hi)) ∧ (ram_hi ≤ FRAME_MAX_PHYS_END)) ∧ (base_phys ≥ ram_lo)) ∧ ((base_phys + (total * 4096)) ≤ ram_hi))))
+
+def frame_clamp_count (raw : Int) : Int :=
+  (if (raw > 256) then 256 else raw)
+
+-- Taut Obligation: frame_clamp_count::ensures_0 [ensures] sha256=83bf2d07a85131eb
+theorem taut_obl_frame_clamp_count_ensures_0 (raw : Int) : (let result := (frame_clamp_count raw); ((result ≤ 256) ∧ (result ≤ raw))) := by
+  dsimp only [frame_clamp_count]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+def frame_bitmap_arena_off (idx : Int) : Int :=
+  (FRAME_OFF_BITMAP + (frame_word_idx idx))
+
+-- Taut Obligation: frame_bitmap_arena_off::ensures_0 [ensures] sha256=83d1b7f27bec25d4
+theorem taut_obl_frame_bitmap_arena_off_ensures_0 (idx : Int) (h_req_0 : ((idx ≥ 0) ∧ (idx < 256))) : (let result := (frame_bitmap_arena_off idx); ((result ≥ 4) ∧ (result < 8))) := by
+  dsimp only [frame_bitmap_arena_off, frame_word_idx, FRAME_OFF_BITMAP]
+  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
+  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+
+-- Taut Obligation: frame_bitmap_arena_off::ensures_1 [ensures] sha256=93ee7de1b869fb8c
+theorem taut_obl_frame_bitmap_arena_off_ensures_1 (idx : Int) (h_req_0 : ((idx ≥ 0) ∧ (idx < 256))) : (let result := (frame_bitmap_arena_off idx); (result = (FRAME_OFF_BITMAP + (frame_word_idx idx)))) := by
+  first | rfl | (dsimp only [frame_bitmap_arena_off]; rfl)
+
+def frame_init_validate (base_phys : Int) (total : Int) : KernelErr :=
+  (if ((total ≤ 0) ∨ (total > 256)) then KernelErr.InvalidSlot else (if (¬ (is_page_aligned base_phys)) then KernelErr.Unaligned else (if (¬ (frame_range_valid base_phys total)) then KernelErr.InvalidSlot else KernelErr.Ok)))
+
+-- Taut Obligation: frame_init_validate::ensures_0 [ensures] sha256=9686026fa3d633c3
+def taut_obl_prop_frame_init_validate_ensures_0 : Prop :=
+  ∀ (base_phys : Int) (total : Int), (let result := (frame_init_validate base_phys total); ((result ≠ KernelErr.Ok) ∨ ((((total > 0) ∧ (total ≤ 256)) ∧ (is_page_aligned base_phys)) ∧ (frame_range_valid base_phys total))))
+
+def frame_arena_init_word (base_phys : Int) (total : Int) (off : Int) (old_val : Int) : Int :=
+  (if (off = FRAME_OFF_BASE_PHYS) then base_phys else (if (off = FRAME_OFF_TOTAL) then total else (if (off = FRAME_OFF_FREE) then total else (if (off = FRAME_OFF_USED) then 0 else (if ((off ≥ FRAME_OFF_BITMAP) ∧ (off < (FRAME_OFF_BITMAP + 4))) then 0 else old_val)))))
+
+def frame_arena_alloc_word (total : Int) (free_n : Int) (used_n : Int) (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (alloc_idx : Int) (off : Int) (old_val : Int) : Int :=
+  (if (off = FRAME_OFF_FREE) then (frame_alloc_next_free free_n used_n total) else (if (off = FRAME_OFF_USED) then (used_n + 1) else (if (off = (frame_bitmap_arena_off alloc_idx)) then (frame_bitmap_next_word_after_alloc w0 w1 w2 w3 alloc_idx (frame_word_idx alloc_idx)) else old_val)))
+
+def frame_arena_free_word (total : Int) (free_n : Int) (used_n : Int) (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (free_idx : Int) (off : Int) (old_val : Int) : Int :=
+  (if (off = FRAME_OFF_FREE) then (frame_free_next_free free_n used_n total) else (if (off = FRAME_OFF_USED) then (used_n - 1) else (if (off = (frame_bitmap_arena_off free_idx)) then (frame_bitmap_next_word_after_free w0 w1 w2 w3 free_idx (frame_word_idx free_idx)) else old_val)))
 
 def FrameAllocator_from_arena (arena : Int) : Int :=
   arena
