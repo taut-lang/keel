@@ -22,9 +22,9 @@ import tools.common
 
 // P1-07: Independent expected obligation & theorem inventory floors (never derived solely from discovered decls!).
 const EXPECTED_OBLS_PER_TARGET Int = 223
-const EXPECTED_MIN_RV64_AUTO Int = 91
-const EXPECTED_MIN_A64_AUTO Int = 91
-const EXPECTED_MIN_METATHEORY_THMS Int = 446
+const EXPECTED_MIN_RV64_AUTO Int = 96
+const EXPECTED_MIN_A64_AUTO Int = 96
+const EXPECTED_MIN_METATHEORY_THMS Int = 436
 const EXPECTED_MIN_TOTAL_AUDITED Int = 628
 
 record ManifestObl {

@@ -2899,28 +2899,8 @@ theorem keel_discharge_sched_ctx_decide_charge_ensures_0 :
     exact ⟨⟨⟨res.1, res.2.1⟩, res.2.2.1⟩, res.2.2.2⟩
   · left; exact h
 
-theorem keel_discharge_sched_ctx_next_consumed_ensures_0 :
-    boot.taut_obl_prop_sched_ctx_next_consumed_ensures_0 := by
-  intro budget period consumed delta h_req_0 h_req_1
-  exact keel_sched_ctx_next_consumed_bound budget period consumed delta h_req_0 h_req_1
-
-theorem keel_discharge_sched_ctx_attenuate_budget_ensures_0 :
-    boot.taut_obl_prop_sched_ctx_attenuate_budget_ensures_0 := by
-  intro parent_budget parent_period req_budget req_period h_req_0
-  have hpv := (keel_sched_ctx_params_valid_sound parent_budget parent_period).mp h_req_0
-  dsimp only [boot.sched_ctx_attenuate_budget]
-  split
-  · omega
-  · split <;> omega
-
-theorem keel_discharge_sched_ctx_attenuate_budget_ensures_1 :
-    boot.taut_obl_prop_sched_ctx_attenuate_budget_ensures_1 := by
-  intro parent_budget parent_period req_budget req_period h_req_0
-  by_cases hz : boot.sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period = 0
-  · left; exact hz
-  · right
-    have hm := keel_sched_ctx_attenuate_monotonic_utilization parent_budget parent_period req_budget req_period h_req_0 hz
-    exact ⟨⟨⟨hm.2.2.1, hm.2.2.2.1⟩, hm.2.2.2.2.1⟩, hm.2.2.2.2.2.1⟩
+-- Note: `sched_ctx_next_consumed::ensures_0` and `sched_ctx_attenuate_budget::ensures_{0,1}`
+-- are now auto-proved directly in `TautSpecDefs.lean` & `TautSpecDefsA64.lean` (`taut#361`).
 
 theorem keel_discharge_sched_ctx_attenuated_ok_ensures_0 :
     boot.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 := by
@@ -2957,18 +2937,6 @@ theorem keel_discharge_a64_sched_ctx_decide_charge_ensures_0 :
         | inl hp => exact hp
         | inr hnp => exact False.elim (h1 (Or.inr hnp))
       exact ⟨⟨⟨hsv, hdpos⟩, by omega⟩, by omega⟩
-
-theorem keel_discharge_a64_sched_ctx_next_consumed_ensures_0 :
-    boot_a64.taut_obl_prop_sched_ctx_next_consumed_ensures_0 :=
-  keel_discharge_sched_ctx_next_consumed_ensures_0
-
-theorem keel_discharge_a64_sched_ctx_attenuate_budget_ensures_0 :
-    boot_a64.taut_obl_prop_sched_ctx_attenuate_budget_ensures_0 :=
-  keel_discharge_sched_ctx_attenuate_budget_ensures_0
-
-theorem keel_discharge_a64_sched_ctx_attenuate_budget_ensures_1 :
-    boot_a64.taut_obl_prop_sched_ctx_attenuate_budget_ensures_1 :=
-  keel_discharge_sched_ctx_attenuate_budget_ensures_1
 
 theorem keel_discharge_a64_sched_ctx_attenuated_ok_ensures_0 :
     boot_a64.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 :=
@@ -3254,28 +3222,8 @@ theorem keel_romfs_asset_checksums_exact :
       romfs_fold_checksum_eq_nat, romfs_fold_checksum_eq_nat]
   exact ⟨by decide, by decide, by decide, by decide⟩
 
--- Exact-Type Discharges for M4 ROMFS Obligations (RV64 `boot` & AArch64 `boot_a64`)
-
-theorem keel_discharge_romfs_byte_offset_ensures_0 :
-    boot.taut_obl_prop_romfs_byte_offset_ensures_0 := by
-  intro id rel_off h_req_0
-  dsimp only [boot.romfs_byte_offset, boot.romfs_entry_data_off, boot.romfs_entry_data_len] at h_req_0 ⊢
-  repeat (first | omega | split)
-
-theorem keel_discharge_romfs_name_byte_offset_ensures_0 :
-    boot.taut_obl_prop_romfs_name_byte_offset_ensures_0 := by
-  intro id rel_off h_req_0
-  dsimp only [boot.romfs_name_byte_offset, boot.romfs_entry_name_off, boot.romfs_entry_name_len] at h_req_0 ⊢
-  repeat (first | omega | split)
-
-theorem keel_discharge_a64_romfs_byte_offset_ensures_0 :
-    boot_a64.taut_obl_prop_romfs_byte_offset_ensures_0 :=
-  keel_discharge_romfs_byte_offset_ensures_0
-
-theorem keel_discharge_a64_romfs_name_byte_offset_ensures_0 :
-    boot_a64.taut_obl_prop_romfs_name_byte_offset_ensures_0 :=
-  keel_discharge_romfs_name_byte_offset_ensures_0
-
+-- Note: `romfs_byte_offset::ensures_0` and `romfs_name_byte_offset::ensures_0` are now
+-- auto-proved directly in `TautSpecDefs.lean` & `TautSpecDefsA64.lean` (`taut#361`).
 
 -- ============================================================================
 -- 17. Upgrade #3: 70/30 Formal `arch/` Metatheory & Dual-Target Discharges
