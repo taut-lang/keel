@@ -40,7 +40,7 @@ pub pure fn romfs_asset_valid(raw_id UInt32) Bool
 // Overflow-free 32-bit slice range validation (`off + slice_len <= total_len` without wrapping!).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_slice_in_bounds_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_slice_in_bounds_sound")
 pub pure fn romfs_slice_in_bounds(off UInt32, slice_len UInt32, total_len UInt32) Bool
     ensures result == (off <= total_len
     && slice_len <= total_len
@@ -125,7 +125,7 @@ pub pure fn romfs_entry_data_len(id UInt32) UInt32
 // and that name bytes precede payload bytes without overlap.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_all_entries_in_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_all_entries_in_bounds")
 pub pure fn romfs_entry_bounds_ok(id UInt32) Bool
     ensures result == (id < 4u32
     && romfs_entry_name_len(id) > 0u32
@@ -145,7 +145,7 @@ pub pure fn romfs_entry_bounds_ok(id UInt32) Bool
 // Verified byte offset for asset payload reads (`0 <= result < ROMFS_BLOB_LEN`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_byte_offset_in_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_byte_offset_in_bounds")
 pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
     requires id < 4u32 && rel_off < romfs_entry_data_len(id)
     ensures result < 72u32
@@ -156,7 +156,7 @@ pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
 // Verified byte offset for asset name reads (`0 <= result < ROMFS_BLOB_LEN`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_name_offset_in_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_name_offset_in_bounds")
 pub pure fn romfs_name_byte_offset(id UInt32, rel_off UInt32) UInt32
     requires id < 4u32 && rel_off < romfs_entry_name_len(id)
     ensures result < 72u32
@@ -168,7 +168,7 @@ pub pure fn romfs_name_byte_offset(id UInt32, rel_off UInt32) UInt32
 // (`Span[UInt8]`, 0 heap, 0 SRAM, L0Fast bounds-check elided!).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_names_injective")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_names_injective")
 pub pure fn romfs_read_byte_at(blob_idx UInt32) UInt8
     requires blob_idx < 72u32
 {
@@ -180,7 +180,7 @@ pub pure fn romfs_read_byte_at(blob_idx UInt32) UInt8
 // guarantees exact bit-for-bit 32-bit equivalence across RV32, ARMv7E-M, RV64, AArch64, and Lean 4!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_u32_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_u32_sound")
 pub pure fn romfs_checksum_step(acc UInt32, b UInt8) UInt32 {
     let mul32 = (acc.as(UInt64) * 33u64) & 0xFFFFFFFFu64
     (mul32 ^ b.as(UInt64)).as(UInt32)

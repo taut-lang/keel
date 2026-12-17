@@ -11,7 +11,7 @@ pub type FrameAllocator = MutPtr[UInt64]
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_word_idx_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_word_idx_bounds")
 pub pure fn frame_word_idx(idx Int) Int
     requires idx >= 0 && idx < 256
     ensures result >= 0 && result < 4
@@ -21,7 +21,7 @@ pub pure fn frame_word_idx(idx Int) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_bit_pos_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_bit_pos_bounds")
 pub pure fn frame_bit_pos(idx Int) Int
     requires idx >= 0 && idx < 256
     ensures result >= 0 && result < 64
@@ -31,7 +31,7 @@ pub pure fn frame_bit_pos(idx Int) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_conservation")
 pub pure fn frame_conservation_ok(free_n Int, used_n Int, total_n Int) Bool
     requires total_n >= 0 && total_n <= 256
     requires free_n >= 0 && free_n <= 256
@@ -43,7 +43,7 @@ pub pure fn frame_conservation_ok(free_n Int, used_n Int, total_n Int) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_alloc_preserves_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_alloc_preserves_conservation")
 pub pure fn frame_alloc_next_free(free_n Int, used_n Int, total_n Int) Int
     requires total_n > 0 && total_n <= 256
     requires free_n > 0 && used_n >= 0 && free_n + used_n == total_n
@@ -54,7 +54,7 @@ pub pure fn frame_alloc_next_free(free_n Int, used_n Int, total_n Int) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_free_preserves_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_free_preserves_conservation")
 pub pure fn frame_free_next_free(free_n Int, used_n Int, total_n Int) Int
     requires total_n > 0 && total_n <= 256
     requires free_n >= 0 && free_n < 256 && used_n > 0 && free_n + used_n == total_n
@@ -111,7 +111,7 @@ pub pure fn frame_bitmap_read_word(w0 UInt64, w1 UInt64, w2 UInt64, w3 UInt64, w
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
 pub pure fn frame_bitmap_is_allocated(w0 UInt64, w1 UInt64, w2 UInt64, w3 UInt64, idx Int) Bool
     requires idx >= 0 && idx < 256
 {
@@ -122,7 +122,7 @@ pub pure fn frame_bitmap_is_allocated(w0 UInt64, w1 UInt64, w2 UInt64, w3 UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
 pub pure fn frame_bitmap_next_word_after_alloc(
     w0 UInt64,
     w1 UInt64,
@@ -144,7 +144,7 @@ pub pure fn frame_bitmap_next_word_after_alloc(
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
 pub pure fn frame_bitmap_next_word_after_free(
     w0 UInt64,
     w1 UInt64,
@@ -166,7 +166,7 @@ pub pure fn frame_bitmap_next_word_after_free(
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_trace_conservation")
 pub pure fn frame_alloc_can_take(
     total Int,
     free_n Int,
@@ -192,7 +192,7 @@ pub pure fn frame_alloc_can_take(
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_free_unallocated_rejected")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_free_unallocated_rejected")
 pub pure fn frame_free_can_release(
     total Int,
     free_n Int,
@@ -222,7 +222,7 @@ pub const FRAME_MAX_PHYS_END UInt64 = 0x0000FFFFFFFFFFFFu64
 // bounded (`1..=256`), and strictly overflow-free inside the 48-bit physical address space.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_range_valid_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_range_valid_sound")
 pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
     ensures !result
     || (total > 0 && total <= 256 && is_page_aligned(base_phys) && base_phys > 0u64
@@ -243,7 +243,7 @@ pub pure fn frame_range_valid(base_phys UInt64, total Int) Bool
 // the configured platform physical RAM range `[ram_lo, ram_hi]` without wraparound.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_pool_in_ram_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_pool_in_ram_sound")
 pub pure fn frame_pool_in_ram(base_phys UInt64, total Int, ram_lo UInt64, ram_hi UInt64) Bool
     ensures !result
     || (frame_range_valid(base_phys, total) && ram_lo <= ram_hi && ram_hi <= FRAME_MAX_PHYS_END
@@ -261,7 +261,7 @@ pub pure fn frame_pool_in_ram(base_phys UInt64, total Int, ram_lo UInt64, ram_hi
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_clamp_count_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_clamp_count_sound")
 pub pure fn frame_clamp_count(raw UInt64) UInt64
     ensures result <= 256u64 && result <= raw
 {
@@ -274,7 +274,7 @@ pub pure fn frame_clamp_count(raw UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_bitmap_arena_off_bounds")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_bitmap_arena_off_bounds")
 pub pure fn frame_bitmap_arena_off(idx Int) Int
     requires idx >= 0 && idx < 256
     ensures result >= 4 && result < 8
@@ -285,7 +285,7 @@ pub pure fn frame_bitmap_arena_off(idx Int) Int
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_init_refines")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_init_refines")
 pub pure fn frame_init_validate(base_phys UInt64, total Int) KernelErr
     ensures result != KernelErr.Ok
     || (total > 0 && total <= 256 && is_page_aligned(base_phys) && frame_range_valid(base_phys, total))
@@ -306,7 +306,7 @@ pub pure fn frame_init_validate(base_phys UInt64, total Int) KernelErr
 // (`KeelMetatheory.lean`) for exact concrete-to-abstract refinement & frame non-interference proofs.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_init_refines")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_init_refines")
 pub pure fn frame_arena_init_word(base_phys UInt64, total Int, off Int, old_val UInt64) UInt64
     requires total > 0 && total <= 256
 {
@@ -327,7 +327,7 @@ pub pure fn frame_arena_init_word(base_phys UInt64, total Int, off Int, old_val 
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_alloc_refines")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_alloc_refines")
 pub pure fn frame_arena_alloc_word(
     total Int,
     free_n Int,
@@ -355,7 +355,7 @@ pub pure fn frame_arena_alloc_word(
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_frame_free_refines")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_frame_free_refines")
 pub pure fn frame_arena_free_word(
     total Int,
     free_n Int,

@@ -147,7 +147,7 @@ pub pure fn a64_raw_ppn(raw UInt64) UInt64 {
 // Non-leaf AArch64 Stage-1 table descriptor pointing to next-level 4 KiB table (`bits[1:0] = 0b11`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_table_desc_valid")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_table_desc_valid")
 pub pure fn a64_make_table_raw(next_table_pa UInt64) UInt64
     requires (next_table_pa & 4095u64) == 0u64
     requires next_table_pa <= A64_PA_MAX
@@ -164,7 +164,7 @@ pub pure fn a64_make_table_raw(next_table_pa UInt64) UInt64
 //   - UXN (bit 54) = 1 whenever `!executable || !user` (EL0 NEVER executes kernel pages!).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_make_leaf_wx")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_make_leaf_wx")
 pub pure fn a64_make_leaf_raw(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
     requires ppn <= A64_PPN_MAX
     requires !(writable && executable)
@@ -192,7 +192,7 @@ pub pure fn a64_make_leaf_raw(ppn UInt64, writable Bool, executable Bool, user B
 // AArch64 Stage-1 Device-nGnRnE (MAIR AttrIdx=1) EL1-only non-executable MMIO page descriptor.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_device_leaf_nx")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_device_leaf_nx")
 pub pure fn a64_make_device_leaf_raw(ppn UInt64) UInt64
     requires ppn <= A64_PPN_MAX
     ensures (result & 3u64) == 3u64
@@ -211,7 +211,7 @@ pub pure fn a64_make_device_leaf_raw(ppn UInt64) UInt64
 // Register-packed `: N` `A64Pte` bitfield constructor proved W^X + exact OA/permissions by L1 QF_BV SMT & Lean 4!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_record_raw_eq_leaf")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_record_raw_eq_leaf")
 pub pure fn a64_pte_record_raw(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
     requires ppn <= A64_PPN_MAX
     requires !(writable && executable)
@@ -249,7 +249,7 @@ pub pure fn a64_pte_record_raw(ppn UInt64, writable Bool, executable Bool, user 
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_raw_wx_check")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_raw_wx_check")
 pub pure fn a64_raw_is_wx_safe(raw UInt64) Bool
     ensures result == (((raw & 128u64) != 0u64) || (((raw >> 53u64) & 3u64) == 3u64))
 {
@@ -306,7 +306,7 @@ impl A64Pte {
 // Constructs `MAIR_EL1`: Attr0=0xFF (Normal WB-RA-WA), Attr1=0x00 (Device-nGnRnE).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_mair_default_exact")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_mair_default_exact")
 pub pure fn a64_mair_el1_default() UInt64
     ensures result == A64_MAIR_KEEL_DEFAULT
 {
@@ -327,7 +327,7 @@ pub pure fn a64_mair_el1_default() UInt64
 // walks (`IRGN0=1, ORGN0=1, SH0=3`), TTBR1 disabled (`EPD1=1`), and hardware PA range (`IPS = mmfr0 & 7`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_tcr_39bit_exact")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_tcr_39bit_exact")
 pub pure fn a64_tcr_el1_make_39bit(mmfr0 UInt64) UInt64
     ensures result == (A64_TCR_BASE_39BIT | ((mmfr0 & 7u64) << 32u64))
     ensures (result & 63u64) == 25u64
@@ -357,7 +357,7 @@ pub pure fn a64_tcr_el1_make_39bit(mmfr0 UInt64) UInt64
 // Constructs `SCTLR_EL1` enable mask (`M=1, C=1, I=1, WXN=1` => `0x00081005`, KEEL-07 hardware WXN!).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_sctlr_mmu_wxn_mask_exact")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_sctlr_mmu_wxn_mask_exact")
 pub pure fn a64_sctlr_mmu_wxn_mask() UInt64
     ensures result == A64_SCTLR_MMU_WXN_MASK
     ensures (result & A64_SCTLR_M_BIT) == A64_SCTLR_M_BIT
@@ -389,7 +389,7 @@ pub pure fn a64_sctlr_has_mmu_and_wxn(sctlr UInt64) Bool
 // Constructs `SPSR_EL1` for EL0t (AArch64 user mode, DAIF masked => `0x3C0`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_el0t_exact")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_el0t_exact")
 pub pure fn a64_spsr_el0t_masked() UInt64
     ensures result == A64_SPSR_EL0T_DAIF
     ensures (result & A64_SPSR_MODE_MASK) == 0u64
@@ -411,7 +411,7 @@ pub pure fn a64_spsr_el0t_masked() UInt64
 // and keeps `DAIF` masked so no EL0 trap can ever escalate privilege back into EL1!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_sanitize_el0_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_sanitize_el0_safe")
 pub pure fn a64_spsr_sanitize_el0(saved UInt64) UInt64
     ensures (result & A64_SPSR_MODE_MASK) == 0u64
     ensures (result & A64_SPSR_EL0T_DAIF) == A64_SPSR_EL0T_DAIF
@@ -438,7 +438,7 @@ pub pure fn a64_esr_ec(esr UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_a64_esr_decode_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_esr_decode_sound")
 pub pure fn a64_esr_decode(esr UInt64) ArchTrapKind
     ensures (result == ArchTrapKind.Syscall) == (a64_esr_ec(esr) == A64_ESR_EC_SVC64)
 {

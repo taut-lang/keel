@@ -1,4 +1,4 @@
-// tools/check_pins/main.taut — Pure-Taut Native `@verify.pin` Verifier & Tamper Self-Test (0 Python!)
+// tools/check_pins/main.taut — Pure-Taut Native `@verify.lean` Verifier & Tamper Self-Test (0 Python!)
 // Wraps `taut verify-proofs --pins verify/pins.txt --report-json build/pin_receipt.json`,
 // validates the strict D-53 non-conflating JSON receipt, and with `--self-test` verifies:
 //   1. Comment & whitespace edits stay hash-invariant (PASS);
@@ -147,7 +147,8 @@ fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
             let lines = src.lines()
             var li = 0
             while li < len(lines) {
-                if lines[li].trim().starts_with("@verify.pin(") {
+                let trimmed = lines[li].trim()
+                if trimmed.starts_with("@verify.lean(") || trimmed.starts_with("@verify.pin(") {
                     count = count + 1
                 }
                 li = li + 1
@@ -457,7 +458,7 @@ fn run_main() Result[Int, Text] {
     let annotated_pins = core_pins + arch_pins + kern_pins
     if verified_pins != annotated_pins {
         return Err(
-            f"FAIL-CLOSED: core/+arch/+kernel/ @verify.pin inventory mismatch (pins.txt verified={verified_pins}, core+arch+kernel @verify.pin={annotated_pins})"
+            f"FAIL-CLOSED: core/+arch/+kernel/ @verify.lean inventory mismatch (pins.txt verified={verified_pins}, core+arch+kernel @verify.lean={annotated_pins})"
         )
     }
     let ramfs_src = match fs.read(f"{cwd}/core/ramfs.taut") {

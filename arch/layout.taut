@@ -27,7 +27,7 @@ pub enum ArchTrapKind {
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_wx_policy_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_wx_policy_sound")
 pub pure fn wx_policy_ok(writable Bool, executable Bool) Bool
     ensures result == !(writable && executable)
 {
@@ -36,7 +36,7 @@ pub pure fn wx_policy_ok(writable Bool, executable Bool) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_page_aligned_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_page_aligned_sound")
 pub pure fn is_page_aligned(addr UInt64) Bool
     ensures result == ((addr & 4095u64) == 0u64)
 {
@@ -47,7 +47,7 @@ pub pure fn is_page_aligned(addr UInt64) Bool
 // have zero overlapping bytes (used to prove zero user/kernel page-table aliasing before MMU ON).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_addr_ranges_disjoint_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_addr_ranges_disjoint_sound")
 pub pure fn addr_ranges_disjoint(
     a_start UInt64,
     a_end UInt64,
@@ -429,7 +429,7 @@ pub const RV32_TF_MCAUSE_OFF Int = comptime Rv32TrapFrameAbi.type.offset_of(mcau
 // Formally verified compile-time + runtime ABI layout contracts (0 magic drift vs `.S`!).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_arch_abi_layouts_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_arch_abi_layouts_sound")
 pub pure fn arch_abi_layouts_valid() Bool
     ensures result == true
 {

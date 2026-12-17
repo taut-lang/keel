@@ -31,7 +31,7 @@ pub enum SchedChargeDecision {
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_params_valid_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_params_valid_sound")
 pub pure fn sched_ctx_params_valid(budget UInt64, period UInt64) Bool
     ensures result == (period > 0u64 && period <= SCHED_MAX_TICKS && budget > 0u64 && budget <= period)
 {
@@ -43,7 +43,7 @@ pub pure fn sched_ctx_params_valid(budget UInt64, period UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_state_valid_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_state_valid_sound")
 pub pure fn sched_ctx_state_valid(budget UInt64, period UInt64, consumed UInt64) Bool
     ensures result == (sched_ctx_params_valid(budget, period) && consumed <= budget)
 {
@@ -56,7 +56,7 @@ pub pure fn sched_ctx_state_valid(budget UInt64, period UInt64, consumed UInt64)
 //   - Authorizes `Charged` ONLY when `consumed + delta <= budget` without overflow.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_charge_preserves_budget_bound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_charge_preserves_budget_bound")
 pub pure fn sched_ctx_decide_charge(
     budget UInt64,
     period UInt64,
@@ -81,7 +81,7 @@ pub pure fn sched_ctx_decide_charge(
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_next_consumed_bound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_next_consumed_bound")
 pub pure fn sched_ctx_next_consumed(
     budget UInt64,
     period UInt64,
@@ -98,7 +98,7 @@ pub pure fn sched_ctx_next_consumed(
 // Period-gated refill predicate: refuses premature refill before `elapsed >= period`!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_refill_requires_full_period")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_refill_requires_full_period")
 pub pure fn sched_ctx_can_refill(budget UInt64, period UInt64, elapsed UInt64) Bool
     ensures result == (sched_ctx_params_valid(budget, period) && elapsed >= period)
 {
@@ -109,7 +109,7 @@ pub pure fn sched_ctx_can_refill(budget UInt64, period UInt64, elapsed UInt64) B
 // over a period `req_period >= parent_period`, or returns `0` (fail-closed reject) on invalid request.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_attenuate_monotonic_utilization")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_attenuate_monotonic_utilization")
 pub pure fn sched_ctx_attenuate_budget(
     parent_budget UInt64,
     parent_period UInt64,
@@ -134,7 +134,7 @@ pub pure fn sched_ctx_attenuate_budget(
 // because both periods and budgets are `<= SCHED_MAX_TICKS (2^30 - 1)`, the cross-products never overflow `UInt64`!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_attenuated_ok_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_attenuated_ok_sound")
 pub pure fn sched_ctx_attenuated_ok(
     parent_budget UInt64,
     parent_period UInt64,

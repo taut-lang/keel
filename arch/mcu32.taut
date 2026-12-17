@@ -90,7 +90,7 @@ pub const RV32_MTVEC_ALIGN_MASK USize = 3usize
 //     so SRAM / MMIO regions are NEVER executable!
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_rasr_wx_safe_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_rasr_wx_safe_sound")
 pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool
     ensures result == ((((rasr >> 24u32) & 7u32) != 4u32)
     && ((((rasr >> 24u32) & 7u32) == 5u32)
@@ -109,7 +109,7 @@ pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool
 // Requires `!(writable && executable)` and valid size encoding `4 <= size_enc <= 31` (`32 B .. 4 GiB`).
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_make_rasr_wx")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_make_rasr_wx")
 pub pure fn armv7m_mpu_make_rasr(
     size_enc UInt32,
     writable Bool,
@@ -148,7 +148,7 @@ pub pure fn armv7m_mpu_make_rasr(
 // Constructs a 32-byte-aligned ARMv7E-M `MPU_RBAR` register for region `0..7`.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_rbar_aligned")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_armv7m_mpu_rbar_aligned")
 pub pure fn armv7m_mpu_make_rbar(base_addr UInt32, region UInt32, valid Bool) UInt32
     requires (base_addr & 31u32) == 0u32
     requires region < 8u32
@@ -173,7 +173,7 @@ pub pure fn armv7m_vtor_aligned(vtor Mcu32Addr) Bool {
 // Verifies RV32 `pmpcfg` W^X and forbids reserved `W=1, R=0` encoding.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv32_pmp_cfg_wx_safe")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv32_pmp_cfg_wx_safe")
 pub pure fn rv32_pmp_cfg_wx_safe(cfg UInt32) Bool
     ensures result == ((((cfg & 2u32) == 0u32) || ((cfg & 4u32) == 0u32))
     && !(((cfg & 2u32) != 0u32) && ((cfg & 1u32) == 0u32)))
@@ -186,7 +186,7 @@ pub pure fn rv32_pmp_cfg_wx_safe(cfg UInt32) Bool
 
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv32_pmp_make_cfg_wx")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv32_pmp_make_cfg_wx")
 pub pure fn rv32_pmp_make_cfg(r Bool, w Bool, x Bool, napot Bool, locked Bool) UInt32
     requires !(w && x)
     requires !(w && !r)
@@ -214,7 +214,7 @@ pub pure fn rv32_mtvec_aligned(mtvec Mcu32Addr) Bool {
 // Formally verified RV32 `mcause` trap decoder.
 @mem.no_heap
 @verify.checkfree
-@verify.pin("proofs/lean4/KeelMetatheory.lean#keel_rv32_mcause_decode_sound")
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv32_mcause_decode_sound")
 pub pure fn rv32_mcause_decode(mcause UInt32) ArchTrapKind
     ensures (result == ArchTrapKind.Interrupt) == ((mcause & RV32_MCAUSE_INT_BIT) != 0u32)
     ensures (result == ArchTrapKind.Syscall) == (mcause == RV32_MCAUSE_ECALL_U || mcause == RV32_MCAUSE_ECALL_M)
