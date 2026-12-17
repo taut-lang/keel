@@ -120,6 +120,9 @@ pub alias RingSlotIdx = Int where self >= 0 && self < 16
 // Zero-byte, `@mem.no_heap`-compatible `@linear` MPSC typestate tokens (`D-62`, `D-63`):
 // package-private fields block external forgery (`E0235`), while Pass-5 ghost erasure compiles
 // both tokens to 0 bytes / 0 symbols on freestanding ELF64 (`E0821` single-consumption enforced).
+// Ghost protocol fields (`ring`, `ticket`, `published`, `aborted`) are bound to runtime results
+// via `requires`/`ensures` contracts so callers CANNOT forge `release_empty`, `finish_published`,
+// `finish_aborted`, or swap `(ring_off, ticket)` across reservations (`V1003` + `E0821` fail closed).
 @ffi.repr(C)
 @linear
 pub ghost record RingReservation {
@@ -130,36 +133,40 @@ pub ghost record RingReservation {
 @ffi.repr(C)
 @linear
 pub ghost record WrittenReservation {
-    ring   RingBase
-    ticket UInt64
+    ring      RingBase
+    ticket    UInt64
+    published Bool
+    aborted   Bool
 }
 
 impl RingReservation {
     @mem.consume
     @mem.no_heap
-    pub pure fn release_empty(self, raw_ticket UInt64)
-        requires raw_ticket >= 0x7FFFFFFFFFFFFFE0u64
-    {
-        discard raw_ticket
-    }
+    pub pure fn release_empty(self)
+        requires self.ticket >= 0x7FFFFFFFFFFFFFE0u64
+    {}
 }
 
 impl WrittenReservation {
     @mem.consume
     @mem.no_heap
-    pub pure fn finish_published(self, err KernelErr)
-        requires err == KernelErr.Ok
-    {
-        discard err
-    }
+    pub pure fn finish_published(self)
+        requires self.published && !self.aborted
+    {}
 
     @mem.consume
     @mem.no_heap
-    pub pure fn abort_unpublished(self, err KernelErr)
-        requires err != KernelErr.Ok
-    {
-        discard err
-    }
+    pub pure fn finish_aborted(self)
+        requires self.aborted && !self.published
+    {}
+
+    // Package-private terminal discharge for `core.SharedRingArena.mpsc_publish_retry` after completing
+    // its bounded retry loop (external callers cannot invoke `pub(pkg)` methods to bypass publish!).
+    @mem.consume
+    @mem.no_heap
+    pub(pkg) pure fn consume_retry_internal(self)
+        requires !self.published && !self.aborted
+    {}
 }
 
 @derive(Eq, Ord)

@@ -348,7 +348,7 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
     var mc0_raw UInt64 = RING_CLAIM_NONE
     let res0 = rings.mpsc_claim(RING_SQ_OFF, mc0_raw)
     if mc0_raw >= RING_CURSOR_MAX {
-        res0.release_empty(mc0_raw)
+        res0.release_empty()
         return 69u64
     }
     let tk0 = RingTicket.from(mc0_raw)

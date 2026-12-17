@@ -791,6 +791,8 @@ structure RingReservation where
 structure WrittenReservation where
   ring : Int
   ticket : Int
+  published : Bool
+  aborted : Bool
   deriving Inhabited
 
 structure BootInfoAbi where
@@ -1644,11 +1646,23 @@ def ring_pop_ready (head : Int) (tail : Int) : Bool :=
 def taut_obl_prop_ring_pop_ready_ensures_0 : Prop :=
   ∀ (head : Int) (tail : Int), (let result := (ring_pop_ready head tail); ((¬ result) ∨ ((head < tail) ∧ (head < RING_CURSOR_MAX))))
 
+def ring_publish_err_is_terminal (err : KernelErr) : Bool :=
+  ((err != KernelErr.Ok) && (err != KernelErr.WouldBlock))
+
+-- Taut Obligation: ring_publish_err_is_terminal::ensures_0 [ensures] sha256=ac05bbda1970674e
+theorem taut_obl_ring_publish_err_is_terminal_ensures_0 (err : KernelErr) : (let result := (ring_publish_err_is_terminal err); (result = ((err != KernelErr.Ok) && (err != KernelErr.WouldBlock)))) := by
+  dsimp only [ring_publish_err_is_terminal]
+  repeat (first | rfl | omega | split | decide | (constructor <;> first | rfl | omega))
+
 def SharedRingArena_from_arena (arena : Int) : Int :=
   arena
 
 def SharedRingArena_arena (self : Int) : Int :=
   self
+
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: unsupported statement `local `var`` in single-inout body (verified by Taut L0/L1)
+
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_try_publish`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
 def romfs_asset_valid (raw_id : Int) : Bool :=
   (decide (raw_id < 4))

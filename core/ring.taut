@@ -320,6 +320,18 @@ pub pure fn ring_pop_ready(head UInt64, tail UInt64) Bool
         && ring_can_pop(h32, t32)
 }
 
+// Pure R3 trichotomy predicate classifying terminal publish errors (`InvalidSlot`, etc.)
+// strictly disjoint from both `KernelErr.Ok` (`published = true`) and `KernelErr.WouldBlock`
+// (retry required: `published = false && aborted = false`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_publish_err_terminal_sound")
+pub pure fn ring_publish_err_is_terminal(err KernelErr) Bool
+    ensures result == (err != KernelErr.Ok && err != KernelErr.WouldBlock)
+{
+    err != KernelErr.Ok && err != KernelErr.WouldBlock
+}
+
 impl SharedRingArena {
     @mem.no_heap
     pub pure fn from_arena(arena KernelArena) SharedRingArena {
@@ -541,10 +553,13 @@ impl SharedRingArena {
     }
 
     // Phase 1 (Linear MPSC Claim Gate): reserves a monotonic 64-bit ticket into `out_ticket`
-    // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full) and mints `@linear RingReservation`.
+    // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full) and mints `@linear RingReservation`
+    // with ghost `(ring, ticket)` bound strictly to `(ring_off, out_ticket)`.
     @verify.gate
     @mem.no_heap
-    pub fn mpsc_claim(self, ring_off RingBase, inout out_ticket UInt64) RingReservation {
+    pub fn mpsc_claim(self, ring_off RingBase, inout out_ticket UInt64) RingReservation
+        ensures result.ring == ring_off && result.ticket == out_ticket
+    {
         let arena = self.arena()
         var claimed UInt64 = RING_CLAIM_NONE
         var tries Int = 0
@@ -573,7 +588,8 @@ impl SharedRingArena {
         RingReservation { ring = ring_off, ticket = claimed }
     }
 
-    // Phase 2 (Linear MPSC Write): consumes `RingReservation`, writes `(w0, w1)`, returns `WrittenReservation`.
+    // Phase 2 (Linear MPSC Write): consumes `RingReservation` bound to `(ring_off, ticket)`,
+    // writes `(w0, w1)`, and returns an unpublished `WrittenReservation` bound to `(ring_off, ticket)`.
     @mem.consume
     @mem.no_heap
     pub fn mpsc_write(
@@ -583,28 +599,67 @@ impl SharedRingArena {
         ticket RingTicket,
         w0 UInt64,
         w1 UInt64,
-    ) WrittenReservation {
+    ) WrittenReservation
+        requires res.ring == ring_off && res.ticket == ticket.raw()
+        ensures result.ring == ring_off && result.ticket == ticket.raw() && !result.published && !result.aborted
+    {
         let arena = self.arena()
         let raw_t = ticket.raw()
         let slot = ring_ticket_slot(raw_t)
         arena.store(ring_payload0_word(ring_off, slot), w0)
         arena.store(ring_payload1_word(ring_off, slot), w1)
-        WrittenReservation { ring = ring_off, ticket = raw_t }
+        WrittenReservation { ring = ring_off, ticket = raw_t, published = false, aborted = false }
     }
 
-    // Phase 3 (Linear Non-Blocking Ordered Publish): borrows `inout tok WrittenReservation` so on
-    // `WouldBlock` the token stays live and callers are statically forced (`E0821`) to retry or resolve.
+    // Phase 3 (Linear Non-Blocking Ordered Publish): borrows `inout tok WrittenReservation` bound
+    // to `(ring_off, ticket)` and transitions its ghost protocol state strictly by outcome:
+    //   - `KernelErr.Ok`:          `published = true,  aborted = false` -> caller MUST call `tok.finish_published()`
+    //   - `KernelErr.WouldBlock`:  `published = false, aborted = false` -> `tok` stays LIVE (`finish_published` &
+    //     `finish_aborted` BOTH rejected by `V1003`!); caller MUST retry or hand to `mpsc_publish_retry`
+    //   - terminal error (`InvalidSlot`): `published = false, aborted = true` -> caller MUST call `tok.finish_aborted()`
     @mem.no_heap
     pub fn mpsc_try_publish(
         self,
         ring_off RingBase,
         inout tok WrittenReservation,
         ticket RingTicket,
-    ) KernelErr {
-        self.mpsc_publish_step_raw(ring_off, ticket)
+    ) KernelErr
+        requires tok.ring == ring_off && tok.ticket == ticket.raw() && !tok.published && !tok.aborted
+        ensures tok.ring == ring_off && tok.ticket == ticket.raw()
+        ensures tok.published == (result == KernelErr.Ok)
+        ensures tok.aborted == ring_publish_err_is_terminal(result)
+    {
+        let raw_t = ticket.raw()
+        let err = self.mpsc_publish_step_raw(ring_off, ticket)
+        if err == KernelErr.Ok {
+            tok = WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = true,
+                aborted = false,
+            }
+            err
+        } else if ring_publish_err_is_terminal(err) {
+            tok = WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = false,
+                aborted = true,
+            }
+            err
+        } else {
+            tok = WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = false,
+                aborted = false,
+            }
+            err
+        }
     }
 
-    // Bounded-retry terminal consumer: retries on `WouldBlock` and consumes `tok` on every exit path.
+    // Bounded-retry terminal consumer: retries `mpsc_publish_step_raw` on `WouldBlock` up to `max_tries`
+    // times and discharges `tok` cleanly via package-private `consume_retry_internal` on exit.
     @mem.consume
     @mem.no_heap
     pub fn mpsc_publish_retry(
@@ -615,6 +670,7 @@ impl SharedRingArena {
         max_tries Int,
     ) KernelErr
         requires max_tries > 0 && max_tries <= 64
+        requires tok.ring == ring_off && tok.ticket == ticket.raw() && !tok.published && !tok.aborted
     {
         var err = KernelErr.WouldBlock
         var i Int = 0
@@ -625,11 +681,7 @@ impl SharedRingArena {
             err = self.mpsc_publish_step_raw(ring_off, ticket)
             i = i + 1
         }
-        if err == KernelErr.Ok {
-            tok.finish_published(err)
-        } else {
-            tok.abort_unpublished(err)
-        }
+        tok.consume_retry_internal()
         err
     }
 }

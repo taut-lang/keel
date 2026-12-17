@@ -405,9 +405,9 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 96) {
+    let min_pins = match parsed.get_int_opt("min-pins", 108) {
         Ok(v) => v
-        Err(_) => 96
+        Err(_) => 108
     }
 
     let cwd = env.Env.cwd()
