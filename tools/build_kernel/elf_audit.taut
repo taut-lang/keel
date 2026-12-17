@@ -1,0 +1,387 @@
+// tools/build_kernel/elf_audit.taut — Pure-Taut Freestanding ELF64 & MCU32 ELF32 Security Auditors
+// Enforces 0-undefined-runtime symbols, 0 `R_RISCV_HI20`, 0 RamFS leakage on MCU32,
+// strict `SHF_ALLOC` section whitelists, Flash/SRAM PT_LOAD & linker budget bounds, and ABI alignment.
+
+import std.os.fs
+import std.text
+
+pure fn ramfs_forbidden_payloads() List[Text] {
+    [
+        "/etc/motd",
+        "/etc/version",
+        "/proc/proofs",
+        "/proc/cve_shield",
+        "Welcome to Keel",
+        "Eliminated by Construction",
+        "Keel OS 0.3.0",
+        "ramfs_",
+    ]
+}
+
+fn audit_mcu32_object(
+    obj_path Text,
+    expected_machine Int,
+    machine_name Text,
+    required_defined List[Text],
+    required_section Text,
+) Result[ObjAudit, Text] {
+    let data = match fs.read_bytes(obj_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = ElfParsed.parse_elf32(data)?
+    if parsed.e_type != 1 {
+        return Err(f"{obj_path}: expected ET_REL (1), got e_type={parsed.e_type}")
+    }
+    if parsed.e_machine != expected_machine {
+        return Err(f"{obj_path}: expected {machine_name} ({expected_machine}), got e_machine={parsed.e_machine}")
+    }
+    let syms = parsed.audit_elf32_symtab(data, obj_path)?
+
+    var req_sec_bytes = 0
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if sec.name == required_section {
+            req_sec_bytes = req_sec_bytes + sec.size
+        }
+        si = si + 1
+    }
+
+    if len(syms.undef_syms) > 0 {
+        let joined = text.join_text(syms.undef_syms, ", ")
+        return Err(f"FAIL-CLOSED MCU32 0-undef-rt gate violated in {obj_path}: undefined symbols = [{joined}]")
+    }
+    if len(syms.ramfs_syms) > 0 {
+        let joined = text.join_text(syms.ramfs_syms, ", ")
+        return Err(f"FAIL-CLOSED MCU32 0-RamFS gate violated in {obj_path}: RamFS symbols leaked = [{joined}]")
+    }
+    let needles = ramfs_forbidden_payloads()
+    var ni = 0
+    while ni < len(needles) {
+        if bytes_contains_ascii(data, needles[ni]) {
+            return Err(f"FAIL-CLOSED MCU32 0-RamFS gate violated in {obj_path}: leaked payload `{needles[ni]}`")
+        }
+        ni = ni + 1
+    }
+    var rdi = 0
+    while rdi < len(required_defined) {
+        let req = required_defined[rdi]
+        if !list_contains_text(syms.defined_syms, req) {
+            return Err(f"FAIL-CLOSED: exported symbol `{req}` missing from {obj_path}")
+        }
+        rdi = rdi + 1
+    }
+    if req_sec_bytes <= 0 {
+        return Err(f"FAIL-CLOSED: required section `{required_section}` missing/empty in {obj_path}")
+    }
+    Ok(ObjAudit {
+            obj_bytes = data.len(),
+            defined_count = len(syms.defined_syms),
+            hal_undef = syms.undef_syms,
+            req_sec_bytes = req_sec_bytes,
+    })
+}
+
+fn audit_mcu32_final_elf(elf_path Text, expected_machine Int, machine_name Text) Result[Text, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = ElfParsed.parse_elf32(data)?
+    if parsed.e_type != 2 {
+        return Err(f"{elf_path}: expected ET_EXEC (2), got e_type={parsed.e_type}")
+    }
+    if parsed.e_machine != expected_machine {
+        return Err(f"{elf_path}: expected {machine_name} ({expected_machine}), got e_machine={parsed.e_machine}")
+    }
+    let syms = parsed.audit_elf32_symtab(data, elf_path)?
+    if len(syms.undef_syms) > 0 {
+        let joined = text.join_text(syms.undef_syms, ", ")
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} has undefined symbols: [{joined}]")
+    }
+    if len(syms.ramfs_syms) > 0 {
+        let joined = text.join_text(syms.ramfs_syms, ", ")
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} leaked RamFS symbols: [{joined}]")
+    }
+    let needles = ramfs_forbidden_payloads()
+    var ni = 0
+    while ni < len(needles) {
+        if bytes_contains_ascii(data, needles[ni]) {
+            return Err(f"FAIL-CLOSED: final ELF32 {elf_path} leaked RamFS payload `{needles[ni]}`!")
+        }
+        ni = ni + 1
+    }
+
+    // 1. Strict SHF_ALLOC section whitelist: reject ANY unrecognized allocated section (e.g. `.noinit`)!
+    var text_sz = 0
+    var ro_sz = 0
+    var data_sz = 0
+    var bss_sz = 0
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if (sec.sh_flags & SHF_ALLOC) != 0 {
+            if sec.name == ".text" {
+                text_sz = text_sz + sec.size
+            } else if sec.name == ".rodata" {
+                ro_sz = ro_sz + sec.size
+            } else if sec.name == ".data" {
+                data_sz = data_sz + sec.size
+            } else if sec.name == ".bss" {
+                bss_sz = bss_sz + sec.size
+            } else {
+                return Err(
+                    f"FAIL-CLOSED: unrecognized SHF_ALLOC section `{sec.name}` (size={sec.size}, addr={sec.sh_addr}) in {elf_path}"
+                )
+            }
+        }
+        si = si + 1
+    }
+
+    // 2. Complete PT_LOAD segment accounting across Flash LMA and SRAM VMA (including gaps & `.data` LMA!)
+    let is_rv32 = expected_machine == 243
+    let flash_origin = if is_rv32 { 0x80000000 } else { 0 }
+    let sram_origin = if is_rv32 { 0x80010000 } else { 0x20000000 }
+    var load_count = 0
+    var flash_hi = flash_origin
+    var sram_hi = sram_origin
+    var pi = 0
+    while pi < len(parsed.phdrs) {
+        let ph = parsed.phdrs[pi]
+        if ph.p_type == PT_LOAD {
+            load_count = load_count + 1
+            if ph.p_filesz > 0 {
+                if ph.p_paddr < flash_origin || ph.p_paddr + ph.p_filesz > flash_origin + MCU32_MAX_FLASH_BYTES {
+                    return Err(
+                        f"FAIL-CLOSED MCU32 Flash PT_LOAD segment {pi} out of 6144 B Flash window (paddr={ph.p_paddr}, filesz={ph.p_filesz})"
+                    )
+                }
+                if ph.p_paddr + ph.p_filesz > flash_hi {
+                    flash_hi = ph.p_paddr + ph.p_filesz
+                }
+            }
+            if ph.p_memsz > 0 && ph.p_vaddr >= sram_origin {
+                if ph.p_vaddr + ph.p_memsz > sram_origin + MCU32_MAX_SRAM_BYTES {
+                    return Err(
+                        f"FAIL-CLOSED MCU32 SRAM PT_LOAD segment {pi} out of 4096 B SRAM window (vaddr={ph.p_vaddr}, memsz={ph.p_memsz})"
+                    )
+                }
+                if ph.p_vaddr + ph.p_memsz > sram_hi {
+                    sram_hi = ph.p_vaddr + ph.p_memsz
+                }
+            } else if ph.p_memsz > 0
+                && (ph.p_vaddr < flash_origin || ph.p_vaddr + ph.p_memsz > flash_origin + MCU32_MAX_FLASH_BYTES) {
+                return Err(
+                    f"FAIL-CLOSED MCU32 PT_LOAD segment {pi} vaddr outside Flash/SRAM regions (vaddr={ph.p_vaddr}, memsz={ph.p_memsz})"
+                )
+            }
+        }
+        pi = pi + 1
+    }
+    if load_count == 0 {
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} has 0 PT_LOAD segments")
+    }
+
+    // 3. Cross-check linker boundary symbols & ABI stack/VTOR alignment invariants!
+    if !syms.has_flash_s || !syms.has_flash_e || !syms.has_sram_s || !syms.has_sram_e || !syms.has_stack_top {
+        return Err(f"FAIL-CLOSED: final ELF32 {elf_path} missing required linker budget symbols (__flash_*/__sram_*/__stack_top)")
+    }
+    if syms.flash_s != flash_origin || syms.sram_s != sram_origin {
+        return Err(f"FAIL-CLOSED: unexpected Flash/SRAM origin symbols in {elf_path}")
+    }
+    let sym_flash = syms.flash_e - syms.flash_s
+    let sym_sram = syms.sram_e - syms.sram_s
+    let pt_flash = flash_hi - flash_origin
+    let pt_sram = sram_hi - sram_origin
+    let flash_sz = if sym_flash > pt_flash { sym_flash } else { pt_flash }
+    let sram_sz = if sym_sram > pt_sram { sym_sram } else { pt_sram }
+    if flash_sz <= 0 || flash_sz > MCU32_MAX_FLASH_BYTES {
+        return Err(
+            f"FAIL-CLOSED MCU32 Flash budget exceeded in {elf_path}: Flash={flash_sz} B > {MCU32_MAX_FLASH_BYTES} B limit"
+        )
+    }
+    if sram_sz <= 0 || sram_sz > MCU32_MAX_SRAM_BYTES {
+        return Err(
+            f"FAIL-CLOSED MCU32 SRAM budget exceeded in {elf_path}: SRAM={sram_sz} B > {MCU32_MAX_SRAM_BYTES} B limit"
+        )
+    }
+    if is_rv32 {
+        if (syms.stack_top & 15) != 0 {
+            return Err(f"FAIL-CLOSED RV32 ABI violation: __stack_top={syms.stack_top} not 16-byte aligned")
+        }
+    } else {
+        if (syms.stack_top & 7) != 0 {
+            return Err(f"FAIL-CLOSED AAPCS32 ABI violation: __stack_top={syms.stack_top} not 8-byte aligned")
+        }
+        if !syms.has_vectors || (syms.vectors_addr & 255) != 0 {
+            return Err(f"FAIL-CLOSED ARMv7-M VTOR violation: _vectors missing or not 256-byte aligned")
+        }
+    }
+    Ok(
+        f".text={text_sz} B, .rodata={ro_sz} B, Flash={flash_sz}/{MCU32_MAX_FLASH_BYTES} B, .data={data_sz} B, .bss={bss_sz} B, SRAM={sram_sz}/{MCU32_MAX_SRAM_BYTES} B, 0 undef, 0 RamFS"
+    )
+}
+
+fn audit_freestanding_object(
+    obj_path Text,
+    expected_machine Int,
+    machine_name Text,
+    required_defined List[Text],
+    required_section Text,
+    allowed_undef List[Text],
+) Result[ObjAudit, Text] {
+    let data = match fs.read_bytes(obj_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = ElfParsed.parse_elf64(data)?
+    if parsed.e_type != 1 {
+        return Err(f"{obj_path}: expected ET_REL (1), got e_type={parsed.e_type}")
+    }
+    if parsed.e_machine != expected_machine {
+        return Err(f"{obj_path}: expected {machine_name} ({expected_machine}), got e_machine={parsed.e_machine}")
+    }
+
+    var defined_syms List[Text] = []
+    var undef_syms List[Text] = []
+    var forbidden_undef List[Text] = []
+    var req_sec_bytes = 0
+
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if sec.name == required_section {
+            req_sec_bytes = req_sec_bytes + sec.size
+        }
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link >= 0 && sec.link < len(parsed.sections) {
+            let strtab = parsed.sections[sec.link]
+            let str_end = strtab.offset + strtab.size
+            let count = sec.size / sec.entsize
+            var sym_i = 1
+            while sym_i < count {
+                let off = sec.offset + sym_i * sec.entsize
+                if off + 24 > data.len() {
+                    break
+                }
+                let st_name = data.read_u32_le(off).as(Int)
+                let st_info = data.get(off + 4).as(Int)
+                let st_shndx = data.read_u16_le(off + 6).as(Int)
+                let st_type = st_info & 15
+                if st_type != STT_SECTION && st_type != STT_FILE {
+                    let sym_name = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                    if len(sym_name) > 0 {
+                        if st_shndx == SHN_UNDEF {
+                            undef_syms.push(sym_name)
+                            if !list_contains_text(allowed_undef, sym_name) {
+                                forbidden_undef.push(sym_name)
+                            }
+                        } else {
+                            defined_syms.push(sym_name)
+                        }
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        if expected_machine == 243 && sec.sh_type == SHT_RELA && sec.entsize >= 24 {
+            let count = sec.size / sec.entsize
+            var ri = 0
+            while ri < count {
+                let roff = sec.offset + ri * sec.entsize
+                if roff + 24 > data.len() {
+                    break
+                }
+                let r_info = data.read_u64_le(roff + 8)
+                let r_type = (r_info & 0xFFFFFFFFu64).as(Int)
+                if r_type == R_RISCV_HI20 {
+                    return Err(f"FAIL-CLOSED DEF-68: {obj_path} emitted medlow R_RISCV_HI20 in `{sec.name}`")
+                }
+                ri = ri + 1
+            }
+        }
+        si = si + 1
+    }
+
+    if len(forbidden_undef) > 0 {
+        let joined = text.join_text(forbidden_undef, ", ")
+        return Err(f"FAIL-CLOSED 0-undef-runtime gate violated in {obj_path}: forbidden undefined symbols = [{joined}]")
+    }
+    var rdi = 0
+    while rdi < len(required_defined) {
+        let req = required_defined[rdi]
+        if !list_contains_text(defined_syms, req) {
+            return Err(f"FAIL-CLOSED: exported symbol `{req}` missing from {obj_path}")
+        }
+        rdi = rdi + 1
+    }
+    if req_sec_bytes <= 0 {
+        return Err(f"FAIL-CLOSED: required section `{required_section}` missing/empty in {obj_path}")
+    }
+
+    Ok(ObjAudit {
+            obj_bytes = data.len(),
+            defined_count = len(defined_syms),
+            hal_undef = undef_syms,
+            req_sec_bytes = req_sec_bytes,
+    })
+}
+
+fn audit_final_elf(elf_path Text) Result[Text, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = ElfParsed.parse_elf64(data)?
+    if parsed.e_type != 2 {
+        return Err(f"{elf_path}: expected ET_EXEC (2), got e_type={parsed.e_type}")
+    }
+    var undef List[Text] = []
+    var text_sz = 0
+    var ro_sz = 0
+    var utext_sz = 0
+    var uro_sz = 0
+    var bss_sz = 0
+    var ubss_sz = 0
+
+    var si = 0
+    while si < len(parsed.sections) {
+        let sec = parsed.sections[si]
+        if sec.name == ".text" { text_sz = text_sz + sec.size }
+        if sec.name == ".rodata" { ro_sz = ro_sz + sec.size }
+        if sec.name == ".user.text" { utext_sz = utext_sz + sec.size }
+        if sec.name == ".user.rodata" { uro_sz = uro_sz + sec.size }
+        if sec.name == ".bss" { bss_sz = bss_sz + sec.size }
+        if sec.name == ".user.bss" { ubss_sz = ubss_sz + sec.size }
+
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link >= 0 && sec.link < len(parsed.sections) {
+            let strtab = parsed.sections[sec.link]
+            let str_end = strtab.offset + strtab.size
+            let count = sec.size / sec.entsize
+            var sym_i = 1
+            while sym_i < count {
+                let off = sec.offset + sym_i * sec.entsize
+                if off + 24 > data.len() {
+                    break
+                }
+                let st_name = data.read_u32_le(off).as(Int)
+                let st_info = data.get(off + 4).as(Int)
+                let st_shndx = data.read_u16_le(off + 6).as(Int)
+                let st_type = st_info & 15
+                if st_type != STT_SECTION && st_type != STT_FILE && st_shndx == SHN_UNDEF {
+                    let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                    if len(nm) > 0 {
+                        undef.push(nm)
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        si = si + 1
+    }
+    if len(undef) > 0 {
+        let joined = text.join_text(undef, ", ")
+        return Err(f"FAIL-CLOSED: final ELF64 {elf_path} has undefined symbols: [{joined}]")
+    }
+    Ok(f".text={text_sz} B, .rodata={ro_sz} B, .user.text={utext_sz} B, .user.rodata={uro_sz} B, .bss={bss_sz} B, .user.bss={ubss_sz} B, total={data.len()} B (0 undef)")
+}

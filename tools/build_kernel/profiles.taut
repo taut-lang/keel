@@ -1,0 +1,341 @@
+// tools/build_kernel/profiles.taut — Pure-Taut Target Profile Build & Link Pipelines
+// Compiles, audits, assembles, and links Keel's freestanding images across all 3 OS tiers:
+//   - `micro` (`kernel/boot.taut` + `user/ksh.taut` + `arch/<arch>/hal.S`)
+//   - `bare`  (`profiles/bare/boot.taut` + `arch/<arch>/hal_bare.S`)
+//   - `mcu32` (`profiles/mcu32/boot.taut` + `arch/<arch>/hal_mcu32.S`)
+
+import std.crypto
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.text
+import std.time
+import tools.common
+
+pure fn hex_digit_char(n Int) Text {
+    match n & 15 {
+        0 => "0",
+        1 => "1",
+        2 => "2",
+        3 => "3",
+        4 => "4",
+        5 => "5",
+        6 => "6",
+        7 => "7",
+        8 => "8",
+        9 => "9",
+        10 => "a",
+        11 => "b",
+        12 => "c",
+        13 => "d",
+        14 => "e",
+        _ => "f",
+    }
+}
+
+fn unique_tmp_path(base_path Text) Result[Text, Text] {
+    let ns = time.monotonic_ns()
+    let rb = match crypto.random_bytes(8) {
+        Ok(b) => b
+        Err(_) => {
+            return Err(f"FAIL-CLOSED: OS CSPRNG crypto.random_bytes(8) failed while generating unique temp path for `{base_path}`")
+        }
+    }
+    var tb = text.TextBuilder.new()
+    var i = 0
+    while i < rb.len() {
+        let b = rb.get(i).as(Int)
+        tb.push(hex_digit_char(b >> 4))
+        tb.push(hex_digit_char(b & 15))
+        i = i + 1
+    }
+    let rand_hex = tb.finish()
+    let candidate = f"{base_path}.tmp.{ns}.{rand_hex}"
+    if fs.exists(candidate) {
+        return Err(f"FAIL-CLOSED: unique temp path collision on `{candidate}`")
+    }
+    Ok(candidate)
+}
+
+fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let build_dir = f"{cwd}/build"
+    discard fs.mkdir_all(build_dir)
+
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
+
+    let is_rv64 = arch == "riscv64"
+    let taut_target = if is_rv64 { "riscv64-freestanding" } else { "aarch64-freestanding" }
+    let kova_asm_target = if is_rv64 { "riscv64-elf" } else { "aarch64-elf" }
+    let e_machine = if is_rv64 { 243 } else { 183 }
+    let e_machine_name = if is_rv64 { "EM_RISCV" } else { "EM_AARCH64" }
+    let hal_s = f"{cwd}/arch/{arch}/hal.S"
+    let linker_ld = f"{cwd}/arch/{arch}/linker.ld"
+
+    // 1. Build Pure-Taut microkernel (`kernel/boot.taut`)
+    let kern_obj = f"{build_dir}/keel-{arch}-{backend}.o"
+    let k_out = common.run_spawn_checked(
+        taut,
+        ["build", "kernel/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", kern_obj],
+        f"taut build kernel ({arch}/{backend})",
+        true,
+    )?
+    if len(k_out.trim()) > 0 {
+        io.println(k_out.trim())
+    }
+    let hal_allowed = if is_rv64 {
+        [
+            "keel_arch_enable_mmu",
+            "keel_arch_read_sstatus",
+            "keel_arch_enter_user",
+            "keel_arch_enter_user_check_abi",
+            "keel_arch_read_user_u8",
+            "keel_arch_write_user_u64",
+            "keel_arch_write_user_u8",
+        ]
+    } else {
+        [
+            "keel_arch_read_mmfr0",
+            "keel_arch_enable_mmu",
+            "keel_arch_enter_user",
+            "keel_arch_enter_user_check_abi",
+            "keel_arch_read_user_u8",
+            "keel_arch_write_user_u64",
+            "keel_arch_write_user_u8",
+        ]
+    }
+    let k_audit = audit_freestanding_object(
+        kern_obj,
+        e_machine,
+        e_machine_name,
+        ["keel_main", "keel_boot_magic", "keel_trap_dispatch"],
+        ".text.boot",
+        hal_allowed,
+    )?
+    io.println(f"[gate] PASS kernel ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {k_audit.obj_bytes} B, {k_audit.defined_count} defined, hal_imports={len(k_audit.hal_undef)}, .text.boot={k_audit.req_sec_bytes} B")
+
+    // 2. Build Pure-Taut interactive userspace shell (`user/ksh.taut`)
+    let user_obj = f"{build_dir}/user-{arch}-{backend}.o"
+    let u_out = common.run_spawn_checked(
+        taut,
+        ["build", "user/ksh.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", user_obj],
+        f"taut build user ({arch}/{backend})",
+        true,
+    )?
+    if len(u_out.trim()) > 0 {
+        io.println(u_out.trim())
+    }
+    let u_audit = audit_freestanding_object(
+        user_obj,
+        e_machine,
+        e_machine_name,
+        ["user_main"],
+        ".user.text",
+        ["keel_ecall"],
+    )?
+    io.println(f"[gate] PASS user   ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {u_audit.obj_bytes} B, {u_audit.defined_count} defined, .user.text={u_audit.req_sec_bytes} B")
+
+    if obj_only {
+        return Ok(0)
+    }
+
+    let kova = common.require_env_or_tool("KOVA_BIN", "kova", ["kova", f"{home}/.local/bin/kova"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "ld.lld"])?
+
+    let hal_obj = f"{build_dir}/hal-{arch}.o"
+    let asm_out = common.run_spawn_checked(
+        kova,
+        ["as", hal_s, kova_asm_target, hal_obj],
+        f"kova as hal.S ({arch})",
+        true,
+    )?
+    if len(asm_out.trim()) > 0 {
+        io.println(asm_out.trim())
+    }
+
+    let suffix = if backend == "kova" { "" } else { f"-{backend}" }
+    let elf_path = f"{build_dir}/keel-{arch}{suffix}.elf"
+    let tmp_elf = unique_tmp_path(elf_path)?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, kern_obj, user_obj],
+        f"link ELF64 ({arch}/{backend})",
+        true,
+    )?
+    let summary = match audit_final_elf(tmp_elf) {
+        Ok(s) => s
+        Err(msg) => {
+            discard fs.remove_file(tmp_elf)
+            return Err(msg)
+        }
+    }
+    if !fs.rename(tmp_elf, elf_path) {
+        discard fs.remove_file(tmp_elf)
+        return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
+    }
+    io.println(f"[elf]  build/keel-{arch}{suffix}.elf: {summary}")
+    Ok(0)
+}
+
+fn build_arch_bare(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let build_dir = f"{cwd}/build"
+    discard fs.mkdir_all(build_dir)
+
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
+
+    let is_rv64 = arch == "riscv64"
+    let taut_target = if is_rv64 { "riscv64-freestanding" } else { "aarch64-freestanding" }
+    let kova_asm_target = if is_rv64 { "riscv64-elf" } else { "aarch64-elf" }
+    let e_machine = if is_rv64 { 243 } else { 183 }
+    let e_machine_name = if is_rv64 { "EM_RISCV" } else { "EM_AARCH64" }
+    let hal_s = f"{cwd}/arch/{arch}/hal_bare.S"
+    let linker_ld = f"{cwd}/arch/{arch}/linker_bare.ld"
+
+    // 1. Build Pure-Taut Tier-1 `keel-bare` (`profiles/bare/boot.taut` + `core/` ONLY — ZERO MMU/user/HAL imports!)
+    let bare_obj = f"{build_dir}/keel-bare-{arch}-{backend}.o"
+    let b_out = common.run_spawn_checked(
+        taut,
+        ["build", "profiles/bare/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", bare_obj],
+        f"taut build keel-bare ({arch}/{backend})",
+        true,
+    )?
+    if len(b_out.trim()) > 0 {
+        io.println(b_out.trim())
+    }
+    let b_audit = audit_freestanding_object(
+        bare_obj,
+        e_machine,
+        e_machine_name,
+        ["keel_bare_main", "keel_bare_magic"],
+        ".text.boot",
+        [],
+    )?
+    io.println(f"[gate] PASS bare   ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {b_audit.obj_bytes} B, {b_audit.defined_count} defined, hal_imports={len(b_audit.hal_undef)}, .text.boot={b_audit.req_sec_bytes} B")
+
+    if obj_only {
+        return Ok(0)
+    }
+
+    let kova = common.require_env_or_tool("KOVA_BIN", "kova", ["kova", f"{home}/.local/bin/kova"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "ld.lld"])?
+
+    let hal_obj = f"{build_dir}/hal-bare-{arch}.o"
+    let asm_out = common.run_spawn_checked(
+        kova,
+        ["as", hal_s, kova_asm_target, hal_obj],
+        f"kova as hal_bare.S ({arch})",
+        true,
+    )?
+    if len(asm_out.trim()) > 0 {
+        io.println(asm_out.trim())
+    }
+
+    let suffix = if backend == "kova" { "" } else { f"-{backend}" }
+    let elf_path = f"{build_dir}/keel-bare-{arch}{suffix}.elf"
+    let tmp_elf = unique_tmp_path(elf_path)?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, bare_obj],
+        f"link bare ELF64 ({arch}/{backend})",
+        true,
+    )?
+    let summary = match audit_final_elf(tmp_elf) {
+        Ok(s) => s
+        Err(msg) => {
+            discard fs.remove_file(tmp_elf)
+            return Err(msg)
+        }
+    }
+    if !fs.rename(tmp_elf, elf_path) {
+        discard fs.remove_file(tmp_elf)
+        return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
+    }
+    io.println(f"[elf]  build/keel-bare-{arch}{suffix}.elf: {summary}")
+    Ok(0)
+}
+
+fn build_arch_mcu32(arch Text, opt Text, obj_only Bool) Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let build_dir = f"{cwd}/build"
+    discard fs.mkdir_all(build_dir)
+
+    let home = env.Env.get("HOME").unwrap_or("")
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
+
+    let is_rv32 = arch == "riscv32"
+    let taut_target = if is_rv32 { "riscv32" } else { "cortex-m4" }
+    let e_machine = if is_rv32 { 243 } else { 40 }
+    let e_machine_name = if is_rv32 { "EM_RISCV" } else { "EM_ARM" }
+    let hal_s = f"{cwd}/arch/{arch}/hal_mcu32.S"
+    let linker_ld = f"{cwd}/arch/{arch}/linker_mcu32.ld"
+
+    // 1. Build Pure-Taut Tier-0.5 `keel-mcu32` (`profiles/mcu32/boot.taut` — ZERO RamFS, ZERO MMU!)
+    let mcu_obj = f"{build_dir}/keel-mcu32-{arch}.o"
+    let m_out = common.run_spawn_checked(
+        taut,
+        ["build", "profiles/mcu32/boot.taut", "--target", taut_target, "--backend", "llvm", "--lib", "obj", "--no-runtime", "--opt", opt, "-o", mcu_obj],
+        f"taut build keel-mcu32 ({arch}/llvm)",
+        true,
+    )?
+    if len(m_out.trim()) > 0 {
+        io.println(m_out.trim())
+    }
+    let m_audit = audit_mcu32_object(
+        mcu_obj,
+        e_machine,
+        e_machine_name,
+        ["keel_mcu32_main", "keel_mcu32_magic"],
+        ".text.boot",
+    )?
+    io.println(
+        f"[gate] PASS mcu32  ELF32 0-undef-rt + 0-RamFS ({arch}/llvm): {e_machine_name}({e_machine}), {m_audit.obj_bytes} B, {m_audit.defined_count} defined, hal_imports=0, .text.boot={m_audit.req_sec_bytes} B"
+    )
+
+    if obj_only {
+        return Ok(0)
+    }
+
+    let clang = common.require_tool("clang", ["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "/usr/bin/clang", "clang"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "/usr/bin/ld.lld", "ld.lld"])?
+
+    let hal_obj = f"{build_dir}/hal-mcu32-{arch}.o"
+    let asm_args = if is_rv32 {
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", hal_s, "-o", hal_obj]
+    } else {
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", hal_s, "-o", hal_obj]
+    }
+    let asm_out = common.run_spawn_checked(
+        clang,
+        asm_args,
+        f"clang assemble hal_mcu32.S ({arch})",
+        true,
+    )?
+    if len(asm_out.trim()) > 0 {
+        io.println(asm_out.trim())
+    }
+
+    let elf_path = f"{build_dir}/keel-mcu32-{arch}.elf"
+    let tmp_elf = unique_tmp_path(elf_path)?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", linker_ld, "-o", tmp_elf, hal_obj, mcu_obj],
+        f"link mcu32 ELF32 ({arch}/llvm)",
+        true,
+    )?
+    let summary = match audit_mcu32_final_elf(tmp_elf, e_machine, e_machine_name) {
+        Ok(s) => s
+        Err(msg) => {
+            discard fs.remove_file(tmp_elf)
+            return Err(msg)
+        }
+    }
+    if !fs.rename(tmp_elf, elf_path) {
+        discard fs.remove_file(tmp_elf)
+        return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
+    }
+    io.println(f"[elf]  build/keel-mcu32-{arch}.elf: {summary}")
+    Ok(0)
+}

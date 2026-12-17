@@ -1422,7 +1422,7 @@ theorem taut_obl_ramfs_path_len_ok_ensures_0 (path_len : Int) : (let result := (
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def ramfs_byte_allowed (b : Int) : Bool :=
-  (let is_slash_dot_dash := (((b == 47) || (b == 46)) || (b == 45)); let is_digit := ((decide (b ≥ 48)) && (decide (b ≤ 57))); let is_upper := ((decide (b ≥ 65)) && (decide (b ≤ 90))); let is_under := (b == 95); let is_lower := ((decide (b ≥ 97)) && (decide (b ≤ 122))); ((((is_slash_dot_dash || is_digit) || is_upper) || is_under) || is_lower))
+  (let is_slash_dot_dash := ((decide (b ≥ 45)) && (decide (b ≤ 47))); let is_digit := ((decide (b ≥ 48)) && (decide (b ≤ 57))); let is_upper := ((decide (b ≥ 65)) && (decide (b ≤ 90))); let is_under := (b == 95); let is_lower := ((decide (b ≥ 97)) && (decide (b ≤ 122))); ((((is_slash_dot_dash || is_digit) || is_upper) || is_under) || is_lower))
 
 -- Taut Obligation: ramfs_byte_allowed::ensures_0 [ensures] sha256=582ab9856578d00f
 theorem taut_obl_ramfs_byte_allowed_ensures_0 (b : Int) : (let result := (ramfs_byte_allowed b); ((¬ result) ∨ ((((b ≠ 0) ∧ (b ≠ 92)) ∧ (b ≥ 45)) ∧ (b ≤ 122)))) := by
@@ -2191,7 +2191,7 @@ def taut_obl_prop_a64_esr_ec_ensures_0 : Prop :=
   ∀ (esr : Int), (let result := (a64_esr_ec esr); (result ≤ 63))
 
 def a64_esr_decode (esr : Int) : ArchTrapKind :=
-  (let ec := (a64_esr_ec esr); (if (ec = A64_ESR_EC_SVC64) then ArchTrapKind.Syscall else (if ((((ec = A64_ESR_EC_IABT_EL0) ∨ (ec = A64_ESR_EC_IABT_EL1)) ∨ (ec = A64_ESR_EC_DABT_EL0)) ∨ (ec = A64_ESR_EC_DABT_EL1)) then ArchTrapKind.PageFault else (if ((ec = A64_ESR_EC_UNKNOWN) ∨ (ec = A64_ESR_EC_ILLEGAL_EXEC)) then ArchTrapKind.IllegalInst else ArchTrapKind.Other))))
+  (let ec := (a64_esr_ec esr); (if (ec = A64_ESR_EC_SVC64) then ArchTrapKind.Syscall else (if (if ((ec = 32) ∨ (ec = 33) ∨ (ec = 36) ∨ (ec = 37)) then True else False) then ArchTrapKind.PageFault else (if ((ec = A64_ESR_EC_UNKNOWN) ∨ (ec = A64_ESR_EC_ILLEGAL_EXEC)) then ArchTrapKind.IllegalInst else ArchTrapKind.Other))))
 
 -- Taut Obligation: a64_esr_decode::ensures_0 [ensures] sha256=218e6164393e709c
 def taut_obl_prop_a64_esr_decode_ensures_0 : Prop :=
@@ -2268,7 +2268,7 @@ theorem taut_obl_arch_abi_layouts_valid_ensures_0  : (let result := arch_abi_lay
   repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
 
 def armv7m_mpu_rasr_wx_safe (rasr : Int) : Bool :=
-  (let ap := (tautBand (tautUshr rasr 24) 7); let is_reserved := (ap == 4); let is_ro := (((ap == 5) || (ap == 6)) || (ap == 7)); let is_xn := ((tautBand rasr ARMV7M_MPU_XN_BIT) != 0); ((!is_reserved) && (is_ro || is_xn)))
+  (let ap := (tautBand (tautUshr rasr 24) 7); let is_reserved := (ap == 4); let is_ro := (if ((ap = 5) ∨ (ap = 6) ∨ (ap = 7)) then true else false); let is_xn := ((tautBand rasr ARMV7M_MPU_XN_BIT) != 0); ((!is_reserved) && (is_ro || is_xn)))
 
 -- Taut Obligation: armv7m_mpu_rasr_wx_safe::ensures_0 [ensures] sha256=10a611e66ab71f56
 def taut_obl_prop_armv7m_mpu_rasr_wx_safe_ensures_0 : Prop :=
@@ -2317,7 +2317,7 @@ def rv32_mtvec_aligned (mtvec : Int) : Bool :=
   ((tautBand mtvec RV32_MTVEC_ALIGN_MASK) == 0)
 
 def rv32_mcause_decode (mcause : Int) : ArchTrapKind :=
-  (if ((tautBand mcause RV32_MCAUSE_INT_BIT) ≠ 0) then ArchTrapKind.Interrupt else (if ((mcause = RV32_MCAUSE_ECALL_U) ∨ (mcause = RV32_MCAUSE_ECALL_M)) then ArchTrapKind.Syscall else (if (((mcause = RV32_MCAUSE_INST_ACCESS) ∨ (mcause = RV32_MCAUSE_LOAD_ACCESS)) ∨ (mcause = RV32_MCAUSE_STORE_ACCESS)) then ArchTrapKind.AccessFault else (if (mcause = RV32_MCAUSE_ILLEGAL_INST) then ArchTrapKind.IllegalInst else ArchTrapKind.Other))))
+  (if ((tautBand mcause RV32_MCAUSE_INT_BIT) ≠ 0) then ArchTrapKind.Interrupt else (if ((mcause = RV32_MCAUSE_ECALL_U) ∨ (mcause = RV32_MCAUSE_ECALL_M)) then ArchTrapKind.Syscall else (if (if ((mcause = 1) ∨ (mcause = 5) ∨ (mcause = 7)) then True else False) then ArchTrapKind.AccessFault else (if (mcause = RV32_MCAUSE_ILLEGAL_INST) then ArchTrapKind.IllegalInst else ArchTrapKind.Other))))
 
 -- Taut Obligation: rv32_mcause_decode::ensures_0 [ensures] sha256=1fee123e3276a704
 def taut_obl_prop_rv32_mcause_decode_ensures_0 : Prop :=
@@ -2559,7 +2559,7 @@ def taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_2 : Prop :=
   ∀ (cur : Int), (let result := (rv64_mstatus_drop_to_smode cur); ((tautBand result RV64_MSTATUS_MIE_BIT) = 0))
 
 def rv64_scause_decode (scause : Int) : ArchTrapKind :=
-  (if ((tautUshr scause 63) ≠ 0) then ArchTrapKind.Interrupt else (if (scause = RV64_SCAUSE_ECALL_U) then ArchTrapKind.Syscall else (if (((scause = RV64_SCAUSE_INST_PF) ∨ (scause = RV64_SCAUSE_LOAD_PF)) ∨ (scause = RV64_SCAUSE_STORE_PF)) then ArchTrapKind.PageFault else (if (((scause = RV64_SCAUSE_INST_ACCESS) ∨ (scause = RV64_SCAUSE_LOAD_ACCESS)) ∨ (scause = RV64_SCAUSE_STORE_ACCESS)) then ArchTrapKind.AccessFault else (if (scause = RV64_SCAUSE_ILLEGAL_INST) then ArchTrapKind.IllegalInst else ArchTrapKind.Other)))))
+  (if ((tautUshr scause 63) ≠ 0) then ArchTrapKind.Interrupt else (if (scause = RV64_SCAUSE_ECALL_U) then ArchTrapKind.Syscall else (if (if ((scause = 12) ∨ (scause = 13) ∨ (scause = 15)) then True else False) then ArchTrapKind.PageFault else (if (if ((scause = 1) ∨ (scause = 5) ∨ (scause = 7)) then True else False) then ArchTrapKind.AccessFault else (if (scause = RV64_SCAUSE_ILLEGAL_INST) then ArchTrapKind.IllegalInst else ArchTrapKind.Other)))))
 
 -- Taut Obligation: rv64_scause_decode::ensures_0 [ensures] sha256=7b98136cfacf3c3c
 def taut_obl_prop_rv64_scause_decode_ensures_0 : Prop :=
@@ -2860,13 +2860,12 @@ theorem taut_obl_copy_user_bounds_ok_ensures_0 (ptr : Int) (len : Int) (max_cap 
 -- Imperative/loop obligation `ramfs_list_to_user::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 def syscall_needed_right (op : Int) : Int :=
-  (if ((op = 1) ∨ (op = 18)) then 2 else (if (op = 2) then 16 else (if (op = 3) then 32 else (if (op = 4) then 16 else (if (((((((((op = 7) ∨ (op = 8)) ∨ (op = 9)) ∨ (op = 10)) ∨ (op = 11)) ∨ (op = 12)) ∨ (op = 16)) ∨ (op = 17)) ∨ (op = 19)) then 1 else (if (((op = 13) ∨ (op = 14)) ∨ (op = 15)) then 8 else 0))))))
+  (if ((op = 1) ∨ (op = 18)) then 2 else (if (op = 2) then 16 else (if (op = 3) then 32 else (if (op = 4) then 16 else (if (if ((op = 7) ∨ (op = 8) ∨ (op = 9) ∨ (op = 10) ∨ (op = 11) ∨ (op = 12) ∨ (op = 16) ∨ (op = 17) ∨ (op = 19)) then True else False) then 1 else (if (if ((op = 13) ∨ (op = 14) ∨ (op = 15)) then True else False) then 8 else 0))))))
 
 -- Taut Obligation: syscall_needed_right::ensures_0 [ensures] sha256=faa573f88744ad26
 theorem taut_obl_syscall_needed_right_ensures_0 (op : Int) : (let result := (syscall_needed_right op); ((((((result = 0) ∨ (result = 1)) ∨ (result = 2)) ∨ (result = 8)) ∨ (result = 16)) ∨ (result = 32))) := by
   dsimp only [syscall_needed_right]
-  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *
-  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)
+  repeat (first | omega | split | decide)
 
 def syscall_cap_allowed (op : Int) (cap_valid : Bool) (cap_rights : Int) : Bool :=
   (let needed := (syscall_needed_right op); (if (needed = 0) then true else (cap_valid && (cap_has_rights cap_rights needed))))

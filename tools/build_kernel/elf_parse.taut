@@ -1,0 +1,562 @@
+// tools/build_kernel/elf_parse.taut — Pure-Taut ELF64/ELF32 Binary & Symbol-Table Parser
+// Parses section headers, program headers, NUL-terminated string tables, and `SHT_SYMTAB` entries
+// fail-closed for Keel's freestanding ELF64 (`keel-bare`/`keel-micro`) and ELF32 (`keel-mcu32`) gates.
+
+import std.text
+
+const SHT_NULL Int = 0
+const SHT_SYMTAB Int = 2
+const SHT_STRTAB Int = 3
+const SHT_RELA Int = 4
+const SHN_UNDEF Int = 0
+const SHN_ABS Int = 0xFFF1
+const SHN_COMMON Int = 0xFFF2
+const ET_EXEC Int = 2
+const SHF_ALLOC Int = 2
+const PT_LOAD Int = 1
+const STB_LOCAL Int = 0
+const STB_WEAK Int = 2
+const STT_SECTION Int = 3
+const STT_FILE Int = 4
+const STT_TLS Int = 6
+const R_RISCV_HI20 Int = 26
+const MCU32_MAX_FLASH_BYTES Int = 6144
+const MCU32_MAX_SRAM_BYTES Int = 4096
+
+record ElfSection {
+    name     Text
+    sh_type  Int
+    sh_flags Int
+    sh_addr  Int
+    offset   Int
+    size     Int
+    link     Int
+    entsize  Int
+}
+
+record ElfPhdr {
+    p_type   Int
+    p_offset Int
+    p_vaddr  Int
+    p_paddr  Int
+    p_filesz Int
+    p_memsz  Int
+    p_flags  Int
+}
+
+record ElfParsed {
+    e_type    Int
+    e_machine Int
+    sections  List[ElfSection]
+    phdrs     List[ElfPhdr]
+}
+
+record Elf32SymSummary {
+    defined_syms   List[Text]
+    undef_syms     List[Text]
+    ramfs_syms     List[Text]
+    has_flash_s    Bool
+    flash_s        Int
+    has_flash_e    Bool
+    flash_e        Int
+    has_sram_s     Bool
+    sram_s         Int
+    has_sram_e     Bool
+    sram_e         Int
+    has_stack_top  Bool
+    stack_top      Int
+    has_vectors    Bool
+    vectors_addr   Int
+}
+
+record ObjAudit {
+    obj_bytes     Int
+    defined_count Int
+    hal_undef     List[Text]
+    req_sec_bytes Int
+}
+
+pure fn read_cstr_from_bytes(data Bytes, start Int, limit Int) Text {
+    var tb = text.TextBuilder.new()
+    var i = start
+    while i < limit && i < data.len() {
+        let b = data.get(i).as(Int)
+        if b == 0 {
+            break
+        }
+        tb.push_byte(b)
+        i = i + 1
+    }
+    tb.finish()
+}
+
+// Strict fail-closed NUL-terminated string reader: rejects out-of-bounds offsets or unterminated entries!
+fn read_cstr_strict(data Bytes, table_off Int, table_size Int, rel_off Int, label Text) Result[Text, Text] {
+    if rel_off < 0 || rel_off >= table_size {
+        return Err(f"FAIL-CLOSED: {label} string offset {rel_off} out of bounds (table size={table_size})")
+    }
+    let start = table_off + rel_off
+    let end = table_off + table_size
+    if start < 0 || end > data.len() || start >= end {
+        return Err(f"FAIL-CLOSED: {label} string table bounds [{start}..{end}) exceed file size {data.len()}")
+    }
+    var tb = text.TextBuilder.new()
+    var i = start
+    while i < end {
+        let b = data.get(i).as(Int)
+        if b == 0 {
+            return Ok(tb.finish())
+        }
+        tb.push_byte(b)
+        i = i + 1
+    }
+    Err(f"FAIL-CLOSED: unterminated string at offset {rel_off} in {label}")
+}
+
+pure fn contains_ascii_ci(haystack Text, needle_lower Text) Bool {
+    let n = len(haystack)
+    let m = len(needle_lower)
+    if m == 0 || m > n {
+        return false
+    }
+    var i = 0
+    while i + m <= n {
+        var j = 0
+        var matched = true
+        while j < m {
+            let hb = haystack.byte_at(i + j)
+            let lb = if hb >= 65 && hb <= 90 { hb + 32 } else { hb }
+            if lb != needle_lower.byte_at(j) {
+                matched = false
+                break
+            }
+            j = j + 1
+        }
+        if matched {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn bytes_contains_ascii(data Bytes, needle Text) Bool {
+    let n = data.len()
+    let m = len(needle)
+    if m == 0 || m > n {
+        return false
+    }
+    var i = 0
+    while i + m <= n {
+        var j = 0
+        var matched = true
+        while j < m {
+            if data.get(i + j).as(Int) != needle.byte_at(j) {
+                matched = false
+                break
+            }
+            j = j + 1
+        }
+        if matched {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn list_contains_text(xs List[Text], needle Text) Bool {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == needle {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+impl ElfParsed {
+    pub fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
+        let n = data.len()
+        if n < 64 {
+            return Err("ELF binary truncated (< 64 bytes)")
+        }
+        if data.get(0) != 0x7Fu8
+            || data.get(1) != 69u8
+            || data.get(2) != 76u8
+            || data.get(3) != 70u8
+        {
+            return Err("not an ELF binary (bad magic)")
+        }
+        let ei_class = data.get(4).as(Int)
+        let ei_data = data.get(5).as(Int)
+        if ei_class != 2 || ei_data != 1 {
+            return Err(f"expected ELF64 little-endian (2, 1), got ({ei_class}, {ei_data})")
+        }
+        let e_type = data.read_u16_le(16).as(Int)
+        let e_machine = data.read_u16_le(18).as(Int)
+        let e_shoff = data.read_u64_le(40).wrapping_as(Int)
+        let e_shentsize = data.read_u16_le(58).as(Int)
+        let e_shnum = data.read_u16_le(60).as(Int)
+        let e_shstrndx = data.read_u16_le(62).as(Int)
+        if e_shoff <= 0 || e_shnum <= 0 || e_shentsize < 64 {
+            return Err("ELF binary has no valid section header table")
+        }
+        if e_shstrndx < 0 || e_shstrndx >= e_shnum {
+            return Err("ELF e_shstrndx out of bounds")
+        }
+
+        var raw_name_offs List[Int] = []
+        var sections List[ElfSection] = []
+        var idx = 0
+        while idx < e_shnum {
+            let off = e_shoff + idx * e_shentsize
+            if off + 64 > n {
+                return Err("ELF section header table out of bounds")
+            }
+            let sh_name = data.read_u32_le(off).as(Int)
+            let sh_type = data.read_u32_le(off + 4).as(Int)
+            let sh_flags = data.read_u64_le(off + 8).wrapping_as(Int)
+            let sh_addr = data.read_u64_le(off + 16).wrapping_as(Int)
+            let sh_offset = data.read_u64_le(off + 24).wrapping_as(Int)
+            let sh_size = data.read_u64_le(off + 32).wrapping_as(Int)
+            let sh_link = data.read_u32_le(off + 40).as(Int)
+            let sh_entsize = data.read_u64_le(off + 56).wrapping_as(Int)
+            raw_name_offs.push(sh_name)
+            sections.push(ElfSection {
+                    name = "",
+                    sh_type = sh_type,
+                    sh_flags = sh_flags,
+                    sh_addr = sh_addr,
+                    offset = sh_offset,
+                    size = sh_size,
+                    link = sh_link,
+                    entsize = sh_entsize,
+            })
+            idx = idx + 1
+        }
+
+        let shstr = sections[e_shstrndx]
+        let shstr_end = shstr.offset + shstr.size
+        var named List[ElfSection] = []
+        var k = 0
+        while k < len(sections) {
+            let s = sections[k]
+            let nm = read_cstr_from_bytes(data, shstr.offset + raw_name_offs[k], shstr_end)
+            named.push(ElfSection {
+                    name = nm,
+                    sh_type = s.sh_type,
+                    sh_flags = s.sh_flags,
+                    sh_addr = s.sh_addr,
+                    offset = s.offset,
+                    size = s.size,
+                    link = s.link,
+                    entsize = s.entsize,
+            })
+            k = k + 1
+        }
+
+        Ok(ElfParsed {
+                e_type = e_type,
+                e_machine = e_machine,
+                sections = named,
+                phdrs = [],
+        })
+    }
+
+    pub fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
+        let n = data.len()
+        if n < 52 {
+            return Err("ELF32 binary truncated (< 52 bytes)")
+        }
+        if data.get(0) != 0x7Fu8
+            || data.get(1) != 69u8
+            || data.get(2) != 76u8
+            || data.get(3) != 70u8
+        {
+            return Err("not an ELF32 binary (bad magic)")
+        }
+        let ei_class = data.get(4).as(Int)
+        let ei_data = data.get(5).as(Int)
+        if ei_class != 1 || ei_data != 1 {
+            return Err(f"expected ELF32 little-endian (1, 1), got ({ei_class}, {ei_data})")
+        }
+        let e_type = data.read_u16_le(16).as(Int)
+        let e_machine = data.read_u16_le(18).as(Int)
+        let e_phoff = data.read_u32_le(28).as(Int)
+        let e_shoff = data.read_u32_le(32).as(Int)
+        let e_phentsize = data.read_u16_le(42).as(Int)
+        let e_phnum = data.read_u16_le(44).as(Int)
+        let e_shentsize = data.read_u16_le(46).as(Int)
+        let e_shnum = data.read_u16_le(48).as(Int)
+        let e_shstrndx = data.read_u16_le(50).as(Int)
+        if e_shoff <= 0 || e_shnum <= 0 || e_shentsize < 40 {
+            return Err("ELF32 binary has no valid section header table")
+        }
+        if e_shstrndx <= 0 || e_shstrndx >= e_shnum {
+            return Err("ELF32 e_shstrndx out of bounds")
+        }
+
+        var raw_name_offs List[Int] = []
+        var sections List[ElfSection] = []
+        var idx = 0
+        while idx < e_shnum {
+            let off = e_shoff + idx * e_shentsize
+            if off < 0 || off + 40 > n {
+                return Err("ELF32 section header table out of bounds")
+            }
+            let sh_name = data.read_u32_le(off).as(Int)
+            let sh_type = data.read_u32_le(off + 4).as(Int)
+            let sh_flags = data.read_u32_le(off + 8).as(Int)
+            let sh_addr = data.read_u32_le(off + 12).as(Int)
+            let sh_offset = data.read_u32_le(off + 16).as(Int)
+            let sh_size = data.read_u32_le(off + 20).as(Int)
+            let sh_link = data.read_u32_le(off + 24).as(Int)
+            let sh_entsize = data.read_u32_le(off + 36).as(Int)
+            raw_name_offs.push(sh_name)
+            sections.push(ElfSection {
+                    name = "",
+                    sh_type = sh_type,
+                    sh_flags = sh_flags,
+                    sh_addr = sh_addr,
+                    offset = sh_offset,
+                    size = sh_size,
+                    link = sh_link,
+                    entsize = sh_entsize,
+            })
+            idx = idx + 1
+        }
+
+        let shstr = sections[e_shstrndx]
+        if shstr.sh_type != SHT_STRTAB || shstr.offset < 0 || shstr.size <= 0 || shstr.offset + shstr.size > n {
+            return Err("FAIL-CLOSED: ELF32 .shstrtab is missing, wrong type, or out of bounds")
+        }
+        if data.get(shstr.offset) != 0u8 || data.get(shstr.offset + shstr.size - 1) != 0u8 {
+            return Err("FAIL-CLOSED: ELF32 .shstrtab missing mandatory leading/trailing NUL terminator")
+        }
+        var named List[ElfSection] = []
+        var k = 0
+        while k < len(sections) {
+            let s = sections[k]
+            let nm = read_cstr_strict(data, shstr.offset, shstr.size, raw_name_offs[k], ".shstrtab")?
+            named.push(ElfSection {
+                    name = nm,
+                    sh_type = s.sh_type,
+                    sh_flags = s.sh_flags,
+                    sh_addr = s.sh_addr,
+                    offset = s.offset,
+                    size = s.size,
+                    link = s.link,
+                    entsize = s.entsize,
+            })
+            k = k + 1
+        }
+
+        var phdrs List[ElfPhdr] = []
+        if e_phnum > 0 {
+            if e_phoff <= 0 || e_phentsize < 32 {
+                return Err("FAIL-CLOSED: ELF32 malformed program header table metadata")
+            }
+            var pi = 0
+            while pi < e_phnum {
+                let poff = e_phoff + pi * e_phentsize
+                if poff < 0 || poff + 32 > n {
+                    return Err("FAIL-CLOSED: ELF32 program header table out of bounds")
+                }
+                let p_type = data.read_u32_le(poff).as(Int)
+                let p_offset = data.read_u32_le(poff + 4).as(Int)
+                let p_vaddr = data.read_u32_le(poff + 8).as(Int)
+                let p_paddr = data.read_u32_le(poff + 12).as(Int)
+                let p_filesz = data.read_u32_le(poff + 16).as(Int)
+                let p_memsz = data.read_u32_le(poff + 20).as(Int)
+                let p_flags = data.read_u32_le(poff + 24).as(Int)
+                if p_type == PT_LOAD {
+                    if p_filesz > p_memsz || p_offset < 0 || p_offset + p_filesz > n {
+                        return Err(f"FAIL-CLOSED: ELF32 corrupt PT_LOAD segment {pi} (filesz={p_filesz}, memsz={p_memsz}, off={p_offset})")
+                    }
+                }
+                phdrs.push(ElfPhdr {
+                        p_type = p_type,
+                        p_offset = p_offset,
+                        p_vaddr = p_vaddr,
+                        p_paddr = p_paddr,
+                        p_filesz = p_filesz,
+                        p_memsz = p_memsz,
+                        p_flags = p_flags,
+                })
+                pi = pi + 1
+            }
+        }
+
+        Ok(ElfParsed {
+                e_type = e_type,
+                e_machine = e_machine,
+                sections = named,
+                phdrs = phdrs,
+        })
+    }
+
+    pub fn audit_elf32_symtab(self, data Bytes, path Text) Result[Elf32SymSummary, Text] {
+        var symtab_idx = -1
+        var symtab_count = 0
+        var si = 0
+        while si < len(self.sections) {
+            if self.sections[si].sh_type == SHT_SYMTAB {
+                symtab_idx = si
+                symtab_count = symtab_count + 1
+            }
+            si = si + 1
+        }
+        if symtab_count != 1 || symtab_idx < 0 {
+            return Err(f"FAIL-CLOSED: {path} must contain exactly 1 SHT_SYMTAB section (found {symtab_count})")
+        }
+        let sec = self.sections[symtab_idx]
+        if sec.entsize != 16 || sec.size <= 0 || (sec.size % 16) != 0 {
+            return Err(f"FAIL-CLOSED: {path} malformed SHT_SYMTAB (size={sec.size}, entsize={sec.entsize})")
+        }
+        if sec.offset < 0 || sec.offset + sec.size > data.len() {
+            return Err(f"FAIL-CLOSED: {path} truncated SHT_SYMTAB (offset={sec.offset}, size={sec.size}, file={data.len()})")
+        }
+        if sec.link <= 0 || sec.link >= len(self.sections) {
+            return Err(f"FAIL-CLOSED: {path} invalid SHT_SYMTAB sh_link={sec.link}")
+        }
+        let strtab = self.sections[sec.link]
+        if strtab.sh_type != SHT_STRTAB || strtab.offset < 0 || strtab.size <= 0
+            || strtab.offset + strtab.size > data.len() {
+            return Err(f"FAIL-CLOSED: {path} malformed/out-of-bounds linked SHT_STRTAB (idx={sec.link})")
+        }
+        if data.get(strtab.offset) != 0u8 || data.get(strtab.offset + strtab.size - 1) != 0u8 {
+            return Err(f"FAIL-CLOSED: {path} linked SHT_STRTAB missing mandatory leading/trailing NUL terminator")
+        }
+
+        let count = sec.size / 16
+        if count < 1 {
+            return Err(f"FAIL-CLOSED: {path} SHT_SYMTAB missing mandatory null entry 0")
+        }
+        var z_i = 0
+        while z_i < 16 {
+            if data.get(sec.offset + z_i) != 0u8 {
+                return Err(f"FAIL-CLOSED: {path} corrupt SHT_SYMTAB entry 0 (STN_UNDEF non-zero at byte {z_i})")
+            }
+            z_i = z_i + 1
+        }
+
+        var defined_syms List[Text] = []
+        var undef_syms List[Text] = []
+        var ramfs_syms List[Text] = []
+        var has_flash_s = false
+        var flash_s = 0
+        var has_flash_e = false
+        var flash_e = 0
+        var has_sram_s = false
+        var sram_s = 0
+        var has_sram_e = false
+        var sram_e = 0
+        var has_stack_top = false
+        var stack_top = 0
+        var has_vectors = false
+        var vectors_addr = 0
+
+        var sym_i = 1
+        while sym_i < count {
+            let off = sec.offset + sym_i * 16
+            let st_name = data.read_u32_le(off).as(Int)
+            let st_value = data.read_u32_le(off + 4).as(Int)
+            let st_info = data.get(off + 12).as(Int)
+            let st_shndx = data.read_u16_le(off + 14).as(Int)
+            let st_type = st_info & 15
+            let st_bind = (st_info >> 4) & 15
+            if st_type > STT_TLS || st_bind > STB_WEAK {
+                return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] has invalid st_type={st_type} or st_bind={st_bind}")
+            }
+            let sym_name = read_cstr_strict(data, strtab.offset, strtab.size, st_name, ".strtab")?
+
+            if st_type == STT_SECTION {
+                if st_bind != STB_LOCAL || st_name != 0 {
+                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] malformed STT_SECTION (bind={st_bind}, st_name={st_name})")
+                }
+                if st_shndx <= 0 || st_shndx >= len(self.sections) || self.sections[st_shndx].sh_type == SHT_NULL {
+                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] STT_SECTION references invalid shndx={st_shndx}")
+                }
+                if contains_ascii_ci(self.sections[st_shndx].name, "ramfs") {
+                    ramfs_syms.push(self.sections[st_shndx].name)
+                }
+            } else if st_type == STT_FILE {
+                if st_bind != STB_LOCAL || st_shndx != SHN_ABS || len(sym_name) == 0 {
+                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] malformed STT_FILE (bind={st_bind}, shndx={st_shndx}, name=`{sym_name}`)")
+                }
+                if contains_ascii_ci(sym_name, "ramfs") {
+                    ramfs_syms.push(sym_name)
+                }
+            } else {
+                if st_name == 0 || len(sym_name) == 0 {
+                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] has empty name (type={st_type}, shndx={st_shndx})")
+                }
+                if contains_ascii_ci(sym_name, "ramfs") {
+                    ramfs_syms.push(sym_name)
+                }
+                if st_shndx == SHN_UNDEF {
+                    undef_syms.push(sym_name)
+                } else if st_shndx == SHN_ABS {
+                    defined_syms.push(sym_name)
+                } else if st_shndx == SHN_COMMON {
+                    if self.e_type == ET_EXEC {
+                        return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] `{sym_name}` has unresolved SHN_COMMON in executable")
+                    }
+                    defined_syms.push(sym_name)
+                } else if st_shndx > 0 && st_shndx < len(self.sections) && self.sections[st_shndx].sh_type != SHT_NULL {
+                    defined_syms.push(sym_name)
+                } else {
+                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] `{sym_name}` has invalid/out-of-range st_shndx={st_shndx} (shnum={len(self.sections)})")
+                }
+
+                if st_shndx != SHN_UNDEF {
+                    if sym_name == "__flash_start" {
+                        has_flash_s = true
+                        flash_s = st_value
+                    }
+                    if sym_name == "__flash_end" {
+                        has_flash_e = true
+                        flash_e = st_value
+                    }
+                    if sym_name == "__sram_start" {
+                        has_sram_s = true
+                        sram_s = st_value
+                    }
+                    if sym_name == "__sram_end" {
+                        has_sram_e = true
+                        sram_e = st_value
+                    }
+                    if sym_name == "__stack_top" {
+                        has_stack_top = true
+                        stack_top = st_value
+                    }
+                    if sym_name == "_vectors" {
+                        has_vectors = true
+                        vectors_addr = st_value
+                    }
+                }
+            }
+            sym_i = sym_i + 1
+        }
+
+        Ok(Elf32SymSummary {
+                defined_syms = defined_syms,
+                undef_syms = undef_syms,
+                ramfs_syms = ramfs_syms,
+                has_flash_s = has_flash_s,
+                flash_s = flash_s,
+                has_flash_e = has_flash_e,
+                flash_e = flash_e,
+                has_sram_s = has_sram_s,
+                sram_s = sram_s,
+                has_sram_e = has_sram_e,
+                sram_e = sram_e,
+                has_stack_top = has_stack_top,
+                stack_top = stack_top,
+                has_vectors = has_vectors,
+                vectors_addr = vectors_addr,
+        })
+    }
+}

@@ -1,0 +1,441 @@
+// tools/build_kernel/selftest.taut — Pure-Taut MCU32 Negative & Startup Regression Self-Test
+// Fail-closed negative & embedded startup regression self-test (`--self-test`):
+//   1. RV32 `.data`/`.sdata` relocation + 16-byte stack alignment + live QEMU verification!
+//   2. RV32 4-byte `.bss` 16-byte stack alignment verification!
+//   3. Hard Flash (> 6,144 B) & SRAM (> 4,096 B) linker ASSERT rejection on BOTH RV32 & ARMv7E-M!
+//   4. ELF32 audit negative gates: unrecognized `.noinit` SHF_ALLOC section, missing `SHT_SYMTAB`,
+//      truncated `SHT_SYMTAB`, malformed symtab/strtab/shndx, and retained RamFS payloads ALL rejected!
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import tools.common
+
+fn run_mcu32_self_test() Result[Int, Text] {
+    let cwd = env.Env.cwd()
+    let tmp = unique_tmp_path(f"{cwd}/build/mcu32_selftest")?
+    discard fs.mkdir_all(tmp)
+
+    let clang = common.require_tool("clang", ["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "/usr/bin/clang", "clang"])?
+    let lld = common.require_tool("ld.lld", ["/opt/homebrew/opt/llvm/bin/ld.lld", "/opt/homebrew/bin/ld.lld", "/usr/bin/ld.lld", "ld.lld"])?
+    let rv32_hal = f"{cwd}/arch/riscv32/hal_mcu32.S"
+    let rv32_ld = f"{cwd}/arch/riscv32/linker_mcu32.ld"
+    let m4_hal = f"{cwd}/arch/armv7em/hal_mcu32.S"
+    let m4_ld = f"{cwd}/arch/armv7em/linker_mcu32.ld"
+
+    let hal_rv32_o = f"{tmp}/hal_rv32.o"
+    let hal_m4_o = f"{tmp}/hal_m4.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", rv32_hal, "-o", hal_rv32_o],
+        "selftest assemble rv32 hal",
+        false,
+    )?
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", m4_hal, "-o", hal_m4_o],
+        "selftest assemble armv7em hal",
+        false,
+    )?
+
+    // (1) RV32 `.data` + `.sdata` relocation + 16-byte stack alignment + live QEMU verification
+    let data_s = f"{tmp}/rv32_data.S"
+    let data_src = ".section .data, \"aw\"\n.balign 4\nd_word: .word 0xCAFEBABE\n.section .sdata, \"aw\"\n.balign 4\nsd_word: .word 0x12345678\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la t0, d_word\n    lw t1, 0(t0)\n    li t2, 0xCAFEBABE\n    bne t1, t2, 1f\n    la t0, sd_word\n    lw t1, 0(t0)\n    li t2, 0x12345678\n    bne t1, t2, 2f\n    andi t3, sp, 15\n    bnez t3, 3f\n    li a0, 0\n    ret\n1:  li a0, 11\n    ret\n2:  li a0, 12\n    ret\n3:  li a0, 13\n    ret\n"
+    match fs.write(data_s, data_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let data_o = f"{tmp}/rv32_data.o"
+    let data_elf = f"{tmp}/rv32_data.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", data_s, "-o", data_o],
+        "selftest assemble rv32_data.S",
+        false,
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", data_elf, hal_rv32_o, data_o],
+        "selftest link rv32_data.elf",
+        false,
+    )?
+    discard audit_mcu32_final_elf(data_elf, 243, "EM_RISCV")?
+    let qbin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
+    let qcmd = f"{common.shell_quote(qbin)} -machine virt -bios none -nographic -m 4M -kernel {common.shell_quote(data_elf)}"
+    let wcmd = f"sh -c \"{qcmd} </dev/null 2>&1 & pid=\\$!; (sleep 10 >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
+    let qres = process.Process.exec(wcmd)
+    if qres.exit_code != 0 {
+        discard fs.remove_dir_all(tmp)
+        return Err(f"selftest FAILED: RV32 .data/.sdata relocation boot returned exit={qres.exit_code}")
+    }
+
+    // (2) RV32 4-byte `.bss` MUST still preserve 16-byte stack alignment (`__stack_top & 15 == 0`)
+    let bss4_s = f"{tmp}/rv32_bss4.S"
+    let bss4_src = ".section .bss, \"aw\", @nobits\n.balign 4\nb4: .space 4\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la t0, b4\n    lw t1, 0(t0)\n    mv a0, t1\n    ret\n"
+    match fs.write(bss4_s, bss4_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let bss4_o = f"{tmp}/rv32_bss4.o"
+    let bss4_elf = f"{tmp}/rv32_bss4.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", bss4_s, "-o", bss4_o],
+        "selftest assemble rv32_bss4.S",
+        false,
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", bss4_elf, hal_rv32_o, bss4_o],
+        "selftest link rv32_bss4.elf",
+        false,
+    )?
+    discard audit_mcu32_final_elf(bss4_elf, 243, "EM_RISCV")?
+
+    // (3) Hard Flash (> 6,144 B) & SRAM (> 4,096 B) linker ASSERT rejections on BOTH RV32 & ARMv7E-M!
+    let big_flash_rv = f"{tmp}/big_flash_rv.S"
+    match fs.write(big_flash_rv, ".section .rodata, \"a\"\n.global bf\nbf: .space 6200, 1\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, bf\n    lbu a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_flash_rv_o = f"{tmp}/big_flash_rv.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", big_flash_rv, "-o", big_flash_rv_o],
+        "selftest asm big_flash_rv",
+        false
+    )?
+    let lk_bf_rv = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", f"{tmp}/big_flash_rv.elf", hal_rv32_o, big_flash_rv_o])
+    if lk_bf_rv.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: RV32 linker did NOT reject > 6144 B Flash image!")
+    }
+
+    let big_sram_rv = f"{tmp}/big_sram_rv.S"
+    match fs.write(big_sram_rv, ".section .bss, \"aw\", @nobits\n.global bs\nbs: .space 1600\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, bs\n    lw a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_sram_rv_o = f"{tmp}/big_sram_rv.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", big_sram_rv, "-o", big_sram_rv_o],
+        "selftest asm big_sram_rv",
+        false
+    )?
+    let lk_bs_rv = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", f"{tmp}/big_sram_rv.elf", hal_rv32_o, big_sram_rv_o])
+    if lk_bs_rv.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: RV32 linker did NOT reject > 4096 B SRAM image!")
+    }
+
+    let big_flash_m4 = f"{tmp}/big_flash_m4.S"
+    match fs.write(big_flash_m4, ".syntax unified\n.cpu cortex-m4\n.thumb\n.section .rodata, \"a\"\nbf: .space 6200, 1\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\n.thumb_func\nkeel_mcu32_main:\n    ldr r0, =bf\n    ldrb r0, [r0]\n    bx lr\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_flash_m4_o = f"{tmp}/big_flash_m4.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", big_flash_m4, "-o", big_flash_m4_o],
+        "selftest asm big_flash_m4",
+        false
+    )?
+    let lk_bf_m4 = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", m4_ld, "-o", f"{tmp}/big_flash_m4.elf", hal_m4_o, big_flash_m4_o])
+    if lk_bf_m4.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: ARMv7E-M linker did NOT reject > 6144 B Flash image!")
+    }
+
+    let big_sram_m4 = f"{tmp}/big_sram_m4.S"
+    match fs.write(big_sram_m4, ".syntax unified\n.cpu cortex-m4\n.thumb\n.section .bss, \"aw\", %nobits\nbs: .space 1600\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\n.thumb_func\nkeel_mcu32_main:\n    ldr r0, =bs\n    ldr r0, [r0]\n    bx lr\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_sram_m4_o = f"{tmp}/big_sram_m4.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", big_sram_m4, "-o", big_sram_m4_o],
+        "selftest asm big_sram_m4",
+        false
+    )?
+    let lk_bs_m4 = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", m4_ld, "-o", f"{tmp}/big_sram_m4.elf", hal_m4_o, big_sram_m4_o])
+    if lk_bs_m4.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: ARMv7E-M linker did NOT reject > 4096 B SRAM image!")
+    }
+
+    // (4) Orphan `.noinit` section defenses:
+    //   4a. 1,600 B `.noinit` (exceeds hard 4,096 B SRAM MEMORY ceiling: 2,560 + 1,600 = 4,160 B)
+    //       MUST be rejected directly by `ld.lld` on BOTH RV32 and ARMv7E-M!
+    //   4b. 64 B `.noinit` (fits inside 4,096 B SRAM) MUST be rejected by `audit_mcu32_final_elf` whitelist!
+    let big_noinit_rv_s = f"{tmp}/rv32_big_noinit.S"
+    match fs.write(big_noinit_rv_s, ".section .noinit, \"aw\", @nobits\nni: .space 1600\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, ni\n    lw a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_noinit_rv_o = f"{tmp}/rv32_big_noinit.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", big_noinit_rv_s, "-o", big_noinit_rv_o],
+        "selftest asm big_noinit_rv",
+        false
+    )?
+    let lk_bn_rv = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", f"{tmp}/rv32_big_noinit.elf", hal_rv32_o, big_noinit_rv_o])
+    if lk_bn_rv.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: RV32 linker did NOT reject 1600 B orphan .noinit exceeding 4096 B SRAM!")
+    }
+
+    let big_noinit_m4_s = f"{tmp}/m4_big_noinit.S"
+    match fs.write(big_noinit_m4_s, ".syntax unified\n.cpu cortex-m4\n.thumb\n.section .noinit, \"aw\", %nobits\nni: .space 1600\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\n.thumb_func\nkeel_mcu32_main:\n    ldr r0, =ni\n    ldr r0, [r0]\n    bx lr\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let big_noinit_m4_o = f"{tmp}/m4_big_noinit.o"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft", "-c", big_noinit_m4_s, "-o", big_noinit_m4_o],
+        "selftest asm big_noinit_m4",
+        false
+    )?
+    let lk_bn_m4 = process.Process.spawn_capture(lld, ["-nostdlib", "--gc-sections", "-T", m4_ld, "-o", f"{tmp}/m4_big_noinit.elf", hal_m4_o, big_noinit_m4_o])
+    if lk_bn_m4.is_ok() {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest FAILED: ARMv7E-M linker did NOT reject 1600 B orphan .noinit exceeding 4096 B SRAM!")
+    }
+
+    let noinit_s = f"{tmp}/rv32_noinit.S"
+    match fs.write(noinit_s, ".section .noinit, \"aw\", @nobits\nni: .space 64\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, ni\n    lw a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let noinit_o = f"{tmp}/rv32_noinit.o"
+    let noinit_elf = f"{tmp}/rv32_noinit.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", noinit_s, "-o", noinit_o],
+        "selftest asm noinit",
+        false
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", noinit_elf, hal_rv32_o, noinit_o],
+        "selftest link noinit",
+        false
+    )?
+    match audit_mcu32_final_elf(noinit_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject unrecognized .noinit SHF_ALLOC section!")
+        }
+        Err(_) => {}
+    }
+
+    // (5) Missing SHT_SYMTAB (--strip-all) MUST be rejected fail-closed!
+    let stripped_elf = f"{tmp}/rv32_stripped.elf"
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "--strip-all", "-T", rv32_ld, "-o", stripped_elf, hal_rv32_o, data_o],
+        "selftest link stripped ELF32",
+        false,
+    )?
+    match audit_mcu32_final_elf(stripped_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject missing SHT_SYMTAB (--strip-all)!")
+        }
+        Err(_) => {}
+    }
+
+    // (6) Retained RamFS payload string (`"/etc/motd"`) MUST be rejected fail-closed!
+    let leak_s = f"{tmp}/rv32_ramfs_leak.S"
+    match fs.write(leak_s, ".section .rodata, \"a\"\nleaked: .asciz \"/etc/motd\"\n.section .text.boot, \"ax\"\n.global keel_mcu32_main\nkeel_mcu32_main:\n    la a0, leaked\n    lbu a0, 0(a0)\n    ret\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let leak_o = f"{tmp}/rv32_ramfs_leak.o"
+    let leak_elf = f"{tmp}/rv32_ramfs_leak.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", leak_s, "-o", leak_o],
+        "selftest asm leak",
+        false
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", leak_elf, hal_rv32_o, leak_o],
+        "selftest link leak",
+        false
+    )?
+    match audit_mcu32_final_elf(leak_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject leaked RamFS payload `/etc/motd`!")
+        }
+        Err(_) => {}
+    }
+
+    // (7) Truncated SHT_SYMTAB (truncated file) MUST be rejected fail-closed!
+    let data_bytes = match fs.read_bytes(data_elf) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let trunc_elf = f"{tmp}/rv32_trunc.elf"
+    let trunc_len = if data_bytes.len() > 256 { data_bytes.len() - 64 } else { 52 }
+    var tb = Bytes.with_capacity(trunc_len)
+    var ti = 0
+    while ti < trunc_len {
+        tb.push(data_bytes.get(ti))
+        ti = ti + 1
+    }
+    match fs.write_bytes(trunc_elf, tb) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    match audit_mcu32_final_elf(trunc_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject truncated ELF32!")
+        }
+        Err(_) => {}
+    }
+
+    // (8) Targeted malformed-symbol ELF32 regression fixtures patched directly onto `data_elf`:
+    //   8a. Corrupt STN_UNDEF entry 0 (non-zero byte in entry 0) -> REJECTED!
+    //   8b. Unnamed SHN_UNDEF symbol (entry 1 patched to st_name=0, st_info=0, st_shndx=0) -> REJECTED!
+    //   8c. Out-of-range st_shndx (0x00FF >= shnum) on defined symbol -> REJECTED!
+    //   8d. Unterminated SHT_STRTAB (last byte overwritten with 'A') -> REJECTED!
+    //   8e. Case-insensitive RamFS symbol (`RAMFS_SHADOW`) -> REJECTED!
+    let parsed_ok = ElfParsed.parse_elf32(data_bytes)?
+    var sym_sec_off = -1
+    var str_sec_end = -1
+    var si_p = 0
+    while si_p < len(parsed_ok.sections) {
+        if parsed_ok.sections[si_p].sh_type == SHT_SYMTAB {
+            sym_sec_off = parsed_ok.sections[si_p].offset
+            let l_idx = parsed_ok.sections[si_p].link
+            str_sec_end = parsed_ok.sections[l_idx].offset + parsed_ok.sections[l_idx].size - 1
+        }
+        si_p = si_p + 1
+    }
+    if sym_sec_off < 0 || str_sec_end < 0 {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest setup FAILED: could not locate SHT_SYMTAB/SHT_STRTAB in rv32_data.elf")
+    }
+
+    // 8a: Corrupt entry 0 (STN_UNDEF)
+    var b_null = Bytes.with_capacity(data_bytes.len())
+    var k0 = 0
+    while k0 < data_bytes.len() {
+        b_null.push(if k0 == sym_sec_off { 1u8 } else { data_bytes.get(k0) })
+        k0 = k0 + 1
+    }
+    let null_elf = f"{tmp}/rv32_bad_sym0.elf"
+    match fs.write_bytes(null_elf, b_null) { Ok(_) => {} Err(e) => { return Err(e.message()) } }
+    match audit_mcu32_final_elf(null_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject non-zero STN_UNDEF entry 0!")
+        }
+        Err(_) => {}
+    }
+
+    // 8b: Unnamed SHN_UNDEF symbol at entry 1
+    var b_un = Bytes.with_capacity(data_bytes.len())
+    var k1 = 0
+    while k1 < data_bytes.len() {
+        let in_sym1 = k1 >= sym_sec_off + 16 && k1 < sym_sec_off + 32
+        b_un.push(if in_sym1 { 0u8 } else { data_bytes.get(k1) })
+        k1 = k1 + 1
+    }
+    let un_elf = f"{tmp}/rv32_unnamed_undef.elf"
+    match fs.write_bytes(un_elf, b_un) { Ok(_) => {} Err(e) => { return Err(e.message()) } }
+    match audit_mcu32_final_elf(un_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject unnamed SHN_UNDEF symbol!")
+        }
+        Err(_) => {}
+    }
+
+    // 8c: Out-of-range st_shndx (0x00FF) on entry 1 (making it STT_NOTYPE + valid name + bad shndx)
+    var b_sh = Bytes.with_capacity(data_bytes.len())
+    var k2 = 0
+    while k2 < data_bytes.len() {
+        let val = if k2 == sym_sec_off + 16 {
+            1u8
+        } else if k2 == sym_sec_off + 17 || k2 == sym_sec_off + 18 || k2 == sym_sec_off + 19 {
+            0u8
+        } else if k2 == sym_sec_off + 28 {
+            0x10u8 // STB_GLOBAL | STT_NOTYPE
+        } else if k2 == sym_sec_off + 30 {
+            0xFFu8 // st_shndx low byte = 255 (>= shnum)
+        } else if k2 == sym_sec_off + 31 {
+            0x00u8
+        } else {
+            data_bytes.get(k2)
+        }
+        b_sh.push(val)
+        k2 = k2 + 1
+    }
+    let sh_elf = f"{tmp}/rv32_bad_shndx.elf"
+    match fs.write_bytes(sh_elf, b_sh) { Ok(_) => {} Err(e) => { return Err(e.message()) } }
+    match audit_mcu32_final_elf(sh_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject out-of-range st_shndx!")
+        }
+        Err(_) => {}
+    }
+
+    // 8d: Unterminated SHT_STRTAB (overwrite trailing NUL byte with 'A')
+    var b_st = Bytes.with_capacity(data_bytes.len())
+    var k3 = 0
+    while k3 < data_bytes.len() {
+        b_st.push(if k3 == str_sec_end { 65u8 } else { data_bytes.get(k3) })
+        k3 = k3 + 1
+    }
+    let st_elf = f"{tmp}/rv32_bad_strtab.elf"
+    match fs.write_bytes(st_elf, b_st) { Ok(_) => {} Err(e) => { return Err(e.message()) } }
+    match audit_mcu32_final_elf(st_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject unterminated SHT_STRTAB!")
+        }
+        Err(_) => {}
+    }
+
+    // 8e: Case-insensitive RamFS symbol (`RAMFS_SHADOW`) rejected fail-closed!
+    let rsym_s = f"{tmp}/rv32_ramfs_sym.S"
+    match fs.write(rsym_s, ".section .text.boot, \"ax\"\n.global RAMFS_SHADOW\nRAMFS_SHADOW:\n    ret\n.global keel_mcu32_main\nkeel_mcu32_main:\n    j RAMFS_SHADOW\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let rsym_o = f"{tmp}/rv32_ramfs_sym.o"
+    let rsym_elf = f"{tmp}/rv32_ramfs_sym.elf"
+    discard common.run_spawn_checked(
+        clang,
+        ["--target=riscv32-unknown-none-elf", "-march=rv32imac", "-mabi=ilp32", "-c", rsym_s, "-o", rsym_o],
+        "selftest asm rsym",
+        false
+    )?
+    discard common.run_spawn_checked(
+        lld,
+        ["-nostdlib", "--gc-sections", "-T", rv32_ld, "-o", rsym_elf, hal_rv32_o, rsym_o],
+        "selftest link rsym",
+        false
+    )?
+    match audit_mcu32_final_elf(rsym_elf, 243, "EM_RISCV") {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: audit_mcu32_final_elf did NOT reject RAMFS_SHADOW symbol!")
+        }
+        Err(_) => {}
+    }
+
+    discard fs.remove_dir_all(tmp)
+    io.println("[gate] PASS mcu32 self-test: RV32 .data/.sdata live QEMU relocation + 16B stack align + RV32/M4 Flash/SRAM/orphan-.noinit MEMORY rejects + malformed-symtab/strtab/RamFS/truncation fail-closed!")
+    Ok(0)
+}

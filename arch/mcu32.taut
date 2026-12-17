@@ -100,7 +100,7 @@ pub pure fn armv7m_mpu_rasr_wx_safe(rasr UInt32) Bool
 {
     let ap = (rasr >> 24u32) & 7u32
     let is_reserved = ap == 4u32
-    let is_ro = ap == 5u32 || ap == 6u32 || ap == 7u32
+    let is_ro = ap.match(5u32 | 6u32 | 7u32)
     let is_xn = (rasr & ARMV7M_MPU_XN_BIT) != 0u32
     !is_reserved && (is_ro || is_xn)
 }
@@ -223,8 +223,7 @@ pub pure fn rv32_mcause_decode(mcause UInt32) ArchTrapKind
         ArchTrapKind.Interrupt
     } else if mcause == RV32_MCAUSE_ECALL_U || mcause == RV32_MCAUSE_ECALL_M {
         ArchTrapKind.Syscall
-    } else if mcause == RV32_MCAUSE_INST_ACCESS || mcause == RV32_MCAUSE_LOAD_ACCESS
-        || mcause == RV32_MCAUSE_STORE_ACCESS {
+    } else if mcause.match(RV32_MCAUSE_INST_ACCESS | RV32_MCAUSE_LOAD_ACCESS | RV32_MCAUSE_STORE_ACCESS) {
         ArchTrapKind.AccessFault
     } else if mcause == RV32_MCAUSE_ILLEGAL_INST {
         ArchTrapKind.IllegalInst

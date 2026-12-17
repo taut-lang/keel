@@ -445,11 +445,7 @@ pub pure fn a64_esr_decode(esr UInt64) ArchTrapKind
     let ec = a64_esr_ec(esr)
     if ec == A64_ESR_EC_SVC64 {
         ArchTrapKind.Syscall
-    } else if ec == A64_ESR_EC_IABT_EL0
-        || ec == A64_ESR_EC_IABT_EL1
-        || ec == A64_ESR_EC_DABT_EL0
-        || ec == A64_ESR_EC_DABT_EL1
-    {
+    } else if ec.match(A64_ESR_EC_IABT_EL0 | A64_ESR_EC_IABT_EL1 | A64_ESR_EC_DABT_EL0 | A64_ESR_EC_DABT_EL1) {
         ArchTrapKind.PageFault
     } else if ec == A64_ESR_EC_UNKNOWN || ec == A64_ESR_EC_ILLEGAL_EXEC {
         ArchTrapKind.IllegalInst

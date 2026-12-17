@@ -18,7 +18,7 @@ import std.mem
 // Compile-time target pointer-width constants & exact 32-bit MCU / 64-bit canonical ceilings.
 // Narrowed via `@target(target_pointer_width = 32|64)` so 32-bit MCU builds NEVER invert `ISize`
 // bounds or permit >20-bit `Ppn` values that would silently truncate under `<< 12`.
-pub const ADDR_WIDTH_BYTES Int = comptime size_of[USize]()
+pub const ADDR_WIDTH_BYTES Int = USize.type.size
 pub const ADDR_WIDTH_BITS Int = ADDR_WIDTH_BYTES * 8
 pub const ARCH_MCU32_ADDR_MAX USize = 0xFFFFFFFFusize
 pub const ARCH_MCU32_PPN_MAX USize = 0x000FFFFFusize
