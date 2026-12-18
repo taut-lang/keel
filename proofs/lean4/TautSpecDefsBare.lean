@@ -834,7 +834,11 @@ theorem taut_obl_ramfs_entry_name_len_ensures_0 (idx : Int) (h_req_0 : ((idx ≥
 def ramfs_entry_body (idx : Int) : Int :=
   (if (idx = 0) then 0 else (if (idx = 1) then 0 else (if (idx = 2) then 0 else 0)))
 
+-- Loop-invariant VC for `cstr_len_bounded` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 -- Imperative/loop obligation `cstr_len_bounded::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Loop-invariant VC for `ramfs_kbuf_matches_entry` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 -- Imperative/loop obligation `ramfs_validate_and_lookup_flat::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
@@ -1011,6 +1015,8 @@ def SharedRingArena_from_arena (arena : Int) : Int :=
 def SharedRingArena_arena (self : Int) : Int :=
   self
 
+-- Loop-invariant VC for `SharedRingArena_mpsc_claim` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: unsupported statement `local `var`` in single-inout body (verified by Taut L0/L1)
 
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_try_publish`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
@@ -1112,6 +1118,8 @@ theorem taut_obl_RomAssetId_name_len_ensures_0 (self : Int) (h_alias_self : (((0
 theorem taut_obl_RomAssetId_name_len_ensures_1 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self < 4))) : (let result := (RomAssetId_name_len self); ((result ≥ 3) ∧ (result ≤ 6))) := by
   dsimp only [RomAssetId_name_len] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [romfs_entry_name_len] at * | intro _h | trivial)
+
+-- Loop-invariant VC for `RomAssetId_checksum` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def sched_ctx_params_valid (budget : Int) (period : Int) : Bool :=
   ((((decide (period > 0)) && (decide (period ≤ SCHED_MAX_TICKS))) && (decide (budget > 0))) && (decide (budget ≤ period)))
@@ -1361,6 +1369,10 @@ def MmioUart_arch_default  : Int :=
 
 def hex_nibble_ascii (n : Int) : Int :=
   (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
+
+-- Loop-invariant VC for `console_try_puts` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Loop-invariant VC for `console_put_hex` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def keel_bare_magic_value  : Int :=
   5423817520069038661

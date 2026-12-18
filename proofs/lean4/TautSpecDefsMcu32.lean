@@ -1399,7 +1399,11 @@ theorem taut_obl_ramfs_entry_name_len_ensures_0 (idx : Int) (h_req_0 : ((idx ≥
 def ramfs_entry_body (idx : Int) : Int :=
   (if (idx = 0) then 0 else (if (idx = 1) then 0 else (if (idx = 2) then 0 else 0)))
 
+-- Loop-invariant VC for `cstr_len_bounded` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 -- Imperative/loop obligation `cstr_len_bounded::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Loop-invariant VC for `ramfs_kbuf_matches_entry` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 -- Imperative/loop obligation `ramfs_validate_and_lookup_flat::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
@@ -1576,6 +1580,8 @@ def SharedRingArena_from_arena (arena : Int) : Int :=
 def SharedRingArena_arena (self : Int) : Int :=
   self
 
+-- Loop-invariant VC for `SharedRingArena_mpsc_claim` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: unsupported statement `local `var`` in single-inout body (verified by Taut L0/L1)
 
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_try_publish`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
@@ -1677,6 +1683,8 @@ theorem taut_obl_RomAssetId_name_len_ensures_0 (self : Int) (h_alias_self : (((0
 theorem taut_obl_RomAssetId_name_len_ensures_1 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self < 4))) : (let result := (RomAssetId_name_len self); ((result ≥ 3) ∧ (result ≤ 6))) := by
   dsimp only [RomAssetId_name_len] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [romfs_entry_name_len] at * | intro _h | trivial)
+
+-- Loop-invariant VC for `RomAssetId_checksum` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def sched_ctx_params_valid (budget : Int) (period : Int) : Bool :=
   ((((decide (period > 0)) && (decide (period ≤ SCHED_MAX_TICKS))) && (decide (budget > 0))) && (decide (budget ≤ period)))
@@ -1926,6 +1934,10 @@ def MmioUart_arch_default  : Int :=
 
 def hex_nibble_ascii (n : Int) : Int :=
   (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
+
+-- Loop-invariant VC for `console_try_puts` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Loop-invariant VC for `console_put_hex` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def a64_raw_ppn (raw : Int) : Int :=
   (tautBand (tautUshr raw 12) 68719476735)
@@ -2188,6 +2200,8 @@ def A64SpsrEl1_el0t_masked  : Int :=
 def taut_obl_prop_A64SpsrEl1_el0t_masked_ensures_0 : Prop :=
   (let result := A64SpsrEl1_el0t_masked; (result = A64_SPSR_EL0T_DAIF))
 
+-- Loop-invariant VC for `a64_map_l3_range` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 def arch_is_freestanding  : Bool :=
   true
 
@@ -2211,6 +2225,8 @@ def addr_ranges_disjoint (a_start : Int) (a_end : Int) (b_start : Int) (b_end : 
 -- Taut Obligation: addr_ranges_disjoint::ensures_0 [ensures] sha256=b14b150c3d85415a
 theorem taut_obl_addr_ranges_disjoint_ensures_0 (a_start : Int) (a_end : Int) (b_start : Int) (b_end : Int) : (let result := (addr_ranges_disjoint a_start a_end b_start b_end); (result = (((decide (a_start ≤ a_end)) && (decide (b_start ≤ b_end))) && ((decide (a_end ≤ b_start)) || (decide (b_end ≤ a_start)))))) := by
   first | rfl | (dsimp only [addr_ranges_disjoint]; rfl)
+
+-- Loop-invariant VC for `pt_zero_pages` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def arch_abi_layouts_valid  : Bool :=
   (let boot_ok := (((BOOT_INFO_ABI_SIZE == 192) && (BOOT_INFO_ABI_ALIGN == 8)) && (BOOT_INFO_USER_SCRATCH_END_OFF == 184)); let hdr_ok := (((((TRAP_HDR_ABI_SIZE == 80) && (TRAP_HDR_EPC_OFF == 48)) && (TRAP_HDR_CAUSE_OFF == 56)) && (TRAP_HDR_TVAL_OFF == 64)) && (TRAP_HDR_USP_OFF == 72)); let rv64_ok := ((((((RV64_KSAVE_ABI_SIZE == 112) && ((RV64_KSAVE_ABI_SIZE % 16) == 0)) && (RV64_TF_ABI_SIZE == 288)) && ((RV64_TF_ABI_SIZE % 16) == 0)) && (RV64_TF_GPRS_OFF == 80)) && (RV64_TF_SSTATUS_OFF == 280)); let a64_ok := ((((((((((A64_KSAVE_ABI_SIZE == 176) && ((A64_KSAVE_ABI_SIZE % 16) == 0)) && (A64_KSAVE_D8_OFF == 96)) && (A64_KSAVE_FPCR_OFF == 160)) && (A64_TF_ABI_SIZE == 832)) && ((A64_TF_ABI_SIZE % 16) == 0)) && (A64_TF_GPRS_OFF == 80)) && (A64_TF_SPSR_OFF == 288)) && (A64_TF_FPCR_OFF == 296)) && (A64_TF_Q0_OFF == 320)); let mcu_ok := ((((((((ARMV7M_EXC_ABI_SIZE == 32) && ((ARMV7M_EXC_ABI_SIZE % 8) == 0)) && (ARMV7M_EXC_PC_OFF == 24)) && (ARMV7M_EXC_XPSR_OFF == 28)) && (RV32_TF_ABI_SIZE == 64)) && ((RV32_TF_ABI_SIZE % 16) == 0)) && (RV32_TF_MEPC_OFF == 48)) && (RV32_TF_MCAUSE_OFF == 52)); ((((boot_ok && hdr_ok) && rv64_ok) && a64_ok) && mcu_ok))
@@ -2555,14 +2571,24 @@ def rv64_sifive_finisher_word (exit_code : Int) : Int :=
 def taut_obl_prop_rv64_sifive_finisher_word_ensures_0 : Prop :=
   ∀ (exit_code : Int) (h_req_0 : (exit_code ≤ 65535)), (let result := (rv64_sifive_finisher_word exit_code); (((exit_code = 0) ∧ (result = RV64_SIFIVE_FINISHER_PASS)) ∨ ((exit_code ≠ 0) ∧ ((tautBand result 65535) = RV64_SIFIVE_FINISHER_FAIL))))
 
+-- Loop-invariant VC for `sv39_map_l0_range` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 def McuRingBase_sq  : Int :=
   MCU32_SQ_OFF
 
 def McuRingBase_cq  : Int :=
   MCU32_CQ_OFF
 
+-- Loop-invariant VC for `mcu_puts` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 def mcu_arch_name  : Int :=
   0
+
+-- Loop-invariant VC for `mcu_put_hex32` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Loop-invariant VC for `mcu_put_u32_dec` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Loop-invariant VC for `mcu_put_asset` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def mcu_sched_word (id : Int) (field : Int) : Int :=
   ((MCU32_SCHED_OFF + (id * 5)) + field)
@@ -2601,6 +2627,8 @@ def Mcu32Arena_from_addr (addr : Int) : Int :=
 
 def Mcu32Arena_is_null (self : Int) : Bool :=
   (self == 0)
+
+-- Loop-invariant VC for `mcu32_test_romfs` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 def keel_mcu32_magic_value  : Int :=
   1263350578
