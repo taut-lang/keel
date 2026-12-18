@@ -289,6 +289,81 @@ fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
     Ok(0)
 }
 
+// Phase 4.2 negative-control suite: proves `@linear RingClaimTicket` typestate & ring-owner
+// binding fail closed at compile time across 4 exploit classes:
+//   (a) Dropping an unpublished `RingClaimTicket` without publishing/releasing -> `E0821`;
+//   (b) Publishing an SQ `RingClaimTicket` to `RING_CQ_OFF` (mismatched ring) -> `E0440` / `V1004`;
+//   (c) Forging `RingClaimTicket { ... }` outside package `core` -> `E0235` (`D-63` private `issued`);
+//   (d) Calling `release_empty()` on a live claimed ticket (`pos < RING_CURSOR_MAX`) -> `E0440` / `V1003`.
+fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+    let tmp = f"{cwd}/build/ring_ticket_negctrl_tmp"
+    discard fs.remove_dir_all(tmp)
+    discard fs.mkdir_all(tmp)
+    let toml_src = match fs.read(f"{cwd}/taut.toml") {
+        Ok(s) => s
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    match fs.write(f"{tmp}/taut.toml", toml_src) {
+        Ok(_) => {}
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
+
+    let drop_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop(ring core.SharedRingArena) UInt64 {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    pos\n}\n"
+    let mismatch_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_ring_mismatch(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        tk.write_and_publish(ring, core.RING_CQ_OFF, ticket, 1u64, 2u64, 16)\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
+    let forge_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_forge(ring core.SharedRingArena) core.KernelErr {\n    let fake = core.RingClaimTicket { ring_base = core.RING_SQ_OFF, pos = 0u64, issued = true }\n    let ticket = core.RingTicket.from(0u64)\n    fake.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 16)\n}\n"
+    let live_release_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_live_release(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        tk.release_empty()\n        core.KernelErr.Ok\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
+
+    let cases = [
+        ("neg_drop.taut", drop_src, "E0821", "E0821", "drop unpublished RingClaimTicket -> E0821"),
+        ("neg_mismatch.taut", mismatch_src, "E0440", "V1004", "publish SQ RingClaimTicket to CQ -> E0440/V1004"),
+        ("neg_forge.taut", forge_src, "E0235", "E0235", "forge RingClaimTicket externally -> E0235"),
+        ("neg_live_release.taut", live_release_src, "E0440", "V1003", "release_empty on live RingClaimTicket -> E0440/V1003"),
+    ]
+    var ci = 0
+    while ci < len(cases) {
+        let tc = cases[ci]
+        let file_path = f"{tmp}/{tc.0}"
+        let src = tc.1
+        let code_a = tc.2
+        let code_b = tc.3
+        let label = tc.4
+        match fs.write(file_path, src) {
+            Ok(_) => {}
+            Err(e) => {
+                discard fs.remove_dir_all(tmp)
+                return Err(e.message())
+            }
+        }
+        let proc = process.Process.spawn_capture(taut, ["check", file_path])
+        let combined = f"{proc.stdout}\n{proc.stderr}"
+        if proc.is_ok() {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{label}` unexpectedly PASSED `taut check`!")
+        }
+        if combined.contains("parse error") || combined.contains("syntax error") {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{label}` failed with parse error:\n{combined}")
+        }
+        if !combined.contains(code_a) && !combined.contains(code_b) {
+            discard fs.remove_dir_all(tmp)
+            return Err(
+                f"FAIL-CLOSED: RingClaimTicket negative-control `{label}` did not report `{code_a}`/`{code_b}`:\n{combined}"
+            )
+        }
+        ci = ci + 1
+    }
+    discard fs.remove_dir_all(tmp)
+    io.println("[pins]  negative-control PASS: 4/4 @linear RingClaimTicket checks (E0821 drop / E0440 ring-mismatch / E0235 forge / E0440 live-release) rejected fail-closed!")
+    Ok(0)
+}
+
 fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
     let entries = fs.read_dir(kernel_dir)
     var count = 0
@@ -339,6 +414,7 @@ pure fn expected_safety_models() List[Text] {
         "keel_mpsc_publish_torn_snapshot_safe",
         "keel_mpsc_reservation_retry_safe",
         "keel_mpsc_r4_cas_linearizable_safe",
+        "keel_shared_ring_rel_acq_safe",
         "keel_romfs_xip_safe",
         "keel_romfs_readonly_safe",
         "keel_arch_csr_mpu_safe",
@@ -361,6 +437,7 @@ pure fn expected_fault_models() List[Text] {
         "keel_mpsc_publish_torn_snapshot_fault",
         "keel_mpsc_reservation_retry_fault_stall",
         "keel_mpsc_r4_cas_linearizable_fault",
+        "keel_shared_ring_rel_acq_fault_relaxed",
         "keel_romfs_xip_fault_oob",
         "keel_romfs_readonly_fault_sram_write",
         "keel_arch_csr_mpu_fault_escalate",
@@ -561,9 +638,9 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 108) {
+    let min_pins = match parsed.get_int_opt("min-pins", 112) {
         Ok(v) => v
-        Err(_) => 108
+        Err(_) => 112
     }
 
     let cwd = env.Env.cwd()
@@ -645,6 +722,7 @@ fn run_main() Result[Int, Text] {
     if self_test {
         discard run_self_test(taut, cwd)?
         discard run_unique_result_negative_controls(taut, cwd)?
+        discard run_ring_claim_ticket_negative_controls(taut, cwd)?
     }
     Ok(0)
 }

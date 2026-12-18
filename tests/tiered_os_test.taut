@@ -640,3 +640,78 @@ fn test_phase3d2_ring_r4_cas_helpers_and_rollover_linearizability() {
 
     free_buf(kmem_raw)
 }
+
+@test
+fn test_phase42_ring_claim_ticket_linear_typestate_and_rollover() {
+    let kmem_raw = alloc_words(1024u64)
+    let arena = core.KernelArena.from_addr(kmem_raw)
+    let rings = core.SharedRingArena.from_arena(arena)
+
+    // Verify `ring_claim_ticket_matches` ring-owner & cursor binding predicate
+    assert core.ring_claim_ticket_matches(core.RING_SQ_OFF, core.RING_SQ_OFF, 0u64, 0u64)
+    assert !core.ring_claim_ticket_matches(core.RING_SQ_OFF, core.RING_CQ_OFF, 0u64, 0u64)
+    assert !core.ring_claim_ticket_matches(core.RING_SQ_OFF, core.RING_SQ_OFF, 0u64, 1u64)
+    assert !core.ring_claim_ticket_matches(
+        core.RING_SQ_OFF,
+        core.RING_SQ_OFF,
+        core.RING_CURSOR_MAX,
+        core.RING_CURSOR_MAX
+    )
+
+    // Exercise unified `mpsc_claim_ticket` -> `write_and_publish` across 0xFFFFFFFF -> 0x100000000 rollover
+    assert rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFFFu64)) == core.KernelErr.Ok
+    var p0 UInt64 = core.RING_CLAIM_NONE
+    let t0 = rings.mpsc_claim_ticket(core.RING_SQ_OFF, p0)
+    assert p0 == 0xFFFFFFFFu64
+    let tk0 = core.RingTicket.from(p0)
+    assert t0.write_and_publish(rings, core.RING_SQ_OFF, tk0, 0x4200u64, 0xCAFEu64, 4) == core.KernelErr.Ok
+
+    var p1 UInt64 = core.RING_CLAIM_NONE
+    let t1 = rings.mpsc_claim_ticket(core.RING_SQ_OFF, p1)
+    assert p1 == 0x100000000u64
+    let tk1 = core.RingTicket.from(p1)
+    assert t1.write_and_publish(rings, core.RING_SQ_OFF, tk1, 0x4201u64, 0xBABEu64, 4) == core.KernelErr.Ok
+
+    assert rings.len(core.RING_SQ_OFF) == 2u64
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0x4200u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0xCAFEu64
+    assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.Ok
+    assert rings.peek(core.RING_SQ_OFF, 0) == 0x4201u64
+    assert rings.peek(core.RING_SQ_OFF, 1) == 0xBABEu64
+    assert rings.pop_advance(core.RING_SQ_OFF) == core.KernelErr.Ok
+    assert rings.len(core.RING_SQ_OFF) == 0u64
+
+    // Exercise two-ring SQ + CQ separation & full-ring `release_empty`
+    rings.init_sq_cq()
+    var fill UInt64 = 0u64
+    while fill < 16u64
+        invariant fill <= 16u64
+        decreases 16 - fill.as(Int)
+    {
+        var fp UInt64 = core.RING_CLAIM_NONE
+        let ft = rings.mpsc_claim_ticket(core.RING_SQ_OFF, fp)
+        assert fp < core.RING_CURSOR_MAX
+        let ftk = core.RingTicket.from(fp)
+        assert ft.write_and_publish(rings, core.RING_SQ_OFF, ftk, 0x100u64 + fill, fill, 4) == core.KernelErr.Ok
+        fill = fill + 1u64
+    }
+    // 17th claim on full SQ returns RING_CLAIM_NONE and discharges via `release_empty()`
+    var full_pos UInt64 = core.RING_CLAIM_NONE
+    let full_t = rings.mpsc_claim_ticket(core.RING_SQ_OFF, full_pos)
+    assert full_pos == core.RING_CLAIM_NONE
+    full_t.release_empty()
+
+    // Sibling CQ ring remains completely independent & claimable via `RingClaimTicket`!
+    var cq_pos UInt64 = core.RING_CLAIM_NONE
+    let cq_t = rings.mpsc_claim_ticket(core.RING_CQ_OFF, cq_pos)
+    assert cq_pos == 0u64
+    let cq_tk = core.RingTicket.from(cq_pos)
+    assert cq_t.write_and_publish(rings, core.RING_CQ_OFF, cq_tk, 0xC001u64, 0xD00Du64, 4) == core.KernelErr.Ok
+    assert rings.len(core.RING_SQ_OFF) == 16u64
+    assert rings.len(core.RING_CQ_OFF) == 1u64
+    assert rings.peek(core.RING_CQ_OFF, 0) == 0xC001u64
+    assert rings.peek(core.RING_CQ_OFF, 1) == 0xD00Du64
+    assert rings.pop_advance(core.RING_CQ_OFF) == core.KernelErr.Ok
+
+    free_buf(kmem_raw)
+}

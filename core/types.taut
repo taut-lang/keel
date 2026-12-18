@@ -139,6 +139,20 @@ pub ghost record WrittenReservation {
     aborted   Bool
 }
 
+// Phase 4.2 unified zero-byte `@mem.no_heap`-compatible `@linear` MPSC claim-to-publish ticket
+// (`D-62`, `D-63`):
+//   - Package-private `issued` makes external forgery impossible (`E0235`);
+//   - `pub ring_base` and `pub pos` expose verified ring-owner & cursor identity
+//     to contracts while Pass-5 ghost erasure compiles `RingClaimTicket` to 0 bytes / 0 stack / 0 `.bss`
+//     on freestanding Kova & LLVM ELF64 (`E0821` single-consumption enforced on every CFG path!).
+@ffi.repr(C)
+@linear
+pub ghost record RingClaimTicket {
+    pub ring_base RingBase
+    pub pos       UInt64
+    issued        Bool
+}
+
 impl RingReservation {
     @mem.consume
     @mem.no_heap

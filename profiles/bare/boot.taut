@@ -91,28 +91,27 @@ fn bare_test_ring(arena KernelArena) UInt64 {
     if rings.len(RING_SQ_OFF) != 0u64 {
         return 29u64
     }
-    // 2. Verify MPSC atomic CAS slot reservation & `@linear` ordered release publication across rollover
+    // 2. Verify MPSC atomic CAS slot reservation & `@linear RingClaimTicket` ordered release publication across rollover
     if rings.init_at(RING_SQ_OFF, RingIdx.from(0xFFFFFFFFu64)).tag() != KernelErr.Ok.tag() {
         return 34u64
     }
     var c0 UInt64 = RING_CLAIM_NONE
-    let r0 = rings.mpsc_claim(RING_SQ_OFF, c0)
+    let r0 = rings.mpsc_claim_ticket(RING_SQ_OFF, c0)
     if c0 >= RING_CURSOR_MAX {
         r0.release_empty()
         return 35u64
     }
     let tk0 = RingTicket.from(c0)
     var c1 UInt64 = RING_CLAIM_NONE
-    let r1 = rings.mpsc_claim(RING_SQ_OFF, c1)
+    let r1 = rings.mpsc_claim_ticket(RING_SQ_OFF, c1)
     if c1 >= RING_CURSOR_MAX {
         r1.release_empty()
-        let w_drain = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
-        discard rings.mpsc_publish_retry(RING_SQ_OFF, w_drain, tk0, 4)
+        discard r0.write_and_publish(rings, RING_SQ_OFF, tk0, 0u64, 0u64, 4)
         return 35u64
     }
     let tk1 = RingTicket.from(c1)
-    var w1 = rings.mpsc_write(RING_SQ_OFF, r1, tk1, 0xB1u64, 0x22u64)
-    var w0 = rings.mpsc_write(RING_SQ_OFF, r0, tk0, 0xA0u64, 0x11u64)
+    var w1 = rings.mpsc_write_ticket(RING_SQ_OFF, r1, tk1, 0xB1u64, 0x22u64)
+    var w0 = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, 0xA0u64, 0x11u64)
     if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
         discard rings.mpsc_publish_retry(RING_SQ_OFF, w0, tk0, 4)
         discard rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, 4)

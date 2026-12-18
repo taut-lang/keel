@@ -655,6 +655,12 @@ structure WrittenReservation where
   aborted : Bool
   deriving Inhabited
 
+structure RingClaimTicket where
+  ring_base : Int
+  pos : Int
+  issued : Bool
+  deriving Inhabited
+
 def SchedChargeDecision_tag (self : SchedChargeDecision) : Int :=
   (match self with | SchedChargeDecision.Charged => 0 | SchedChargeDecision.BudgetExhausted => 1 | SchedChargeDecision.InvalidCtx => 2)
 
@@ -1025,6 +1031,13 @@ def ring_pop_ready (head : Int) (tail : Int) : Bool :=
 def taut_obl_prop_ring_pop_ready_ensures_0 : Prop :=
   ∀ (head : Int) (tail : Int), (let result := (ring_pop_ready head tail); ((¬ result) ∨ ((head < tail) ∧ (head < RING_CURSOR_MAX))))
 
+def ring_claim_ticket_matches (ticket_ring : Int) (target_ring : Int) (ticket_pos : Int) (cursor : Int) : Bool :=
+  (((ticket_ring == target_ring) && (ticket_pos == cursor)) && (decide (cursor < RING_CURSOR_MAX)))
+
+-- Taut Obligation: ring_claim_ticket_matches::ensures_0 [ensures] sha256=8c7b8399d8d475d9
+theorem taut_obl_ring_claim_ticket_matches_ensures_0 (ticket_ring : Int) (target_ring : Int) (ticket_pos : Int) (cursor : Int) (h_alias_ticket_ring : ((ticket_ring = 632) ∨ (ticket_ring = 668))) (h_alias_target_ring : ((target_ring = 632) ∨ (target_ring = 668))) : (let result := (ring_claim_ticket_matches ticket_ring target_ring ticket_pos cursor); (result = (((ticket_ring == target_ring) && (ticket_pos == cursor)) && (decide (cursor < RING_CURSOR_MAX))))) := by
+  first | rfl | (dsimp only [ring_claim_ticket_matches]; rfl)
+
 def ring_publish_err_is_terminal (err : KernelErr) : Bool :=
   ((err != KernelErr.Ok) && (err != KernelErr.WouldBlock))
 
@@ -1039,9 +1052,9 @@ def SharedRingArena_from_arena (arena : Int) : Int :=
 def SharedRingArena_arena (self : Int) : Int :=
   self
 
--- Loop-invariant VC for `SharedRingArena_mpsc_claim` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim_ticket`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
--- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: unsupported statement `local `var`` in single-inout body (verified by Taut L0/L1)
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_try_publish`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 

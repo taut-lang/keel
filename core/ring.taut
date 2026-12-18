@@ -227,6 +227,7 @@ pub pure fn ring_submit_classify(push_err KernelErr, proc_err KernelErr) KernelE
 // ============================================================================
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_arena_projection_refines")
 pure fn ring_hdr_word(ring_off RingBase, field RingHdrField) Int
     ensures result >= 632 && result < 704
 {
@@ -234,6 +235,7 @@ pure fn ring_hdr_word(ring_off RingBase, field RingHdrField) Int
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_arena_projection_refines")
 pure fn ring_payload0_word(ring_off RingBase, slot RingSlotIdx) Int
     ensures result >= 632 && result < 704
 {
@@ -241,6 +243,7 @@ pure fn ring_payload0_word(ring_off RingBase, slot RingSlotIdx) Int
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_arena_projection_refines")
 pure fn ring_payload1_word(ring_off RingBase, slot RingSlotIdx) Int
     ensures result >= 632 && result < 704
 {
@@ -325,6 +328,23 @@ pub pure fn ring_pop_ready(head UInt64, tail UInt64) Bool
         && head < RING_CURSOR_MAX
         && ring_state_valid(h32, t32)
         && ring_can_pop(h32, t32)
+}
+
+// Pure verified ring-owner & cursor binding predicate for `RingClaimTicket` (`@verify.checkfree` + Lean 4).
+// Verifies that a claimed ticket belongs to `target_ring` (`RING_SQ_OFF` vs `RING_CQ_OFF`),
+// matches the runtime cursor `cursor`, and lies strictly below `RING_CURSOR_MAX`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_ticket_ring_binding_sound")
+pub pure fn ring_claim_ticket_matches(
+    ticket_ring RingBase,
+    target_ring RingBase,
+    ticket_pos UInt64,
+    cursor UInt64,
+) Bool
+    ensures result == (ticket_ring == target_ring && ticket_pos == cursor && cursor < RING_CURSOR_MAX)
+{
+    ticket_ring == target_ring && ticket_pos == cursor && cursor < RING_CURSOR_MAX
 }
 
 // Pure R3 trichotomy predicate classifying terminal publish errors (`InvalidSlot`, etc.)
@@ -536,6 +556,7 @@ impl SharedRingArena {
             let head2 = arena.load_acq(ring_hdr_word(ring_off, 0))
             let cls = ring_classify_publish_snapshot(head, tail, claim, head2, claimed_ticket)
             if cls == 0u64 {
+                discard ring_claim_ticket_matches(ring_off, ring_off, claimed_ticket, tail)
                 let next_t = ring_cursor_next(claimed_ticket)
                 if arena.cas_acq_rel(ring_hdr_word(ring_off, 1), claimed_ticket, next_t) {
                     return KernelErr.Ok
@@ -559,14 +580,39 @@ impl SharedRingArena {
         KernelErr.WouldBlock
     }
 
-    // Phase 1 (Linear MPSC Claim Gate): reserves a monotonic 64-bit ticket into `out_ticket`
-    // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full) and mints `@linear RingReservation`
-    // with ghost `(ring, ticket)` bound strictly to `(ring_off, out_ticket)`.
-    @verify.gate
+    // Internal Phase-2 payload write shared by `mpsc_write`, `RingClaimTicket.write_slot`, and `write_and_publish`.
     @mem.no_heap
-    pub fn mpsc_claim(self, ring_off RingBase, inout out_ticket UInt64) RingReservation
-        ensures result.ring == ring_off && result.ticket == out_ticket
+    fn mpsc_write_raw(self, ring_off RingBase, ticket RingTicket, w0 UInt64, w1 UInt64) {
+        let arena = self.arena()
+        let raw_t = ticket.raw()
+        let slot = ring_ticket_slot(raw_t)
+        arena.store(ring_payload0_word(ring_off, slot), w0)
+        arena.store(ring_payload1_word(ring_off, slot), w1)
+    }
+
+    // Internal Phase-3 bounded-retry publish loop shared by `mpsc_publish_retry` and `RingClaimTicket.write_and_publish`.
+    @mem.no_heap
+    fn mpsc_publish_retry_raw(self, ring_off RingBase, ticket RingTicket, max_tries Int) KernelErr
+        requires max_tries > 0 && max_tries <= 64
     {
+        var err = KernelErr.WouldBlock
+        var i Int = 0
+        while i < max_tries && err == KernelErr.WouldBlock
+            invariant i >= 0 && i <= max_tries
+            decreases max_tries - i
+        {
+            err = self.mpsc_publish_step_raw(ring_off, ticket)
+            if ring_publish_err_is_terminal(err) {
+                return err
+            }
+            i = i + 1
+        }
+        err
+    }
+
+    // Internal Phase-1 CAS claim loop shared by `mpsc_claim` and `mpsc_claim_ticket`.
+    @mem.no_heap
+    fn mpsc_claim_raw(self, ring_off RingBase) UInt64 {
         let arena = self.arena()
         var claimed UInt64 = RING_CLAIM_NONE
         var tries Int = 0
@@ -591,8 +637,70 @@ impl SharedRingArena {
             }
             tries = tries + 1
         }
+        claimed
+    }
+
+    // Phase 4.2 Unified Linear MPSC Claim Gate:
+    // Reserves an exclusive monotonic 64-bit cursor via `cas_acq_rel` into `out_pos`
+    // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full) and mints an unforgeable
+    // 0-byte `@linear RingClaimTicket` bound strictly to `(ring_off, out_pos)`.
+    // Callers MUST consume the returned ticket along every CFG path (`E0821`):
+    //   - On claim success (`out_pos < RING_CURSOR_MAX`): call `ticket.write_and_publish(...)`
+    //     or `ticket.write_slot(...)` on the matching `(ring_off, RingTicket.from(out_pos))`;
+    //   - On full ring (`out_pos >= RING_CURSOR_MAX`): call `ticket.release_empty()`.
+    @verify.gate
+    @mem.no_heap
+    pub fn mpsc_claim_ticket(
+        self,
+        ring_off RingBase,
+        inout out_pos UInt64,
+    ) RingClaimTicket
+        ensures result.ring_base == ring_off
+        ensures result.pos == out_pos
+        ensures result.issued
+    {
+        let claimed = self.mpsc_claim_raw(ring_off)
+        out_pos = claimed
+        RingClaimTicket {
+            ring_base = ring_off,
+            pos = claimed,
+            issued = true,
+        }
+    }
+
+    // Phase 1 (Linear MPSC Claim Gate): reserves a monotonic 64-bit ticket into `out_ticket`
+    // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full) and mints `@linear RingReservation`
+    // with ghost `(ring, ticket)` bound strictly to `(ring_off, out_ticket)`.
+    @verify.gate
+    @mem.no_heap
+    pub fn mpsc_claim(self, ring_off RingBase, inout out_ticket UInt64) RingReservation
+        ensures result.ring == ring_off && result.ticket == out_ticket
+    {
+        let claimed = self.mpsc_claim_raw(ring_off)
         out_ticket = claimed
         RingReservation { ring = ring_off, ticket = claimed }
+    }
+
+    // Phase 2b (Linear MPSC Write from `RingClaimTicket`): consumes `RingClaimTicket` bound
+    // to `(ring_off, ticket)`, writes `(w0, w1)` into the claimed slot, and returns an
+    // unpublished `WrittenReservation` for split out-of-order `mpsc_try_publish` / retry flows.
+    @mem.consume
+    @mem.no_heap
+    pub fn mpsc_write_ticket(
+        self,
+        ring_off RingBase,
+        claim RingClaimTicket,
+        ticket RingTicket,
+        w0 UInt64,
+        w1 UInt64,
+    ) WrittenReservation
+        requires claim.issued
+        requires ring_claim_ticket_matches(claim.ring_base, ring_off, claim.pos, ticket.raw())
+        ensures result.ring == ring_off && result.ticket == ticket.raw() && !result.published && !result.aborted
+    {
+        let raw_t = ticket.raw()
+        self.mpsc_write_raw(ring_off, ticket, w0, w1)
+        WrittenReservation { ring = ring_off, ticket = raw_t, published = false, aborted = false }
     }
 
     // Phase 2 (Linear MPSC Write): consumes `RingReservation` bound to `(ring_off, ticket)`,
@@ -679,16 +787,42 @@ impl SharedRingArena {
         requires max_tries > 0 && max_tries <= 64
         requires tok.ring == ring_off && tok.ticket == ticket.raw() && !tok.published && !tok.aborted
     {
-        var err = KernelErr.WouldBlock
-        var i Int = 0
-        while i < max_tries && err == KernelErr.WouldBlock
-            invariant i >= 0 && i <= max_tries
-            decreases max_tries - i
-        {
-            err = self.mpsc_publish_step_raw(ring_off, ticket)
-            i = i + 1
-        }
+        let err = self.mpsc_publish_retry_raw(ring_off, ticket, max_tries)
         tok.consume_retry_internal()
         err
+    }
+}
+
+impl RingClaimTicket {
+    // Discharges an empty (`RING_CLAIM_NONE`) claim ticket when the ring was full.
+    // Live claimed tickets (`pos < RING_CURSOR_MAX`) are statically rejected (`E0440` / `V1003`).
+    @mem.consume
+    @mem.no_heap
+    pub pure fn release_empty(self)
+        requires self.issued
+        requires self.pos >= 0x7FFFFFFFFFFFFFE0u64
+    {}
+
+    // Consumes `self`, writes `(w0, w1)` into the exclusively claimed slot, and executes
+    // ordered Release/Acq-Rel CAS publication (`mpsc_publish_step_raw`, bounded retry up to
+    // `max_tries` on `WouldBlock`). Passing a mismatched `ring_off` (e.g. SQ ticket published
+    // to CQ) or mismatched `ticket` is statically rejected!
+    @mem.consume
+    @mem.no_heap
+    pub fn write_and_publish(
+        self,
+        arena SharedRingArena,
+        ring_off RingBase,
+        ticket RingTicket,
+        w0 UInt64,
+        w1 UInt64,
+        max_tries Int,
+    ) KernelErr
+        requires self.issued
+        requires ring_claim_ticket_matches(self.ring_base, ring_off, self.pos, ticket.raw())
+        requires max_tries > 0 && max_tries <= 64
+    {
+        arena.mpsc_write_raw(ring_off, ticket, w0, w1)
+        arena.mpsc_publish_retry_raw(ring_off, ticket, max_tries)
     }
 }
