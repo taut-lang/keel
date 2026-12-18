@@ -1,6 +1,6 @@
-// Keel Core & Microkernel — Tier 2 Exhaustive State-Space Model Checking (M3 Tiered OS Models 9..11)
+// Keel Core & Microkernel — Tier 2 Exhaustive State-Space Model Checking (M3 Tiered OS Models 9..18)
 //
-// Models 3 new Tier-0/Tier-2 safety protocols + 3 fault-injected negative controls (6/6 models):
+// Models Tier-0/Tier-2 safety protocols + paired fault-injected negative controls:
 //   9.  MCS `SchedContext` Capability Protocol (budget<=period, fail-closed BudgetExhausted,
 //       period-gated refill, monotonic bandwidth attenuation + overrun fault)
 //   10. Zero-Copy `SharedRing` SPSC/MPSC Channel across 32-bit `0xFFFFFFFF -> 0` Wraparound
@@ -9,6 +9,11 @@
 //   11. Concurrent MPSC Publish Torn-Snapshot Stability Protocol (interleaved LoadHead/LoadTail/
 //       LoadClaim + ConsumerPop + ProducerBClaim starting at `(head=0, tail=15, claim=16)`; proves
 //       valid reserved ticket `15` NEVER spuriously fails with `InvalidSlot` + R4 regression fault)
+//   12. MPSC Reservation Retry & Progress Protocol + stall fault
+//   13. Concurrent Multi-Producer MPSC CAS Linearizability Protocol + out-of-order publish fault
+//   18. Weak-Memory Release/Acquire `SharedRing` Store-Buffer Ordering Protocol (ARM64/RV64 MP
+//       litmus across `0xFFFFFFFF -> 0x100000000` wraparound: Release store on `tail` + Acquire
+//       load on `tail` prevents stale/torn reads vs fault-injected Relaxed store reordering!)
 
 import std.verify
 import kernel
@@ -1352,6 +1357,324 @@ impl StateMachine for MpscR4CasState {
                             fifo1 = if self.fifo_tail == 1 { 101u64 } else { self.fifo1 },
                             fifo_tail = self.fifo_tail + 1,
                     })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 18 (Phase 4.2): Weak-Memory Release/Acquire `SharedRing` Store-Buffer Protocol
+// ============================================================================
+// Models ARM64 (`STLR`/`LDAR`) & RV64 (`fence rw,w` / `fence r,rw`) weak-memory visibility for
+// Keel's `SharedRingArena` across the 32-bit `0xFFFFFFFF -> 0x100000000` rollover boundary:
+//   - Core 0 (Producer) issues two separate non-atomic payload word stores (`w0`, `w1`) per slot
+//     into its private store buffer (`sb15_w0/w1`, `sb0_w0/w1`) before publishing `tail`.
+//   - Hardware store-buffer drains (`MemDrainSlot{15,0}W{0,1}`) may reorder `w0` and `w1` freely!
+//   - Safe model (`ProdPublishTailRelease`): `tail` store carries a Release barrier (`sb_tail*_rel = true`),
+//     blocking `MemDrainTail` until all prior payload writes for that slot have drained to RAM;
+//     Core 1 (`ConsLoadTailAcquire` -> `ConsReadPayloadAndPop`) loads `mem_tail` with Acquire order
+//     before reading `mem_slot_{w0,w1}` -> ZERO stale or torn reads across ALL interleavings!
+//   - Fault model (`FaultProdPublishTailRelaxed`): drops Release ordering (`sb_tail*_rel = false`),
+//     allowing ARM64/RV64 store-buffer reordering to expose `mem_tail` advance before payload words
+//     drain -> concrete counterexample where consumer reads stale (`0`) or torn payload!
+
+pub enum RingWeakMemEvent {
+    ProdWritePayloadW0,
+    ProdWritePayloadW1,
+    ProdPublishTailRelease,
+    MemDrainSlot15W0,
+    MemDrainSlot15W1,
+    MemDrainSlot0W0,
+    MemDrainSlot0W1,
+    MemDrainTail,
+    ConsLoadTailAcquire,
+    ConsReadPayloadAndPop,
+    FaultProdPublishTailRelaxed,
+}
+
+pub record RingWeakMemState {
+    // Producer pipeline stage:
+    //   0: write slot15 w0, 1: write slot15 w1, 2: publish tail0 (`0x100000000`),
+    //   3: write slot0  w0, 4: write slot0  w1, 5: publish tail1 (`0x100000001`), 6: done.
+    prod_step        Int
+    // Core 0 store-buffer pending flags (non-atomic payload words + Release/Relaxed tail stores)
+    sb15_w0          Bool
+    sb15_w1          Bool
+    sb0_w0           Bool
+    sb0_w1           Bool
+    sb_tail0_pend    Bool
+    sb_tail0_rel     Bool
+    sb_tail1_pend    Bool
+    sb_tail1_rel     Bool
+    // Globally visible shared RAM (`KernelArena` flat `.bss` words)
+    mem_tail         UInt64
+    mem15_w0         UInt64
+    mem15_w1         UInt64
+    mem0_w0          UInt64
+    mem0_w1          UInt64
+    // Core 1 consumer state (Acquire load on `mem_tail` strictly ordered before payload read)
+    head             UInt64
+    cons_stage       Int
+    popped_count     Int
+    pop0_w0          UInt64
+    pop0_w1          UInt64
+    pop1_w0          UInt64
+    pop1_w1          UInt64
+    // Non-trivial weak-memory reordering witness tracker
+    saw_w1_before_w0 Bool
+}
+
+pub pure fn init_ring_weakmem_model() RingWeakMemState {
+    RingWeakMemState {
+        prod_step = 0,
+        sb15_w0 = false,
+        sb15_w1 = false,
+        sb0_w0 = false,
+        sb0_w1 = false,
+        sb_tail0_pend = false,
+        sb_tail0_rel = false,
+        sb_tail1_pend = false,
+        sb_tail1_rel = false,
+        mem_tail = 0xFFFFFFFFu64,
+        mem15_w0 = 0u64,
+        mem15_w1 = 0u64,
+        mem0_w0 = 0u64,
+        mem0_w1 = 0u64,
+        head = 0xFFFFFFFFu64,
+        cons_stage = 0,
+        popped_count = 0,
+        pop0_w0 = 0u64,
+        pop0_w1 = 0u64,
+        pop1_w0 = 0u64,
+        pop1_w1 = 0u64,
+        saw_w1_before_w0 = false,
+    }
+}
+
+pub pure fn ring_weakmem_safe_events(s RingWeakMemState) List[RingWeakMemEvent] {
+    discard s
+    [
+        RingWeakMemEvent.ProdWritePayloadW0,
+        RingWeakMemEvent.ProdWritePayloadW1,
+        RingWeakMemEvent.ProdPublishTailRelease,
+        RingWeakMemEvent.MemDrainSlot15W0,
+        RingWeakMemEvent.MemDrainSlot15W1,
+        RingWeakMemEvent.MemDrainSlot0W0,
+        RingWeakMemEvent.MemDrainSlot0W1,
+        RingWeakMemEvent.MemDrainTail,
+        RingWeakMemEvent.ConsLoadTailAcquire,
+        RingWeakMemEvent.ConsReadPayloadAndPop,
+    ]
+}
+
+pub pure fn ring_weakmem_fault_events(s RingWeakMemState) List[RingWeakMemEvent] {
+    discard s
+    [
+        RingWeakMemEvent.ProdWritePayloadW0,
+        RingWeakMemEvent.ProdWritePayloadW1,
+        RingWeakMemEvent.ProdPublishTailRelease,
+        RingWeakMemEvent.FaultProdPublishTailRelaxed,
+        RingWeakMemEvent.MemDrainSlot15W0,
+        RingWeakMemEvent.MemDrainSlot15W1,
+        RingWeakMemEvent.MemDrainSlot0W0,
+        RingWeakMemEvent.MemDrainSlot0W1,
+        RingWeakMemEvent.MemDrainTail,
+        RingWeakMemEvent.ConsLoadTailAcquire,
+        RingWeakMemEvent.ConsReadPayloadAndPop,
+    ]
+}
+
+// Pure structural data-visibility invariant (ZERO fake bug flags!):
+// Every popped slot MUST observe the exact committed `(w0, w1)` payload pair — never stale `(0, 0)`
+// and never torn `(w0, 0)` or `(0, w1)`!
+pub pure fn inv_ring_weakmem_no_stale_read(s RingWeakMemState) Bool {
+    let ok0 = if s.popped_count >= 1 { s.pop0_w0 == 111u64 && s.pop0_w1 == 222u64 } else { true }
+    let ok1 = if s.popped_count >= 2 { s.pop1_w0 == 333u64 && s.pop1_w1 == 444u64 } else { true }
+    ok0 && ok1
+}
+
+pub pure fn inv_ring_weakmem_cursor_bounds(s RingWeakMemState) Bool {
+    s.head <= s.mem_tail
+        && s.mem_tail <= 0x100000001u64
+        && (s.head == s.mem_tail || kernel.ring_pop_ready(s.head, s.mem_tail))
+}
+
+// Witness confirms the safe Release/Acquire model genuinely explores out-of-order store-buffer
+// payload drains (`w1` drains before `w0`) AND completes both pops across 32-bit wraparound cleanly!
+pub pure fn witness_ring_weakmem_reordered_drain_complete(s RingWeakMemState) Bool {
+    s.saw_w1_before_w0
+        && s.popped_count == 2
+        && s.head == 0x100000001u64
+        && s.mem_tail == 0x100000001u64
+        && s.pop0_w0 == 111u64
+        && s.pop0_w1 == 222u64
+        && s.pop1_w0 == 333u64
+        && s.pop1_w1 == 444u64
+}
+
+@verify.model_check(
+    name = "keel_shared_ring_rel_acq_safe",
+    init = init_ring_weakmem_model,
+    events = ring_weakmem_safe_events,
+    invariants = [inv_ring_weakmem_no_stale_read, inv_ring_weakmem_cursor_bounds],
+    witnesses = [witness_ring_weakmem_reordered_drain_complete],
+    max_states = 8192
+)
+@verify.model_check(
+    name = "keel_shared_ring_rel_acq_fault_relaxed",
+    baseline = keel_shared_ring_rel_acq_safe,
+    fault_action = FaultProdPublishTailRelaxed,
+    init = init_ring_weakmem_model,
+    events = ring_weakmem_fault_events,
+    invariants = [inv_ring_weakmem_no_stale_read, inv_ring_weakmem_cursor_bounds],
+    expect_violation = "inv_ring_weakmem_no_stale_read",
+    max_states = 8192
+)
+impl StateMachine for RingWeakMemState {
+    type Event = RingWeakMemEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev RingWeakMemEvent) Result[RingWeakMemState, ModelReject] {
+        match ev {
+            RingWeakMemEvent.ProdWritePayloadW0 => {
+                if self.prod_step == 0 {
+                    Ok(RingWeakMemState { ..self, prod_step = 1, sb15_w0 = true })
+                } else if self.prod_step == 3 {
+                    Ok(RingWeakMemState { ..self, prod_step = 4, sb0_w0 = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.ProdWritePayloadW1 => {
+                if self.prod_step == 1 {
+                    Ok(RingWeakMemState { ..self, prod_step = 2, sb15_w1 = true })
+                } else if self.prod_step == 4 {
+                    Ok(RingWeakMemState { ..self, prod_step = 5, sb0_w1 = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.ProdPublishTailRelease => {
+                // Production Release store (`atomic_store_release`): fence ensures prior payload
+                // stores in Core 0's store buffer MUST drain before `mem_tail` becomes visible.
+                if self.prod_step == 2 {
+                    Ok(RingWeakMemState { ..self, prod_step = 3, sb_tail0_pend = true, sb_tail0_rel = true })
+                } else if self.prod_step == 5 {
+                    Ok(RingWeakMemState { ..self, prod_step = 6, sb_tail1_pend = true, sb_tail1_rel = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.FaultProdPublishTailRelaxed => {
+                // Negative-control bug: producer uses Relaxed store (`sb_tail*_rel = false`),
+                // permitting ARM64/RV64 store-buffer reordering to expose `tail` before payload!
+                if self.prod_step == 2 {
+                    Ok(RingWeakMemState { ..self, prod_step = 3, sb_tail0_pend = true, sb_tail0_rel = false })
+                } else if self.prod_step == 5 {
+                    Ok(RingWeakMemState { ..self, prod_step = 6, sb_tail1_pend = true, sb_tail1_rel = false })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.MemDrainSlot15W0 => {
+                if self.sb15_w0 {
+                    Ok(RingWeakMemState { ..self, sb15_w0 = false, mem15_w0 = 111u64 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.MemDrainSlot15W1 => {
+                if self.sb15_w1 {
+                    let reordered = self.saw_w1_before_w0 || self.sb15_w0
+                    Ok(RingWeakMemState {
+                            ..self,
+                            sb15_w1 = false,
+                            mem15_w1 = 222u64,
+                            saw_w1_before_w0 = reordered,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.MemDrainSlot0W0 => {
+                if self.sb0_w0 {
+                    Ok(RingWeakMemState { ..self, sb0_w0 = false, mem0_w0 = 333u64 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.MemDrainSlot0W1 => {
+                if self.sb0_w1 {
+                    let reordered = self.saw_w1_before_w0 || self.sb0_w0
+                    Ok(RingWeakMemState {
+                            ..self,
+                            sb0_w1 = false,
+                            mem0_w1 = 444u64,
+                            saw_w1_before_w0 = reordered,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.MemDrainTail => {
+                // Hardware weak-memory coherence rule:
+                //   - Same-address CoWW preserves `tail0` before `tail1`.
+                //   - Release fence (`sb_tail*_rel == true`) blocks `MemDrainTail` until all prior
+                //     payload words (`w0`, `w1`) have drained to RAM; Relaxed (`false`) may overtake!
+                if self.sb_tail0_pend
+                    && (!self.sb_tail0_rel || (!self.sb15_w0 && !self.sb15_w1))
+                    && self.mem_tail < 0x100000001u64
+                {
+                    let next_t = kernel.ring_cursor_next(self.mem_tail)
+                    Ok(RingWeakMemState { ..self, sb_tail0_pend = false, mem_tail = next_t })
+                } else if !self.sb_tail0_pend
+                    && self.sb_tail1_pend
+                    && (!self.sb_tail1_rel || (!self.sb0_w0 && !self.sb0_w1))
+                    && self.mem_tail < 0x100000001u64
+                {
+                    let next_t = kernel.ring_cursor_next(self.mem_tail)
+                    Ok(RingWeakMemState { ..self, sb_tail1_pend = false, mem_tail = next_t })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.ConsLoadTailAcquire => {
+                // Consumer Acquire load (`atomic_load_acquire`) establishes happens-before edge
+                // with producer Release store, gating the subsequent payload read via `ring_pop_ready`.
+                if self.cons_stage == 0 && kernel.ring_pop_ready(self.head, self.mem_tail) {
+                    Ok(RingWeakMemState { ..self, cons_stage = 1 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            RingWeakMemEvent.ConsReadPayloadAndPop => {
+                if self.cons_stage == 1 && self.head < 0x100000001u64 {
+                    let slot = kernel.ring_ticket_slot(self.head)
+                    let got_w0 = if slot == 15 { self.mem15_w0 } else if slot == 0 { self.mem0_w0 } else { 0u64 }
+                    let got_w1 = if slot == 15 { self.mem15_w1 } else if slot == 0 { self.mem0_w1 } else { 0u64 }
+                    let next_h = kernel.ring_cursor_next(self.head)
+                    if self.popped_count == 0 {
+                        Ok(RingWeakMemState {
+                                ..self,
+                                head = next_h,
+                                cons_stage = 0,
+                                popped_count = 1,
+                                pop0_w0 = got_w0,
+                                pop0_w1 = got_w1,
+                        })
+                    } else {
+                        Ok(RingWeakMemState {
+                                ..self,
+                                head = next_h,
+                                cons_stage = 0,
+                                popped_count = 2,
+                                pop1_w0 = got_w0,
+                                pop1_w1 = got_w1,
+                        })
+                    }
                 } else {
                     Err(ModelReject.Disabled)
                 }

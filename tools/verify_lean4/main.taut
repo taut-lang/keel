@@ -26,20 +26,20 @@ import std.os.process
 import std.text
 import tools.common
 
-// P1-07 + Phase 3 Multi-Entry + Phase 4.1e: Independent expected obligation & theorem inventory floors
+// P1-07 + Phase 3 Multi-Entry + Phase 4.2: Independent expected obligation & theorem inventory floors
 // across ALL 4 Keel production entries (`kernel/boot`, `profiles/mcu32/boot`, `profiles/bare/boot`, `user/ksh`).
-const EXPECTED_OBLS_PER_TARGET Int = 232
-const EXPECTED_MIN_RV64_AUTO Int = 102
-const EXPECTED_MIN_A64_AUTO Int = 102
-const EXPECTED_MCU32_OBLS Int = 194
-const EXPECTED_MIN_MCU32_AUTO Int = 83
-const EXPECTED_BARE_OBLS Int = 85
-const EXPECTED_MIN_BARE_AUTO Int = 66
+const EXPECTED_OBLS_PER_TARGET Int = 233
+const EXPECTED_MIN_RV64_AUTO Int = 103
+const EXPECTED_MIN_A64_AUTO Int = 103
+const EXPECTED_MCU32_OBLS Int = 195
+const EXPECTED_MIN_MCU32_AUTO Int = 84
+const EXPECTED_BARE_OBLS Int = 86
+const EXPECTED_MIN_BARE_AUTO Int = 67
 const EXPECTED_KSH_OBLS Int = 2
 const EXPECTED_MIN_KSH_AUTO Int = 2
-const EXPECTED_MIN_METATHEORY_THMS Int = 324
+const EXPECTED_MIN_METATHEORY_THMS Int = 336
 const EXPECTED_MIN_MULTI_ENTRY_DISCHARGES Int = 132
-const EXPECTED_MIN_TOTAL_AUDITED Int = 710
+const EXPECTED_MIN_TOTAL_AUDITED Int = 725
 
 record ManifestObl {
     obligation_id Text
