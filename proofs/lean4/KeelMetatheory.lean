@@ -7470,3 +7470,456 @@ theorem keel_ring_r3_written_transition_refines_mpsc (st : RingMpscState)
         refine ⟨herr, hst, hlocks.1, hlocks.2, ?_⟩
         rw [hst]
         exact hw.2.1
+
+-- ============================================================================
+-- 23. Phase 3D.4 — SharedRing Concrete Arena Layout Disjointness (`kmem[632..704)`)
+--     & End-to-End Two-Ring `SYS_RING_SUBMIT` / `process_sq_to_cq_one` Refinement
+-- ============================================================================
+
+-- Concrete `.bss` KernelArena word-address layout disjointness directly over the live
+-- exported production helpers `ring_hdr_word`, `ring_payload0_word`, `ring_payload1_word`:
+--   (1) SQ (`632`) occupies `[632, 668)` and CQ (`668`) occupies `[668, 704)` — strictly disjoint;
+--   (2) Within any valid ring base (`632` or `668`), header `[0..4)`, payload0 `[0..16)`, and
+--       payload1 `[0..16)` are pairwise disjoint and injective;
+--   (3) All SharedRing words lie strictly inside `[632, 704) ⊂ [0, KMEM_MIN_WORDS)` and never
+--       overlap FrameAllocator `[0, 8)`, CSpace `[8, 264)`, TaskTable `[264, 392)`,
+--       EpTable `[392, 520)`, Telemetry/RamFS `[520, 552)`, or SchedCtx `[552, 632)`.
+theorem keel_ring_arena_layout_disjoint
+    (base base2 f f2 s s2 : Int)
+    (hbase : base = RING_SQ_OFF ∨ base = RING_CQ_OFF)
+    (hbase2 : base2 = RING_SQ_OFF ∨ base2 = RING_CQ_OFF)
+    (hf : 0 ≤ f ∧ f < 4) (hf2 : 0 ≤ f2 ∧ f2 < 4)
+    (hs : 0 ≤ s ∧ s < 16) (hs2 : 0 ≤ s2 ∧ s2 < 16) :
+    -- 1. Ring-local containment & global KernelArena bounds (`[632, 704) ⊂ [0, 1024)`)
+    (base ≤ ring_hdr_word base f ∧ ring_hdr_word base f < base + 36) ∧
+    (base ≤ ring_payload0_word base s ∧ ring_payload0_word base s < base + 36) ∧
+    (base ≤ ring_payload1_word base s ∧ ring_payload1_word base s < base + 36) ∧
+    (632 ≤ ring_hdr_word base f ∧ ring_hdr_word base f < 704 ∧ ring_hdr_word base f < KMEM_MIN_WORDS) ∧
+    (632 ≤ ring_payload0_word base s ∧ ring_payload0_word base s < 704) ∧
+    (632 ≤ ring_payload1_word base s ∧ ring_payload1_word base s < 704) ∧
+    -- 2. Intra-ring pairwise disjointness & injectivity
+    (ring_hdr_word base f ≠ ring_payload0_word base s) ∧
+    (ring_hdr_word base f ≠ ring_payload1_word base s) ∧
+    (ring_payload0_word base s ≠ ring_payload1_word base s) ∧
+    (ring_hdr_word base f = ring_hdr_word base f2 → f = f2) ∧
+    (ring_payload0_word base s = ring_payload0_word base s2 → s = s2) ∧
+    (ring_payload1_word base s = ring_payload1_word base s2 → s = s2) ∧
+    -- 3. SQ (`632`) vs CQ (`668`) cross-ring disjointness
+    (base ≠ base2 →
+      ring_hdr_word base f ≠ ring_hdr_word base2 f2 ∧
+      ring_hdr_word base f ≠ ring_payload0_word base2 s2 ∧
+      ring_hdr_word base f ≠ ring_payload1_word base2 s2 ∧
+      ring_payload0_word base s ≠ ring_payload0_word base2 s2 ∧
+      ring_payload0_word base s ≠ ring_payload1_word base2 s2 ∧
+      ring_payload1_word base s ≠ ring_payload1_word base2 s2) ∧
+    -- 4. Disjointness from all prior kernel tables (`[0, 632)`)
+    (∀ w : Int, 0 ≤ w → w < SCHED_CTX_TABLE_OFF + 80 →
+      w ≠ ring_hdr_word base f ∧ w ≠ ring_payload0_word base s ∧ w ≠ ring_payload1_word base s) := by
+  dsimp only [ring_hdr_word, ring_payload0_word, ring_payload1_word,
+    RING_SQ_OFF, RING_CQ_OFF, KMEM_MIN_WORDS, SCHED_CTX_TABLE_OFF] at hbase hbase2 ⊢
+  rcases hbase with rfl | rfl <;> rcases hbase2 with rfl | rfl <;>
+    refine ⟨by omega, by omega, by omega, by omega, by omega, by omega,
+            by omega, by omega, by omega, by omega, by omega, by omega,
+            ?_, ?_⟩
+  · intro hne; exfalso; exact hne rfl
+  · intro w _ hw; omega
+  · intro _; omega
+  · intro w _ hw; omega
+  · intro _; omega
+  · intro w _ hw; omega
+  · intro hne; exfalso; exact hne rfl
+  · intro w _ hw; omega
+
+-- Concrete two-ring `SharedRingArena.process_sq_to_cq_one` transition:
+-- reads SQ head `(tag, arg)`, pushes `(tag, tautBxor arg 0x5A5A)` to CQ FIRST, and pops SQ
+-- ONLY if CQ push succeeded (`KernelErr.Ok`), guaranteeing zero message loss on CQ backpressure.
+def ringProcessSqToCqStep (sq cq : RingSeqState) :
+    RingSeqState × RingSeqState × KernelErr :=
+  if ring_can_pop sq.head sq.tail = true then
+    let slot := ring_slot_raw sq.head
+    let entry := sq.slots slot
+    let (cq', _, pushErr) := ringSeqStep cq (RingSeqOp.push entry.1 (tautBxor entry.2 23130))
+    if pushErr = KernelErr.Ok then
+      let (sq', _, popErr) := ringSeqStep sq RingSeqOp.pop
+      (sq', cq', popErr)
+    else
+      (sq, cq', pushErr)
+  else
+    (sq, cq, KernelErr.RingEmpty)
+
+-- Abstract two-ring `process_sq_to_cq_one` specification over `(qsq, qcq)`.
+def twoRingProcessSpec (qsq qcq : List (Int × Int)) :
+    List (Int × Int) × List (Int × Int) × KernelErr :=
+  match qsq with
+  | [] => ([], qcq, KernelErr.RingEmpty)
+  | (tag, arg) :: rest =>
+      if qcq.length < 16 then
+        (rest, qcq ++ [(tag, tautBxor arg 23130)], KernelErr.Ok)
+      else
+        ((tag, arg) :: rest, qcq, KernelErr.RingFull)
+
+-- Concrete two-ring `SYS_RING_SUBMIT` syscall transition (`kernel/trap.taut`):
+-- pushes `(tag, arg)` into SQ, runs `process_sq_to_cq_one` iff SQ push returned `Ok`,
+-- and returns `ring_submit_classify push_err proc_err`.
+def ringSubmitSysStep (sq cq : RingSeqState) (tag arg : Int) :
+    RingSeqState × RingSeqState × KernelErr :=
+  let (sq1, _, pushErr) := ringSeqStep sq (RingSeqOp.push tag arg)
+  if pushErr = KernelErr.Ok then
+    let (sq2, cq2, procErr) := ringProcessSqToCqStep sq1 cq
+    (sq2, cq2, ring_submit_classify pushErr procErr)
+  else
+    (sq1, cq, ring_submit_classify pushErr KernelErr.Ok)
+
+-- Abstract two-ring `SYS_RING_SUBMIT` specification over `(qsq, qcq)`.
+def twoRingSubmitSpec (qsq qcq : List (Int × Int)) (tag arg : Int) :
+    List (Int × Int) × List (Int × Int) × KernelErr :=
+  if qsq.length < 16 then
+    let qsq1 := qsq ++ [(tag, arg)]
+    let (qsq2, qcq2, procErr) := twoRingProcessSpec qsq1 qcq
+    (qsq2, qcq2, ring_submit_classify KernelErr.Ok procErr)
+  else
+    (qsq, qcq, KernelErr.RingFull)
+
+inductive TwoRingSysOp where
+  | submit (tag arg : Int)
+  | complete
+
+def twoRingSysStep (sq cq : RingSeqState) (op : TwoRingSysOp) :
+    RingSeqState × RingSeqState × Option (Int × Int) × KernelErr :=
+  match op with
+  | TwoRingSysOp.submit tag arg =>
+      let (sq', cq', err) := ringSubmitSysStep sq cq tag arg
+      (sq', cq', none, err)
+  | TwoRingSysOp.complete =>
+      let (cq', valOpt, err) := ringSeqStep cq RingSeqOp.pop
+      (sq, cq', valOpt, err)
+
+def twoRingSysSpecStep (qsq qcq : List (Int × Int)) (op : TwoRingSysOp) :
+    List (Int × Int) × List (Int × Int) × Option (Int × Int) × KernelErr :=
+  match op with
+  | TwoRingSysOp.submit tag arg =>
+      let (qsq', qcq', err) := twoRingSubmitSpec qsq qcq tag arg
+      (qsq', qcq', none, err)
+  | TwoRingSysOp.complete =>
+      let (qcq', valOpt, err) := fifoSpecStep qcq RingSeqOp.pop
+      (qsq, qcq', valOpt, err)
+
+def twoRingSysRun (sq cq : RingSeqState) :
+    List TwoRingSysOp → RingSeqState × RingSeqState × List (Option (Int × Int) × KernelErr)
+  | [] => (sq, cq, [])
+  | op :: rest =>
+      let (sq1, cq1, out1) := twoRingSysStep sq cq op
+      let (sqF, cqF, outs) := twoRingSysRun sq1 cq1 rest
+      (sqF, cqF, out1 :: outs)
+
+def twoRingSysSpecRun (qsq qcq : List (Int × Int)) :
+    List TwoRingSysOp → List (Int × Int) × List (Int × Int) × List (Option (Int × Int) × KernelErr)
+  | [] => (qsq, qcq, [])
+  | op :: rest =>
+      let (qsq1, qcq1, out1) := twoRingSysSpecStep qsq qcq op
+      let (qsqF, qcqF, outs) := twoRingSysSpecRun qsq1 qcq1 rest
+      (qsqF, qcqF, out1 :: outs)
+
+-- End-to-End Lossless `process_sq_to_cq_one` Refinement:
+--   - Exact refinement of BOTH SQ and CQ against `twoRingProcessSpec`;
+--   - Zero message loss when CQ is full (`cq' = cq ∧ sq' = sq`);
+--   - Exact total message conservation (`qsq'.length + qcq'.length = qsq.length + qcq.length`).
+theorem keel_ring_process_sq_to_cq_refines
+    (sq cq : RingSeqState) (qsq qcq : List (Int × Int))
+    (hsq : RingRefines sq qsq) (hcq : RingRefines cq qcq) :
+    let (sq', cq', err) := ringProcessSqToCqStep sq cq
+    let (qsq', qcq', specErr) := twoRingProcessSpec qsq qcq
+    RingRefines sq' qsq' ∧
+    RingRefines cq' qcq' ∧
+    err = specErr ∧
+    qsq'.length + qcq'.length = qsq.length + qcq.length ∧
+    (qcq.length = 16 → sq' = sq ∧ cq' = cq) := by
+  have hsq_pop := keel_ring_seq_step_refines sq qsq RingSeqOp.pop hsq
+  cases qsq with
+  | nil =>
+      have hcnt0 : ring_count_raw sq.head sq.tail = 0 := by simpa using hsq.2.2.2.2.2.1
+      have hnotpop : ring_can_pop sq.head sq.tail = false := by
+        dsimp only [ring_can_pop]
+        rw [hcnt0]; simp
+      dsimp only [ringProcessSqToCqStep, twoRingProcessSpec]
+      simp only [hnotpop, Bool.false_eq_true, ite_false]
+      exact ⟨hsq, hcq, trivial, trivial, fun _ => ⟨trivial, trivial⟩⟩
+  | cons hd rest =>
+      cases hd with
+      | mk tag arg =>
+          have hsq_len := hsq.2.2.2.2.2.1
+          simp only [List.length_cons] at hsq_len
+          have hsq_hhm := hsq.2.1
+          have hsq_htm := hsq.2.2.2.1
+          have hsq_val := (keel_ring_state_valid_sound sq.head sq.tail).mp hsq.2.2.2.2.1
+          have hpop_ok : ring_can_pop sq.head sq.tail = true := by
+            dsimp only [ring_can_pop]
+            simp only [Bool.and_eq_true, decide_eq_true_eq]
+            exact ⟨⟨⟨hsq_hhm, hsq_htm⟩, by omega⟩, by omega⟩
+          have hhead0 : sq.slots (ring_slot_raw sq.head) = (tag, arg) := by
+            have h0 := hsq.2.2.2.2.2.2 0 (by simp)
+            have hmod0 : (sq.head + ((0 : Nat) : Int)) % RING_POS_MOD = sq.head := by
+              have hhh0 := hsq.1
+              dsimp only [RING_POS_MOD, RING_POS_MAX] at hsq_hhm ⊢
+              omega
+            rw [hmod0] at h0
+            simpa using h0
+          have hcq_push := keel_ring_seq_step_refines cq qcq
+            (RingSeqOp.push tag (tautBxor arg 23130)) hcq
+          dsimp only [ringProcessSqToCqStep, twoRingProcessSpec]
+          simp only [hpop_ok, ite_true, hhead0]
+          by_cases hcq_lt : qcq.length < 16
+          · dsimp only [fifoSpecStep] at hcq_push
+            simp only [hcq_lt, ite_true] at hcq_push ⊢
+            cases hcp : ringSeqStep cq (RingSeqOp.push tag (tautBxor arg 23130)) with
+            | mk cq1 cres =>
+              cases cres with
+              | mk cval cerr =>
+                rw [hcp] at hcq_push
+                dsimp only at hcq_push
+                have hc_err : cerr = KernelErr.Ok := (Prod.mk.inj hcq_push.2).2
+                subst hc_err
+                simp only [ite_true]
+                dsimp only [fifoSpecStep] at hsq_pop
+                cases hsp : ringSeqStep sq RingSeqOp.pop with
+                | mk sq1 sres =>
+                  cases sres with
+                  | mk sval serr =>
+                    rw [hsp] at hsq_pop
+                    dsimp only at hsq_pop
+                    have hs_err : serr = KernelErr.Ok := (Prod.mk.inj hsq_pop.2).2
+                    refine ⟨hsq_pop.1, hcq_push.1, hs_err, ?_, fun h16 => by omega⟩
+                    simp only [List.length_cons, List.length_append, List.length_nil]
+                    omega
+          · dsimp only [fifoSpecStep] at hcq_push
+            simp only [hcq_lt, ite_false] at hcq_push ⊢
+            have hcq_val := (keel_ring_state_valid_sound cq.head cq.tail).mp hcq.2.2.2.2.1
+            have hcq_len := hcq.2.2.2.2.2.1
+            have hcq_eq16 : ring_count_raw cq.head cq.tail = 16 := by omega
+            have hcp_full := keel_ring_seq_push_full_preserves_state cq tag (tautBxor arg 23130) hcq_eq16
+            rw [hcp_full]
+            simp only [reduceCtorEq, ite_false]
+            exact ⟨hsq, hcq, trivial, trivial, fun _ => ⟨trivial, trivial⟩⟩
+
+-- End-to-End Two-Ring `SYS_RING_SUBMIT` Refinement & Observational Sufficiency:
+--   - Refines BOTH concrete SQ & CQ rings against `twoRingSubmitSpec`;
+--   - Proves exact tripartite outcome characterization (`Ok`, `RingEnqueuedCqFull`, `RingFull`);
+--   - Guarantees exact message conservation (zero drops, zero duplicates) across ALL outcomes!
+theorem keel_ring_submit_two_ring_refines
+    (sq cq : RingSeqState) (qsq qcq : List (Int × Int)) (tag arg : Int)
+    (hsq : RingRefines sq qsq) (hcq : RingRefines cq qcq) :
+    let (sq', cq', err) := ringSubmitSysStep sq cq tag arg
+    let (qsq', qcq', specErr) := twoRingSubmitSpec qsq qcq tag arg
+    RingRefines sq' qsq' ∧
+    RingRefines cq' qcq' ∧
+    err = specErr ∧
+    (err = KernelErr.Ok ↔ qsq.length < 16 ∧ qcq.length < 16) ∧
+    (err = KernelErr.RingEnqueuedCqFull ↔ qsq.length < 16 ∧ qcq.length = 16) ∧
+    (err = KernelErr.RingFull ↔ qsq.length = 16) ∧
+    (err = KernelErr.RingEnqueuedCqFull → qsq' = qsq ++ [(tag, arg)] ∧ cq' = cq) ∧
+    (err = KernelErr.RingFull → sq' = sq ∧ cq' = cq) ∧
+    (qsq'.length + qcq'.length =
+      qsq.length + qcq.length + (if err = KernelErr.RingFull then 0 else 1)) := by
+  have hsq_val := (keel_ring_state_valid_sound sq.head sq.tail).mp hsq.2.2.2.2.1
+  have hsq_len := hsq.2.2.2.2.2.1
+  have hcq_val := (keel_ring_state_valid_sound cq.head cq.tail).mp hcq.2.2.2.2.1
+  have hcq_len := hcq.2.2.2.2.2.1
+  have hsq_le : qsq.length ≤ 16 := by omega
+  have hcq_le : qcq.length ≤ 16 := by omega
+  have hpush := keel_ring_seq_step_refines sq qsq (RingSeqOp.push tag arg) hsq
+  dsimp only [ringSubmitSysStep, twoRingSubmitSpec]
+  by_cases hsq_lt : qsq.length < 16
+  · dsimp only [fifoSpecStep] at hpush
+    simp only [hsq_lt, ite_true] at hpush ⊢
+    cases hsp : ringSeqStep sq (RingSeqOp.push tag arg) with
+    | mk sq1 sres =>
+      cases sres with
+      | mk sval serr =>
+        rw [hsp] at hpush
+        dsimp only at hpush
+        have hs_ok : serr = KernelErr.Ok := (Prod.mk.inj hpush.2).2
+        subst hs_ok
+        simp only [ite_true]
+        have hproc := keel_ring_process_sq_to_cq_refines sq1 cq (qsq ++ [(tag, arg)]) qcq hpush.1 hcq
+        cases hpr : ringProcessSqToCqStep sq1 cq with
+        | mk sq2 pres =>
+          cases pres with
+          | mk cq2 perr =>
+            rw [hpr] at hproc
+            cases hps : twoRingProcessSpec (qsq ++ [(tag, arg)]) qcq with
+            | mk qsq2 psres =>
+              cases psres with
+              | mk qcq2 pserr =>
+                rw [hps] at hproc
+                dsimp only at hproc ⊢
+                have hperr_eq : perr = pserr := hproc.2.2.1
+                subst hperr_eq
+                have hnonempty : qsq ++ [(tag, arg)] ≠ [] := by simp
+                -- Determine `pserr` from `qcq.length < 16` vs `qcq.length = 16`
+                have hcons : ∃ x rest, qsq ++ [(tag, arg)] = x :: rest := by
+                  cases hq : qsq ++ [(tag, arg)] with
+                  | nil => exact absurd hq hnonempty
+                  | cons x rest => exact ⟨x, rest, rfl⟩
+                rcases hcons with ⟨⟨t0, a0⟩, rest, hqeq⟩
+                by_cases hcq_lt : qcq.length < 16
+                · have hps_eval : twoRingProcessSpec (qsq ++ [(tag, arg)]) qcq =
+                      (rest, qcq ++ [(t0, tautBxor a0 23130)], KernelErr.Ok) := by
+                    rw [hqeq]; dsimp only [twoRingProcessSpec]; simp [hcq_lt]
+                  rw [hps_eval] at hps
+                  have hp1 := Prod.mk.inj hps
+                  have hp2 := Prod.mk.inj hp1.2
+                  have hpeq : perr = KernelErr.Ok := hp2.2.symm
+                  subst hpeq
+                  have hcls : ring_submit_classify KernelErr.Ok KernelErr.Ok = KernelErr.Ok := by decide
+                  rw [hcls]
+                  have hlen_tot : qsq2.length + qcq2.length = qsq.length + qcq.length + 1 := by
+                    have hl := hproc.2.2.2.1
+                    simp only [List.length_append, List.length_singleton] at hl
+                    omega
+                  refine ⟨hproc.1, hproc.2.1, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                  · exact ⟨fun _ => ⟨trivial, hcq_lt⟩, fun _ => rfl⟩
+                  · constructor
+                    · intro h; cases h
+                    · intro h; omega
+                  · constructor
+                    · intro h; cases h
+                    · intro h; omega
+                  · intro h; cases h
+                  · intro h; cases h
+                  · simp [hlen_tot]
+                · have hcq_eq16 : qcq.length = 16 := by omega
+                  have hps_eval : twoRingProcessSpec (qsq ++ [(tag, arg)]) qcq =
+                      (qsq ++ [(tag, arg)], qcq, KernelErr.RingFull) := by
+                    rw [hqeq]; dsimp only [twoRingProcessSpec]; simp [hcq_lt]
+                  rw [hps_eval] at hps
+                  have hp1 := Prod.mk.inj hps
+                  have hp2 := Prod.mk.inj hp1.2
+                  have hqsq2 : qsq2 = qsq ++ [(tag, arg)] := hp1.1.symm
+                  have hpeq : perr = KernelErr.RingFull := hp2.2.symm
+                  subst hpeq
+                  have hcls : ring_submit_classify KernelErr.Ok KernelErr.RingFull =
+                      KernelErr.RingEnqueuedCqFull := by decide
+                  rw [hcls]
+                  have hlen_tot : qsq2.length + qcq2.length = qsq.length + qcq.length + 1 := by
+                    have hl := hproc.2.2.2.1
+                    simp only [List.length_append, List.length_singleton] at hl
+                    omega
+                  refine ⟨hproc.1, hproc.2.1, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                  · constructor
+                    · intro h; cases h
+                    · intro h; omega
+                  · exact ⟨fun _ => ⟨trivial, hcq_eq16⟩, fun _ => rfl⟩
+                  · constructor
+                    · intro h; cases h
+                    · intro h; omega
+                  · intro _; exact ⟨hqsq2, (hproc.2.2.2.2 hcq_eq16).2⟩
+                  · intro h; cases h
+                  · simp [hlen_tot]
+  · have hsq_eq16 : qsq.length = 16 := by omega
+    have hsq_full : ring_count_raw sq.head sq.tail = 16 := by omega
+    have hsp_full := keel_ring_seq_push_full_preserves_state sq tag arg hsq_full
+    simp only [hsq_lt, ite_false]
+    rw [hsp_full]
+    have hcls : ring_submit_classify KernelErr.RingFull KernelErr.Ok = KernelErr.RingFull := by decide
+    simp only [reduceCtorEq, ite_false, hcls]
+    refine ⟨hsq, hcq, trivial, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · constructor
+      · intro h; cases h
+      · intro h; exact False.elim h.1
+    · constructor
+      · intro h; cases h
+      · intro h; exact False.elim h.1
+    · exact ⟨fun _ => hsq_eq16, fun _ => trivial⟩
+    · intro h; cases h
+    · intro _; exact ⟨trivial, trivial⟩
+    · simp
+
+-- Empty-SQ Fast-Path Corollary: when SQ is empty and CQ has room (`qcq.length < 16`),
+-- `SYS_RING_SUBMIT(tag, arg)` returns `Ok`, leaves SQ empty, and appends `(tag, arg ^ 0x5A5A)` to CQ.
+theorem keel_ring_submit_empty_sq_roundtrip
+    (sq cq : RingSeqState) (qcq : List (Int × Int)) (tag arg : Int)
+    (hsq : RingRefines sq []) (hcq : RingRefines cq qcq) (hlt : qcq.length < 16) :
+    let (sq', cq', err) := ringSubmitSysStep sq cq tag arg
+    RingRefines sq' [] ∧
+    RingRefines cq' (qcq ++ [(tag, tautBxor arg 23130)]) ∧
+    err = KernelErr.Ok := by
+  have href := keel_ring_submit_two_ring_refines sq cq [] qcq tag arg hsq hcq
+  dsimp only [twoRingSubmitSpec, twoRingProcessSpec] at href
+  have hcls : ring_submit_classify KernelErr.Ok KernelErr.Ok = KernelErr.Ok := by decide
+  simp only [List.length_nil, List.nil_append, hlt, ite_true, hcls] at href
+  exact ⟨href.1, href.2.1, href.2.2.1⟩
+
+-- Inductive Two-Ring Syscall Trace Refinement: across ANY arbitrary interleaved trace of
+-- `SYS_RING_SUBMIT` and `SYS_RING_COMPLETE`, concrete `(sq, cq)` rings stay refined to
+-- `(qsq, qcq)`, bounded `≤ 16` each, and emit byte-for-byte identical completion payloads & error codes!
+theorem keel_ring_two_ring_trace_refines
+    (sq cq : RingSeqState) (qsq qcq : List (Int × Int)) (ops : List TwoRingSysOp)
+    (hsq : RingRefines sq qsq) (hcq : RingRefines cq qcq) :
+    let (sqF, cqF, outs) := twoRingSysRun sq cq ops
+    let (qsqF, qcqF, specOuts) := twoRingSysSpecRun qsq qcq ops
+    RingRefines sqF qsqF ∧
+    RingRefines cqF qcqF ∧
+    outs = specOuts := by
+  induction ops generalizing sq cq qsq qcq with
+  | nil =>
+      exact ⟨hsq, hcq, rfl⟩
+  | cons op rest ih =>
+      dsimp only [twoRingSysRun, twoRingSysSpecRun]
+      cases op with
+      | submit tag arg =>
+          dsimp only [twoRingSysStep, twoRingSysSpecStep]
+          have hsub := keel_ring_submit_two_ring_refines sq cq qsq qcq tag arg hsq hcq
+          cases hr : ringSubmitSysStep sq cq tag arg with
+          | mk sq1 r1 =>
+            cases r1 with
+            | mk cq1 err1 =>
+              rw [hr] at hsub
+              cases hs : twoRingSubmitSpec qsq qcq tag arg with
+              | mk qsq1 s1 =>
+                cases s1 with
+                | mk qcq1 serr1 =>
+                  rw [hs] at hsub
+                  dsimp only at hsub ⊢
+                  have hrec := ih sq1 cq1 qsq1 qcq1 hsub.1 hsub.2.1
+                  cases hrr : twoRingSysRun sq1 cq1 rest with
+                  | mk sqF rf =>
+                    cases rf with
+                    | mk cqF outs =>
+                      rw [hrr] at hrec
+                      cases hsr : twoRingSysSpecRun qsq1 qcq1 rest with
+                      | mk qsqF sf =>
+                        cases sf with
+                        | mk qcqF souts =>
+                          rw [hsr] at hrec
+                          dsimp only at hrec ⊢
+                          refine ⟨hrec.1, hrec.2.1, ?_⟩
+                          rw [hsub.2.2.1, hrec.2.2]
+      | complete =>
+          dsimp only [twoRingSysStep, twoRingSysSpecStep]
+          have hpop := keel_ring_seq_step_refines cq qcq RingSeqOp.pop hcq
+          cases hr : ringSeqStep cq RingSeqOp.pop with
+          | mk cq1 r1 =>
+            cases r1 with
+            | mk val1 err1 =>
+              rw [hr] at hpop
+              cases hs : fifoSpecStep qcq RingSeqOp.pop with
+              | mk qcq1 s1 =>
+                cases s1 with
+                | mk sval1 serr1 =>
+                  rw [hs] at hpop
+                  dsimp only at hpop ⊢
+                  have hrec := ih sq cq1 qsq qcq1 hsq hpop.1
+                  cases hrr : twoRingSysRun sq cq1 rest with
+                  | mk sqF rf =>
+                    cases rf with
+                    | mk cqF outs =>
+                      rw [hrr] at hrec
+                      cases hsr : twoRingSysSpecRun qsq qcq1 rest with
+                      | mk qsqF sf =>
+                        cases sf with
+                        | mk qcqF souts =>
+                          rw [hsr] at hrec
+                          dsimp only at hrec ⊢
+                          refine ⟨hrec.1, hrec.2.1, ?_⟩
+                          have hp := Prod.mk.inj hpop.2
+                          rw [hp.1, hp.2, hrec.2.2]

@@ -284,9 +284,15 @@ fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
     assert arena.sched_refill(s2, 500u32).tag() == core.KernelErr.Ok.tag()
     assert arena.sched_derive(s2, s3, 80u32, 1000u32).tag() == core.KernelErr.Ok.tag()
 
-    assert arena.ring_init_at(0, 0u32).tag() == core.KernelErr.InvalidSlot.tag()
-    assert arena.ring_push(0, 1u32, 2u32).tag() == core.KernelErr.InvalidSlot.tag()
-    assert arena.ring_pop(0).tag() == core.KernelErr.InvalidSlot.tag()
+    // Refined zero-cost `McuRingBase` rejects invalid offsets at the untrusted boundary via `try_from`,
+    // eliminating all 5 redundant runtime `mcu_ring_ok` checks inside `Mcu32Arena.ring_*`!
+    assert mcu32.McuRingBase.try_from(0).is_none()
+    assert mcu32.McuRingBase.try_from(35).is_none()
+    assert mcu32.McuRingBase.try_from(36).is_some()
+    assert mcu32.McuRingBase.try_from(72).is_some()
+    assert mcu32.McuRingBase.try_from(73).is_none()
+    assert mcu32.McuRingBase.sq().raw() == mcu32.MCU32_SQ_OFF
+    assert mcu32.McuRingBase.cq().raw() == mcu32.MCU32_CQ_OFF
 
     free_buf(arena_raw)
 

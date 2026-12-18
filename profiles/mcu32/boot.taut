@@ -70,6 +70,23 @@ pub type McuCapSlot = UInt32 where self < 4u32
 @derive(Eq, Ord)
 pub type McuSchedId = UInt32 where self < 4u32
 
+// Refined zero-cost nominal MCU32 SharedRing base (`SQ = 36`, `CQ = 72`, `D-54` + `D-64`):
+// eliminates all 5 redundant runtime `mcu_ring_ok` guards while auto-synthesizing `try_from`.
+@derive(Eq, Ord)
+pub type McuRingBase = Int where self == 36 || self == 72
+
+impl McuRingBase {
+    @mem.no_heap
+    pub pure fn sq() McuRingBase {
+        McuRingBase.from(MCU32_SQ_OFF)
+    }
+
+    @mem.no_heap
+    pub pure fn cq() McuRingBase {
+        McuRingBase.from(MCU32_CQ_OFF)
+    }
+}
+
 // ============================================================================
 // Compact Target-Specialized MMIO UART Writer (target-width `USize`, 0 heap)
 //   - riscv32: QEMU `virt` NS16550A @ 0x1000_0000 (THR +0, LSR +5 bit 5 THRE)
@@ -78,6 +95,7 @@ pub type McuSchedId = UInt32 where self < 4u32
 // ============================================================================
 
 @target(os = "freestanding", arch = "riscv32")
+@inline(never)
 @mem.no_heap
 fn mcu_putc(uart_base USize, b UInt8) {
     if uart_base == 0usize {
@@ -101,6 +119,7 @@ fn mcu_putc(uart_base USize, b UInt8) {
 }
 
 @target(os = "freestanding", not(arch = "riscv32"))
+@inline(never)
 @mem.no_heap
 fn mcu_putc(uart_base USize, b UInt8) {
     if uart_base == 0usize {
@@ -130,6 +149,7 @@ fn mcu_putc(uart_base USize, b UInt8) {
     discard b
 }
 
+@inline(never)
 @mem.no_heap
 fn mcu_puts(uart_base USize, s Ptr[UInt8]) {
     let base = s.as(USize)
@@ -150,12 +170,14 @@ fn mcu_puts(uart_base USize, s Ptr[UInt8]) {
     }
 }
 
+@inline(never)
 @mem.no_heap
 fn mcu_tag(uart_base USize, msg Ptr[UInt8]) {
     mcu_puts(uart_base, c"[KEEL-MCU32] ")
     mcu_puts(uart_base, msg)
 }
 
+@inline(never)
 @mem.no_heap
 fn mcu_fail(uart_base USize, label Ptr[UInt8]) {
     mcu_tag(uart_base, c"FAIL ")
@@ -310,8 +332,27 @@ pure fn mcu_sched_word(id McuSchedId, field Int) Int
 }
 
 @mem.no_heap
-pure fn mcu_ring_ok(off Int) Bool {
-    off == MCU32_SQ_OFF || off == MCU32_CQ_OFF
+pure fn mcu_ring_hdr_word(ring_off McuRingBase, field Int) Int
+    requires field >= 0 && field < 4
+    ensures result >= 36 && result < 108
+{
+    ring_off.raw() + field
+}
+
+@mem.no_heap
+pure fn mcu_ring_payload0_word(ring_off McuRingBase, slot Int) Int
+    requires slot >= 0 && slot < 16
+    ensures result >= 36 && result < 108
+{
+    ring_off.raw() + 4 + slot
+}
+
+@mem.no_heap
+pure fn mcu_ring_payload1_word(ring_off McuRingBase, slot Int) Int
+    requires slot >= 0 && slot < 16
+    ensures result >= 36 && result < 108
+{
+    ring_off.raw() + 20 + slot
 }
 
 impl Mcu32Arena {
@@ -443,76 +484,61 @@ impl Mcu32Arena {
     }
 
     @mem.no_heap
-    pub fn ring_init_at(self, off Int, start_pos UInt32) KernelErr {
-        if !mcu_ring_ok(off) {
-            return KernelErr.InvalidSlot
-        }
-        self.store(off, start_pos)
-        self.store(off + 1, start_pos)
-        self.store(off + 2, 1u32)
-        self.store(off + 3, start_pos)
+    pub fn ring_init_at(self, off McuRingBase, start_pos UInt32) KernelErr {
+        self.store(mcu_ring_hdr_word(off, 0), start_pos)
+        self.store(mcu_ring_hdr_word(off, 1), start_pos)
+        self.store(mcu_ring_hdr_word(off, 2), 1u32)
+        self.store(mcu_ring_hdr_word(off, 3), start_pos)
         KernelErr.Ok
     }
 
     @mem.no_heap
-    pub fn ring_len(self, off Int) UInt32 {
-        if !mcu_ring_ok(off) {
-            return 0u32
-        }
-        let h = self.load(off).as(UInt64)
-        let t = self.load(off + 1).as(UInt64)
+    pub fn ring_len(self, off McuRingBase) UInt32 {
+        let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
+        let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         ring_count_raw(h, t).wrapping_as(UInt32)
     }
 
     @mem.no_heap
-    pub fn ring_push(self, off Int, w0 UInt32, w1 UInt32) KernelErr {
-        if !mcu_ring_ok(off) {
-            return KernelErr.InvalidSlot
-        }
-        let h = self.load(off).as(UInt64)
-        let t = self.load(off + 1).as(UInt64)
+    pub fn ring_push(self, off McuRingBase, w0 UInt32, w1 UInt32) KernelErr {
+        let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
+        let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         if !ring_can_push(h, t) {
             return KernelErr.RingFull
         }
         let slot = ring_slot_raw(t).as(Int)
-        self.store(off + 4 + slot, w0)
-        self.store(off + 20 + slot, w1)
+        self.store(mcu_ring_payload0_word(off, slot), w0)
+        self.store(mcu_ring_payload1_word(off, slot), w1)
         let nt = ring_next_pos(t).wrapping_as(UInt32)
-        self.store(off + 1, nt)
-        self.store(off + 3, nt)
+        self.store(mcu_ring_hdr_word(off, 1), nt)
+        self.store(mcu_ring_hdr_word(off, 3), nt)
         KernelErr.Ok
     }
 
     @mem.no_heap
-    pub fn ring_peek(self, off Int, which Int) UInt32 {
-        if !mcu_ring_ok(off) {
-            return 0u32
-        }
-        let h = self.load(off).as(UInt64)
-        let t = self.load(off + 1).as(UInt64)
+    pub fn ring_peek(self, off McuRingBase, which Int) UInt32 {
+        let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
+        let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         if !ring_can_pop(h, t) {
             return 0u32
         }
         let slot = ring_slot_raw(h).as(Int)
         if which == 0 {
-            self.load(off + 4 + slot)
+            self.load(mcu_ring_payload0_word(off, slot))
         } else {
-            self.load(off + 20 + slot)
+            self.load(mcu_ring_payload1_word(off, slot))
         }
     }
 
     @mem.no_heap
-    pub fn ring_pop(self, off Int) KernelErr {
-        if !mcu_ring_ok(off) {
-            return KernelErr.InvalidSlot
-        }
-        let h = self.load(off).as(UInt64)
-        let t = self.load(off + 1).as(UInt64)
+    pub fn ring_pop(self, off McuRingBase) KernelErr {
+        let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
+        let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         if !ring_can_pop(h, t) {
             return KernelErr.RingEmpty
         }
         let nh = ring_next_pos(h).wrapping_as(UInt32)
-        self.store(off, nh)
+        self.store(mcu_ring_hdr_word(off, 0), nh)
         KernelErr.Ok
     }
 }
@@ -593,10 +619,12 @@ fn mcu32_test_sched(arena Mcu32Arena) UInt32 {
 
 @mem.no_heap
 fn mcu32_test_ring(arena Mcu32Arena) UInt32 {
-    if arena.ring_init_at(MCU32_SQ_OFF, 0xFFFFFFFCu32) != KernelErr.Ok {
+    let sq = McuRingBase.sq()
+    let cq = McuRingBase.cq()
+    if arena.ring_init_at(sq, 0xFFFFFFFCu32) != KernelErr.Ok {
         return 30u32
     }
-    if arena.ring_pop(MCU32_SQ_OFF) != KernelErr.RingEmpty {
+    if arena.ring_pop(sq) != KernelErr.RingEmpty {
         return 31u32
     }
     var i UInt32 = 0u32
@@ -604,13 +632,13 @@ fn mcu32_test_ring(arena Mcu32Arena) UInt32 {
         invariant i <= 16u32
         decreases 16 - i.as(Int)
     {
-        if arena.ring_push(MCU32_SQ_OFF, i + 100u32, i * 7u32) != KernelErr.Ok {
+        if arena.ring_push(sq, i + 100u32, i * 7u32) != KernelErr.Ok {
             return 32u32
         }
         i = i + 1u32
     }
-    if arena.ring_len(MCU32_SQ_OFF) != 16u32
-        || arena.ring_push(MCU32_SQ_OFF, 999u32, 999u32) != KernelErr.RingFull
+    if arena.ring_len(sq) != 16u32
+        || arena.ring_push(sq, 999u32, 999u32) != KernelErr.RingFull
     {
         return 33u32
     }
@@ -619,19 +647,19 @@ fn mcu32_test_ring(arena Mcu32Arena) UInt32 {
         invariant j <= 16u32
         decreases 16 - j.as(Int)
     {
-        if arena.ring_peek(MCU32_SQ_OFF, 0) != (j + 100u32)
-            || arena.ring_peek(MCU32_SQ_OFF, 1) != (j * 7u32)
-            || arena.ring_pop(MCU32_SQ_OFF) != KernelErr.Ok
+        if arena.ring_peek(sq, 0) != (j + 100u32)
+            || arena.ring_peek(sq, 1) != (j * 7u32)
+            || arena.ring_pop(sq) != KernelErr.Ok
         {
             return 34u32
         }
         j = j + 1u32
     }
-    if arena.ring_len(MCU32_SQ_OFF) != 0u32
-        || arena.ring_init_at(MCU32_CQ_OFF, 0u32) != KernelErr.Ok
-        || arena.ring_push(MCU32_CQ_OFF, 0x4B33u32, 0x1234u32 ^ 0x5A5Au32) != KernelErr.Ok
-        || arena.ring_peek(MCU32_CQ_OFF, 1) != 0x486Eu32
-        || arena.ring_pop(MCU32_CQ_OFF) != KernelErr.Ok
+    if arena.ring_len(sq) != 0u32
+        || arena.ring_init_at(cq, 0u32) != KernelErr.Ok
+        || arena.ring_push(cq, 0x4B33u32, 0x1234u32 ^ 0x5A5Au32) != KernelErr.Ok
+        || arena.ring_peek(cq, 1) != 0x486Eu32
+        || arena.ring_pop(cq) != KernelErr.Ok
     {
         return 35u32
     }

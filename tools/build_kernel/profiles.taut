@@ -57,7 +57,86 @@ fn unique_tmp_path(base_path Text) Result[Text, Text] {
     Ok(candidate)
 }
 
-fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+const MIN_TV_PROVED_KERNEL Int = 150
+const MIN_TV_PROVED_BARE Int = 50
+const MIN_TV_PROVED_USER Int = 3
+
+record TvStats {
+    proved  Int
+    skipped Int
+}
+
+pure fn parse_uint_prefix(s Text) Option[Int] {
+    var i = 0
+    let n = len(s)
+    while i < n {
+        let b = s.byte_at(i)
+        if b < 48 || b > 57 {
+            break
+        }
+        i = i + 1
+    }
+    if i == 0 {
+        return None
+    }
+    match s[..i].parse_int() {
+        Ok(v) => Some(v)
+        Err(_) => None
+    }
+}
+
+// Fail-closed parser for `taut build --backend kova --validate-lowering --profile-compile`:
+// extracts `(proved=P, skipped=S)` from `KIR translation valid.: ... (proved=P, skipped=S)`
+// and enforces independent floor `proved >= min_proved`.
+fn parse_kova_tv_stats(output Text, min_proved Int, label Text) Result[TvStats, Text] {
+    let lines = output.lines()
+    var i = 0
+    while i < len(lines) {
+        let ln = lines[i]
+        if ln.contains("KIR translation valid.:") {
+            let p_idx = match ln.find("proved=") {
+                Some(idx) => idx
+                None => {
+                    return Err(f"FAIL-CLOSED: missing `proved=` in Kova TV line for `{label}`: {ln}")
+                }
+            }
+            let s_idx = match ln.find("skipped=") {
+                Some(idx) => idx
+                None => {
+                    return Err(f"FAIL-CLOSED: missing `skipped=` in Kova TV line for `{label}`: {ln}")
+                }
+            }
+            let proved = match parse_uint_prefix(ln[p_idx + 7..]) {
+                Some(v) => v
+                None => {
+                    return Err(f"FAIL-CLOSED: malformed `proved=` count for `{label}`: {ln}")
+                }
+            }
+            let skipped = match parse_uint_prefix(ln[s_idx + 8..]) {
+                Some(v) => v
+                None => {
+                    return Err(f"FAIL-CLOSED: malformed `skipped=` count for `{label}`: {ln}")
+                }
+            }
+            if proved < min_proved {
+                return Err(
+                    f"FAIL-CLOSED: Kova KIR translation validation proved={proved} < floor {min_proved} for `{label}`"
+                )
+            }
+            return Ok(TvStats { proved = proved, skipped = skipped })
+        }
+        i = i + 1
+    }
+    Err(f"FAIL-CLOSED: `--validate-lowering` requested for `{label}` but `KIR translation valid.:` output was absent!")
+}
+
+fn build_arch(
+    arch Text,
+    backend Text,
+    opt Text,
+    obj_only Bool,
+    validate_lowering Bool,
+) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
     discard fs.mkdir_all(build_dir)
@@ -75,14 +154,26 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
 
     // 1. Build Pure-Taut microkernel (`kernel/boot.taut`)
     let kern_obj = f"{build_dir}/keel-{arch}-{backend}.o"
+    var k_args = ["build", "kernel/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", kern_obj]
+    let run_kova_tv = validate_lowering && backend == "kova"
+    if run_kova_tv {
+        k_args.push("--validate-lowering")
+        k_args.push("--profile-compile")
+    }
     let k_out = common.run_spawn_checked(
         taut,
-        ["build", "kernel/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", kern_obj],
+        k_args,
         f"taut build kernel ({arch}/{backend})",
         true,
     )?
     if len(k_out.trim()) > 0 {
         io.println(k_out.trim())
+    }
+    if run_kova_tv {
+        let tv = parse_kova_tv_stats(k_out, MIN_TV_PROVED_KERNEL, f"kernel/boot.taut ({arch}/kova)")?
+        io.println(
+            f"[gate] PASS Kova KIR TV (kernel/{arch}): proved={tv.proved}, skipped={tv.skipped}, failed=0 (floor>={MIN_TV_PROVED_KERNEL})"
+        )
     }
     let hal_allowed = if is_rv64 {
         [
@@ -117,14 +208,25 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
 
     // 2. Build Pure-Taut interactive userspace shell (`user/ksh.taut`)
     let user_obj = f"{build_dir}/user-{arch}-{backend}.o"
+    var u_args = ["build", "user/ksh.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", user_obj]
+    if run_kova_tv {
+        u_args.push("--validate-lowering")
+        u_args.push("--profile-compile")
+    }
     let u_out = common.run_spawn_checked(
         taut,
-        ["build", "user/ksh.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", user_obj],
+        u_args,
         f"taut build user ({arch}/{backend})",
         true,
     )?
     if len(u_out.trim()) > 0 {
         io.println(u_out.trim())
+    }
+    if run_kova_tv {
+        let tv = parse_kova_tv_stats(u_out, MIN_TV_PROVED_USER, f"user/ksh.taut ({arch}/kova)")?
+        io.println(
+            f"[gate] PASS Kova KIR TV (user/ksh/{arch}): proved={tv.proved}, skipped={tv.skipped}, failed=0 (floor>={MIN_TV_PROVED_USER})"
+        )
     }
     let u_audit = audit_freestanding_object(
         user_obj,
@@ -178,7 +280,13 @@ fn build_arch(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text
     Ok(0)
 }
 
-fn build_arch_bare(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+fn build_arch_bare(
+    arch Text,
+    backend Text,
+    opt Text,
+    obj_only Bool,
+    validate_lowering Bool,
+) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
     discard fs.mkdir_all(build_dir)
@@ -196,14 +304,26 @@ fn build_arch_bare(arch Text, backend Text, opt Text, obj_only Bool) Result[Int,
 
     // 1. Build Pure-Taut Tier-1 `keel-bare` (`profiles/bare/boot.taut` + `core/` ONLY — ZERO MMU/user/HAL imports!)
     let bare_obj = f"{build_dir}/keel-bare-{arch}-{backend}.o"
+    var b_args = ["build", "profiles/bare/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", bare_obj]
+    let run_kova_tv = validate_lowering && backend == "kova"
+    if run_kova_tv {
+        b_args.push("--validate-lowering")
+        b_args.push("--profile-compile")
+    }
     let b_out = common.run_spawn_checked(
         taut,
-        ["build", "profiles/bare/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", bare_obj],
+        b_args,
         f"taut build keel-bare ({arch}/{backend})",
         true,
     )?
     if len(b_out.trim()) > 0 {
         io.println(b_out.trim())
+    }
+    if run_kova_tv {
+        let tv = parse_kova_tv_stats(b_out, MIN_TV_PROVED_BARE, f"profiles/bare/boot.taut ({arch}/kova)")?
+        io.println(
+            f"[gate] PASS Kova KIR TV (bare/{arch}): proved={tv.proved}, skipped={tv.skipped}, failed=0 (floor>={MIN_TV_PROVED_BARE})"
+        )
     }
     let b_audit = audit_freestanding_object(
         bare_obj,
