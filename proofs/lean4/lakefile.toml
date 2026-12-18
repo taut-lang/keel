@@ -1,5 +1,13 @@
 name = "keel_proofs"
-defaultTargets = ["TautSpecDefs", "TautSpecDefsA64", "KeelMetatheory"]
+defaultTargets = [
+  "TautSpecDefs",
+  "TautSpecDefsA64",
+  "TautSpecDefsMcu32",
+  "TautSpecDefsBare",
+  "TautSpecDefsKsh",
+  "KeelMetatheory",
+  "KeelMultiEntryDischarges",
+]
 
 [[lean_lib]]
 name = "TautSpecDefs"
@@ -10,5 +18,21 @@ name = "TautSpecDefsA64"
 srcDir = "."
 
 [[lean_lib]]
+name = "TautSpecDefsMcu32"
+srcDir = "."
+
+[[lean_lib]]
+name = "TautSpecDefsBare"
+srcDir = "."
+
+[[lean_lib]]
+name = "TautSpecDefsKsh"
+srcDir = "."
+
+[[lean_lib]]
 name = "KeelMetatheory"
+srcDir = "."
+
+[[lean_lib]]
+name = "KeelMultiEntryDischarges"
 srcDir = "."

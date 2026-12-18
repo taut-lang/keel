@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Zero-Clang kova as, 70/30 Formal arch/, 4-Profile OS mcu32+bare+micro, Lean 4 635 Thms / 0 Stripped, Pins 108/108, ModelCheck 34/34, Live QEMU RV32+CM4+RV64+A64, Coverage)
+    name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 907 Thms / 0 Stripped, Pins 108/108, ModelCheck 34/34, Live QEMU 10/10, Bench + Budgets, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -61,6 +61,7 @@ jobs:
           taut build tools/verify_lean4/main.taut --opt O2 -o build/tools/verify_lean4
           taut build tools/check_pins/main.taut --opt O2 -o build/tools/check_pins
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
+          taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
       - name: Ecosystem Hygiene, Formatting & Tier-1 Formal Verification (MCU32 + Bare + Micro + Shell)
         run: |
@@ -86,24 +87,26 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Tier-3 Direct-Production Lean 4 Audit (224/224 Obls/Target 0 Stripped, 635/635 Axioms, 0 sorry) & Native Pins (108/108 + Strict-Wired + Tamper Self-Test)
+      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 907/907 Clean Axioms, 0 sorry) & Native Pins (108/108 + Strict-Wired + Tamper Self-Test)
         run: |
           ./build/tools/verify_lean4
           ./build/tools/check_pins --min-pins 108 --self-test
 
-      - name: Build Freestanding ELF64 Bare + Micro (Kova + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
+      - name: Build Freestanding ELF64 Bare + Micro (Kova + KIR Translation Validation + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |
           ./build/tools/build_kernel --self-test
           ./build/tools/boot_qemu --self-test
-          ./build/tools/build_kernel --profile all --arch all --backend kova
+          ./build/tools/bench --self-test
+          ./build/tools/build_kernel --profile all --arch all --backend kova --validate-lowering
           ./build/tools/build_kernel --profile all --arch all --backend llvm
           ./build/tools/build_kernel --profile mcu32 --arch all
 
-      - name: Live Bare-Metal QEMU Boot Matrix (10/10 Images — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
+      - name: Live Bare-Metal QEMU Boot Matrix (10/10 Images) & Reproducible Microbenchmark + Resource Budget Suite
         run: |
           ./build/tools/boot_qemu --profile all --arch all --backend kova
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
           ./build/tools/boot_qemu --profile mcu32 --arch all
+          ./build/tools/bench --all --require-budgets
 
       - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 27/27 live=0)
         run: |
@@ -169,6 +172,7 @@ jobs:
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
+          taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
       - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 34/34 ModelCheck)
         run: |
@@ -191,16 +195,18 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Build Freestanding ELF64 + ELF32 & Live QEMU Boot Matrix (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64 + Self-Tests)
+      - name: Build Freestanding ELF64 + ELF32 (Kova KIR TV) & Live QEMU Boot Matrix + Budgets (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
         run: |
           ./build/tools/build_kernel --self-test
           ./build/tools/boot_qemu --self-test
-          ./build/tools/build_kernel --profile all --arch all --backend kova
+          ./build/tools/bench --self-test
+          ./build/tools/build_kernel --profile all --arch all --backend kova --validate-lowering
           ./build/tools/build_kernel --profile all --arch all --backend llvm
           ./build/tools/build_kernel --profile mcu32 --arch all
           ./build/tools/boot_qemu --profile all --arch all --backend kova
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
           ./build/tools/boot_qemu --profile mcu32 --arch all
+          ./build/tools/bench --all --require-budgets
 
       - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 27/27)
         run: |
@@ -240,7 +246,9 @@ jobs:
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
+          taut build tools/bench/main.taut --opt O2 -o build/tools/bench
           ./build/tools/boot_qemu --self-test
+          ./build/tools/bench --self-test
 
       - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 34/34 ModelCheck)
         run: |
@@ -263,9 +271,10 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol Gate (Bare + Micro + Shell, RV64 + A64)
+      - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol + KIR Translation Validation Gate (Bare + Micro + Shell, RV64 + A64)
         run: |
-          ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only
+          ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only --validate-lowering
+          ./build/tools/bench --iters 50000
 
       - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 27/27)
         run: |

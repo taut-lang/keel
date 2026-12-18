@@ -83,6 +83,24 @@ pub fn setup_tool_env() {
             }
         }
     }
+
+    // Align elan `lean` / `lake` across `verify_lean4`, `check_pins`, and `taut verify-proofs`
+    // to the exact toolchain pinned in `proofs/lean4/lean-toolchain` (prevents `.olean` header skew).
+    match env.Env.get("ELAN_TOOLCHAIN") {
+        Some(_) => {}
+        None => {
+            let tc_path = f"{env.Env.cwd()}/proofs/lean4/lean-toolchain"
+            match fs.read(tc_path) {
+                Ok(raw) => {
+                    let tc = raw.trim()
+                    if len(tc) > 0 {
+                        discard env.Env.set("ELAN_TOOLCHAIN", tc)
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 pub fn find_tool(candidates List[Text]) Option[Text] {

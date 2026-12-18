@@ -624,6 +624,43 @@ fn cmd_ring() {
     }
 }
 
+@mem.no_heap
+fn bench_ring_once(tag UInt64, arg UInt64) Bool {
+    var cq [UInt64; 2] = [0u64; 2]
+    let cq_addr = unsafe { MutPtr.of(cq).as(UInt64) }
+    let s_rc = unsafe {
+        keel_ecall(SYS_RING_SUBMIT, CAP_SHARED_RING, tag, arg, 0u64, 0u64)
+    }
+    let c_rc = unsafe {
+        keel_ecall(SYS_RING_COMPLETE, CAP_SHARED_RING, cq_addr, 0u64, 0u64, 0u64)
+    }
+    s_rc == ERR_OK && c_rc == ERR_OK && cq[0] == tag && cq[1] == (arg ^ 0x5A5Au64)
+}
+
+@mem.no_heap
+fn cmd_bench() {
+    var ok UInt64 = 0u64
+    var i UInt64 = 0u64
+    while i < 256u64
+        invariant i <= 256u64
+        decreases 256 - i.as(Int)
+    {
+        if bench_ring_once(0x5000u64 + i, 0x1000u64 + i) {
+            ok = wrapping { ok + 1u64 }
+        }
+        i = i + 1u64
+    }
+    if ok == 256u64 {
+        ksh_puts(c"[BENCH] PASS ring_rt=")
+        ksh_put_dec(ok)
+        ksh_puts(c"/256 syscalls=512\n")
+    } else {
+        ksh_puts(c"[BENCH] FAIL ring_rt=")
+        ksh_put_dec(ok)
+        ksh_puts(c"/256\n")
+    }
+}
+
 // Live Formal-Verification Security Proof Demo: executes 8 real hostile probes
 // from unprivileged U-mode/EL0 against the live kernel without crashing the OS!
 @mem.no_heap
@@ -872,6 +909,8 @@ pub fn user_main(user_scratch UInt64) UInt64 {
             cmd_sched()
         } else if cmd_eq(line_addr, start, cmd_len, c"ring") {
             cmd_ring()
+        } else if cmd_eq(line_addr, start, cmd_len, c"bench") {
+            cmd_bench()
         } else if cmd_eq(line_addr, start, cmd_len, c"audit") {
             cmd_audit(line_addr, io_buf_addr)
         } else if cmd_eq(line_addr, start, cmd_len, c"halt") {

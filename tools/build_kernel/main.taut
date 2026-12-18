@@ -31,6 +31,8 @@ pub fn main() Int {
     let backend = parsed.get_opt_or("backend", default_backend)
     let opt = parsed.get_opt_or("opt", default_opt)
     let obj_only = parsed.has_flag("obj-only") || env.Env.get("KEEL_OBJ_ONLY").unwrap_or("0") == "1"
+    let validate_lowering = parsed.has_flag("validate-lowering")
+        || env.Env.get("KEEL_VALIDATE_LOWERING").unwrap_or("0") == "1"
 
     if profile != "micro" && profile != "bare" && profile != "mcu32" && profile != "all" {
         io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|mcu32|all)")
@@ -84,7 +86,7 @@ pub fn main() Int {
     var i = 0
     while i < len(arches) {
         if profile == "micro" || profile == "all" {
-            match build_arch(arches[i], backend, opt, obj_only) {
+            match build_arch(arches[i], backend, opt, obj_only, validate_lowering) {
                 Ok(_) => {}
                 Err(msg) => {
                     io.eprintln(f"ERROR: {msg}")
@@ -93,7 +95,7 @@ pub fn main() Int {
             }
         }
         if profile == "bare" || profile == "all" {
-            match build_arch_bare(arches[i], backend, opt, obj_only) {
+            match build_arch_bare(arches[i], backend, opt, obj_only, validate_lowering) {
                 Ok(_) => {}
                 Err(msg) => {
                     io.eprintln(f"ERROR: {msg}")

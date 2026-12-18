@@ -1,0 +1,308 @@
+// tools/bench/elf_budget.taut — Pure-Taut ELF32/ELF64 Footprint & Resource Budget Auditor
+// Parses linked freestanding ELF32 (`keel-mcu32`) and ELF64 (`keel-bare`, `keel-micro`) images
+// and enforces hard Flash / SRAM / `.text` / `.bss` ceilings across all 3 Keel OS tiers.
+
+import std.os.fs
+import std.text
+
+const BENCH_PT_LOAD Int = 1
+const BENCH_SHF_ALLOC Int = 2
+const BENCH_MCU32_MAX_FLASH Int = 6144
+const BENCH_MCU32_MAX_SRAM Int = 4096
+const BENCH_BARE_MAX_TEXT Int = 40960
+const BENCH_BARE_MAX_BSS Int = 32768
+const BENCH_MICRO_MAX_TEXT Int = 131072
+const BENCH_MICRO_MAX_BSS Int = 163840
+
+pub record FootprintBudget {
+    label       Text
+    profile     Text
+    arch        Text
+    backend     Text
+    path        Text
+    text_bytes  Int
+    ro_bytes    Int
+    utext_bytes Int
+    uro_bytes   Int
+    data_bytes  Int
+    bss_bytes   Int
+    ubss_bytes  Int
+    flash_bytes Int
+    flash_limit Int
+    sram_bytes  Int
+    sram_limit  Int
+    file_bytes  Int
+    within_ok   Bool
+}
+
+pure fn bench_read_cstr(data Bytes, start Int, limit Int) Text {
+    var tb = text.TextBuilder.new()
+    var i = start
+    while i < limit && i < data.len() {
+        let b = data.get(i).as(Int)
+        if b == 0 {
+            break
+        }
+        tb.push_byte(b)
+        i = i + 1
+    }
+    tb.finish()
+}
+
+fn measure_elf32_mcu32(
+    label Text,
+    arch Text,
+    elf_path Text,
+) Result[FootprintBudget, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(f"failed to read `{elf_path}`: {e.message()}") }
+    }
+    if data.len() < 52
+        || data.get(0) != 0x7Fu8
+        || data.get(1) != 69u8
+        || data.get(2) != 76u8
+        || data.get(3) != 70u8
+        || data.get(4) != 1u8
+    {
+        return Err(f"FAIL-CLOSED: `{elf_path}` is not a valid ELF32 image")
+    }
+    let e_phoff = data.read_u32_le(28).as(Int)
+    let e_shoff = data.read_u32_le(32).as(Int)
+    let e_phentsize = data.read_u16_le(42).as(Int)
+    let e_phnum = data.read_u16_le(44).as(Int)
+    let e_shentsize = data.read_u16_le(46).as(Int)
+    let e_shnum = data.read_u16_le(48).as(Int)
+    let e_shstrndx = data.read_u16_le(50).as(Int)
+    if e_shstrndx >= e_shnum || e_shentsize < 40 || e_phentsize < 32 {
+        return Err(f"FAIL-CLOSED: malformed ELF32 header tables in `{elf_path}`")
+    }
+    let shstr_off = data.read_u32_le(e_shoff + e_shstrndx * e_shentsize + 16).as(Int)
+    let shstr_sz = data.read_u32_le(e_shoff + e_shstrndx * e_shentsize + 20).as(Int)
+
+    var text_sz = 0
+    var ro_sz = 0
+    var data_sz = 0
+    var bss_sz = 0
+    var si = 0
+    while si < e_shnum {
+        let off = e_shoff + si * e_shentsize
+        if off + 40 > data.len() {
+            break
+        }
+        let sh_name = data.read_u32_le(off).as(Int)
+        let sh_flags = data.read_u32_le(off + 8).as(Int)
+        let sh_size = data.read_u32_le(off + 20).as(Int)
+        if (sh_flags & BENCH_SHF_ALLOC) != 0 {
+            let nm = bench_read_cstr(data, shstr_off + sh_name, shstr_off + shstr_sz)
+            if nm == ".text" {
+                text_sz = text_sz + sh_size
+            } else if nm == ".rodata" {
+                ro_sz = ro_sz + sh_size
+            } else if nm == ".data" {
+                data_sz = data_sz + sh_size
+            } else if nm == ".bss" {
+                bss_sz = bss_sz + sh_size
+            }
+        }
+        si = si + 1
+    }
+
+    let is_rv32 = arch == "riscv32"
+    let flash_origin = if is_rv32 { 0x80000000 } else { 0 }
+    let sram_origin = if is_rv32 { 0x80010000 } else { 0x20000000 }
+    var flash_hi = flash_origin
+    var sram_hi = sram_origin
+    var pi = 0
+    while pi < e_phnum {
+        let off = e_phoff + pi * e_phentsize
+        if off + 32 > data.len() {
+            break
+        }
+        let p_type = data.read_u32_le(off).as(Int)
+        let p_vaddr = data.read_u32_le(off + 8).as(Int)
+        let p_paddr = data.read_u32_le(off + 12).as(Int)
+        let p_filesz = data.read_u32_le(off + 16).as(Int)
+        let p_memsz = data.read_u32_le(off + 20).as(Int)
+        if p_type == BENCH_PT_LOAD {
+            if p_filesz > 0 && p_paddr >= flash_origin && p_paddr + p_filesz > flash_hi {
+                flash_hi = p_paddr + p_filesz
+            }
+            if p_memsz > 0 && p_vaddr >= sram_origin && p_vaddr + p_memsz > sram_hi {
+                sram_hi = p_vaddr + p_memsz
+            }
+        }
+        pi = pi + 1
+    }
+
+    let flash_pt = flash_hi - flash_origin
+    let flash_sec = text_sz + ro_sz + data_sz
+    let flash_sz = if flash_pt > flash_sec { flash_pt } else { flash_sec }
+    let sram_pt = sram_hi - sram_origin
+    let sram_sec = data_sz + bss_sz
+    let sram_sz = if sram_pt > sram_sec { sram_pt } else { sram_sec }
+    let ok = flash_sz > 0 && flash_sz <= BENCH_MCU32_MAX_FLASH
+        && sram_sz > 0 && sram_sz <= BENCH_MCU32_MAX_SRAM
+
+    Ok(FootprintBudget {
+            label = label,
+            profile = "mcu32",
+            arch = arch,
+            backend = "llvm",
+            path = elf_path,
+            text_bytes = text_sz,
+            ro_bytes = ro_sz,
+            utext_bytes = 0,
+            uro_bytes = 0,
+            data_bytes = data_sz,
+            bss_bytes = bss_sz,
+            ubss_bytes = 0,
+            flash_bytes = flash_sz,
+            flash_limit = BENCH_MCU32_MAX_FLASH,
+            sram_bytes = sram_sz,
+            sram_limit = BENCH_MCU32_MAX_SRAM,
+            file_bytes = data.len(),
+            within_ok = ok,
+    })
+}
+
+fn measure_elf64_tier(
+    label Text,
+    profile Text,
+    arch Text,
+    backend Text,
+    elf_path Text,
+    text_limit Int,
+    bss_limit Int,
+) Result[FootprintBudget, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(f"failed to read `{elf_path}`: {e.message()}") }
+    }
+    if data.len() < 64
+        || data.get(0) != 0x7Fu8
+        || data.get(1) != 69u8
+        || data.get(2) != 76u8
+        || data.get(3) != 70u8
+        || data.get(4) != 2u8
+    {
+        return Err(f"FAIL-CLOSED: `{elf_path}` is not a valid ELF64 image")
+    }
+    let e_shoff = data.read_u64_le(40).as(Int)
+    let e_shentsize = data.read_u16_le(58).as(Int)
+    let e_shnum = data.read_u16_le(60).as(Int)
+    let e_shstrndx = data.read_u16_le(62).as(Int)
+    if e_shstrndx >= e_shnum || e_shentsize < 64 {
+        return Err(f"FAIL-CLOSED: malformed ELF64 section table in `{elf_path}`")
+    }
+    let shstr_off = data.read_u64_le(e_shoff + e_shstrndx * e_shentsize + 24).as(Int)
+    let shstr_sz = data.read_u64_le(e_shoff + e_shstrndx * e_shentsize + 32).as(Int)
+
+    var text_sz = 0
+    var ro_sz = 0
+    var utext_sz = 0
+    var uro_sz = 0
+    var data_sz = 0
+    var bss_sz = 0
+    var ubss_sz = 0
+    var si = 0
+    while si < e_shnum {
+        let off = e_shoff + si * e_shentsize
+        if off + 64 > data.len() {
+            break
+        }
+        let sh_name = data.read_u32_le(off).as(Int)
+        let sh_size = data.read_u64_le(off + 32).as(Int)
+        let nm = bench_read_cstr(data, shstr_off + sh_name, shstr_off + shstr_sz)
+        if nm == ".text" { text_sz = text_sz + sh_size }
+        if nm == ".rodata" { ro_sz = ro_sz + sh_size }
+        if nm == ".user.text" { utext_sz = utext_sz + sh_size }
+        if nm == ".user.rodata" { uro_sz = uro_sz + sh_size }
+        if nm == ".data" { data_sz = data_sz + sh_size }
+        if nm == ".bss" { bss_sz = bss_sz + sh_size }
+        if nm == ".user.bss" { ubss_sz = ubss_sz + sh_size }
+        si = si + 1
+    }
+
+    let code_tot = text_sz + utext_sz
+    let ram_tot = data_sz + bss_sz + ubss_sz
+    let ok = code_tot > 0 && code_tot <= text_limit && ram_tot > 0 && ram_tot <= bss_limit
+
+    Ok(FootprintBudget {
+            label = label,
+            profile = profile,
+            arch = arch,
+            backend = backend,
+            path = elf_path,
+            text_bytes = text_sz,
+            ro_bytes = ro_sz,
+            utext_bytes = utext_sz,
+            uro_bytes = uro_sz,
+            data_bytes = data_sz,
+            bss_bytes = bss_sz,
+            ubss_bytes = ubss_sz,
+            flash_bytes = code_tot + ro_sz + uro_sz,
+            flash_limit = text_limit,
+            sram_bytes = ram_tot,
+            sram_limit = bss_limit,
+            file_bytes = data.len(),
+            within_ok = ok,
+    })
+}
+
+pub fn collect_footprint_budgets(cwd Text, require_all Bool) Result[List[FootprintBudget], Text] {
+    var rows List[FootprintBudget] = []
+    let mcu_specs = [
+        ("mcu32/riscv32", "riscv32", f"{cwd}/build/keel-mcu32-riscv32.elf"),
+        ("mcu32/armv7em", "armv7em", f"{cwd}/build/keel-mcu32-armv7em.elf"),
+    ]
+    var mi = 0
+    while mi < len(mcu_specs) {
+        let s = mcu_specs[mi]
+        if fs.is_file(s.2) {
+            rows.push(measure_elf32_mcu32(s.0, s.1, s.2)?)
+        } else if require_all {
+            return Err(f"FAIL-CLOSED: required ELF32 image missing for budget check: `{s.2}`")
+        }
+        mi = mi + 1
+    }
+
+    let bare_specs = [
+        ("bare/riscv64/kova", "riscv64", "kova", f"{cwd}/build/keel-bare-riscv64.elf"),
+        ("bare/aarch64/kova", "aarch64", "kova", f"{cwd}/build/keel-bare-aarch64.elf"),
+        ("bare/riscv64/llvm", "riscv64", "llvm", f"{cwd}/build/keel-bare-riscv64-llvm.elf"),
+        ("bare/aarch64/llvm", "aarch64", "llvm", f"{cwd}/build/keel-bare-aarch64-llvm.elf"),
+    ]
+    var bi = 0
+    while bi < len(bare_specs) {
+        let s = bare_specs[bi]
+        if fs.is_file(s.3) {
+            rows.push(
+                measure_elf64_tier(s.0, "bare", s.1, s.2, s.3, BENCH_BARE_MAX_TEXT, BENCH_BARE_MAX_BSS)?
+            )
+        } else if require_all {
+            return Err(f"FAIL-CLOSED: required bare ELF64 image missing for budget check: `{s.3}`")
+        }
+        bi = bi + 1
+    }
+
+    let micro_specs = [
+        ("micro/riscv64/kova", "riscv64", "kova", f"{cwd}/build/keel-riscv64.elf"),
+        ("micro/aarch64/kova", "aarch64", "kova", f"{cwd}/build/keel-aarch64.elf"),
+        ("micro/riscv64/llvm", "riscv64", "llvm", f"{cwd}/build/keel-riscv64-llvm.elf"),
+        ("micro/aarch64/llvm", "aarch64", "llvm", f"{cwd}/build/keel-aarch64-llvm.elf"),
+    ]
+    var ki = 0
+    while ki < len(micro_specs) {
+        let s = micro_specs[ki]
+        if fs.is_file(s.3) {
+            rows.push(
+                measure_elf64_tier(s.0, "micro", s.1, s.2, s.3, BENCH_MICRO_MAX_TEXT, BENCH_MICRO_MAX_BSS)?
+            )
+        } else if require_all {
+            return Err(f"FAIL-CLOSED: required micro ELF64 image missing for budget check: `{s.3}`")
+        }
+        ki = ki + 1
+    }
+    Ok(rows)
+}

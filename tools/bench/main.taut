@@ -1,0 +1,625 @@
+// tools/bench/main.taut — Pure-Taut Reproducible Microbenchmark & Resource Budget Suite (0 Python/Sh/C!)
+// Measures and verifies fail-closed:
+//   1. Hosted zero-heap kernel hot paths (`SharedRing` SPSC, MPSC `@linear` 0-byte ghost typestate,
+//      SQ->CQ completion, `keel_trap_dispatch` full syscall round-trip, `FrameAllocator` alloc+free,
+//      `CSpace.check` capability gate, and `Mcu32Arena` 32-bit refined `McuRingBase` ring);
+//   2. Static Flash / SRAM / `.text` / `.bss` footprint budgets across ALL 3 OS tiers (`mcu32`, `bare`, `micro`);
+//   3. Optional (`--qemu`) live QEMU boot latency + real hardware U-mode/EL0 `bench` 256-roundtrip (512 syscalls) timing;
+//   4. Writes reproducible machine-readable `build/bench_report.json`.
+
+import core
+import kernel
+import profiles.mcu32
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import std.time
+import tools.common
+
+extern "C" fn calloc(nmemb UInt64, size UInt64) USize
+extern "C" fn free(ptr USize)
+
+record BenchSample {
+    name     Text
+    iters    Int
+    total_ns Int
+    ns_x10   Int
+    kops_s   Int
+    checksum UInt64
+}
+
+record QemuBenchSample {
+    label      Text
+    elapsed_ms Int
+    syscalls   Int
+    ok         Bool
+}
+
+pure fn bench_align_4k(addr USize) USize {
+    wrapping { (addr + 4095usize) & (~4095usize) }
+}
+
+pure fn format_tenths(x10 Int) Text {
+    let whole = x10 / 10
+    let frac = x10 - whole * 10
+    f"{whole}.{frac}"
+}
+
+fn make_sample(name Text, iters Int, total_ns Int, checksum UInt64) BenchSample
+    requires iters > 0
+{
+    let safe_ns = if total_ns > 0 { total_ns } else { 1 }
+    let ns_x10 = (safe_ns * 10) / iters
+    let kops_s = (iters * 1000000) / safe_ns
+    BenchSample {
+        name = name,
+        iters = iters,
+        total_ns = safe_ns,
+        ns_x10 = ns_x10,
+        kops_s = kops_s,
+        checksum = checksum,
+    }
+}
+
+fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    if raw == 0usize {
+        return Err("calloc failed for bench_ring_spsc")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let rings = core.SharedRingArena.from_arena(arena)
+    // Start at `0xFFFFFFF0` so the benchmark continuously crosses 32-bit `0xFFFFFFFF -> 0` wraparound!
+    discard rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFF0u64))
+
+    var warm = 0
+    while warm < 1024 {
+        let w = warm.as(UInt64)
+        discard rings.push(core.RING_SQ_OFF, w, w)
+        discard rings.peek(core.RING_SQ_OFF, 0)
+        discard rings.pop_advance(core.RING_SQ_OFF)
+        warm = warm + 1
+    }
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let v = i.as(UInt64)
+        let pe = rings.push(core.RING_SQ_OFF, v, v ^ 0x5A5Au64)
+        let w0 = rings.peek(core.RING_SQ_OFF, 0)
+        let w1 = rings.peek(core.RING_SQ_OFF, 1)
+        let ae = rings.pop_advance(core.RING_SQ_OFF)
+        if pe != core.KernelErr.Ok || ae != core.KernelErr.Ok || w0 != v || w1 != (v ^ 0x5A5Au64) {
+            unsafe { free(raw) }
+            return Err(f"bench_ring_spsc invariant violation at iter {i}")
+        }
+        acc = wrapping { acc + w0 + w1 }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe { free(raw) }
+    Ok(make_sample("SharedRing SPSC push+peek+pop (wrap-safe)", iters, dt, acc))
+}
+
+fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    if raw == 0usize {
+        return Err("calloc failed for bench_ring_mpsc_linear")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let rings = core.SharedRingArena.from_arena(arena)
+    discard rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFF0u64))
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let v = i.as(UInt64)
+        var tok_raw UInt64 = core.RING_CLAIM_NONE
+        let res = rings.mpsc_claim(core.RING_SQ_OFF, tok_raw)
+        if tok_raw >= core.RING_CURSOR_MAX {
+            res.release_empty()
+            unsafe { free(raw) }
+            return Err(f"bench_ring_mpsc_linear unexpected full at iter {i}")
+        }
+        let tk = core.RingTicket.from(tok_raw)
+        var wr = rings.mpsc_write(core.RING_SQ_OFF, res, tk, v, v ^ 0x5A5Au64)
+        let perr = rings.mpsc_try_publish(core.RING_SQ_OFF, wr, tk)
+        if perr != core.KernelErr.Ok {
+            if perr == core.KernelErr.WouldBlock {
+                discard rings.mpsc_publish_retry(core.RING_SQ_OFF, wr, tk, 4)
+            } else {
+                wr.finish_aborted()
+            }
+            unsafe { free(raw) }
+            return Err(f"bench_ring_mpsc_linear publish failed at iter {i}")
+        }
+        wr.finish_published()
+        let w0 = rings.peek(core.RING_SQ_OFF, 0)
+        let ae = rings.pop_advance(core.RING_SQ_OFF)
+        if ae != core.KernelErr.Ok || w0 != v {
+            unsafe { free(raw) }
+            return Err(f"bench_ring_mpsc_linear pop mismatch at iter {i}")
+        }
+        acc = wrapping { acc + w0 }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe { free(raw) }
+    Ok(make_sample("SharedRing MPSC @linear claim+write+pub+pop", iters, dt, acc))
+}
+
+fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    if raw == 0usize {
+        return Err("calloc failed for bench_ring_sq_cq")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let rings = core.SharedRingArena.from_arena(arena)
+    rings.init_sq_cq()
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let v = i.as(UInt64)
+        let e1 = rings.push(core.RING_SQ_OFF, v, v)
+        let e2 = rings.process_sq_to_cq_one()
+        let r0 = rings.peek(core.RING_CQ_OFF, 0)
+        let r1 = rings.peek(core.RING_CQ_OFF, 1)
+        let e3 = rings.pop_advance(core.RING_CQ_OFF)
+        if e1 != core.KernelErr.Ok
+            || e2 != core.KernelErr.Ok
+            || e3 != core.KernelErr.Ok
+            || r0 != v
+            || r1 != (v ^ 0x5A5Au64)
+        {
+            unsafe { free(raw) }
+            return Err(f"bench_ring_sq_cq mismatch at iter {i}")
+        }
+        acc = wrapping { acc + r1 }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe { free(raw) }
+    Ok(make_sample("SharedRing SQ->CQ submit+process+complete", iters, dt, acc))
+}
+
+fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let info_raw = unsafe { calloc(32u64, 8u64) }
+    let tf_raw = unsafe { calloc(16u64, 8u64) }
+    let ubuf_raw = unsafe { calloc(16u64, 8u64) }
+    let pt_raw = unsafe { calloc(4096u64, 8u64) }
+    let info = kernel.BootInfoPtr.from(info_raw)
+    let tf = kernel.TrapFramePtr.from(tf_raw)
+    if kmem_raw == 0usize || ubuf_raw == 0usize || pt_raw == 0usize || !info.is_valid() || !tf.is_valid() {
+        if kmem_raw != 0usize { unsafe { free(kmem_raw) } }
+        if info_raw != 0usize { unsafe { free(info_raw) } }
+        if tf_raw != 0usize { unsafe { free(tf_raw) } }
+        if ubuf_raw != 0usize { unsafe { free(ubuf_raw) } }
+        if pt_raw != 0usize { unsafe { free(pt_raw) } }
+        return Err("calloc or alignment check failed for bench_syscall_ring_trap")
+    }
+    let arena = core.KernelArena.from_addr(kmem_raw)
+    let cs = core.CSpace.from_arena(arena)
+    let sched = core.SchedCtxTable.from_arena(arena)
+    let rings = core.SharedRingArena.from_arena(arena)
+    let uwords = core.KernelArena.from_addr(ubuf_raw)
+
+    info.store_addr(kernel.BOOT_KMEM_BASE, kmem_raw)
+    info.store(kernel.BOOT_KMEM_BYTES, 8192u64)
+    info.store_addr(kernel.BOOT_PT_BASE, bench_align_4k(pt_raw))
+    info.store(kernel.BOOT_KTEXT_START, 0x80000000u64)
+    info.store(kernel.BOOT_KTEXT_END, 0x80002000u64)
+    info.store(kernel.BOOT_KRO_START, 0x80002000u64)
+    info.store(kernel.BOOT_KRO_END, 0x80003000u64)
+    info.store(kernel.BOOT_KDATA_START, 0x80003000u64)
+    info.store(kernel.BOOT_KDATA_END, 0x80005000u64)
+    info.store(kernel.BOOT_UTEXT_START, 0x80005000u64)
+    info.store(kernel.BOOT_UTEXT_END, 0x80006000u64)
+    info.store_addr(kernel.BOOT_URO_START, ubuf_raw)
+    info.store_addr(kernel.BOOT_URO_END, wrapping { ubuf_raw + 128usize })
+    info.store_addr(kernel.BOOT_UDATA_START, ubuf_raw)
+    info.store_addr(kernel.BOOT_UDATA_END, wrapping { ubuf_raw + 128usize })
+    info.store(kernel.BOOT_USER_ENTRY, 0x80005000u64)
+    info.store_addr(kernel.BOOT_USER_SP, wrapping { ubuf_raw + 128usize })
+    info.store(kernel.BOOT_ACTIVE_TID, 1u64)
+    info.store(kernel.BOOT_KSTACK_GUARD, 0x80006000u64)
+    info.store(kernel.BOOT_USTACK_GUARD, 0x80007000u64)
+    info.store_addr(kernel.BOOT_USER_SCRATCH, ubuf_raw)
+    info.store(kernel.BOOT_FRAME_POOL_START, 0x80010000u64)
+    info.store(kernel.BOOT_FRAME_POOL_END, 0x80110000u64)
+    info.store_addr(kernel.BOOT_USER_SCRATCH_END, wrapping { ubuf_raw + 128usize })
+
+    cs.init()
+    sched.init_all()
+    rings.init_sq_cq()
+    discard cs.mint_root(1, 29, core.CapKind.SharedRing, 0u64, core.RIGHT_READ | core.RIGHT_WRITE, 0u64)
+
+    let cause_syscall = if core.arch_id_code() == 183u64 {
+        0x15u64 << 26u64
+    } else {
+        8u64
+    }
+    let op_submit = kernel.SyscallOp.RingSubmit.tag().as(UInt64)
+    let op_complete = kernel.SyscallOp.RingComplete.tag().as(UInt64)
+    let err_ok = kernel.KernelErr.Ok.tag().as(UInt64)
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let v = i.as(UInt64)
+        tf.store(kernel.TF_CAUSE, cause_syscall)
+        tf.store(kernel.TF_EPC, 0x80005000u64)
+        tf.store(kernel.TF_OP, op_submit)
+        tf.store(kernel.TF_A0, 29u64)
+        tf.store(kernel.TF_A1, v)
+        tf.store(kernel.TF_A2, v)
+        let r1 = kernel.keel_trap_dispatch(tf_raw, info_raw)
+        let a1 = tf.load(kernel.TF_A0)
+
+        tf.store(kernel.TF_CAUSE, cause_syscall)
+        tf.store(kernel.TF_EPC, 0x80005004u64)
+        tf.store(kernel.TF_OP, op_complete)
+        tf.store(kernel.TF_A0, 29u64)
+        tf.store(kernel.TF_A1, ubuf_raw.as(UInt64))
+        let r2 = kernel.keel_trap_dispatch(tf_raw, info_raw)
+        let a2 = tf.load(kernel.TF_A0)
+        let out_res = uwords.load(1)
+        if r1 != kernel.TRAP_RET_RESUME
+            || r2 != kernel.TRAP_RET_RESUME
+            || a1 != err_ok
+            || a2 != err_ok
+            || out_res != (v ^ 0x5A5Au64)
+        {
+            unsafe {
+                free(kmem_raw)
+                free(info_raw)
+                free(tf_raw)
+                free(ubuf_raw)
+                free(pt_raw)
+            }
+            return Err(f"bench_syscall_ring_trap failed at iter {i} (a1={a1}, a2={a2})")
+        }
+        acc = wrapping { acc + out_res }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe {
+        free(kmem_raw)
+        free(info_raw)
+        free(tf_raw)
+        free(ubuf_raw)
+        free(pt_raw)
+    }
+    Ok(make_sample("TrapDispatch SYS_RING_SUBMIT+COMPLETE (2 traps)", iters, dt, acc))
+}
+
+fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    if raw == 0usize {
+        return Err("calloc failed for bench_frame_alloc_free")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let fa = kernel.FrameAllocator.from_arena(arena)
+    discard fa.init(core.PhysAddr.from(0x80100000usize), 256)
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let idx = fa.alloc()
+        if idx < 0 {
+            unsafe { free(raw) }
+            return Err(f"bench_frame_alloc_free OOM at iter {i}")
+        }
+        let fe = fa.free(idx)
+        if fe != core.KernelErr.Ok {
+            unsafe { free(raw) }
+            return Err(f"bench_frame_alloc_free free failed at iter {i}")
+        }
+        acc = wrapping { acc + idx.as(UInt64) }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe { free(raw) }
+    Ok(make_sample("FrameAllocator alloc+free (256-frame bitmap)", iters, dt, acc))
+}
+
+fn bench_cspace_check(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    if raw == 0usize {
+        return Err("calloc failed for bench_cspace_check")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let cs = core.CSpace.from_arena(arena)
+    cs.init()
+    discard cs.mint_root(1, 29, core.CapKind.SharedRing, 0u64, core.RIGHT_READ | core.RIGHT_WRITE, 0u64)
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let err = cs.check(1, 29, core.CapKind.SharedRing, core.RIGHT_WRITE)
+        if err != core.KernelErr.Ok {
+            unsafe { free(raw) }
+            return Err(f"bench_cspace_check denied at iter {i}")
+        }
+        acc = wrapping { acc + 1u64 }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe { free(raw) }
+    Ok(make_sample("CSpace.check capability gate (owner+kind+rights)", iters, dt, acc))
+}
+
+fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
+    requires iters > 0
+{
+    let raw = unsafe { calloc(128u64, 4u64) }
+    if raw == 0usize {
+        return Err("calloc failed for bench_mcu32_ring")
+    }
+    let arena = mcu32.Mcu32Arena.from_addr(raw)
+    let sq = mcu32.McuRingBase.sq()
+    arena.zero_all()
+    discard arena.ring_init_at(sq, 0xFFFFFFF0u32)
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters {
+        let v = i.wrapping_as(UInt32)
+        let e1 = arena.ring_push(sq, v, v ^ 0x5A5Au32)
+        let w0 = arena.ring_peek(sq, 0)
+        let e2 = arena.ring_pop(sq)
+        if e1 != core.KernelErr.Ok || e2 != core.KernelErr.Ok || w0 != v {
+            unsafe { free(raw) }
+            return Err(f"bench_mcu32_ring mismatch at iter {i}")
+        }
+        acc = wrapping { acc + w0.as(UInt64) }
+        i = i + 1
+    }
+    let dt = time.monotonic_ns() - t0
+    unsafe { free(raw) }
+    Ok(make_sample("Mcu32Arena refined McuRingBase push+peek+pop", iters, dt, acc))
+}
+
+fn run_qemu_micro_bench(cwd Text, arch Text, timeout_s Int) Result[QemuBenchSample, Text] {
+    let elf_path = f"{cwd}/build/keel-{arch}.elf"
+    if !fs.is_file(elf_path) {
+        return Err(f"missing `{elf_path}`; build via `build_kernel --profile all --arch all --backend kova`")
+    }
+    let qemu_bin = if arch == "riscv64" {
+        common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
+    } else {
+        common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
+    }
+    let qbin = common.shell_quote(qemu_bin)
+    let qelf = common.shell_quote(elf_path)
+    let base_cmd = if arch == "riscv64" {
+        f"{qbin} -machine virt -bios none -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    } else {
+        f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    }
+    let stdin_file = f"{cwd}/build/qemu_bench_stdin_{arch}.txt"
+    match fs.write(stdin_file, "bench\nhalt\n") {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let q_in = common.shell_quote(stdin_file)
+    let cmd = f"sh -c \"{base_cmd} < {q_in} 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
+    let t0 = time.Instant.now()
+    let res = process.Process.exec(cmd)
+    let elapsed_ms = t0.elapsed_ms()
+    let ok = res.exit_code == 0 && res.output.contains("[BENCH] PASS ring_rt=256/256 syscalls=512")
+    if !ok {
+        return Err(f"QEMU micro bench ({arch}) failed (exit={res.exit_code}):\n{res.output}")
+    }
+    Ok(QemuBenchSample {
+            label = f"qemu/micro/{arch} (boot + 256 U-mode/EL0 ring roundtrips = 512 traps)",
+            elapsed_ms = elapsed_ms,
+            syscalls = 512,
+            ok = true,
+    })
+}
+
+fn run_qemu_boot_time(cwd Text, label Text, tool_args List[Text]) Result[QemuBenchSample, Text] {
+    let bq = f"{cwd}/build/tools/boot_qemu"
+    if !fs.is_file(bq) {
+        return Err(f"missing `{bq}`; build `tools/boot_qemu/main.taut` first")
+    }
+    let t0 = time.Instant.now()
+    discard common.run_spawn_checked(bq, tool_args, f"boot_qemu {label}", false)?
+    let elapsed_ms = t0.elapsed_ms()
+    Ok(QemuBenchSample { label = label, elapsed_ms = elapsed_ms, syscalls = 0, ok = true })
+}
+
+fn write_report_json(
+    path Text,
+    samples List[BenchSample],
+    budgets List[FootprintBudget],
+    qemu_rows List[QemuBenchSample],
+) Result[Int, Text] {
+    var lines List[Text] = ["{", "  \"ok\": true,", "  \"host_benchmarks\": ["]
+    var si = 0
+    while si < len(samples) {
+        let s = samples[si]
+        let comma = if si + 1 < len(samples) { "," } else { "" }
+        lines.push(
+            f"    {{\"name\": \"{s.name}\", \"iters\": {s.iters}, \"total_ns\": {s.total_ns}, \"ns_per_op\": {format_tenths(s.ns_x10)}, \"kops_per_sec\": {s.kops_s}}}{comma}"
+        )
+        si = si + 1
+    }
+    lines.push("  ],")
+    lines.push("  \"footprint_budgets\": [")
+    var bi = 0
+    while bi < len(budgets) {
+        let b = budgets[bi]
+        let comma = if bi + 1 < len(budgets) { "," } else { "" }
+        let ok_s = if b.within_ok { "true" } else { "false" }
+        lines.push(
+            f"    {{\"label\": \"{b.label}\", \"profile\": \"{b.profile}\", \"arch\": \"{b.arch}\", \"backend\": \"{b.backend}\", \"text\": {b.text_bytes}, \"rodata\": {b.ro_bytes}, \"user_text\": {b.utext_bytes}, \"bss\": {b.bss_bytes}, \"user_bss\": {b.ubss_bytes}, \"flash_or_code\": {b.flash_bytes}, \"flash_limit\": {b.flash_limit}, \"sram_or_bss\": {b.sram_bytes}, \"sram_limit\": {b.sram_limit}, \"within_budget\": {ok_s}}}{comma}"
+        )
+        bi = bi + 1
+    }
+    lines.push("  ],")
+    lines.push("  \"qemu_benchmarks\": [")
+    var qi = 0
+    while qi < len(qemu_rows) {
+        let q = qemu_rows[qi]
+        let comma = if qi + 1 < len(qemu_rows) { "," } else { "" }
+        lines.push(
+            f"    {{\"label\": \"{q.label}\", \"elapsed_ms\": {q.elapsed_ms}, \"syscalls\": {q.syscalls}}}{comma}"
+        )
+        qi = qi + 1
+    }
+    lines.push("  ]")
+    lines.push("}")
+    match fs.write(path, text.join_text(lines, "\n") ++ "\n") {
+        Ok(_) => Ok(0)
+        Err(e) => Err(e.message())
+    }
+}
+
+fn run_bench() Result[Int, Text] {
+    let parsed = args.parse_args(common.cli_tail_args(), ["iters", "timeout"])
+    if parsed.has_flag("self-test") {
+        // Exercises live `keel_main` & `keel_mcu32_main` fail-closed guards (and keeps all
+        // `@verify.lean` kernel/core/arch contracts live-reachable under `E0762`!).
+        let km_rc = kernel.keel_main(0u64, 0usize, 0usize)
+        let mcu_rc = mcu32.keel_mcu32_main(mcu32.MCU32_ARCH_HOST, 0usize, 0usize, 512usize, 2560usize)
+        if km_rc == 0u64 || mcu_rc != 1u32 {
+            return Err(f"FAIL-CLOSED: bench --self-test unexpected guard return (km={km_rc}, mcu={mcu_rc})")
+        }
+        io.println("[gate] PASS bench --self-test: kernel & mcu32 entry guards verified fail-closed!")
+        return Ok(0)
+    }
+    let run_qemu = parsed.has_flag("qemu") || parsed.has_flag("all")
+    let require_budgets = parsed.has_flag("require-budgets")
+    let iters = match parsed.get_int_opt("iters", 200000) {
+        Ok(v) => if v >= 1000 { v } else { 1000 }
+        Err(_) => 200000
+    }
+    let trap_iters = if iters / 4 >= 1000 { iters / 4 } else { 1000 }
+    let timeout_s = match parsed.get_int_opt("timeout", 20) {
+        Ok(v) => if v > 0 { v } else { 20 }
+        Err(_) => 20
+    }
+    let cwd = env.Env.cwd()
+    discard fs.mkdir_all(f"{cwd}/build")
+
+    // 1. Hosted zero-heap kernel hot-path microbenchmarks
+    var samples List[BenchSample] = []
+    samples.push(bench_ring_spsc(iters)?)
+    samples.push(bench_ring_mpsc_linear(iters)?)
+    samples.push(bench_ring_sq_cq(iters)?)
+    samples.push(bench_syscall_ring_trap(trap_iters)?)
+    samples.push(bench_frame_alloc_free(iters)?)
+    samples.push(bench_cspace_check(iters)?)
+    samples.push(bench_mcu32_ring(iters)?)
+
+    io.println("[bench] Hosted Zero-Heap Kernel Microbenchmarks (Kova -O2):")
+    var si = 0
+    while si < len(samples) {
+        let s = samples[si]
+        io.println(
+            f"        - {s.name}: {format_tenths(s.ns_x10)} ns/op ({s.kops_s} Kops/s, N={s.iters})"
+        )
+        si = si + 1
+    }
+
+    // 2. Static ELF32/ELF64 Flash / SRAM / Section Resource Budgets across ALL 3 OS tiers
+    let budgets = collect_footprint_budgets(cwd, require_budgets)?
+    if len(budgets) > 0 {
+        io.println(f"[bench] Static Footprint & Resource Budget Audit ({len(budgets)} ELF image(s)):")
+        var bi = 0
+        while bi < len(budgets) {
+            let b = budgets[bi]
+            let tag = if b.within_ok { "PASS" } else { "FAIL" }
+            if b.profile == "mcu32" {
+                io.println(
+                    f"        - [{tag}] {b.label}: Flash={b.flash_bytes}/{b.flash_limit} B (.text={b.text_bytes}, .rodata={b.ro_bytes}), SRAM={b.sram_bytes}/{b.sram_limit} B (.bss={b.bss_bytes}), RamFS=0 B"
+                )
+            } else {
+                io.println(
+                    f"        - [{tag}] {b.label}: code={b.text_bytes + b.utext_bytes}/{b.flash_limit} B (.text={b.text_bytes}, .user.text={b.utext_bytes}, .rodata={b.ro_bytes + b.uro_bytes}), ram={b.sram_bytes}/{b.sram_limit} B (.bss={b.bss_bytes}, .user.bss={b.ubss_bytes})"
+                )
+            }
+            if !b.within_ok {
+                return Err(f"FAIL-CLOSED: footprint budget exceeded for `{b.label}` (`{b.path}`)")
+            }
+            bi = bi + 1
+        }
+    }
+
+    // 3. Optional live bare-metal QEMU boot + U-mode/EL0 512-syscall trap timing
+    var qemu_rows List[QemuBenchSample] = []
+    if run_qemu {
+        io.println("[bench] Live Bare-Metal QEMU Boot & Hardware-Trapped U-Mode/EL0 Syscall Benchmarks:")
+        let q1 = run_qemu_boot_time(cwd, "qemu/mcu32/riscv32 (boot+4/4)", ["--profile", "mcu32", "--arch", "riscv32"])?
+        qemu_rows.push(q1)
+        io.println(f"        - [PASS] {q1.label}: {q1.elapsed_ms} ms")
+
+        let q2 = run_qemu_boot_time(cwd, "qemu/mcu32/armv7em (boot+4/4)", ["--profile", "mcu32", "--arch", "armv7em"])?
+        qemu_rows.push(q2)
+        io.println(f"        - [PASS] {q2.label}: {q2.elapsed_ms} ms")
+
+        let q3 = run_qemu_boot_time(
+            cwd,
+            "qemu/bare/riscv64/kova (boot+5/5)",
+            ["--profile", "bare", "--arch", "riscv64", "--backend", "kova"]
+        )?
+        qemu_rows.push(q3)
+        io.println(f"        - [PASS] {q3.label}: {q3.elapsed_ms} ms")
+
+        let q4 = run_qemu_boot_time(
+            cwd,
+            "qemu/bare/aarch64/kova (boot+5/5)",
+            ["--profile", "bare", "--arch", "aarch64", "--backend", "kova"]
+        )?
+        qemu_rows.push(q4)
+        io.println(f"        - [PASS] {q4.label}: {q4.elapsed_ms} ms")
+
+        let q5 = run_qemu_micro_bench(cwd, "riscv64", timeout_s)?
+        qemu_rows.push(q5)
+        io.println(f"        - [PASS] {q5.label}: {q5.elapsed_ms} ms")
+
+        let q6 = run_qemu_micro_bench(cwd, "aarch64", timeout_s)?
+        qemu_rows.push(q6)
+        io.println(f"        - [PASS] {q6.label}: {q6.elapsed_ms} ms")
+    }
+
+    let report_path = f"{cwd}/build/bench_report.json"
+    discard write_report_json(report_path, samples, budgets, qemu_rows)?
+    io.println(f"[bench] PASS: wrote `{report_path}`")
+    Ok(0)
+}
+
+pub fn main() Int {
+    common.setup_tool_env()
+    match run_bench() {
+        Ok(_) => 0
+        Err(msg) => {
+            io.eprintln(f"ERROR: {msg}")
+            1
+        }
+    }
+}
