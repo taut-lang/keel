@@ -661,8 +661,9 @@ fn audit_axioms_output(output Text, expected List[Text]) Result[Int, Text] {
     Ok(len(expected))
 }
 
-// Verifies that RV64 and AArch64 Lean specs differ ONLY in the explicit target-specific `arch_*`
-// constants/helpers (and namespace name), for both `kernel/boot.taut` and `profiles/bare/boot.taut`.
+// Verifies that paired target Lean specs (RV64 vs AArch64, RV32 vs Cortex-M4) differ ONLY in
+// the explicit target-specific `arch_*` constants/helpers (and namespace name), across
+// `kernel/boot.taut`, `profiles/mcu32/boot.taut`, and `profiles/bare/boot.taut`.
 fn verify_arch_spec_correspondence(
     rv_src Text,
     a64_src Text,
@@ -943,6 +944,17 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     discard run_manifest_tamper_self_test(rv_raw_manifest, rv_raw_spec, rv_res.manifest_obls)?
 
     let arch_diffs = verify_arch_spec_correspondence(rv_res.clean_src, a64_res.clean_src, "boot", "boot_a64")?
+    if !mcu_cm4_res.clean_src.contains("def ADDR_WIDTH_BYTES : Int := 4") {
+        return Err(
+            "FAIL-CLOSED: thumbv7em-none-eabi Lean export missing 32-bit `ADDR_WIDTH_BYTES = 4` (DEF-222 regression)"
+        )
+    }
+    let mcu_arch_diffs = verify_arch_spec_correspondence(
+        mcu_res.clean_src,
+        mcu_cm4_res.clean_src,
+        "boot_mcu32",
+        "boot_mcu32_cm4",
+    )?
     let bare_arch_diffs = verify_arch_spec_correspondence(
         bare_res.clean_src,
         bare_a64_res.clean_src,
@@ -1246,7 +1258,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     io.println(f"[lean4] PASS ({lean_ver}) — ALL 4/4 Keel entries x 2 targets (8/8 builds, 0 stripped)")
     io.println(f"        1. kernel/boot.taut (RV64):     {rv_accounted}/{rv_manifest_n} ({len(rv_res.auto_proved)} auto + {len(rv_res.deferred_obls)} exact-type Lean discharges)")
     io.println(f"        2. kernel/boot.taut (A64):      {a64_accounted}/{a64_manifest_n} ({len(a64_res.auto_proved)} auto + {len(a64_res.deferred_obls)} exact-type Lean discharges, {arch_diffs} arch-only diffs)")
-    io.println(f"        3. profiles/mcu32/boot (RV32):  {mcu_accounted}/{mcu_manifest_n} ({len(mcu_res.auto_proved)} auto + {len(mcu_res.deferred_obls)} exact-type Lean discharges; CM4={mcu_cm4_accounted}/{mcu_cm4_manifest_n} compiled)")
+    io.println(f"        3. profiles/mcu32/boot (RV32):  {mcu_accounted}/{mcu_manifest_n} ({len(mcu_res.auto_proved)} auto + {len(mcu_res.deferred_obls)} exact-type Lean discharges; CM4={mcu_cm4_accounted}/{mcu_cm4_manifest_n}, {mcu_arch_diffs} arch-only diffs, ADDR_WIDTH=4)")
     io.println(f"        4. profiles/bare/boot (RV64):   {bare_accounted}/{bare_manifest_n} ({len(bare_res.auto_proved)} auto + {len(bare_res.deferred_obls)} exact-type Lean discharges; A64={bare_a64_accounted}/{bare_a64_manifest_n}, {bare_arch_diffs} arch-only diffs)")
     io.println(f"        5. user/ksh.taut (RV64+A64):    {ksh_accounted}/{ksh_manifest_n} (100% auto-proved, 0 deferred, RV64==A64 exact)")
     io.println(f"        KeelMetatheory + MultiEntry:    {len(meta_thms)} + {len(multi_thms)} theorems")

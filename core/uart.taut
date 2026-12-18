@@ -1,7 +1,8 @@
 // Keel Microkernel — Wave 3 `trait Console` & Architecture-Specific Zero-Heap MMIO UARTs (M2: Tx + Rx)
-//   - RISC-V 64 QEMU `virt`: NS16550A @ 0x1000_0000 (THR/RBR + LSR bit 5 THRE / bit 0 DR)
-//   - AArch64   QEMU `virt`: ARM PL011 @ 0x0900_0000 (UARTDR + UARTFR bit 5 TXFF / bit 4 RXFE)
-//   - Hosted unit tests:     silent no-op console with non-blocking EOF Rx
+//   - RISC-V 64/32 QEMU `virt`:  NS16550A @ 0x1000_0000 (THR/RBR + LSR bit 5 THRE / bit 0 DR)
+//   - AArch64      QEMU `virt`:  ARM PL011 @ 0x0900_0000 (UARTDR + UARTFR bit 5 TXFF / bit 4 RXFE)
+//   - ARMv7E-M     QEMU `mps2`:  ARM CMSDK APB UART0 @ 0x4000_4000 (DATA +0, STATE +4 bit 0 TXBF / bit 1 RXBF)
+//   - Hosted unit tests:         silent no-op console with non-blocking EOF Rx
 //
 // Uses target-width `USize` (`MmioUart = USize where self <= ARCH_CANONICAL_ADDR_MAX`),
 // canonical OOP methods on `impl MmioUart`, and D-76 `impl Console for MmioUart {}` aggregation!
@@ -308,7 +309,101 @@ pub fn uart_hw_getc_blocking(base USize) UInt8 {
     }
 }
 
-// Generic freestanding fallback for other targets (e.g. x86_64 host resolving thumbv7em-none-eabi).
+// ARM Cortex-M4 (`thumbv7em-none-eabi`, QEMU `mps2-an386`): CMSDK APB UART0 @ 0x4000_4000
+//   DATA (+0x00), STATE (+0x04: bit 0 TXBF, bit 1 RXBF), CTRL (+0x08).
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub pure fn arch_uart_base() USize
+    ensures result <= ARCH_CANONICAL_ADDR_MAX
+{
+    0x40004000usize
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub pure fn arch_ram_base() USize {
+    0x20000000usize
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub pure fn arch_ram_end() USize {
+    0x20004000usize
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub pure fn arch_default_frame_pool_base() USize {
+    0x20000000usize
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub pure fn arch_name_cstr() Ptr[UInt8] {
+    c"armv7em"
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub pure fn arch_id_code() UInt64 {
+    40u64
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
+    unsafe {
+        let data = base.as(MutPtr[UInt32])
+        let state = wrapping { base + 4usize }.as(Ptr[UInt32])
+        var spin Int = 0
+        while spin < 65536
+            invariant spin >= 0 && spin <= 65536
+            decreases 65536 - spin
+        {
+            let st = state.read_volatile()
+            if (st & 1u32) == 0u32 {
+                data.write_volatile(b.as(UInt32))
+                return true
+            }
+            spin = spin + 1
+        }
+        false
+    }
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub fn uart_hw_try_getc(base USize) Int {
+    unsafe {
+        let data = base.as(Ptr[UInt32])
+        let state = wrapping { base + 4usize }.as(Ptr[UInt32])
+        let st = state.read_volatile()
+        if (st & 2u32) == 0u32 {
+            return -1
+        }
+        let v = data.read_volatile() & 0xFFu32
+        v.as(Int)
+    }
+}
+
+@target(os = "freestanding", arch = "arm")
+@mem.no_heap
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
+    unsafe {
+        let data = base.as(Ptr[UInt32])
+        let state = wrapping { base + 4usize }.as(Ptr[UInt32])
+        while true {
+            let st = state.read_volatile()
+            if (st & 2u32) != 0u32 {
+                let v = data.read_volatile() & 0xFFu32
+                return v.as(UInt8)
+            }
+        }
+        0u8
+    }
+}
+
+// Generic freestanding fallback for x86_64-freestanding (and pre-DEF-222 toolchains).
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_uart_base() USize
