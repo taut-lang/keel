@@ -1430,8 +1430,28 @@ theorem taut_obl_ring_next_pos_ensures_1 (pos : Int) (h_req_0 : (pos ≤ 4294967
 def ring_count_raw (head : Int) (tail : Int) : Int :=
   (if (head > RING_POS_MAX) then 17 else (if (tail > RING_POS_MAX) then 17 else (let rem := (RING_POS_MOD - head); let sum := (rem + tail); let d := (if (sum ≥ RING_POS_MOD) then (sum - RING_POS_MOD) else sum); (if (d ≤ 16) then d else 17))))
 
--- Taut Obligation: ring_count_raw::ensures_0 [ensures] sha256=3a035e66b877a2b2
-theorem taut_obl_ring_count_raw_ensures_0 (head : Int) (tail : Int) : (let result := (ring_count_raw head tail); (result ≤ 17)) := by
+-- Taut Obligation: ring_count_raw::ensures_0 [ensures] sha256=9a9674024154da47
+theorem taut_obl_ring_count_raw_ensures_0 (head : Int) (tail : Int) : (let result := (ring_count_raw head tail); (((head > RING_POS_MAX) ∨ (tail > RING_POS_MAX)) → (result = 17))) := by
+  dsimp only [ring_count_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_POS_MAX, RING_POS_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_count_raw::ensures_1 [ensures] sha256=4a69e02ac67d16ce
+theorem taut_obl_ring_count_raw_ensures_1 (head : Int) (tail : Int) : (let result := (ring_count_raw head tail); (((((head ≤ RING_POS_MAX) ∧ (tail ≤ RING_POS_MAX)) ∧ (tail ≥ head)) ∧ ((tail - head) ≤ 16)) → (result = (tail - head)))) := by
+  dsimp only [ring_count_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_POS_MAX, RING_POS_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_count_raw::ensures_2 [ensures] sha256=9973dcebcf5b3826
+theorem taut_obl_ring_count_raw_ensures_2 (head : Int) (tail : Int) : (let result := (ring_count_raw head tail); (((((head ≤ RING_POS_MAX) ∧ (tail ≤ RING_POS_MAX)) ∧ (tail ≥ head)) ∧ ((tail - head) > 16)) → (result = 17))) := by
+  dsimp only [ring_count_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_POS_MAX, RING_POS_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_count_raw::ensures_3 [ensures] sha256=52e6914c32a820ad
+theorem taut_obl_ring_count_raw_ensures_3 (head : Int) (tail : Int) : (let result := (ring_count_raw head tail); (((((head ≤ RING_POS_MAX) ∧ (tail ≤ RING_POS_MAX)) ∧ (tail < head)) ∧ (((RING_POS_MOD - head) + tail) ≤ 16)) → (result = ((RING_POS_MOD - head) + tail)))) := by
+  dsimp only [ring_count_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_POS_MAX, RING_POS_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_count_raw::ensures_4 [ensures] sha256=d63241e8c86e4843
+theorem taut_obl_ring_count_raw_ensures_4 (head : Int) (tail : Int) : (let result := (ring_count_raw head tail); (((((head ≤ RING_POS_MAX) ∧ (tail ≤ RING_POS_MAX)) ∧ (tail < head)) ∧ (((RING_POS_MOD - head) + tail) > 16)) → (result = 17))) := by
   dsimp only [ring_count_raw] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_POS_MAX, RING_POS_MOD] at * | intro _h | trivial)
 
@@ -1550,14 +1570,18 @@ def taut_obl_prop_ring_claim_ready_ensures_0 : Prop :=
 def ring_claim_snapshot_classify (head : Int) (tail : Int) (claim : Int) (head2 : Int) : Int :=
   (if (head2 ≠ head) then 2 else (if (¬ (ring_claim_ready head tail claim)) then 1 else 0))
 
--- Taut Obligation: ring_claim_snapshot_classify::ensures_0 [ensures] sha256=affda8f934118d5c
-theorem taut_obl_ring_claim_snapshot_classify_ensures_0 (head : Int) (tail : Int) (claim : Int) (head2 : Int) : (let result := (ring_claim_snapshot_classify head tail claim head2); (result ≤ 2)) := by
+-- Taut Obligation: ring_claim_snapshot_classify::ensures_0 [ensures] sha256=e8b5f106490eb899
+theorem taut_obl_ring_claim_snapshot_classify_ensures_0 (head : Int) (tail : Int) (claim : Int) (head2 : Int) : (let result := (ring_claim_snapshot_classify head tail claim head2); ((head2 ≠ head) → (result = 2))) := by
   dsimp only [ring_claim_snapshot_classify]
   repeat (first | omega | split | decide)
 
--- Taut Obligation: ring_claim_snapshot_classify::ensures_1 [ensures] sha256=198b146b7ada4c3c
+-- Taut Obligation: ring_claim_snapshot_classify::ensures_1 [ensures] sha256=8b574f89187682e8
 def taut_obl_prop_ring_claim_snapshot_classify_ensures_1 : Prop :=
-  ∀ (head : Int) (tail : Int) (claim : Int) (head2 : Int), (let result := (ring_claim_snapshot_classify head tail claim head2); ((result ≠ 0) ∨ ((head2 = head) ∧ (ring_claim_ready head tail claim))))
+  ∀ (head : Int) (tail : Int) (claim : Int) (head2 : Int), (let result := (ring_claim_snapshot_classify head tail claim head2); (((head2 = head) ∧ (¬ (ring_claim_ready head tail claim))) → (result = 1)))
+
+-- Taut Obligation: ring_claim_snapshot_classify::ensures_2 [ensures] sha256=9cbe32868214085a
+def taut_obl_prop_ring_claim_snapshot_classify_ensures_2 : Prop :=
+  ∀ (head : Int) (tail : Int) (claim : Int) (head2 : Int), (let result := (ring_claim_snapshot_classify head tail claim head2); (((head2 = head) ∧ (ring_claim_ready head tail claim)) → (result = 0)))
 
 def ring_pop_ready (head : Int) (tail : Int) : Bool :=
   (let h32 := (ring_pos32 head); let t32 := (ring_pos32 tail); (((((ring_ht_ordered head tail) && (decide (head < tail))) && (decide (head < RING_CURSOR_MAX))) && (ring_state_valid h32 t32)) && (ring_can_pop h32 t32)))
@@ -1703,9 +1727,17 @@ theorem taut_obl_sched_ctx_state_valid_ensures_0 (budget : Int) (period : Int) (
 def sched_ctx_decide_charge (budget : Int) (period : Int) (consumed : Int) (delta : Int) : SchedChargeDecision :=
   (if ((((¬ (sched_ctx_state_valid budget period consumed)) ∨ (budget > SCHED_MAX_TICKS)) ∨ (consumed > SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) then SchedChargeDecision.InvalidCtx else (if ((delta > SCHED_MAX_TICKS) ∨ ((consumed + delta) > budget)) then SchedChargeDecision.BudgetExhausted else SchedChargeDecision.Charged))
 
--- Taut Obligation: sched_ctx_decide_charge::ensures_0 [ensures] sha256=6383e8f7da335375
+-- Taut Obligation: sched_ctx_decide_charge::ensures_0 [ensures] sha256=012477a14b50f2c4
 def taut_obl_prop_sched_ctx_decide_charge_ensures_0 : Prop :=
-  ∀ (budget : Int) (period : Int) (consumed : Int) (delta : Int), (let result := (sched_ctx_decide_charge budget period consumed delta); ((result ≠ SchedChargeDecision.Charged) ∨ ((((sched_ctx_state_valid budget period consumed) ∧ (delta > 0)) ∧ (delta ≤ SCHED_MAX_TICKS)) ∧ ((consumed + delta) ≤ budget))))
+  ∀ (budget : Int) (period : Int) (consumed : Int) (delta : Int), (let result := (sched_ctx_decide_charge budget period consumed delta); (((¬ (sched_ctx_state_valid budget period consumed)) ∨ (¬ (delta > 0))) → (result = SchedChargeDecision.InvalidCtx)))
+
+-- Taut Obligation: sched_ctx_decide_charge::ensures_1 [ensures] sha256=d6d89dd1b38d1dff
+def taut_obl_prop_sched_ctx_decide_charge_ensures_1 : Prop :=
+  ∀ (budget : Int) (period : Int) (consumed : Int) (delta : Int), (let result := (sched_ctx_decide_charge budget period consumed delta); ((((sched_ctx_state_valid budget period consumed) ∧ (delta > 0)) ∧ ((delta > SCHED_MAX_TICKS) ∨ ((consumed + delta) > budget))) → (result = SchedChargeDecision.BudgetExhausted)))
+
+-- Taut Obligation: sched_ctx_decide_charge::ensures_2 [ensures] sha256=a9d2017ad9ba5aaf
+def taut_obl_prop_sched_ctx_decide_charge_ensures_2 : Prop :=
+  ∀ (budget : Int) (period : Int) (consumed : Int) (delta : Int), (let result := (sched_ctx_decide_charge budget period consumed delta); (((((sched_ctx_state_valid budget period consumed) ∧ (delta > 0)) ∧ (delta ≤ SCHED_MAX_TICKS)) ∧ ((consumed + delta) ≤ budget)) → (result = SchedChargeDecision.Charged)))
 
 def sched_ctx_next_consumed (budget : Int) (period : Int) (consumed : Int) (delta : Int) : Int :=
   (consumed + delta)
@@ -1725,13 +1757,18 @@ theorem taut_obl_sched_ctx_can_refill_ensures_0 (budget : Int) (period : Int) (e
 def sched_ctx_attenuate_budget (parent_budget : Int) (parent_period : Int) (req_budget : Int) (req_period : Int) : Int :=
   (if (((¬ (req_budget > 0)) ∨ (req_period < parent_period)) ∨ (req_period > SCHED_MAX_TICKS)) then 0 else (if (req_budget ≤ parent_budget) then req_budget else parent_budget))
 
--- Taut Obligation: sched_ctx_attenuate_budget::ensures_0 [ensures] sha256=faaed091f57632a4
-theorem taut_obl_sched_ctx_attenuate_budget_ensures_0 (parent_budget : Int) (parent_period : Int) (req_budget : Int) (req_period : Int) (h_req_0 : (sched_ctx_params_valid parent_budget parent_period)) : (let result := (sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period); (result ≤ parent_budget)) := by
+-- Taut Obligation: sched_ctx_attenuate_budget::ensures_0 [ensures] sha256=278462a10bd80a23
+theorem taut_obl_sched_ctx_attenuate_budget_ensures_0 (parent_budget : Int) (parent_period : Int) (req_budget : Int) (req_period : Int) (h_req_0 : (sched_ctx_params_valid parent_budget parent_period)) : (let result := (sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period); ((((¬ (req_budget > 0)) ∨ (req_period < parent_period)) ∨ (req_period > SCHED_MAX_TICKS)) → (result = 0))) := by
   dsimp only [sched_ctx_attenuate_budget] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [sched_ctx_params_valid] at * | dsimp only [SCHED_MAX_TICKS] at * | intro _h | trivial)
 
--- Taut Obligation: sched_ctx_attenuate_budget::ensures_1 [ensures] sha256=cf514b5f123c9802
-theorem taut_obl_sched_ctx_attenuate_budget_ensures_1 (parent_budget : Int) (parent_period : Int) (req_budget : Int) (req_period : Int) (h_req_0 : (sched_ctx_params_valid parent_budget parent_period)) : (let result := (sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period); ((result = 0) ∨ ((((req_period ≥ parent_period) ∧ (req_period ≤ SCHED_MAX_TICKS)) ∧ (result ≤ req_budget)) ∧ (result ≤ req_period)))) := by
+-- Taut Obligation: sched_ctx_attenuate_budget::ensures_1 [ensures] sha256=2af005658d16e19b
+theorem taut_obl_sched_ctx_attenuate_budget_ensures_1 (parent_budget : Int) (parent_period : Int) (req_budget : Int) (req_period : Int) (h_req_0 : (sched_ctx_params_valid parent_budget parent_period)) : (let result := (sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period); (((((req_budget > 0) ∧ (req_period ≥ parent_period)) ∧ (req_period ≤ SCHED_MAX_TICKS)) ∧ (req_budget ≤ parent_budget)) → (result = req_budget))) := by
+  dsimp only [sched_ctx_attenuate_budget] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [sched_ctx_params_valid] at * | dsimp only [SCHED_MAX_TICKS] at * | intro _h | trivial)
+
+-- Taut Obligation: sched_ctx_attenuate_budget::ensures_2 [ensures] sha256=c65932760ae2a24c
+theorem taut_obl_sched_ctx_attenuate_budget_ensures_2 (parent_budget : Int) (parent_period : Int) (req_budget : Int) (req_period : Int) (h_req_0 : (sched_ctx_params_valid parent_budget parent_period)) : (let result := (sched_ctx_attenuate_budget parent_budget parent_period req_budget req_period); (((((req_budget > 0) ∧ (req_period ≥ parent_period)) ∧ (req_period ≤ SCHED_MAX_TICKS)) ∧ (req_budget > parent_budget)) → (result = parent_budget))) := by
   dsimp only [sched_ctx_attenuate_budget] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [sched_ctx_params_valid] at * | dsimp only [SCHED_MAX_TICKS] at * | intro _h | trivial)
 

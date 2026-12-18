@@ -2033,8 +2033,8 @@ theorem keel_arch_a64_trap_and_ram_contract :
     boot_a64.arch_is_user_syscall_cause (tautShl 21 26) = true ∧
     boot_a64.arch_syscall_pc_step_for_cause (tautShl 21 26) = 0 ∧
     boot_a64.arch_uart_base = 150994944 ∧
-    boot_a64.frame_pool_in_ram boot_a64.arch_default_frame_pool_base 256 boot_a64.arch_ram_base boot_a64.arch_ram_end = true ∧
-    boot_a64.frame_pool_in_ram 2149580800 256 boot_a64.arch_ram_base boot_a64.arch_ram_end = false := by
+    frame_pool_in_ram boot_a64.arch_default_frame_pool_base 256 boot_a64.arch_ram_base boot_a64.arch_ram_end = true ∧
+    frame_pool_in_ram 2149580800 256 boot_a64.arch_ram_base boot_a64.arch_ram_end = false := by
   decide
 
 -- ============================================================================
@@ -2346,274 +2346,12 @@ theorem keel_discharge_console_line_classify_byte_ensures_1 :
           · left; decide
 
 -- ============================================================================
--- 9. Exact-Type Machine-Checked Discharges for ALL 37 AArch64 Exported Obligations (P1-07)
---    ZERO textual-correspondence shortcut: Lean 4's kernel independently type-checks
---    EVERY `boot_a64.taut_obl_prop_*` here AND in `AxiomAudit.lean`!
+-- 9. AArch64 Target-Delta Deduplication Note (Phase 4.1e)
+--    All 37 target-independent obligations above live once in `TautSpecDefsCommon.lean`
+--    (verified byte-identical across independent RV64 + AArch64 `--export-lean4` runs
+--    by `tools/verify_lean4/main.taut`) and are discharged directly in Section 8.
+--    AArch64 target-specific obligations live in `TautSpecDefsA64.lean` (`boot_a64`).
 -- ============================================================================
-
-theorem keel_discharge_a64_classify_user_exit_action_ensures_0 :
-    boot_a64.taut_obl_prop_classify_user_exit_action_ensures_0 :=
-  keel_discharge_classify_user_exit_action_ensures_0
-
-theorem keel_discharge_a64_classify_exit_probe_action_ensures_0 :
-    boot_a64.taut_obl_prop_classify_exit_probe_action_ensures_0 :=
-  keel_discharge_classify_exit_probe_action_ensures_0
-
-theorem keel_discharge_a64_classify_exit_probe_action_ensures_1 :
-    boot_a64.taut_obl_prop_classify_exit_probe_action_ensures_1 :=
-  keel_discharge_classify_exit_probe_action_ensures_1
-
-theorem keel_discharge_a64_cap_attenuate_rights_ensures_0 :
-    boot_a64.taut_obl_prop_cap_attenuate_rights_ensures_0 :=
-  keel_discharge_cap_attenuate_rights_ensures_0
-
-theorem keel_discharge_a64_cap_attenuate_rights_ensures_1 :
-    boot_a64.taut_obl_prop_cap_attenuate_rights_ensures_1 :=
-  keel_discharge_cap_attenuate_rights_ensures_1
-
-theorem keel_discharge_a64_frame_alloc_can_take_ensures_0 :
-    boot_a64.taut_obl_prop_frame_alloc_can_take_ensures_0 :=
-  keel_discharge_frame_alloc_can_take_ensures_0
-
-theorem keel_discharge_a64_frame_free_can_release_ensures_0 :
-    boot_a64.taut_obl_prop_frame_free_can_release_ensures_0 :=
-  keel_discharge_frame_free_can_release_ensures_0
-
-theorem keel_discharge_a64_frame_range_valid_ensures_0 :
-    boot_a64.taut_obl_prop_frame_range_valid_ensures_0 :=
-  keel_discharge_frame_range_valid_ensures_0
-
-theorem keel_discharge_a64_frame_pool_in_ram_ensures_0 :
-    boot_a64.taut_obl_prop_frame_pool_in_ram_ensures_0 :=
-  keel_discharge_frame_pool_in_ram_ensures_0
-
-theorem keel_discharge_a64_ipc_decide_send_ensures_0 :
-    boot_a64.taut_obl_prop_ipc_decide_send_ensures_0 := by
-  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
-  dsimp only [boot_a64.ipc_decide_send]
-  split
-  · left; decide
-  · next hinit =>
-    split
-    · split
-      · next hcond =>
-        right
-        exact ⟨⟨⟨⟨by cases hc : boot_a64.ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all,
-          by assumption⟩, hcond.1.1⟩, hcond.1.2⟩, hcond.2⟩
-      · left; decide
-    · split
-      · split <;> (left; decide)
-      · left; decide
-
-theorem keel_discharge_a64_ipc_decide_send_ensures_1 :
-    boot_a64.taut_obl_prop_ipc_decide_send_ensures_1 := by
-  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
-  dsimp only [boot_a64.ipc_decide_send]
-  split
-  · left; decide
-  · next hinit =>
-    split
-    · split <;> (left; decide)
-    · split
-      · next hep =>
-        split
-        · next hblk =>
-          right
-          exact ⟨⟨by cases hc : boot_a64.ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all, hep⟩, hblk⟩
-        · left; decide
-      · left; decide
-
-theorem keel_discharge_a64_ipc_decide_send_ensures_2 :
-    boot_a64.taut_obl_prop_ipc_decide_send_ensures_2 := by
-  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
-  dsimp only [boot_a64.ipc_decide_send]
-  split
-  · left; decide
-  · next hinit =>
-    split
-    · split <;> (left; decide)
-    · split
-      · next hep =>
-        split
-        · left; decide
-        · next hblk =>
-          right
-          exact ⟨⟨by cases hc : boot_a64.ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all, hep⟩, hblk⟩
-      · left; decide
-
-theorem keel_discharge_a64_ipc_decide_recv_ensures_0 :
-    boot_a64.taut_obl_prop_ipc_decide_recv_ensures_0 := by
-  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
-  dsimp only [boot_a64.ipc_decide_recv]
-  split
-  · left; decide
-  · next hinit =>
-    split
-    · left; decide
-    · split
-      · next hep =>
-        split
-        · next hcond =>
-          right
-          exact ⟨⟨⟨⟨by cases hc : boot_a64.ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all,
-            hep⟩, hcond.1.1⟩, hcond.1.2⟩, hcond.2⟩
-        · left; decide
-      · split <;> (left; decide)
-
-theorem keel_discharge_a64_ipc_decide_recv_ensures_1 :
-    boot_a64.taut_obl_prop_ipc_decide_recv_ensures_1 := by
-  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
-  dsimp only [boot_a64.ipc_decide_recv]
-  split
-  · left; decide
-  · next hinit =>
-    split
-    · next hep =>
-      right
-      exact ⟨by cases hc : boot_a64.ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all, hep⟩
-    · split
-      · split <;> (left; decide)
-      · split <;> (left; decide)
-
-theorem keel_discharge_a64_ipc_decide_recv_ensures_2 :
-    boot_a64.taut_obl_prop_ipc_decide_recv_ensures_2 := by
-  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
-  dsimp only [boot_a64.ipc_decide_recv]
-  split
-  · left; decide
-  · next hinit =>
-    split
-    · left; decide
-    · split
-      · split <;> (left; decide)
-      · split
-        · next hcond =>
-          right
-          exact ⟨⟨by cases hc : boot_a64.ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all,
-            hcond.1⟩, hcond.2⟩
-        · left; decide
-
-theorem keel_discharge_a64_ipc_decide_reply_ensures_0 :
-    boot_a64.taut_obl_prop_ipc_decide_reply_ensures_0 := by
-  intro caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid _hreq
-  dsimp only [boot_a64.ipc_decide_reply]
-  split
-  · next hcond => right; exact hcond
-  · left; decide
-
-theorem keel_discharge_a64_sv39_vpn0_raw_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_vpn0_raw_ensures_0 :=
-  keel_discharge_sv39_vpn0_raw_ensures_0
-
-theorem keel_discharge_a64_sv39_vpn1_raw_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_vpn1_raw_ensures_0 :=
-  keel_discharge_sv39_vpn1_raw_ensures_0
-
-theorem keel_discharge_a64_sv39_vpn2_raw_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_vpn2_raw_ensures_0 :=
-  keel_discharge_sv39_vpn2_raw_ensures_0
-
-theorem keel_discharge_a64_VirtAddr_vpn0_ensures_0 :
-    boot_a64.taut_obl_prop_VirtAddr_vpn0_ensures_0 :=
-  keel_discharge_VirtAddr_vpn0_ensures_0
-
-theorem keel_discharge_a64_VirtAddr_vpn1_ensures_0 :
-    boot_a64.taut_obl_prop_VirtAddr_vpn1_ensures_0 :=
-  keel_discharge_VirtAddr_vpn1_ensures_0
-
-theorem keel_discharge_a64_VirtAddr_vpn2_ensures_0 :
-    boot_a64.taut_obl_prop_VirtAddr_vpn2_ensures_0 :=
-  keel_discharge_VirtAddr_vpn2_ensures_0
-
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_0 :=
-  keel_discharge_sv39_make_leaf_raw_ensures_0
-
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_1 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_1 :=
-  keel_discharge_sv39_make_leaf_raw_ensures_1
-
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_0 :=
-  keel_discharge_sv39_pte_record_raw_ensures_0
-
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_1 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_1 :=
-  keel_discharge_sv39_pte_record_raw_ensures_1
-
-theorem keel_discharge_a64_sv39_raw_is_valid_leaf_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_raw_is_valid_leaf_ensures_0 :=
-  keel_discharge_sv39_raw_is_valid_leaf_ensures_0
-
-theorem keel_discharge_a64_sv39_raw_is_wx_safe_ensures_0 :
-    boot_a64.taut_obl_prop_sv39_raw_is_wx_safe_ensures_0 :=
-  keel_discharge_sv39_raw_is_wx_safe_ensures_0
-
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_0 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_0 :=
-  keel_discharge_a64_make_leaf_raw_ensures_0
-
-theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_1 :
-    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_1 :=
-  keel_discharge_a64_make_device_leaf_raw_ensures_1
-
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_0 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_0 :=
-  keel_discharge_a64_pte_record_raw_ensures_0
-
-theorem keel_discharge_a64_a64_raw_is_wx_safe_ensures_0 :
-    boot_a64.taut_obl_prop_a64_raw_is_wx_safe_ensures_0 :=
-  keel_discharge_a64_raw_is_wx_safe_ensures_0
-
-theorem keel_discharge_a64_syscall_cap_allowed_ensures_0 :
-    boot_a64.taut_obl_prop_syscall_cap_allowed_ensures_0 :=
-  keel_discharge_syscall_cap_allowed_ensures_0
-
-theorem keel_discharge_a64_syscall_halt_allowed_ensures_0 :
-    boot_a64.taut_obl_prop_syscall_halt_allowed_ensures_0 :=
-  keel_discharge_syscall_halt_allowed_ensures_0
-
-theorem keel_discharge_a64_console_line_classify_byte_ensures_0 :
-    boot_a64.taut_obl_prop_console_line_classify_byte_ensures_0 := by
-  intro cur_len max_len cr_pending truncated ch _hreq
-  dsimp only [boot_a64.console_line_classify_byte]
-  by_cases h1 : cr_pending = true ∧ ch = 10
-  · simp [h1]
-  · simp only [h1, ite_false]
-    split
-    · left; decide
-    · split
-      · left; decide
-      · split
-        · split <;> (left; decide)
-        · split
-          · split
-            · next hok =>
-              right
-              exact ⟨by cases truncated <;> simp_all, hok.2⟩
-            · left; decide
-          · left; decide
-
-theorem keel_discharge_a64_console_line_classify_byte_ensures_1 :
-    boot_a64.taut_obl_prop_console_line_classify_byte_ensures_1 := by
-  intro cur_len max_len cr_pending truncated ch _hreq
-  dsimp only [boot_a64.console_line_classify_byte]
-  by_cases h1 : cr_pending = true ∧ ch = 10
-  · simp [h1]
-  · simp only [h1, ite_false]
-    split
-    · left; decide
-    · split
-      · left; decide
-      · split
-        · split
-          · next hok =>
-            right
-            exact ⟨by cases truncated <;> simp_all, hok.2⟩
-          · left; decide
-        · split
-          · split <;> (left; decide)
-          · left; decide
 
 
 -- ============================================================================
@@ -2876,7 +2614,7 @@ theorem keel_ring_mpsc_claim_disjoint (head tail claim_tail k : Int)
   omega
 
 -- ============================================================================
--- 15. M3 Exact-Type Lean 4 Discharges (RV64 `boot` & AArch64 `boot_a64`)
+-- 15. M3 Exact-Type Lean 4 Discharges (Shared `TautSpecDefsCommon` `boot`)
 -- ============================================================================
 
 theorem keel_discharge_ring_slot_raw_ensures_0 :
@@ -2893,14 +2631,111 @@ theorem keel_discharge_RingIdx_slot_ensures_0 :
 theorem keel_discharge_sched_ctx_decide_charge_ensures_0 :
     boot.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
   intro budget period consumed delta
-  by_cases h : boot.sched_ctx_decide_charge budget period consumed delta = boot.SchedChargeDecision.Charged
-  · right
-    have res := keel_sched_ctx_charge_preserves_budget_bound budget period consumed delta h
-    exact ⟨⟨⟨res.1, res.2.1⟩, res.2.2.1⟩, res.2.2.2⟩
-  · left; exact h
+  dsimp only [boot.sched_ctx_decide_charge]
+  intro h
+  have hcond :
+      (((¬ (boot.sched_ctx_state_valid budget period consumed = true)) ∨
+        (budget > boot.SCHED_MAX_TICKS)) ∨
+       (consumed > boot.SCHED_MAX_TICKS)) ∨
+      (¬ (delta > 0)) := by
+    rcases h with h1 | h2
+    · exact Or.inl (Or.inl (Or.inl h1))
+    · exact Or.inr h2
+  simp only [hcond, ite_true]
 
--- Note: `sched_ctx_next_consumed::ensures_0` and `sched_ctx_attenuate_budget::ensures_{0,1}`
--- are now auto-proved directly in `TautSpecDefs.lean` & `TautSpecDefsA64.lean` (`taut#361`).
+theorem keel_discharge_sched_ctx_decide_charge_ensures_1 :
+    boot.taut_obl_prop_sched_ctx_decide_charge_ensures_1 := by
+  intro budget period consumed delta
+  dsimp only [boot.sched_ctx_decide_charge]
+  intro h
+  rcases h with ⟨⟨hsv, hdp⟩, hex⟩
+  have hst := (keel_sched_ctx_state_valid_sound budget period consumed).mp hsv
+  have hp := (keel_sched_ctx_params_valid_sound budget period).mp hst.1
+  have hnot1 : ¬ ((((¬ (boot.sched_ctx_state_valid budget period consumed = true)) ∨
+      (budget > boot.SCHED_MAX_TICKS)) ∨ (consumed > boot.SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) := by
+    intro hbad
+    rcases hbad with (((h1 | h2) | h3) | h4)
+    · exact h1 hsv
+    · omega
+    · omega
+    · exact h4 hdp
+  simp only [hnot1, hex, ite_false, ite_true]
+
+theorem keel_discharge_sched_ctx_decide_charge_ensures_2 :
+    boot.taut_obl_prop_sched_ctx_decide_charge_ensures_2 := by
+  intro budget period consumed delta
+  dsimp only [boot.sched_ctx_decide_charge]
+  intro h
+  rcases h with ⟨⟨⟨hsv, hdp⟩, hdle⟩, hble⟩
+  have hst := (keel_sched_ctx_state_valid_sound budget period consumed).mp hsv
+  have hp := (keel_sched_ctx_params_valid_sound budget period).mp hst.1
+  have hnot1 : ¬ ((((¬ (boot.sched_ctx_state_valid budget period consumed = true)) ∨
+      (budget > boot.SCHED_MAX_TICKS)) ∨ (consumed > boot.SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) := by
+    intro hbad
+    rcases hbad with (((h1 | h2) | h3) | h4)
+    · exact h1 hsv
+    · omega
+    · omega
+    · exact h4 hdp
+  have hnot2 : ¬ ((delta > boot.SCHED_MAX_TICKS) ∨ ((consumed + delta) > budget)) := by
+    intro hbad
+    rcases hbad with h1 | h2 <;> omega
+  simp only [hnot1, hnot2, ite_false]
+
+theorem keel_sched_ctx_decide_charge_biconditional (budget period consumed delta : Int) :
+    (sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.InvalidCtx ↔
+      (¬ (sched_ctx_state_valid budget period consumed = true) ∨ ¬ (delta > 0))) ∧
+    (sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.BudgetExhausted ↔
+      (sched_ctx_state_valid budget period consumed = true ∧ delta > 0 ∧
+        (delta > SCHED_MAX_TICKS ∨ consumed + delta > budget))) ∧
+    (sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.Charged ↔
+      (sched_ctx_state_valid budget period consumed = true ∧ delta > 0 ∧
+        delta ≤ SCHED_MAX_TICKS ∧ consumed + delta ≤ budget)) := by
+  by_cases hinv : ¬ (sched_ctx_state_valid budget period consumed = true) ∨ ¬ (delta > 0)
+  · have hr : sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.InvalidCtx :=
+      keel_discharge_sched_ctx_decide_charge_ensures_0 budget period consumed delta hinv
+    refine ⟨⟨fun _ => hinv, fun _ => hr⟩, ?_, ?_⟩
+    · constructor
+      · intro h; rw [hr] at h; cases h
+      · intro ⟨hsv, hdp, _⟩; rcases hinv with h1 | h2; exact False.elim (h1 hsv); exact False.elim (h2 hdp)
+    · constructor
+      · intro h; rw [hr] at h; cases h
+      · intro ⟨hsv, hdp, _, _⟩; rcases hinv with h1 | h2; exact False.elim (h1 hsv); exact False.elim (h2 hdp)
+  · have hsv : sched_ctx_state_valid budget period consumed = true := by
+      cases hc : sched_ctx_state_valid budget period consumed
+      · exact False.elim (hinv (Or.inl (by simp [hc])))
+      · rfl
+    have hdp : delta > 0 := Classical.byContradiction fun hnd => hinv (Or.inr hnd)
+    by_cases hex : delta > SCHED_MAX_TICKS ∨ consumed + delta > budget
+    · have hr : sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.BudgetExhausted :=
+        keel_discharge_sched_ctx_decide_charge_ensures_1 budget period consumed delta ⟨⟨hsv, hdp⟩, hex⟩
+      refine ⟨?_, ⟨fun _ => ⟨hsv, hdp, hex⟩, fun _ => hr⟩, ?_⟩
+      · constructor
+        · intro h; rw [hr] at h; cases h
+        · intro h; exact False.elim (hinv h)
+      · constructor
+        · intro h; rw [hr] at h; cases h
+        · intro ⟨_, _, h1, h2⟩; rcases hex with ha | hb <;> omega
+    · have hdle : delta ≤ SCHED_MAX_TICKS := by
+        cases Decidable.em (delta > SCHED_MAX_TICKS) with
+        | inl h => exact False.elim (hex (Or.inl h))
+        | inr h => omega
+      have hble : consumed + delta ≤ budget := by
+        cases Decidable.em (consumed + delta > budget) with
+        | inl h => exact False.elim (hex (Or.inr h))
+        | inr h => omega
+      have hr : sched_ctx_decide_charge budget period consumed delta = SchedChargeDecision.Charged :=
+        keel_discharge_sched_ctx_decide_charge_ensures_2 budget period consumed delta ⟨⟨⟨hsv, hdp⟩, hdle⟩, hble⟩
+      refine ⟨?_, ?_, ⟨fun _ => ⟨hsv, hdp, hdle, hble⟩, fun _ => hr⟩⟩
+      · constructor
+        · intro h; rw [hr] at h; cases h
+        · intro h; exact False.elim (hinv h)
+      · constructor
+        · intro h; rw [hr] at h; cases h
+        · intro ⟨_, _, h⟩; exact False.elim (hex h)
+
+-- Note: `sched_ctx_next_consumed::ensures_0`, `sched_ctx_attenuate_budget::ensures_{0,1,2}`,
+-- and `ring_count_raw::ensures_{0,1,2,3,4}` are auto-proved directly in `TautSpecDefsCommon.lean`.
 
 theorem keel_discharge_sched_ctx_attenuated_ok_ensures_0 :
     boot.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 := by
@@ -2910,37 +2745,6 @@ theorem keel_discharge_sched_ctx_attenuated_ok_ensures_0 :
     have hs := keel_sched_ctx_attenuated_ok_sound parent_budget parent_period child_budget child_period h
     exact ⟨⟨⟨⟨hs.1, hs.2.1⟩, hs.2.2.1⟩, hs.2.2.2.1⟩, hs.2.2.2.2⟩
   · left; exact h
-
-theorem keel_discharge_a64_ring_slot_raw_ensures_0 :
-    boot_a64.taut_obl_prop_ring_slot_raw_ensures_0 :=
-  keel_discharge_ring_slot_raw_ensures_0
-
-theorem keel_discharge_a64_RingIdx_slot_ensures_0 :
-    boot_a64.taut_obl_prop_RingIdx_slot_ensures_0 :=
-  keel_discharge_RingIdx_slot_ensures_0
-
-theorem keel_discharge_a64_sched_ctx_decide_charge_ensures_0 :
-    boot_a64.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
-  intro budget period consumed delta
-  dsimp only [boot_a64.sched_ctx_decide_charge]
-  split
-  · left; decide
-  · next h1 =>
-    split
-    · left; decide
-    · next h2 =>
-      right
-      have hsv : boot_a64.sched_ctx_state_valid budget period consumed = true := by
-        cases hc : boot_a64.sched_ctx_state_valid budget period consumed <;> simp_all
-      have hdpos : delta > 0 := by
-        cases Decidable.em (delta > 0) with
-        | inl hp => exact hp
-        | inr hnp => exact False.elim (h1 (Or.inr hnp))
-      exact ⟨⟨⟨hsv, hdpos⟩, by omega⟩, by omega⟩
-
-theorem keel_discharge_a64_sched_ctx_attenuated_ok_ensures_0 :
-    boot_a64.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 :=
-  keel_discharge_sched_ctx_attenuated_ok_ensures_0
 
 -- ============================================================================
 -- 16. R3 & R4 Permanent Formal Regression Proofs (`core/ring.taut`)
@@ -3950,227 +3754,12 @@ theorem keel_discharge_rv64_sifive_finisher_word_ensures_0 :
         exact hg.symm
       rw [hf0]; simp [hi16]
 
--- 17.6 Exact-Type Discharges for All 43 New `arch/` Deferred Obligations (AArch64 `boot_a64`)
-
-theorem keel_discharge_a64_a64_mair_el1_default_ensures_0 :
-    boot_a64.taut_obl_prop_a64_mair_el1_default_ensures_0 :=
-  keel_discharge_a64_mair_el1_default_ensures_0
-
-theorem keel_discharge_a64_a64_tcr_el1_make_39bit_ensures_0 :
-    boot_a64.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_0 :=
-  keel_discharge_a64_tcr_el1_make_39bit_ensures_0
-
-theorem keel_discharge_a64_a64_tcr_el1_make_39bit_ensures_1 :
-    boot_a64.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_1 :=
-  keel_discharge_a64_tcr_el1_make_39bit_ensures_1
-
-theorem keel_discharge_a64_a64_tcr_el1_make_39bit_ensures_2 :
-    boot_a64.taut_obl_prop_a64_tcr_el1_make_39bit_ensures_2 :=
-  keel_discharge_a64_tcr_el1_make_39bit_ensures_2
-
-theorem keel_discharge_a64_a64_sctlr_mmu_wxn_mask_ensures_0 :
-    boot_a64.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_0 :=
-  keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_0
-
-theorem keel_discharge_a64_a64_sctlr_mmu_wxn_mask_ensures_1 :
-    boot_a64.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_1 :=
-  keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_1
-
-theorem keel_discharge_a64_a64_sctlr_mmu_wxn_mask_ensures_2 :
-    boot_a64.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_2 :=
-  keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_2
-
-theorem keel_discharge_a64_a64_spsr_el0t_masked_ensures_0 :
-    boot_a64.taut_obl_prop_a64_spsr_el0t_masked_ensures_0 :=
-  keel_discharge_a64_spsr_el0t_masked_ensures_0
-
-theorem keel_discharge_a64_a64_spsr_el0t_masked_ensures_1 :
-    boot_a64.taut_obl_prop_a64_spsr_el0t_masked_ensures_1 :=
-  keel_discharge_a64_spsr_el0t_masked_ensures_1
-
-theorem keel_discharge_a64_a64_spsr_sanitize_el0_ensures_0 :
-    boot_a64.taut_obl_prop_a64_spsr_sanitize_el0_ensures_0 :=
-  keel_discharge_a64_spsr_sanitize_el0_ensures_0
-
-theorem keel_discharge_a64_a64_spsr_sanitize_el0_ensures_1 :
-    boot_a64.taut_obl_prop_a64_spsr_sanitize_el0_ensures_1 :=
-  keel_discharge_a64_spsr_sanitize_el0_ensures_1
-
-theorem keel_discharge_a64_a64_esr_ec_ensures_0 :
-    boot_a64.taut_obl_prop_a64_esr_ec_ensures_0 :=
-  keel_discharge_a64_esr_ec_ensures_0
-
-theorem keel_discharge_a64_a64_esr_decode_ensures_0 :
-    boot_a64.taut_obl_prop_a64_esr_decode_ensures_0 := by
-  intro esr
-  dsimp only [boot_a64.a64_esr_decode]
-  by_cases hsvc : boot_a64.a64_esr_ec esr = boot_a64.A64_ESR_EC_SVC64
-  · simp [hsvc]
-  · simp only [hsvc, ite_false, beq_eq_false_iff_ne.mpr hsvc]
-    repeat (first | decide | split)
-
-theorem keel_discharge_a64_a64_esr_is_svc64_ensures_0 :
-    boot_a64.taut_obl_prop_a64_esr_is_svc64_ensures_0 :=
-  keel_discharge_a64_a64_esr_decode_ensures_0
+-- 17.6 AArch64 Target-Specific Syscall Correspondence (`boot_a64` delta over `TautSpecDefsCommon`)
 
 theorem keel_a64_arch_syscall_correspondence (cause : Int) :
-    boot_a64.arch_is_user_syscall_cause cause = boot_a64.a64_esr_is_svc64 cause := by
-  dsimp only [boot_a64.arch_is_user_syscall_cause, boot_a64.a64_esr_is_svc64]
-  exact (keel_discharge_a64_a64_esr_decode_ensures_0 cause).symm
-
-theorem keel_discharge_a64_A64MairEl1_keel_default_ensures_0 :
-    boot_a64.taut_obl_prop_A64MairEl1_keel_default_ensures_0 :=
-  keel_discharge_A64MairEl1_keel_default_ensures_0
-
-theorem keel_discharge_a64_A64SctlrEl1_mmu_wxn_mask_ensures_0 :
-    boot_a64.taut_obl_prop_A64SctlrEl1_mmu_wxn_mask_ensures_0 :=
-  keel_discharge_A64SctlrEl1_mmu_wxn_mask_ensures_0
-
-theorem keel_discharge_a64_A64SpsrEl1_el0t_masked_ensures_0 :
-    boot_a64.taut_obl_prop_A64SpsrEl1_el0t_masked_ensures_0 :=
-  keel_discharge_A64SpsrEl1_el0t_masked_ensures_0
-
-theorem keel_discharge_a64_armv7m_mpu_rasr_wx_safe_ensures_0 :
-    boot_a64.taut_obl_prop_armv7m_mpu_rasr_wx_safe_ensures_0 :=
-  keel_discharge_armv7m_mpu_rasr_wx_safe_ensures_0
-
-theorem keel_discharge_a64_armv7m_mpu_make_rasr_ensures_0 :
-    boot_a64.taut_obl_prop_armv7m_mpu_make_rasr_ensures_0 :=
-  keel_discharge_armv7m_mpu_make_rasr_ensures_0
-
-theorem keel_discharge_a64_armv7m_mpu_make_rasr_ensures_1 :
-    boot_a64.taut_obl_prop_armv7m_mpu_make_rasr_ensures_1 :=
-  keel_discharge_armv7m_mpu_make_rasr_ensures_1
-
-theorem keel_discharge_a64_armv7m_mpu_make_rbar_ensures_0 :
-    boot_a64.taut_obl_prop_armv7m_mpu_make_rbar_ensures_0 :=
-  keel_discharge_armv7m_mpu_make_rbar_ensures_0
-
-theorem keel_discharge_a64_armv7m_mpu_make_rbar_ensures_1 :
-    boot_a64.taut_obl_prop_armv7m_mpu_make_rbar_ensures_1 :=
-  keel_discharge_armv7m_mpu_make_rbar_ensures_1
-
-theorem keel_discharge_a64_rv32_pmp_cfg_wx_safe_ensures_0 :
-    boot_a64.taut_obl_prop_rv32_pmp_cfg_wx_safe_ensures_0 :=
-  keel_discharge_rv32_pmp_cfg_wx_safe_ensures_0
-
-theorem keel_discharge_a64_rv32_pmp_make_cfg_ensures_0 :
-    boot_a64.taut_obl_prop_rv32_pmp_make_cfg_ensures_0 :=
-  keel_discharge_rv32_pmp_make_cfg_ensures_0
-
-theorem keel_discharge_a64_rv32_mcause_decode_ensures_0 :
-    boot_a64.taut_obl_prop_rv32_mcause_decode_ensures_0 := by
-  intro mcause
-  dsimp only [boot_a64.rv32_mcause_decode]
-  by_cases hint : boot_a64.tautBand mcause boot_a64.RV32_MCAUSE_INT_BIT ≠ 0
-  · simp [hint, bne_iff_ne.mpr hint]
-  · have hz : boot_a64.tautBand mcause boot_a64.RV32_MCAUSE_INT_BIT = 0 := Classical.byContradiction hint
-    rw [ite_eq_right (fun h => False.elim (hint h)), hz]
-    repeat (first | decide | split)
-
-theorem keel_discharge_a64_rv32_mcause_decode_ensures_1 :
-    boot_a64.taut_obl_prop_rv32_mcause_decode_ensures_1 := by
-  intro mcause
-  have h8 : boot_a64.tautBand boot_a64.RV32_MCAUSE_ECALL_U boot_a64.RV32_MCAUSE_INT_BIT = 0 := by decide
-  have h11 : boot_a64.tautBand boot_a64.RV32_MCAUSE_ECALL_M boot_a64.RV32_MCAUSE_INT_BIT = 0 := by decide
-  dsimp only [boot_a64.rv32_mcause_decode]
-  by_cases hint : boot_a64.tautBand mcause boot_a64.RV32_MCAUSE_INT_BIT ≠ 0
-  · have hne8 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
-    have hne11 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_M := by intro heq; rw [heq] at hint; exact hint h11
-    rw [ite_eq_left (fun h => False.elim (hint h))]
-    simp only [beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11]; decide
-  · simp only [hint, ite_false]
-    by_cases hec : mcause = boot_a64.RV32_MCAUSE_ECALL_U ∨ mcause = boot_a64.RV32_MCAUSE_ECALL_M
-    · rcases hec with rfl | rfl <;> decide
-    · have hne8 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_U := fun h => hec (Or.inl h)
-      have hne11 : mcause ≠ boot_a64.RV32_MCAUSE_ECALL_M := fun h => hec (Or.inr h)
-      simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11, Bool.or_false]
-      repeat (first | decide | split)
-
-theorem keel_discharge_a64_Armv7mMpuRasr_flash_rx_ensures_0 :
-    boot_a64.taut_obl_prop_Armv7mMpuRasr_flash_rx_ensures_0 :=
-  keel_discharge_Armv7mMpuRasr_flash_rx_ensures_0
-
-theorem keel_discharge_a64_Armv7mMpuRasr_sram_rw_nx_ensures_0 :
-    boot_a64.taut_obl_prop_Armv7mMpuRasr_sram_rw_nx_ensures_0 :=
-  keel_discharge_Armv7mMpuRasr_sram_rw_nx_ensures_0
-
-theorem keel_discharge_a64_Rv32PmpCfg_flash_rx_locked_ensures_0 :
-    boot_a64.taut_obl_prop_Rv32PmpCfg_flash_rx_locked_ensures_0 :=
-  keel_discharge_Rv32PmpCfg_flash_rx_locked_ensures_0
-
-theorem keel_discharge_a64_Rv32PmpCfg_sram_rw_locked_ensures_0 :
-    boot_a64.taut_obl_prop_Rv32PmpCfg_sram_rw_locked_ensures_0 :=
-  keel_discharge_Rv32PmpCfg_sram_rw_locked_ensures_0
-
-theorem keel_discharge_a64_rv64_satp_make_sv39_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_satp_make_sv39_ensures_0 :=
-  keel_discharge_rv64_satp_make_sv39_ensures_0
-
-theorem keel_discharge_a64_rv64_satp_make_sv39_ensures_1 :
-    boot_a64.taut_obl_prop_rv64_satp_make_sv39_ensures_1 :=
-  keel_discharge_rv64_satp_make_sv39_ensures_1
-
-theorem keel_discharge_a64_rv64_sstatus_user_entry_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_sstatus_user_entry_ensures_0 :=
-  keel_discharge_rv64_sstatus_user_entry_ensures_0
-
-theorem keel_discharge_a64_rv64_sstatus_sanitize_return_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_sstatus_sanitize_return_ensures_0 :=
-  keel_discharge_rv64_sstatus_sanitize_return_ensures_0
-
-theorem keel_discharge_a64_rv64_mstatus_drop_to_smode_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_0 :=
-  keel_discharge_rv64_mstatus_drop_to_smode_ensures_0
-
-theorem keel_discharge_a64_rv64_mstatus_drop_to_smode_ensures_1 :
-    boot_a64.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_1 :=
-  keel_discharge_rv64_mstatus_drop_to_smode_ensures_1
-
-theorem keel_discharge_a64_rv64_mstatus_drop_to_smode_ensures_2 :
-    boot_a64.taut_obl_prop_rv64_mstatus_drop_to_smode_ensures_2 :=
-  keel_discharge_rv64_mstatus_drop_to_smode_ensures_2
-
-theorem keel_discharge_a64_rv64_scause_decode_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_scause_decode_ensures_0 := by
-  intro scause
-  have h8 : boot_a64.tautUshr boot_a64.RV64_SCAUSE_ECALL_U 63 = 0 := by decide
-  dsimp only [boot_a64.rv64_scause_decode]
-  by_cases hint : boot_a64.tautUshr scause 63 ≠ 0
-  · have hne : scause ≠ boot_a64.RV64_SCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
-    rw [ite_eq_left (fun h => False.elim (hint h))]
-    simp only [beq_eq_false_iff_ne.mpr hne]; decide
-  · simp only [hint, ite_false]
-    by_cases hec : scause = boot_a64.RV64_SCAUSE_ECALL_U
-    · simp [hec]
-    · simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hec]
-      repeat (first | decide | split)
-
-theorem keel_discharge_a64_rv64_scause_decode_ensures_1 :
-    boot_a64.taut_obl_prop_rv64_scause_decode_ensures_1 := by
-  intro scause
-  dsimp only [boot_a64.rv64_scause_decode]
-  by_cases hint : boot_a64.tautUshr scause 63 ≠ 0
-  · simp [hint, bne_iff_ne.mpr hint]
-  · have hz : boot_a64.tautUshr scause 63 = 0 := Classical.byContradiction hint
-    rw [ite_eq_right (fun h => False.elim (hint h)), hz]
-    repeat (first | decide | split)
-
-theorem keel_discharge_a64_rv64_scause_is_ecall_u_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_scause_is_ecall_u_ensures_0 :=
-  keel_discharge_a64_rv64_scause_decode_ensures_0
-
-theorem keel_discharge_a64_rv64_pmp_make_wx_cfg_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_0 :=
-  keel_discharge_rv64_pmp_make_wx_cfg_ensures_0
-
-theorem keel_discharge_a64_rv64_pmp_make_wx_cfg_ensures_1 :
-    boot_a64.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_1 :=
-  keel_discharge_rv64_pmp_make_wx_cfg_ensures_1
-
-theorem keel_discharge_a64_rv64_sifive_finisher_word_ensures_0 :
-    boot_a64.taut_obl_prop_rv64_sifive_finisher_word_ensures_0 :=
-  keel_discharge_rv64_sifive_finisher_word_ensures_0
+    boot_a64.arch_is_user_syscall_cause cause = a64_esr_is_svc64 cause := by
+  dsimp only [boot_a64.arch_is_user_syscall_cause, a64_esr_is_svc64]
+  exact (keel_discharge_a64_esr_decode_ensures_0 cause).symm
 
 
 -- ============================================================================
@@ -4660,86 +4249,7 @@ theorem keel_discharge_a64_pte_record_raw_ensures_8 :
   intro ppn w x u h0 h1; dsimp only; rw [keel_a64_record_raw_eq_leaf]
   exact keel_discharge_a64_make_leaf_raw_ensures_8 ppn w x u h0 h1
 
--- 18.4 AArch64 Dual-Target Exact-Type Mirror Discharges (39/39)
-
-theorem keel_discharge_a64_PhysAddr_to_ppn_ensures_0 :
-    boot_a64.taut_obl_prop_PhysAddr_to_ppn_ensures_0 := keel_discharge_PhysAddr_to_ppn_ensures_0
-theorem keel_discharge_a64_Ppn_to_phys_ensures_0 :
-    boot_a64.taut_obl_prop_Ppn_to_phys_ensures_0 := keel_discharge_Ppn_to_phys_ensures_0
-theorem keel_discharge_a64_Ppn_to_phys_ensures_1 :
-    boot_a64.taut_obl_prop_Ppn_to_phys_ensures_1 := keel_discharge_Ppn_to_phys_ensures_1
-theorem keel_discharge_a64_sv39_make_branch_raw_ensures_1 :
-    boot_a64.taut_obl_prop_sv39_make_branch_raw_ensures_1 := keel_discharge_sv39_make_branch_raw_ensures_1
-theorem keel_discharge_a64_sv39_make_branch_raw_ensures_2 :
-    boot_a64.taut_obl_prop_sv39_make_branch_raw_ensures_2 := keel_discharge_sv39_make_branch_raw_ensures_2
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_2 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_2 := keel_discharge_sv39_make_leaf_raw_ensures_2
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_3 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_3 := keel_discharge_sv39_make_leaf_raw_ensures_3
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_4 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_4 := keel_discharge_sv39_make_leaf_raw_ensures_4
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_5 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_5 := keel_discharge_sv39_make_leaf_raw_ensures_5
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_6 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_6 := keel_discharge_sv39_make_leaf_raw_ensures_6
-theorem keel_discharge_a64_sv39_make_leaf_raw_ensures_7 :
-    boot_a64.taut_obl_prop_sv39_make_leaf_raw_ensures_7 := keel_discharge_sv39_make_leaf_raw_ensures_7
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_2 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_2 := keel_discharge_sv39_pte_record_raw_ensures_2
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_3 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_3 := keel_discharge_sv39_pte_record_raw_ensures_3
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_4 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_4 := keel_discharge_sv39_pte_record_raw_ensures_4
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_5 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_5 := keel_discharge_sv39_pte_record_raw_ensures_5
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_6 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_6 := keel_discharge_sv39_pte_record_raw_ensures_6
-theorem keel_discharge_a64_sv39_pte_record_raw_ensures_7 :
-    boot_a64.taut_obl_prop_sv39_pte_record_raw_ensures_7 := keel_discharge_sv39_pte_record_raw_ensures_7
-theorem keel_discharge_a64_rv64_satp_make_sv39_ensures_2 :
-    boot_a64.taut_obl_prop_rv64_satp_make_sv39_ensures_2 := keel_discharge_rv64_satp_make_sv39_ensures_2
-theorem keel_discharge_a64_a64_make_table_raw_ensures_1 :
-    boot_a64.taut_obl_prop_a64_make_table_raw_ensures_1 := keel_discharge_a64_make_table_raw_ensures_1
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_1 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_1 := keel_discharge_a64_make_leaf_raw_ensures_1
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_2 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_2 := keel_discharge_a64_make_leaf_raw_ensures_2
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_3 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_3 := keel_discharge_a64_make_leaf_raw_ensures_3
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_4 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_4 := keel_discharge_a64_make_leaf_raw_ensures_4
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_5 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_5 := keel_discharge_a64_make_leaf_raw_ensures_5
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_6 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_6 := keel_discharge_a64_make_leaf_raw_ensures_6
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_7 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_7 := keel_discharge_a64_make_leaf_raw_ensures_7
-theorem keel_discharge_a64_a64_make_leaf_raw_ensures_8 :
-    boot_a64.taut_obl_prop_a64_make_leaf_raw_ensures_8 := keel_discharge_a64_make_leaf_raw_ensures_8
-theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_2 :
-    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_2 := keel_discharge_a64_make_device_leaf_raw_ensures_2
-theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_3 :
-    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_3 := keel_discharge_a64_make_device_leaf_raw_ensures_3
-theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_4 :
-    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_4 := keel_discharge_a64_make_device_leaf_raw_ensures_4
-theorem keel_discharge_a64_a64_make_device_leaf_raw_ensures_5 :
-    boot_a64.taut_obl_prop_a64_make_device_leaf_raw_ensures_5 := keel_discharge_a64_make_device_leaf_raw_ensures_5
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_1 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_1 := keel_discharge_a64_pte_record_raw_ensures_1
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_2 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_2 := keel_discharge_a64_pte_record_raw_ensures_2
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_3 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_3 := keel_discharge_a64_pte_record_raw_ensures_3
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_4 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_4 := keel_discharge_a64_pte_record_raw_ensures_4
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_5 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_5 := keel_discharge_a64_pte_record_raw_ensures_5
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_6 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_6 := keel_discharge_a64_pte_record_raw_ensures_6
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_7 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_7 := keel_discharge_a64_pte_record_raw_ensures_7
-theorem keel_discharge_a64_a64_pte_record_raw_ensures_8 :
-    boot_a64.taut_obl_prop_a64_pte_record_raw_ensures_8 := keel_discharge_a64_pte_record_raw_ensures_8
+-- 18.4 Shared Target-Independent Discharges (deduplicated via `TautSpecDefsCommon.lean`)
 
 -- ============================================================================
 -- 19. Phase 3D.1 — SharedRing R1–R3 Sequential Queue Equivalence,
@@ -4769,14 +4279,6 @@ theorem keel_discharge_ring_pop_ready_ensures_0 :
     exact ⟨h.1.1.1.2, h.1.1.2⟩
   · left
     exact h
-
-theorem keel_discharge_a64_ring_claim_ready_ensures_0 :
-    boot_a64.taut_obl_prop_ring_claim_ready_ensures_0 :=
-  keel_discharge_ring_claim_ready_ensures_0
-
-theorem keel_discharge_a64_ring_pop_ready_ensures_0 :
-    boot_a64.taut_obl_prop_ring_pop_ready_ensures_0 :=
-  keel_discharge_ring_pop_ready_ensures_0
 
 -- 19.2 R2 Production-Driven Sequential Queue Model, Capacity Conservation,
 --      FIFO Equivalence (Inductive Trace Refinement) & Failure State Preservation
@@ -5133,26 +4635,6 @@ theorem keel_discharge_frame_init_validate_ensures_0 :
           cases hc : boot.is_page_aligned base_phys <;> simp_all
         have hrv : boot.frame_range_valid base_phys total = true := by
           cases hc : boot.frame_range_valid base_phys total <;> simp_all
-        exact ⟨⟨⟨by omega, by omega⟩, hal⟩, hrv⟩
-
-theorem keel_discharge_a64_frame_init_validate_ensures_0 :
-    boot_a64.taut_obl_prop_frame_init_validate_ensures_0 := by
-  intro base_phys total
-  dsimp only [boot_a64.frame_init_validate]
-  by_cases h1 : total ≤ 0 ∨ total > 256
-  · simp [h1]
-  · simp only [h1, ite_false]
-    by_cases h2 : ¬ boot_a64.is_page_aligned base_phys = true
-    · simp [h2]
-    · simp only [h2, ite_false]
-      by_cases h3 : ¬ boot_a64.frame_range_valid base_phys total = true
-      · simp [h3]
-      · simp only [h3, ite_false]
-        right
-        have hal : boot_a64.is_page_aligned base_phys = true := by
-          cases hc : boot_a64.is_page_aligned base_phys <;> simp_all
-        have hrv : boot_a64.frame_range_valid base_phys total = true := by
-          cases hc : boot_a64.frame_range_valid base_phys total <;> simp_all
         exact ⟨⟨⟨by omega, by omega⟩, hal⟩, hrv⟩
 
 -- Pinned to `kernel/frame.taut::frame_clamp_count`
@@ -6128,7 +5610,7 @@ theorem keel_frame_init_trace_refines (m0 : ConcreteFrameMem) (base_phys : Int) 
 --     MPSC/SPSC State-Machine Simulation & Linearizability (`core/ring.taut`)
 -- ============================================================================
 
--- 21.1 Exact-Type Discharges for New `core/ring.taut` Helpers (RV64 + AArch64)
+-- 21.1 Exact-Type Discharges for `core/ring.taut` Helpers (Shared `TautSpecDefsCommon` `boot`)
 
 theorem keel_discharge_ring_ticket_slot_ensures_0 :
     boot.taut_obl_prop_ring_ticket_slot_ensures_0 := by
@@ -6140,23 +5622,38 @@ theorem keel_discharge_ring_claim_snapshot_classify_ensures_1 :
     boot.taut_obl_prop_ring_claim_snapshot_classify_ensures_1 := by
   intro head tail claim head2
   dsimp only [boot.ring_claim_snapshot_classify]
-  by_cases hne : head2 ≠ head
-  · left; simp [hne]
-  · simp only [hne, ite_false]
-    by_cases hnr : ¬ boot.ring_claim_ready head tail claim = true
-    · left; simp [hnr]
-    · right
-      have hready : boot.ring_claim_ready head tail claim = true := by
-        cases hc : boot.ring_claim_ready head tail claim <;> simp_all
-      exact ⟨Classical.byContradiction hne, hready⟩
+  intro h
+  rcases h with ⟨heq, hnr⟩
+  have hnotne : ¬ (head2 ≠ head) := fun hne => hne heq
+  simp [hnotne, hnr]
 
-theorem keel_discharge_a64_ring_ticket_slot_ensures_0 :
-    boot_a64.taut_obl_prop_ring_ticket_slot_ensures_0 :=
-  keel_discharge_ring_ticket_slot_ensures_0
+theorem keel_discharge_ring_claim_snapshot_classify_ensures_2 :
+    boot.taut_obl_prop_ring_claim_snapshot_classify_ensures_2 := by
+  intro head tail claim head2
+  dsimp only [boot.ring_claim_snapshot_classify]
+  intro h
+  rcases h with ⟨heq, hr⟩
+  have hnotne : ¬ (head2 ≠ head) := fun hne => hne heq
+  have hnotnr : ¬ (¬ (boot.ring_claim_ready head tail claim = true)) := fun hn => hn hr
+  simp only [hnotne, hnotnr, ite_false]
 
-theorem keel_discharge_a64_ring_claim_snapshot_classify_ensures_1 :
-    boot_a64.taut_obl_prop_ring_claim_snapshot_classify_ensures_1 :=
-  keel_discharge_ring_claim_snapshot_classify_ensures_1
+theorem keel_ring_claim_snapshot_zero_iff (head tail claim head2 : Int) :
+    ring_claim_snapshot_classify head tail claim head2 = 0 ↔
+      (head2 = head ∧ ring_claim_ready head tail claim = true) := by
+  constructor
+  · intro hcls
+    dsimp only [ring_claim_snapshot_classify] at hcls
+    split at hcls
+    · omega
+    · next hne =>
+      split at hcls
+      · omega
+      · next hnr =>
+        have hr : ring_claim_ready head tail claim = true := by
+          cases hc : ring_claim_ready head tail claim <;> simp_all
+        exact ⟨Classical.byContradiction hne, hr⟩
+  · intro h
+    exact keel_discharge_ring_claim_snapshot_classify_ensures_2 head tail claim head2 h
 
 -- 21.2 64-bit Monotonic Cursor <-> 32-bit Modular & Slot-16 Exact Lemmas
 
@@ -6672,11 +6169,8 @@ theorem keel_ring_r4_cas_claim_disjoint (st : RingMpscState) (pid : Nat)
       ring_claim_snapshot_classify snapHead snapTail snapClaim snapHead2 = 0 ∧ st.claim = snapClaim
   · rw [ite_eq_left hcas]
     rcases hcas with ⟨hsh0, hsh_le, hcls0, hclaim_eq⟩
-    have hcls_sound := keel_discharge_ring_claim_snapshot_classify_ensures_1 snapHead snapTail snapClaim snapHead2
-    have hready : ring_claim_ready snapHead snapTail snapClaim = true := by
-      rcases hcls_sound with hne | ⟨_, hr⟩
-      · exact False.elim (hne hcls0)
-      · exact hr
+    have hready : ring_claim_ready snapHead snapTail snapClaim = true :=
+      ((keel_ring_claim_snapshot_zero_iff snapHead snapTail snapClaim snapHead2).mp hcls0).2
     dsimp only [ring_claim_ready, ring_cursors_ordered] at hready
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hready
     have hsc_lt_max : snapClaim < RING_CURSOR_MAX := hready.1.1.1.1.1.2

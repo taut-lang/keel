@@ -50,9 +50,14 @@ pub pure fn ring_next_pos(pos UInt64) UInt64
 // Overflow-free wrap-safe 32-bit modular occupancy `(tail - head) mod 2^32`, clamped to `17`.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_count_wrap_conservation")
 pub pure fn ring_count_raw(head UInt64, tail UInt64) UInt64
-    ensures result <= 17u64
+    ensures (head > RING_POS_MAX || tail > RING_POS_MAX) => result == 17u64
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail >= head && (tail - head) <= 16u64) => result == (tail - head)
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail >= head && (tail - head) > 16u64) => result == 17u64
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail < head && ((RING_POS_MOD - head) + tail) <= 16u64) => result == ((RING_POS_MOD - head) + tail)
+    ensures (head <= RING_POS_MAX && tail <= RING_POS_MAX && tail < head && ((RING_POS_MOD - head) + tail) > 16u64) => result == 17u64
 {
     if head > RING_POS_MAX {
         17u64
@@ -286,6 +291,7 @@ pub pure fn ring_claim_ready(head UInt64, tail UInt64, claim UInt64) Bool
 // Pure snapshot classifier for MPSC claim CAS (`0=ReadyToCas, 1=RingFull, 2=RetryTorn`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ring_r4_cas_claim_disjoint")
 pub pure fn ring_claim_snapshot_classify(
     head UInt64,
@@ -293,8 +299,9 @@ pub pure fn ring_claim_snapshot_classify(
     claim UInt64,
     head2 UInt64,
 ) UInt64
-    ensures result <= 2u64
-    ensures result != 0u64 || (head2 == head && ring_claim_ready(head, tail, claim))
+    ensures (head2 != head) => result == 2u64
+    ensures (head2 == head && !ring_claim_ready(head, tail, claim)) => result == 1u64
+    ensures (head2 == head && ring_claim_ready(head, tail, claim)) => result == 0u64
 {
     if head2 != head {
         2u64

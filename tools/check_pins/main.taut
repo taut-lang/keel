@@ -133,6 +133,162 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
     Ok(0)
 }
 
+// Replaces the body `{ ... }` of the function whose declaration starts with `fn_sig_prefix`
+// with `{ <degenerate_body> }`, keeping all `@verify.*` / `requires` / `ensures` intact.
+fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Text, Text] {
+    let lines = src.lines()
+    var sig_idx = -1
+    var i = 0
+    while i < len(lines) {
+        if lines[i].trim().starts_with(fn_sig_prefix) {
+            sig_idx = i
+            break
+        }
+        i = i + 1
+    }
+    if sig_idx < 0 {
+        return Err(f"FAIL-CLOSED: negative-control setup could not find `{fn_sig_prefix}`")
+    }
+    var open_idx = -1
+    var j = sig_idx
+    while j < len(lines) {
+        let t = lines[j].trim()
+        if t == "{" || t.ends_with(" {") {
+            open_idx = j
+            break
+        }
+        j = j + 1
+    }
+    if open_idx < 0 {
+        return Err(f"FAIL-CLOSED: negative-control setup could not find body `{{` for `{fn_sig_prefix}`")
+    }
+    var depth = 0
+    var close_idx = -1
+    var k = open_idx
+    while k < len(lines) {
+        let ln = lines[k]
+        var ci = 0
+        while ci < len(ln) {
+            let b = ln.byte_at(ci)
+            if b == 123 {
+                depth = depth + 1
+            } else if b == 125 {
+                depth = depth - 1
+            }
+            ci = ci + 1
+        }
+        if depth == 0 {
+            close_idx = k
+            break
+        }
+        k = k + 1
+    }
+    if close_idx < open_idx {
+        return Err(f"FAIL-CLOSED: negative-control setup could not find closing `}}` for `{fn_sig_prefix}`")
+    }
+    var out List[Text] = []
+    var p = 0
+    while p < open_idx {
+        out.push(lines[p])
+        p = p + 1
+    }
+    let open_line = lines[open_idx]
+    if open_line.trim() == "{" {
+        out.push("{")
+    } else {
+        out.push(open_line)
+    }
+    out.push(f"    {degenerate_body}")
+    out.push("}")
+    var q = close_idx + 1
+    while q < len(lines) {
+        out.push(lines[q])
+        q = q + 1
+    }
+    Ok(text.join_text(out, "\n") ++ "\n")
+}
+
+// Phase 4.1e negative-control suite: proves that all 4 Phase 4.0 degenerate return bodies
+// (`InvalidCtx`, `0u64`, `1u64`, `17u64`) are rejected fail-closed by `taut check` against
+// the strengthened `@verify.unique_result` contracts in `core/sched_ctx.taut` & `core/ring.taut`!
+fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+    let tmp = f"{cwd}/build/unique_result_negctrl_tmp"
+    discard fs.remove_dir_all(tmp)
+    discard fs.mkdir_all(tmp)
+    let toml_src = match fs.read(f"{cwd}/taut.toml") {
+        Ok(s) => s
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    match fs.write(f"{tmp}/taut.toml", toml_src) {
+        Ok(_) => {}
+        Err(e) => {
+            discard fs.remove_dir_all(tmp)
+            return Err(e.message())
+        }
+    }
+    discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
+
+    let cases = [
+        ("core/sched_ctx.taut", "pub pure fn sched_ctx_decide_charge(", "SchedChargeDecision.InvalidCtx", "sched_ctx_decide_charge -> InvalidCtx"),
+        ("core/sched_ctx.taut", "pub pure fn sched_ctx_attenuate_budget(", "0u64", "sched_ctx_attenuate_budget -> 0u64"),
+        ("core/ring.taut", "pub pure fn ring_claim_snapshot_classify(", "1u64", "ring_claim_snapshot_classify -> 1u64"),
+        ("core/ring.taut", "pub pure fn ring_count_raw(", "17u64", "ring_count_raw -> 17u64"),
+    ]
+    var ci = 0
+    while ci < len(cases) {
+        let tc = cases[ci]
+        let rel_path = tc.0
+        let sig_prefix = tc.1
+        let degen_body = tc.2
+        let label = tc.3
+        let target_file = f"{tmp}/{rel_path}"
+        let orig_src = match fs.read(target_file) {
+            Ok(s) => s
+            Err(e) => {
+                discard fs.remove_dir_all(tmp)
+                return Err(e.message())
+            }
+        }
+        let mutated = match replace_fn_body(orig_src, sig_prefix, degen_body) {
+            Ok(s) => s
+            Err(err) => {
+                discard fs.remove_dir_all(tmp)
+                return Err(err)
+            }
+        }
+        match fs.write(target_file, mutated) {
+            Ok(_) => {}
+            Err(e) => {
+                discard fs.remove_dir_all(tmp)
+                return Err(e.message())
+            }
+        }
+        let proc = process.Process.spawn_capture(taut, ["check", f"{tmp}/core"])
+        // Restore original file before evaluating outcome
+        discard fs.write(target_file, orig_src)
+        let combined = f"{proc.stdout}\n{proc.stderr}"
+        if proc.is_ok() {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: negative-control `{label}` unexpectedly PASSED `taut check`!")
+        }
+        if combined.contains("parse error") || combined.contains("syntax error") {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: negative-control `{label}` failed with parse error instead of contract rejection:\n{combined}")
+        }
+        if !combined.contains("ensures") && !combined.contains("V100") && !combined.contains("postcondition") {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: negative-control `{label}` failed without ensures/postcondition diagnostic:\n{combined}")
+        }
+        ci = ci + 1
+    }
+    discard fs.remove_dir_all(tmp)
+    io.println("[pins]  negative-control PASS: 4/4 degenerate bodies (InvalidCtx / 0u64 / 1u64 / 17u64) rejected fail-closed by strengthened @verify.unique_result contracts!")
+    Ok(0)
+}
+
 fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
     let entries = fs.read_dir(kernel_dir)
     var count = 0
@@ -418,14 +574,20 @@ fn run_main() Result[Int, Text] {
     let home = env.Env.get("HOME").unwrap_or("")
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
 
-    match common.find_tool(["lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"]) {
+    let pinned_lean_dir = f"{home}/.elan/toolchains/leanprover--lean4---v4.36.0/bin"
+    if fs.is_file(f"{pinned_lean_dir}/lean") {
+        let cur_path = env.Env.get("PATH").unwrap_or("")
+        discard env.Env.set("PATH", f"{pinned_lean_dir}:{cur_path}")
+    }
+    match common.find_tool([f"{pinned_lean_dir}/lean", "lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"]) {
         Some(_) => {
+            let olean_common = f"{export_dir}/TautSpecDefsCommon.olean"
             let olean = f"{export_dir}/TautSpecDefs.olean"
             let olean_a64 = f"{export_dir}/TautSpecDefsA64.olean"
-            if !fs.is_file(olean) || !fs.is_file(olean_a64) {
+            if !fs.is_file(olean_common) || !fs.is_file(olean) || !fs.is_file(olean_a64) {
                 let vl_bin = f"{build_dir}/tools/verify_lean4"
                 if fs.is_file(vl_bin) {
-                    discard common.run_spawn_checked(vl_bin, [], "verify_lean4 (prepare TautSpecDefs.olean)", false)?
+                    discard common.run_spawn_checked(vl_bin, [], "verify_lean4 (prepare TautSpecDefs*.olean)", false)?
                 } else {
                     discard common.run_spawn_checked(
                         taut,
@@ -482,6 +644,7 @@ fn run_main() Result[Int, Text] {
     }
     if self_test {
         discard run_self_test(taut, cwd)?
+        discard run_unique_result_negative_controls(taut, cwd)?
     }
     Ok(0)
 }

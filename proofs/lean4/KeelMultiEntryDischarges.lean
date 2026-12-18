@@ -51,6 +51,10 @@ theorem keel_discharge_mcu32_ring_claim_snapshot_classify_ensures_1 :
     boot_mcu32.taut_obl_prop_ring_claim_snapshot_classify_ensures_1 :=
   keel_discharge_ring_claim_snapshot_classify_ensures_1
 
+theorem keel_discharge_mcu32_ring_claim_snapshot_classify_ensures_2 :
+    boot_mcu32.taut_obl_prop_ring_claim_snapshot_classify_ensures_2 :=
+  keel_discharge_ring_claim_snapshot_classify_ensures_2
+
 theorem keel_discharge_mcu32_ring_pop_ready_ensures_0 :
     boot_mcu32.taut_obl_prop_ring_pop_ready_ensures_0 :=
   keel_discharge_ring_pop_ready_ensures_0
@@ -59,20 +63,61 @@ theorem keel_discharge_mcu32_sched_ctx_decide_charge_ensures_0 :
     boot_mcu32.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
   intro budget period consumed delta
   dsimp only [boot_mcu32.sched_ctx_decide_charge]
-  split
-  · left; decide
-  · next h1 =>
-    split
-    · left; decide
-    · next h2 =>
-      right
-      have hsv : boot_mcu32.sched_ctx_state_valid budget period consumed = true := by
-        cases hc : boot_mcu32.sched_ctx_state_valid budget period consumed <;> simp_all
-      have hdpos : delta > 0 := by
-        cases Decidable.em (delta > 0) with
-        | inl hp => exact hp
-        | inr hnp => exact False.elim (h1 (Or.inr hnp))
-      exact ⟨⟨⟨hsv, hdpos⟩, by omega⟩, by omega⟩
+  intro h
+  have hcond :
+      (((¬ (boot_mcu32.sched_ctx_state_valid budget period consumed = true)) ∨
+        (budget > boot_mcu32.SCHED_MAX_TICKS)) ∨
+       (consumed > boot_mcu32.SCHED_MAX_TICKS)) ∨
+      (¬ (delta > 0)) := by
+    rcases h with h1 | h2
+    · exact Or.inl (Or.inl (Or.inl h1))
+    · exact Or.inr h2
+  simp only [hcond, ite_true]
+
+theorem keel_discharge_mcu32_sched_ctx_decide_charge_ensures_1 :
+    boot_mcu32.taut_obl_prop_sched_ctx_decide_charge_ensures_1 := by
+  intro budget period consumed delta
+  dsimp only [boot_mcu32.sched_ctx_decide_charge]
+  intro h
+  rcases h with ⟨⟨hsv, hdp⟩, hex⟩
+  dsimp only [boot_mcu32.sched_ctx_state_valid, boot_mcu32.sched_ctx_params_valid] at hsv
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hsv
+  have hnot1 : ¬ ((((¬ (boot_mcu32.sched_ctx_state_valid budget period consumed = true)) ∨
+      (budget > boot_mcu32.SCHED_MAX_TICKS)) ∨ (consumed > boot_mcu32.SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) := by
+    intro hbad
+    rcases hbad with (((h1 | h2) | h3) | h4)
+    · apply h1
+      dsimp only [boot_mcu32.sched_ctx_state_valid, boot_mcu32.sched_ctx_params_valid]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact hsv
+    · omega
+    · omega
+    · exact h4 hdp
+  simp only [hnot1, hex, ite_false, ite_true]
+
+theorem keel_discharge_mcu32_sched_ctx_decide_charge_ensures_2 :
+    boot_mcu32.taut_obl_prop_sched_ctx_decide_charge_ensures_2 := by
+  intro budget period consumed delta
+  dsimp only [boot_mcu32.sched_ctx_decide_charge]
+  intro h
+  rcases h with ⟨⟨⟨hsv, hdp⟩, hdle⟩, hble⟩
+  dsimp only [boot_mcu32.sched_ctx_state_valid, boot_mcu32.sched_ctx_params_valid] at hsv
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hsv
+  have hnot1 : ¬ ((((¬ (boot_mcu32.sched_ctx_state_valid budget period consumed = true)) ∨
+      (budget > boot_mcu32.SCHED_MAX_TICKS)) ∨ (consumed > boot_mcu32.SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) := by
+    intro hbad
+    rcases hbad with (((h1 | h2) | h3) | h4)
+    · apply h1
+      dsimp only [boot_mcu32.sched_ctx_state_valid, boot_mcu32.sched_ctx_params_valid]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact hsv
+    · omega
+    · omega
+    · exact h4 hdp
+  have hnot2 : ¬ ((delta > boot_mcu32.SCHED_MAX_TICKS) ∨ ((consumed + delta) > budget)) := by
+    intro hbad
+    rcases hbad with h1 | h2 <;> omega
+  simp only [hnot1, hnot2, ite_false]
 
 theorem keel_discharge_mcu32_sched_ctx_attenuated_ok_ensures_0 :
     boot_mcu32.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 :=
@@ -625,6 +670,10 @@ theorem keel_discharge_bare_ring_claim_snapshot_classify_ensures_1 :
     boot_bare.taut_obl_prop_ring_claim_snapshot_classify_ensures_1 :=
   keel_discharge_ring_claim_snapshot_classify_ensures_1
 
+theorem keel_discharge_bare_ring_claim_snapshot_classify_ensures_2 :
+    boot_bare.taut_obl_prop_ring_claim_snapshot_classify_ensures_2 :=
+  keel_discharge_ring_claim_snapshot_classify_ensures_2
+
 theorem keel_discharge_bare_ring_pop_ready_ensures_0 :
     boot_bare.taut_obl_prop_ring_pop_ready_ensures_0 :=
   keel_discharge_ring_pop_ready_ensures_0
@@ -633,20 +682,61 @@ theorem keel_discharge_bare_sched_ctx_decide_charge_ensures_0 :
     boot_bare.taut_obl_prop_sched_ctx_decide_charge_ensures_0 := by
   intro budget period consumed delta
   dsimp only [boot_bare.sched_ctx_decide_charge]
-  split
-  · left; decide
-  · next h1 =>
-    split
-    · left; decide
-    · next h2 =>
-      right
-      have hsv : boot_bare.sched_ctx_state_valid budget period consumed = true := by
-        cases hc : boot_bare.sched_ctx_state_valid budget period consumed <;> simp_all
-      have hdpos : delta > 0 := by
-        cases Decidable.em (delta > 0) with
-        | inl hp => exact hp
-        | inr hnp => exact False.elim (h1 (Or.inr hnp))
-      exact ⟨⟨⟨hsv, hdpos⟩, by omega⟩, by omega⟩
+  intro h
+  have hcond :
+      (((¬ (boot_bare.sched_ctx_state_valid budget period consumed = true)) ∨
+        (budget > boot_bare.SCHED_MAX_TICKS)) ∨
+       (consumed > boot_bare.SCHED_MAX_TICKS)) ∨
+      (¬ (delta > 0)) := by
+    rcases h with h1 | h2
+    · exact Or.inl (Or.inl (Or.inl h1))
+    · exact Or.inr h2
+  simp only [hcond, ite_true]
+
+theorem keel_discharge_bare_sched_ctx_decide_charge_ensures_1 :
+    boot_bare.taut_obl_prop_sched_ctx_decide_charge_ensures_1 := by
+  intro budget period consumed delta
+  dsimp only [boot_bare.sched_ctx_decide_charge]
+  intro h
+  rcases h with ⟨⟨hsv, hdp⟩, hex⟩
+  dsimp only [boot_bare.sched_ctx_state_valid, boot_bare.sched_ctx_params_valid] at hsv
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hsv
+  have hnot1 : ¬ ((((¬ (boot_bare.sched_ctx_state_valid budget period consumed = true)) ∨
+      (budget > boot_bare.SCHED_MAX_TICKS)) ∨ (consumed > boot_bare.SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) := by
+    intro hbad
+    rcases hbad with (((h1 | h2) | h3) | h4)
+    · apply h1
+      dsimp only [boot_bare.sched_ctx_state_valid, boot_bare.sched_ctx_params_valid]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact hsv
+    · omega
+    · omega
+    · exact h4 hdp
+  simp only [hnot1, hex, ite_false, ite_true]
+
+theorem keel_discharge_bare_sched_ctx_decide_charge_ensures_2 :
+    boot_bare.taut_obl_prop_sched_ctx_decide_charge_ensures_2 := by
+  intro budget period consumed delta
+  dsimp only [boot_bare.sched_ctx_decide_charge]
+  intro h
+  rcases h with ⟨⟨⟨hsv, hdp⟩, hdle⟩, hble⟩
+  dsimp only [boot_bare.sched_ctx_state_valid, boot_bare.sched_ctx_params_valid] at hsv
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hsv
+  have hnot1 : ¬ ((((¬ (boot_bare.sched_ctx_state_valid budget period consumed = true)) ∨
+      (budget > boot_bare.SCHED_MAX_TICKS)) ∨ (consumed > boot_bare.SCHED_MAX_TICKS)) ∨ (¬ (delta > 0))) := by
+    intro hbad
+    rcases hbad with (((h1 | h2) | h3) | h4)
+    · apply h1
+      dsimp only [boot_bare.sched_ctx_state_valid, boot_bare.sched_ctx_params_valid]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact hsv
+    · omega
+    · omega
+    · exact h4 hdp
+  have hnot2 : ¬ ((delta > boot_bare.SCHED_MAX_TICKS) ∨ ((consumed + delta) > budget)) := by
+    intro hbad
+    rcases hbad with h1 | h2 <;> omega
+  simp only [hnot1, hnot2, ite_false]
 
 theorem keel_discharge_bare_sched_ctx_attenuated_ok_ensures_0 :
     boot_bare.taut_obl_prop_sched_ctx_attenuated_ok_ensures_0 :=

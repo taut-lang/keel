@@ -56,6 +56,7 @@ pub pure fn sched_ctx_state_valid(budget UInt64, period UInt64, consumed UInt64)
 //   - Authorizes `Charged` ONLY when `consumed + delta <= budget` without overflow.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_charge_preserves_budget_bound")
 pub pure fn sched_ctx_decide_charge(
     budget UInt64,
@@ -63,8 +64,9 @@ pub pure fn sched_ctx_decide_charge(
     consumed UInt64,
     delta UInt64,
 ) SchedChargeDecision
-    ensures result != SchedChargeDecision.Charged
-    || (sched_ctx_state_valid(budget, period, consumed) && delta > 0u64 && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget)
+    ensures (!sched_ctx_state_valid(budget, period, consumed) || !(delta > 0u64)) => result == SchedChargeDecision.InvalidCtx
+    ensures (sched_ctx_state_valid(budget, period, consumed) && delta > 0u64 && (delta > SCHED_MAX_TICKS || (consumed + delta) > budget)) => result == SchedChargeDecision.BudgetExhausted
+    ensures (sched_ctx_state_valid(budget, period, consumed) && delta > 0u64 && delta <= SCHED_MAX_TICKS && (consumed + delta) <= budget) => result == SchedChargeDecision.Charged
 {
     if !sched_ctx_state_valid(budget, period, consumed)
         || budget > SCHED_MAX_TICKS
@@ -109,6 +111,7 @@ pub pure fn sched_ctx_can_refill(budget UInt64, period UInt64, elapsed UInt64) B
 // over a period `req_period >= parent_period`, or returns `0` (fail-closed reject) on invalid request.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_ctx_attenuate_monotonic_utilization")
 pub pure fn sched_ctx_attenuate_budget(
     parent_budget UInt64,
@@ -117,9 +120,9 @@ pub pure fn sched_ctx_attenuate_budget(
     req_period UInt64,
 ) UInt64
     requires sched_ctx_params_valid(parent_budget, parent_period)
-    ensures result <= parent_budget
-    ensures result == 0u64
-    || (req_period >= parent_period && req_period <= SCHED_MAX_TICKS && result <= req_budget && result <= req_period)
+    ensures (!(req_budget > 0u64) || req_period < parent_period || req_period > SCHED_MAX_TICKS) => result == 0u64
+    ensures (req_budget > 0u64 && req_period >= parent_period && req_period <= SCHED_MAX_TICKS && req_budget <= parent_budget) => result == req_budget
+    ensures (req_budget > 0u64 && req_period >= parent_period && req_period <= SCHED_MAX_TICKS && req_budget > parent_budget) => result == parent_budget
 {
     if !(req_budget > 0u64) || req_period < parent_period || req_period > SCHED_MAX_TICKS {
         0u64

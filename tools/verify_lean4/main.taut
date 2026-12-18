@@ -1,14 +1,20 @@
 // tools/verify_lean4/main.taut — Pure-Taut Tier-3 Direct-Production Lean 4 Auditor (0 Python!)
-// P1-07 + P2-06 Hardened:
-//   - Exports live production definitions straight from `kernel/boot.taut` for BOTH
-//     `riscv64-freestanding` (`TautSpecDefs.lean`) AND `aarch64-freestanding` (`TautSpecDefsA64.lean`).
+// P1-07 + P2-06 + Phase 4.1e Hardened:
+//   - Exports live production definitions straight from `kernel/boot.taut` independently for BOTH
+//     `riscv64-freestanding` AND `aarch64-freestanding`, reconciles BOTH against their respective
+//     `lean4_manifest.json` (64-hex SHA-256), proves byte-for-byte correspondence of all shared
+//     target-independent declarations, and factors them deterministically into:
+//       * `TautSpecDefsCommon.lean` (shared target-independent core in `namespace boot`)
+//       * `TautSpecDefs.lean`       (thin RV64 target-delta wrapper importing `TautSpecDefsCommon`)
+//       * `TautSpecDefsA64.lean`    (thin AArch64 target-delta wrapper importing `TautSpecDefsCommon`)
 //   - ZERO stripped obligations: every generated `sorry` obligation is preserved verbatim as a
 //     typed `def taut_obl_prop_<suffix> : Prop := ∀ <binders>, <exact_prop>` and machine-checked
 //     by Lean 4 against an explicit replacement proof `keel_discharge_<suffix>` in `KeelMetatheory.lean`!
-//   - Compiles `TautSpecDefs.olean`, `TautSpecDefsA64.olean`, `KeelMetatheory.olean` (`0 sorry`,
-//     `0 admit`, `0 native_decide`, `0 implemented_by`, `0 Lean.trustCompiler`, `0 Lean.ofReduceBool`),
-//     verifies `lake build` + `lake setup-file KeelMetatheory.lean`, and executes an exact-set
-//     multi-line-aware `#print axioms` audit asserting ONLY `{propext, Classical.choice, Quot.sound}`.
+//   - Compiles `TautSpecDefsCommon.olean`, `TautSpecDefs.olean`, `TautSpecDefsA64.olean`,
+//     `KeelMetatheory.olean`, and `KeelMultiEntryDischarges.olean` (`0 sorry`, `0 admit`,
+//     `0 native_decide`, `0 implemented_by`, `0 Lean.trustCompiler`, `0 Lean.ofReduceBool`),
+//     verifies `lake build` + `lake setup-file`, and executes an exact-set multi-line-aware
+//     `#print axioms` audit asserting ONLY `{propext, Classical.choice, Quot.sound}`.
 
 import std.crypto
 import std.encoding.json
@@ -20,20 +26,20 @@ import std.os.process
 import std.text
 import tools.common
 
-// P1-07 + Phase 3 Multi-Entry: Independent expected obligation & theorem inventory floors
+// P1-07 + Phase 3 Multi-Entry + Phase 4.1e: Independent expected obligation & theorem inventory floors
 // across ALL 4 Keel production entries (`kernel/boot`, `profiles/mcu32/boot`, `profiles/bare/boot`, `user/ksh`).
-const EXPECTED_OBLS_PER_TARGET Int = 224
-const EXPECTED_MIN_RV64_AUTO Int = 97
-const EXPECTED_MIN_A64_AUTO Int = 97
-const EXPECTED_MCU32_OBLS Int = 186
-const EXPECTED_MIN_MCU32_AUTO Int = 78
-const EXPECTED_BARE_OBLS Int = 77
-const EXPECTED_MIN_BARE_AUTO Int = 61
+const EXPECTED_OBLS_PER_TARGET Int = 232
+const EXPECTED_MIN_RV64_AUTO Int = 102
+const EXPECTED_MIN_A64_AUTO Int = 102
+const EXPECTED_MCU32_OBLS Int = 194
+const EXPECTED_MIN_MCU32_AUTO Int = 83
+const EXPECTED_BARE_OBLS Int = 85
+const EXPECTED_MIN_BARE_AUTO Int = 66
 const EXPECTED_KSH_OBLS Int = 2
 const EXPECTED_MIN_KSH_AUTO Int = 2
-const EXPECTED_MIN_METATHEORY_THMS Int = 446
-const EXPECTED_MIN_MULTI_ENTRY_DISCHARGES Int = 126
-const EXPECTED_MIN_TOTAL_AUDITED Int = 907
+const EXPECTED_MIN_METATHEORY_THMS Int = 324
+const EXPECTED_MIN_MULTI_ENTRY_DISCHARGES Int = 132
+const EXPECTED_MIN_TOTAL_AUDITED Int = 710
 
 record ManifestObl {
     obligation_id Text
@@ -705,6 +711,346 @@ fn verify_arch_spec_correspondence(
     Ok(diff_count)
 }
 
+record DeclUnit {
+    text           Text
+    decl_name      Text
+    obl_name       Text
+    is_auto        Bool
+    is_def         Bool
+    had_blank_next Bool
+}
+
+record SplitSpecResult {
+    common_src         Text
+    rv_delta_src       Text
+    a64_delta_src      Text
+    common_auto        List[Text]
+    rv_delta_auto      List[Text]
+    a64_delta_auto     List[Text]
+    common_deferred    List[Text]
+    rv_delta_deferred  List[Text]
+    a64_delta_deferred List[Text]
+    arch_decl_count    Int
+}
+
+pure fn extract_decl_ident(line Text, prefix Text) Option[Text] {
+    if !line.starts_with(prefix) {
+        return None
+    }
+    let rest = line[len(prefix)..]
+    var i = 0
+    while i < len(rest) && is_ident_char(rest.byte_at(i)) {
+        i = i + 1
+    }
+    if i <= 0 {
+        return None
+    }
+    Some(rest[..i])
+}
+
+pure fn parse_top_decl_name(line Text) Text {
+    match extract_decl_ident(line, "def ") {
+        Some(nm) => { return nm }
+        None => {}
+    }
+    match extract_decl_ident(line, "theorem ") {
+        Some(nm) => { return nm }
+        None => {}
+    }
+    match extract_decl_ident(line, "abbrev ") {
+        Some(nm) => { return nm }
+        None => {}
+    }
+    match extract_decl_ident(line, "inductive ") {
+        Some(nm) => { return nm }
+        None => {}
+    }
+    match extract_decl_ident(line, "structure ") {
+        Some(nm) => { return nm }
+        None => {}
+    }
+    match extract_decl_ident(line, "class ") {
+        Some(nm) => { return nm }
+        None => {}
+    }
+    ""
+}
+
+pure fn is_col0_nonblank(line Text) Bool {
+    if len(line) == 0 {
+        return false
+    }
+    let b = line.byte_at(0)
+    b != 32 && b != 9
+}
+
+// Parses the body between `namespace <ns>` and `end <ns>` into deterministic top-level declaration units.
+// Keeps `-- Taut Obligation: ...` comments attached to their immediately following `theorem`/`def` unit.
+fn parse_namespace_units(src Text, ns Text) Result[List[DeclUnit], Text] {
+    let lines = src.lines()
+    let ns_open = f"namespace {ns}"
+    let ns_close = f"end {ns}"
+    var start_idx = -1
+    var end_idx = -1
+    var i = 0
+    while i < len(lines) {
+        if lines[i] == ns_open && start_idx < 0 {
+            start_idx = i + 1
+        } else if lines[i] == ns_close {
+            end_idx = i
+        }
+        i = i + 1
+    }
+    if start_idx < 0 || end_idx < start_idx {
+        return Err(f"FAIL-CLOSED: missing `{ns_open}` .. `{ns_close}` boundaries")
+    }
+
+    var units List[DeclUnit] = []
+    var k = start_idx
+    while k < end_idx && len(lines[k].trim()) == 0 {
+        k = k + 1
+    }
+    while k < end_idx {
+        var block List[Text] = []
+        var main_line = ""
+        if lines[k].starts_with("-- Taut Obligation:") {
+            block.push(lines[k])
+            k = k + 1
+            if k >= end_idx {
+                return Err("FAIL-CLOSED: dangling `-- Taut Obligation:` comment at end of namespace")
+            }
+            main_line = lines[k]
+            block.push(lines[k])
+            k = k + 1
+        } else {
+            main_line = lines[k]
+            block.push(lines[k])
+            k = k + 1
+        }
+        // Collect indented continuation lines belonging to this declaration
+        while k < end_idx && !is_col0_nonblank(lines[k]) {
+            if len(lines[k].trim()) == 0 {
+                // Stop collecting before blank lines, then consume trailing blank lines below
+                break
+            }
+            block.push(lines[k])
+            k = k + 1
+        }
+        // Preserve exact blank-line spacing from the original export
+        var had_blank = false
+        while k < end_idx && len(lines[k].trim()) == 0 {
+            had_blank = true
+            k = k + 1
+        }
+        let decl_nm = parse_top_decl_name(main_line)
+        var obl_nm = ""
+        var is_auto = false
+        var is_def = false
+        if main_line.starts_with("theorem taut_obl_") {
+            obl_nm = decl_nm
+            is_auto = true
+        } else if main_line.starts_with("def taut_obl_prop_") {
+            obl_nm = decl_nm.replace_first("taut_obl_prop_", "taut_obl_")
+            is_def = true
+        }
+        units.push(DeclUnit {
+                text = text.join_text(block, "\n"),
+                decl_name = decl_nm,
+                obl_name = obl_nm,
+                is_auto = is_auto,
+                is_def = is_def,
+                had_blank_next = had_blank,
+        })
+    }
+    Ok(units)
+}
+
+// Deterministically factors independently exported RV64 (`boot`) and AArch64 (`boot_a64`)
+// Lean specs into:
+//   - `TautSpecDefsCommon.lean`: shared target-independent declarations (`namespace boot`)
+//   - `TautSpecDefs.lean`:       RV64 target-delta wrapper (`import TautSpecDefsCommon`, `namespace boot`)
+//   - `TautSpecDefsA64.lean`:    AArch64 target-delta wrapper (`import TautSpecDefsCommon`, `namespace boot_a64`)
+// Computes the transitive dependency closure of all arch-divergent declarations and enforces
+// fail-closed lossless bijection across every auto-proved and deferred obligation on BOTH targets!
+fn split_shared_and_arch_deltas(
+    rv_res PreserveResult,
+    a64_res PreserveResult,
+) Result[SplitSpecResult, Text] {
+    let rv_units = parse_namespace_units(rv_res.clean_src, "boot")?
+    let a64_units = parse_namespace_units(a64_res.clean_src, "boot_a64")?
+    if len(rv_units) != len(a64_units) {
+        return Err(
+            f"FAIL-CLOSED: RV64 ({len(rv_units)} units) vs AArch64 ({len(a64_units)} units) declaration count mismatch"
+        )
+    }
+
+    let n = len(rv_units)
+    var is_arch List[Bool] = []
+    var arch_names List[Text] = []
+    var i = 0
+    while i < n {
+        if rv_units[i].text != a64_units[i].text {
+            is_arch.push(true)
+            let rnm = rv_units[i].decl_name
+            let anm = a64_units[i].decl_name
+            if len(rnm) > 0 && !list_contains(arch_names, rnm) {
+                arch_names.push(rnm)
+            }
+            if len(anm) > 0 && !list_contains(arch_names, anm) {
+                arch_names.push(anm)
+            }
+        } else {
+            is_arch.push(false)
+        }
+        i = i + 1
+    }
+
+    // Transitive closure: any declaration referencing an arch-dependent identifier moves into both deltas.
+    var changed = true
+    while changed {
+        changed = false
+        var k = 0
+        while k < n {
+            if !is_arch[k] {
+                var ai = 0
+                while ai < len(arch_names) {
+                    let sym = arch_names[ai]
+                    if has_word(rv_units[k].text, sym) || has_word(a64_units[k].text, sym) {
+                        is_arch[k] = true
+                        let dnm = rv_units[k].decl_name
+                        if len(dnm) > 0 && !list_contains(arch_names, dnm) {
+                            arch_names.push(dnm)
+                        }
+                        changed = true
+                        break
+                    }
+                    ai = ai + 1
+                }
+            }
+            k = k + 1
+        }
+    }
+
+    var common_blocks List[Text] = [
+        "-- Auto-generated by Taut Lean 4 Bridge (taut-lean4-bridge-v1)",
+        "-- Shared target-independent Lean 4 formal specification & proof obligations for `kernel/boot.taut`.",
+        "-- Verified byte-for-byte identical across independent `riscv64-freestanding` and `aarch64-freestanding` exports.",
+        "set_option linter.unusedVariables false",
+        "set_option linter.unusedSimpArgs false",
+        "",
+        "namespace boot",
+        "",
+    ]
+    var rv_blocks List[Text] = [
+        "-- Auto-generated RV64 target-specific Lean 4 delta for `kernel/boot.taut` (`riscv64-freestanding`).",
+        "-- Shared target-independent definitions & obligations live in `TautSpecDefsCommon.lean`.",
+        "import TautSpecDefsCommon",
+        "",
+        "set_option linter.unusedVariables false",
+        "set_option linter.unusedSimpArgs false",
+        "",
+        "namespace boot",
+        "",
+    ]
+    var a64_blocks List[Text] = [
+        "-- Auto-generated AArch64 target-specific Lean 4 delta for `kernel/boot.taut` (`aarch64-freestanding`).",
+        "-- Shared target-independent definitions & obligations live in `TautSpecDefsCommon.lean`.",
+        "import TautSpecDefsCommon",
+        "",
+        "set_option linter.unusedVariables false",
+        "set_option linter.unusedSimpArgs false",
+        "",
+        "namespace boot_a64",
+        "open boot",
+        "",
+    ]
+
+    var common_auto List[Text] = []
+    var rv_delta_auto List[Text] = []
+    var a64_delta_auto List[Text] = []
+    var common_deferred List[Text] = []
+    var rv_delta_deferred List[Text] = []
+    var a64_delta_deferred List[Text] = []
+    var arch_decl_count = 0
+
+    var ui = 0
+    while ui < n {
+        let ru = rv_units[ui]
+        let au = a64_units[ui]
+        if is_arch[ui] {
+            arch_decl_count = arch_decl_count + 1
+            rv_blocks.push(ru.text)
+            rv_blocks.push("")
+            a64_blocks.push(au.text)
+            a64_blocks.push("")
+            if ru.is_auto {
+                rv_delta_auto.push(ru.obl_name)
+            } else if ru.is_def {
+                rv_delta_deferred.push(ru.obl_name)
+            }
+            if au.is_auto {
+                a64_delta_auto.push(au.obl_name)
+            } else if au.is_def {
+                a64_delta_deferred.push(au.obl_name)
+            }
+        } else {
+            if ru.text != au.text {
+                return Err(f"FAIL-CLOSED: non-arch unit `{ru.decl_name}` diverged between RV64 and AArch64")
+            }
+            common_blocks.push(ru.text)
+            if ru.had_blank_next {
+                common_blocks.push("")
+            }
+            if ru.is_auto {
+                common_auto.push(ru.obl_name)
+            } else if ru.is_def {
+                common_deferred.push(ru.obl_name)
+            }
+        }
+        ui = ui + 1
+    }
+
+    common_blocks.push("end boot")
+    rv_blocks.push("end boot")
+    a64_blocks.push("end boot_a64")
+
+    if arch_decl_count == 0 {
+        return Err("FAIL-CLOSED: arch delta split produced 0 target-specific declarations")
+    }
+    if len(common_auto) + len(rv_delta_auto) != len(rv_res.auto_proved)
+        || len(common_auto) + len(a64_delta_auto) != len(a64_res.auto_proved)
+        || len(common_deferred) + len(rv_delta_deferred) != len(rv_res.deferred_obls)
+        || len(common_deferred) + len(a64_delta_deferred) != len(a64_res.deferred_obls)
+    {
+        return Err(
+            f"FAIL-CLOSED: lossless split obligation accounting mismatch (common_auto={len(common_auto)}, rv_delta_auto={len(rv_delta_auto)}, a64_delta_auto={len(a64_delta_auto)}, rv_auto={len(rv_res.auto_proved)}, a64_auto={len(a64_res.auto_proved)})"
+        )
+    }
+    if len(rv_delta_auto) == 0 || len(a64_delta_auto) == 0 {
+        return Err("FAIL-CLOSED: expected >= 1 target-specific auto-proved obligation per arch (`arch_uart_base`)")
+    }
+
+    let common_src = text.join_text(common_blocks, "\n") ++ "\n"
+    let rv_delta_src = text.join_text(rv_blocks, "\n") ++ "\n"
+    let a64_delta_src = text.join_text(a64_blocks, "\n") ++ "\n"
+    discard check_forbidden_source("TautSpecDefsCommon.lean", common_src)?
+    discard check_forbidden_source("TautSpecDefs.lean", rv_delta_src)?
+    discard check_forbidden_source("TautSpecDefsA64.lean", a64_delta_src)?
+
+    Ok(SplitSpecResult {
+            common_src = common_src,
+            rv_delta_src = rv_delta_src,
+            a64_delta_src = a64_delta_src,
+            common_auto = common_auto,
+            rv_delta_auto = rv_delta_auto,
+            a64_delta_auto = a64_delta_auto,
+            common_deferred = common_deferred,
+            rv_delta_deferred = rv_delta_deferred,
+            a64_delta_deferred = a64_delta_deferred,
+            arch_decl_count = arch_decl_count,
+    })
+}
+
 fn export_and_preserve(
     taut Text,
     entry_path Text,
@@ -771,6 +1117,9 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     )?
 
     discard fs.mkdir_all(export_dir)
+    let defs_common_lean = f"{export_dir}/TautSpecDefsCommon.lean"
+    let defs_rv_raw_lean = f"{export_dir}/TautSpecDefsRv64Full.lean"
+    let defs_a64_raw_lean = f"{export_dir}/TautSpecDefsA64Full.lean"
     let defs_rv_lean = f"{export_dir}/TautSpecDefs.lean"
     let defs_a64_lean = f"{export_dir}/TautSpecDefsA64.lean"
     let defs_mcu_lean = f"{export_dir}/TautSpecDefsMcu32.lean"
@@ -791,7 +1140,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         "riscv64-freestanding",
         "boot",
         f"{export_dir}/raw_rv64",
-        defs_rv_lean,
+        defs_rv_raw_lean,
     )?
     let a64_res = export_and_preserve(
         taut,
@@ -799,7 +1148,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         "aarch64-freestanding",
         "boot_a64",
         f"{export_dir}/raw_a64",
-        defs_a64_lean,
+        defs_a64_raw_lean,
     )?
     let mcu_res = export_and_preserve(
         taut,
@@ -944,6 +1293,17 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     discard run_manifest_tamper_self_test(rv_raw_manifest, rv_raw_spec, rv_res.manifest_obls)?
 
     let arch_diffs = verify_arch_spec_correspondence(rv_res.clean_src, a64_res.clean_src, "boot", "boot_a64")?
+    // Fail-closed arch-correspondence tamper self-test: mutating any non-arch line MUST be rejected!
+    let tampered_a64 = a64_res.clean_src.replace_first("def RING_POS_MAX : Int := 4294967295", "def RING_POS_MAX : Int := 4294967294")
+    if tampered_a64 == a64_res.clean_src {
+        return Err("FAIL-CLOSED: arch tamper self-test setup failed (`RING_POS_MAX` pattern not found)")
+    }
+    match verify_arch_spec_correspondence(rv_res.clean_src, tampered_a64, "boot", "boot_a64") {
+        Ok(_) => {
+            return Err("FAIL-CLOSED: arch tamper self-test FAILED — non-arch divergence between RV64 and AArch64 was NOT rejected!")
+        }
+        Err(_) => {}
+    }
     if !mcu_cm4_res.clean_src.contains("def ADDR_WIDTH_BYTES : Int := 4") {
         return Err(
             "FAIL-CLOSED: thumbv7em-none-eabi Lean export missing 32-bit `ADDR_WIDTH_BYTES = 4` (DEF-222 regression)"
@@ -965,17 +1325,39 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         return Err("FAIL-CLOSED: user/ksh.taut RV64 vs AArch64 Lean specs diverged unexpectedly")
     }
 
-    // 0b. Zero-drift gate: committed specs across ALL 4 entries must match live exports verbatim!
+    // 0a-2. Factor independent RV64 + AArch64 exports into shared `TautSpecDefsCommon.lean` + thin target deltas
+    let split = split_shared_and_arch_deltas(rv_res, a64_res)?
+    match fs.write(defs_common_lean, split.common_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    match fs.write(defs_rv_lean, split.rv_delta_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    match fs.write(defs_a64_lean, split.a64_delta_src) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+
+    // 0b. Zero-drift gate: committed specs across ALL 4 entries (shared common core + RV64/A64 deltas + MCU32/Bare/Ksh)
+    // must match live exports verbatim!
+    discard verify_committed_spec(
+        f"{cwd}/proofs/lean4/TautSpecDefsCommon.lean",
+        split.common_src,
+        "Shared RV64/AArch64 kernel/boot.taut common core",
+        sync_mode
+    )?
     discard verify_committed_spec(
         f"{cwd}/proofs/lean4/TautSpecDefs.lean",
-        rv_res.clean_src,
-        "RV64 kernel/boot.taut",
+        split.rv_delta_src,
+        "RV64 kernel/boot.taut target delta",
         sync_mode
     )?
     discard verify_committed_spec(
         f"{cwd}/proofs/lean4/TautSpecDefsA64.lean",
-        a64_res.clean_src,
-        "AArch64 kernel/boot.taut",
+        split.a64_delta_src,
+        "AArch64 kernel/boot.taut target delta",
         sync_mode
     )?
     discard verify_committed_spec(
@@ -1009,9 +1391,10 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     }
     discard check_forbidden_source(multi_discharges, multi_src)?
 
-    // 1. Compile all 4-entry spec modules + KeelMetatheory + KeelMultiEntryDischarges
+    // 1. Compile all 4-entry spec modules (deduplicated Common + RV64/A64 deltas) + KeelMetatheory + KeelMultiEntryDischarges
     discard env.Env.set("LEAN_PATH", export_dir)
     let compile_targets = [
+        (defs_common_lean, f"{export_dir}/TautSpecDefsCommon.olean", "TautSpecDefsCommon.lean"),
         (defs_rv_lean, f"{export_dir}/TautSpecDefs.olean", "TautSpecDefs.lean"),
         (defs_a64_lean, f"{export_dir}/TautSpecDefsA64.olean", "TautSpecDefsA64.lean"),
         (defs_mcu_lean, f"{export_dir}/TautSpecDefsMcu32.olean", "TautSpecDefsMcu32.lean"),
@@ -1076,6 +1459,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         )
     }
     var audit_lines List[Text] = [
+        "import TautSpecDefsCommon",
         "import TautSpecDefs",
         "import TautSpecDefsA64",
         "import TautSpecDefsMcu32",
@@ -1084,21 +1468,29 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         "import KeelMetatheory",
         "import KeelMultiEntryDischarges",
         "",
-        "-- Exact-type correspondence for EVERY RV64 kernel/boot deferred obligation:",
+        "-- Exact-type correspondence for EVERY shared RV64/AArch64 kernel/boot deferred obligation:",
     ]
     var di = 0
-    while di < len(rv_res.deferred_obls) {
-        let obl = rv_res.deferred_obls[di]
+    while di < len(split.common_deferred) {
+        let obl = split.common_deferred[di]
         let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
         let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_")
         audit_lines.push(f"example : boot.{prop_nm} := {dis_nm}")
         di = di + 1
     }
+    var rdi = 0
+    while rdi < len(split.rv_delta_deferred) {
+        let obl = split.rv_delta_deferred[rdi]
+        let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
+        let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_")
+        audit_lines.push(f"example : boot.{prop_nm} := {dis_nm}")
+        rdi = rdi + 1
+    }
     audit_lines.push("")
-    audit_lines.push("-- Exact-type correspondence for EVERY AArch64 kernel/boot deferred obligation:")
+    audit_lines.push("-- Exact-type correspondence for EVERY AArch64-specific kernel/boot deferred obligation:")
     var a64_di = 0
-    while a64_di < len(a64_res.deferred_obls) {
-        let obl = a64_res.deferred_obls[a64_di]
+    while a64_di < len(split.a64_delta_deferred) {
+        let obl = split.a64_delta_deferred[a64_di]
         let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
         let dis_nm = obl.replace_first("taut_obl_", "keel_discharge_a64_")
         audit_lines.push(f"example : boot_a64.{prop_nm} := {dis_nm}")
@@ -1127,16 +1519,23 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     audit_lines.push("")
 
     var expected List[Text] = []
-    var ai = 0
-    while ai < len(rv_res.auto_proved) {
-        let fq = f"boot.{rv_res.auto_proved[ai]}"
+    var cai = 0
+    while cai < len(split.common_auto) {
+        let fq = f"boot.{split.common_auto[cai]}"
         audit_lines.push(f"#print axioms {fq}")
         expected.push(fq)
-        ai = ai + 1
+        cai = cai + 1
+    }
+    var rai = 0
+    while rai < len(split.rv_delta_auto) {
+        let fq = f"boot.{split.rv_delta_auto[rai]}"
+        audit_lines.push(f"#print axioms {fq}")
+        expected.push(fq)
+        rai = rai + 1
     }
     var a64_i = 0
-    while a64_i < len(a64_res.auto_proved) {
-        let fq = f"boot_a64.{a64_res.auto_proved[a64_i]}"
+    while a64_i < len(split.a64_delta_auto) {
+        let fq = f"boot_a64.{split.a64_delta_auto[a64_i]}"
         audit_lines.push(f"#print axioms {fq}")
         expected.push(fq)
         a64_i = a64_i + 1
@@ -1194,8 +1593,9 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         return Err(f"FAIL-CLOSED: Lean 4 audit stderr contains disallowed sorry/trust output:\n{audit_proc.stderr}")
     }
     let total = audit_axioms_output(audit_proc.stdout, expected)?
-    let expected_sum = len(rv_res.auto_proved)
-    + len(a64_res.auto_proved)
+    let expected_sum = len(split.common_auto)
+    + len(split.rv_delta_auto)
+    + len(split.a64_delta_auto)
     + len(mcu_res.auto_proved)
     + len(bare_res.auto_proved)
     + len(ksh_res.auto_proved)
@@ -1219,6 +1619,9 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         ++ f"  \"a64_manifest_obligations\": {a64_manifest_n},\n"
         ++ f"  \"a64_auto_proved\": {len(a64_res.auto_proved)},\n"
         ++ f"  \"a64_exact_discharged\": {len(a64_res.deferred_obls)},\n"
+        ++ f"  \"kernel_common_auto_proved\": {len(split.common_auto)},\n"
+        ++ f"  \"kernel_common_deferred\": {len(split.common_deferred)},\n"
+        ++ f"  \"kernel_arch_delta_decls\": {split.arch_decl_count},\n"
         ++ f"  \"mcu32_rv32_manifest_obligations\": {mcu_manifest_n},\n"
         ++ f"  \"mcu32_rv32_auto_proved\": {len(mcu_res.auto_proved)},\n"
         ++ f"  \"mcu32_rv32_exact_discharged\": {len(mcu_res.deferred_obls)},\n"
@@ -1256,13 +1659,12 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     let lean_ver = if len(ver_lines) > 0 { ver_lines[0].trim() } else { "lean4" }
 
     io.println(f"[lean4] PASS ({lean_ver}) — ALL 4/4 Keel entries x 2 targets (8/8 builds, 0 stripped)")
-    io.println(f"        1. kernel/boot.taut (RV64):     {rv_accounted}/{rv_manifest_n} ({len(rv_res.auto_proved)} auto + {len(rv_res.deferred_obls)} exact-type Lean discharges)")
-    io.println(f"        2. kernel/boot.taut (A64):      {a64_accounted}/{a64_manifest_n} ({len(a64_res.auto_proved)} auto + {len(a64_res.deferred_obls)} exact-type Lean discharges, {arch_diffs} arch-only diffs)")
-    io.println(f"        3. profiles/mcu32/boot (RV32):  {mcu_accounted}/{mcu_manifest_n} ({len(mcu_res.auto_proved)} auto + {len(mcu_res.deferred_obls)} exact-type Lean discharges; CM4={mcu_cm4_accounted}/{mcu_cm4_manifest_n}, {mcu_arch_diffs} arch-only diffs, ADDR_WIDTH=4)")
-    io.println(f"        4. profiles/bare/boot (RV64):   {bare_accounted}/{bare_manifest_n} ({len(bare_res.auto_proved)} auto + {len(bare_res.deferred_obls)} exact-type Lean discharges; A64={bare_a64_accounted}/{bare_a64_manifest_n}, {bare_arch_diffs} arch-only diffs)")
-    io.println(f"        5. user/ksh.taut (RV64+A64):    {ksh_accounted}/{ksh_manifest_n} (100% auto-proved, 0 deferred, RV64==A64 exact)")
+    io.println(f"        1. kernel/boot.taut (RV64+A64): {rv_accounted}/{rv_manifest_n} RV64 & {a64_accounted}/{a64_manifest_n} A64 ({len(split.common_auto)} common + {len(split.rv_delta_auto)} RV64 + {len(split.a64_delta_auto)} A64 auto; {len(split.common_deferred)} shared exact discharges; {split.arch_decl_count} arch delta decls, {arch_diffs} arch-only diffs)")
+    io.println(f"        2. profiles/mcu32/boot (RV32):  {mcu_accounted}/{mcu_manifest_n} ({len(mcu_res.auto_proved)} auto + {len(mcu_res.deferred_obls)} exact-type Lean discharges; CM4={mcu_cm4_accounted}/{mcu_cm4_manifest_n}, {mcu_arch_diffs} arch-only diffs, ADDR_WIDTH=4)")
+    io.println(f"        3. profiles/bare/boot (RV64):   {bare_accounted}/{bare_manifest_n} ({len(bare_res.auto_proved)} auto + {len(bare_res.deferred_obls)} exact-type Lean discharges; A64={bare_a64_accounted}/{bare_a64_manifest_n}, {bare_arch_diffs} arch-only diffs)")
+    io.println(f"        4. user/ksh.taut (RV64+A64):    {ksh_accounted}/{ksh_manifest_n} (100% auto-proved, 0 deferred, RV64==A64 exact)")
     io.println(f"        KeelMetatheory + MultiEntry:    {len(meta_thms)} + {len(multi_thms)} theorems")
-    io.println("        Committed spec drift check:     PASS (exact match across all 5 committed TautSpecDefs*.lean)")
+    io.println("        Committed spec drift check:     PASS (exact match across all 6 committed TautSpecDefs*.lean incl. deduplicated Common + RV64/A64 deltas)")
     io.println(f"        Lake IDE/LSP workspace:         {lake_status}")
     io.println(f"        Axiom audit (exact unique set): {total}/{total} CLEAN (0 sorryAx, 0 custom axioms)")
     io.println("        Manifest SHA-256 tamper test:   PASS (full 64-hex recompute + 1-to-1 adjacent tag binding; suffix-corrupt & swap rejected)")
