@@ -76,6 +76,31 @@ jobs:
           taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
 
+      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          TAUT_KIT_SHA="0c25eae6d12b4a0cef42314565e85ca3d4ce76f2"
+          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+          LINT_BIN="${RUNNER_TEMP}/lint_style"
+          if [ ! -x "$LINT_BIN" ]; then
+            rm -rf "$KIT_DIR"
+            mkdir -p "$KIT_DIR"
+            git -C "$KIT_DIR" init -q
+            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+            git -C "$KIT_DIR" checkout -q FETCH_HEAD
+            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
+          fi
+          "$LINT_BIN" --deny-warnings .
+
       - name: Tier-2 Exhaustive State-Space Model Checking (36/36 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --warn-redundant-checks verify/model_check.taut
@@ -195,6 +220,31 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
+      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          TAUT_KIT_SHA="0c25eae6d12b4a0cef42314565e85ca3d4ce76f2"
+          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+          LINT_BIN="${RUNNER_TEMP}/lint_style"
+          if [ ! -x "$LINT_BIN" ]; then
+            rm -rf "$KIT_DIR"
+            mkdir -p "$KIT_DIR"
+            git -C "$KIT_DIR" init -q
+            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+            git -C "$KIT_DIR" checkout -q FETCH_HEAD
+            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
+          fi
+          "$LINT_BIN" --deny-warnings .
+
       - name: Build Freestanding ELF64 + ELF32 (Kova KIR TV) & Live QEMU Boot Matrix + Budgets (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
         run: |
           ./build/tools/build_kernel --self-test
@@ -270,6 +320,31 @@ jobs:
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
+
+      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          TAUT_KIT_SHA="0c25eae6d12b4a0cef42314565e85ca3d4ce76f2"
+          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+          LINT_BIN="${RUNNER_TEMP}/lint_style"
+          if [ ! -x "$LINT_BIN" ]; then
+            rm -rf "$KIT_DIR"
+            mkdir -p "$KIT_DIR"
+            git -C "$KIT_DIR" init -q
+            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+            git -C "$KIT_DIR" checkout -q FETCH_HEAD
+            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
+          fi
+          "$LINT_BIN" --deny-warnings .
 
       - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol + KIR Translation Validation Gate (Bare + Micro + Shell, RV64 + A64)
         run: |

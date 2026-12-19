@@ -2791,7 +2791,8 @@ theorem keel_ring_publish_torn_snapshot_retries
     have hnge : ¬ (ticket ≥ RING_CURSOR_MAX) := by omega
     have hord : ring_cursors_ordered head tail claim = true := by
       dsimp only [ring_cursors_ordered]
-      simp [hht, htc, hcm, hth, hch]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      omega
     have hinv : ¬ (ticket ≥ claim ∨ ticket < tail) := by omega
     rw [ite_eq_right hnge, ite_eq_right (by omega), ite_eq_right (by simp [hord]), ite_eq_right hinv]
     by_cases hteq : tail = ticket
@@ -5720,7 +5721,7 @@ private theorem ring_claim_ready_iff_ordered (head tail claim : Int)
   · intro h
     exact ⟨h.1.1.1.1.1.2, h.1.1.1.2⟩
   · intro ⟨hcm_lt, hcap_lt⟩
-    refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩, hcm_lt⟩, by omega⟩, hcap_lt⟩,
+    refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, by omega⟩, hcm_lt⟩, by omega⟩, hcap_lt⟩,
       ⟨⟨by omega, by omega⟩, by omega⟩⟩, ⟨⟨by omega, by omega⟩, by omega⟩⟩,
       ⟨⟨⟨⟨⟨by omega, by omega⟩, by omega⟩, by omega⟩, by omega⟩, by omega⟩⟩
 
@@ -5739,7 +5740,7 @@ private theorem ring_pop_ready_iff_ordered (head tail : Int)
   constructor
   · intro h; exact h.1.1.1.2
   · intro hlt
-    refine ⟨⟨⟨⟨⟨⟨hht, htm⟩, hcap⟩, hlt⟩, by omega⟩, ⟨⟨by omega, by omega⟩, by omega⟩⟩,
+    refine ⟨⟨⟨⟨⟨⟨hht, htm⟩, by omega⟩, hlt⟩, by omega⟩, ⟨⟨by omega, by omega⟩, by omega⟩⟩,
       ⟨⟨⟨by omega, by omega⟩, by omega⟩, by omega⟩⟩
 
 -- 21.3 Concrete Atomic-Memory MPSC/SPSC State Machine & Abstraction `ringMpscAlpha`
@@ -6382,7 +6383,7 @@ theorem keel_ring_r4_publish_ordered_iff (st : RingMpscState)
   have hord : ring_cursors_ordered st.head st.tail st.claim = true := by
     dsimp only [ring_cursors_ordered]
     simp only [Bool.and_eq_true, decide_eq_true_eq]
-    exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩
+    exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, by omega⟩
   have hcls_eq : ring_classify_publish_snapshot st.head st.tail st.claim st.head ticket =
       (if st.tail ≠ ticket then 1 else 0) := by
     dsimp only [ring_classify_publish_snapshot]
@@ -6468,7 +6469,7 @@ theorem keel_ring_r4_publish_wouldblock_preserves (st : RingMpscState)
     have hord : ring_cursors_ordered st.head st.tail st.claim = true := by
       dsimp only [ring_cursors_ordered]
       simp only [Bool.and_eq_true, decide_eq_true_eq]
-      exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩
+      exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, by omega⟩
     have hcls1 : ring_classify_publish_snapshot st.head st.tail st.claim st.head ticket = 1 := by
       dsimp only [ring_classify_publish_snapshot]
       have h1 : ¬(ticket ≥ RING_CURSOR_MAX) := by omega
@@ -6528,7 +6529,7 @@ theorem keel_ring_r4_publish_progress_unblocks (st : RingMpscState)
           simp only [Bool.and_eq_true, decide_eq_true_eq]
           have hht := hinv.2.1; have htc := hinv.2.2.1
           have hcm := hinv.2.2.2.1; have hcap := hinv.2.2.2.2.1
-          exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, hcap⟩
+          exact ⟨⟨⟨⟨hht, htc⟩, hcm⟩, by omega⟩, by omega⟩
         have hcls0 : ring_classify_publish_snapshot st.head st.tail st.claim st.head r.ticket = 0 := by
           dsimp only [ring_classify_publish_snapshot]
           have hcm := hinv.2.2.2.1
