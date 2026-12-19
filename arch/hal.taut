@@ -18,29 +18,29 @@ extern "C" fn keel_arch_read_sstatus() UInt64
 
 @target(os = "freestanding", arch = "riscv64")
 extern "C" fn keel_arch_enter_user(
-    user_entry UInt64,
-    user_sp UInt64,
-    user_scratch UInt64,
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
     user_sstatus UInt64,
 ) UInt64
 
 @target(os = "freestanding", arch = "riscv64")
 extern "C" fn keel_arch_enter_user_check_abi(
-    user_entry UInt64,
-    user_sp UInt64,
-    user_scratch UInt64,
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
     user_sstatus UInt64,
-    out_ok_ptr UInt64,
+    out_ok_ptr MutPtr[UInt64],
 ) UInt64
 
 @target(os = "freestanding", arch = "riscv64")
-extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
+extern "C" fn keel_arch_read_user_u8(addr Ptr[UInt8]) UInt64
 
 @target(os = "freestanding", arch = "riscv64")
-extern "C" fn keel_arch_write_user_u64(addr UInt64, val UInt64)
+extern "C" fn keel_arch_write_user_u64(addr MutPtr[UInt64], val UInt64)
 
 @target(os = "freestanding", arch = "riscv64")
-extern "C" fn keel_arch_write_user_u8(addr UInt64, val UInt64)
+extern "C" fn keel_arch_write_user_u8(addr MutPtr[UInt8], val UInt64)
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
@@ -78,7 +78,7 @@ pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
 pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
     let cur = unsafe { keel_arch_read_sstatus() }
     let sstatus = rv64_sstatus_user_entry(cur)
-    unsafe { keel_arch_enter_user(user_entry.as_u64(), user_sp.as_u64(), user_scratch.as_u64(), sstatus) }
+    unsafe { keel_arch_enter_user(user_entry, user_sp, user_scratch, sstatus) }
 }
 
 @target(os = "freestanding", arch = "riscv64")
@@ -87,17 +87,17 @@ pub fn arch_enter_user_check_abi(
     user_entry VirtAddr,
     user_sp VirtAddr,
     user_scratch VirtAddr,
-    out_ok_ptr USize,
+    out_ok_ptr MutPtr[UInt64],
 ) UInt64 {
     let cur = unsafe { keel_arch_read_sstatus() }
     let sstatus = rv64_sstatus_user_entry(cur)
     unsafe {
         keel_arch_enter_user_check_abi(
-            user_entry.as_u64(),
-            user_sp.as_u64(),
-            user_scratch.as_u64(),
+            user_entry,
+            user_sp,
+            user_scratch,
             sstatus,
-            out_ok_ptr.as(UInt64),
+            out_ok_ptr,
         )
     }
 }
@@ -119,20 +119,20 @@ pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub fn arch_read_user_u8(addr USize) UInt8 {
-    let v = unsafe { keel_arch_read_user_u8(addr.as(UInt64)) }
+    let v = unsafe { keel_arch_read_user_u8(addr.as(Ptr[UInt8])) }
     (v & 255u64).as(UInt8)
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub fn arch_write_user_u64(addr USize, val UInt64) {
-    unsafe { keel_arch_write_user_u64(addr.as(UInt64), val) }
+    unsafe { keel_arch_write_user_u64(addr.as(MutPtr[UInt64]), val) }
 }
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub fn arch_write_user_u8(addr USize, val UInt8) {
-    unsafe { keel_arch_write_user_u8(addr.as(UInt64), val.as(UInt64)) }
+    unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
 }
 
 // ============================================================================
@@ -144,7 +144,7 @@ extern "C" fn keel_arch_read_mmfr0() UInt64
 
 @target(os = "freestanding", arch = "aarch64")
 extern "C" fn keel_arch_enable_mmu(
-    ttbr0 UInt64,
+    ttbr0 PhysAddr,
     mair UInt64,
     tcr UInt64,
     sctlr_mask UInt64,
@@ -152,29 +152,29 @@ extern "C" fn keel_arch_enable_mmu(
 
 @target(os = "freestanding", arch = "aarch64")
 extern "C" fn keel_arch_enter_user(
-    user_entry UInt64,
-    user_sp UInt64,
-    user_scratch UInt64,
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
     user_spsr UInt64,
 ) UInt64
 
 @target(os = "freestanding", arch = "aarch64")
 extern "C" fn keel_arch_enter_user_check_abi(
-    user_entry UInt64,
-    user_sp UInt64,
-    user_scratch UInt64,
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
     user_spsr UInt64,
-    out_ok_ptr UInt64,
+    out_ok_ptr MutPtr[UInt64],
 ) UInt64
 
 @target(os = "freestanding", arch = "aarch64")
-extern "C" fn keel_arch_read_user_u8(addr UInt64) UInt64
+extern "C" fn keel_arch_read_user_u8(addr Ptr[UInt8]) UInt64
 
 @target(os = "freestanding", arch = "aarch64")
-extern "C" fn keel_arch_write_user_u64(addr UInt64, val UInt64)
+extern "C" fn keel_arch_write_user_u64(addr MutPtr[UInt64], val UInt64)
 
 @target(os = "freestanding", arch = "aarch64")
-extern "C" fn keel_arch_write_user_u8(addr UInt64, val UInt64)
+extern "C" fn keel_arch_write_user_u8(addr MutPtr[UInt8], val UInt64)
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
@@ -199,7 +199,7 @@ pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let mair = A64MairEl1.keel_default()
     let tcr = A64TcrEl1.stage1_39bit(mmfr0)
     let sctlr_mask = A64SctlrEl1.mmu_wxn_mask()
-    let sctlr = unsafe { keel_arch_enable_mmu(root.as_u64(), mair, tcr, sctlr_mask) }
+    let sctlr = unsafe { keel_arch_enable_mmu(root, mair, tcr, sctlr_mask) }
     if !a64_sctlr_has_mmu_and_wxn(sctlr) {
         return 0u64
     }
@@ -210,7 +210,7 @@ pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
 @mem.no_heap
 pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
     let spsr = A64SpsrEl1.el0t_masked()
-    unsafe { keel_arch_enter_user(user_entry.as_u64(), user_sp.as_u64(), user_scratch.as_u64(), spsr) }
+    unsafe { keel_arch_enter_user(user_entry, user_sp, user_scratch, spsr) }
 }
 
 @target(os = "freestanding", arch = "aarch64")
@@ -219,16 +219,16 @@ pub fn arch_enter_user_check_abi(
     user_entry VirtAddr,
     user_sp VirtAddr,
     user_scratch VirtAddr,
-    out_ok_ptr USize,
+    out_ok_ptr MutPtr[UInt64],
 ) UInt64 {
     let spsr = A64SpsrEl1.el0t_masked()
     unsafe {
         keel_arch_enter_user_check_abi(
-            user_entry.as_u64(),
-            user_sp.as_u64(),
-            user_scratch.as_u64(),
+            user_entry,
+            user_sp,
+            user_scratch,
             spsr,
-            out_ok_ptr.as(UInt64),
+            out_ok_ptr,
         )
     }
 }
@@ -250,20 +250,20 @@ pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub fn arch_read_user_u8(addr USize) UInt8 {
-    let v = unsafe { keel_arch_read_user_u8(addr.as(UInt64)) }
+    let v = unsafe { keel_arch_read_user_u8(addr.as(Ptr[UInt8])) }
     (v & 255u64).as(UInt8)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub fn arch_write_user_u64(addr USize, val UInt64) {
-    unsafe { keel_arch_write_user_u64(addr.as(UInt64), val) }
+    unsafe { keel_arch_write_user_u64(addr.as(MutPtr[UInt64]), val) }
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub fn arch_write_user_u8(addr USize, val UInt8) {
-    unsafe { keel_arch_write_user_u8(addr.as(UInt64), val.as(UInt64)) }
+    unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
 }
 
 @target(os = "freestanding")
@@ -328,14 +328,14 @@ pub fn arch_enter_user_check_abi(
     user_entry VirtAddr,
     user_sp VirtAddr,
     user_scratch VirtAddr,
-    out_ok_ptr USize,
+    out_ok_ptr MutPtr[UInt64],
 ) UInt64 {
     discard user_entry
     discard user_sp
     discard user_scratch
-    if out_ok_ptr != 0usize {
+    if out_ok_ptr.as(USize) != 0usize {
         unsafe {
-            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1u64)
+            out_ok_ptr.write_volatile(1u64)
         }
     }
     TRAP_RET_HALT_TAG
@@ -426,14 +426,14 @@ pub fn arch_enter_user_check_abi(
     user_entry VirtAddr,
     user_sp VirtAddr,
     user_scratch VirtAddr,
-    out_ok_ptr USize,
+    out_ok_ptr MutPtr[UInt64],
 ) UInt64 {
     discard user_entry
     discard user_sp
     discard user_scratch
-    if out_ok_ptr != 0usize {
+    if out_ok_ptr.as(USize) != 0usize {
         unsafe {
-            out_ok_ptr.as(MutPtr[UInt64]).write_volatile(1u64)
+            out_ok_ptr.write_volatile(1u64)
         }
     }
     TRAP_RET_HALT_TAG

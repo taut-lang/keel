@@ -1,7 +1,7 @@
 // tools/common/common.taut — Pure-Taut Cross-OS CLI, PATH & Subprocess Utilities (0 Python!)
 // Shared by `tools/{build_kernel,boot_qemu,check_pins,verify_lean4}`.
 
-import std.mem
+import std.ffi
 import std.os.args
 import std.os.env
 import std.os.fs
@@ -10,7 +10,7 @@ import std.os.process
 import std.text
 
 @target(os = "unix")
-extern "C" fn system(cmd Ptr[UInt8]) Int32
+extern "C" fn system(cmd CStr) CInt
 
 pub fn read_argv() List[Text] {
     args.argv()
@@ -181,21 +181,7 @@ pub fn run_spawn_checked(prog Text, args List[Text], label Text, show_cmd Bool) 
 
 @target(os = "unix")
 pub fn run_tty_passthrough(cmd Text) Int {
-    let bytes = Bytes.from_text(cmd)
-    let n = bytes.len()
-    let buf = unsafe { mem.alloc(n + 1) }
-    if buf.as(Int) == 0 {
-        return 1
-    }
-    var i = 0
-    while i < n {
-        unsafe { (buf.as(Int) + i).as(MutPtr[UInt8]).write(bytes.get(i)) }
-        i = i + 1
-    }
-    unsafe { (buf.as(Int) + n).as(MutPtr[UInt8]).write(0u8) }
-    let rc = unsafe { system(buf.as(Ptr[UInt8])).as(Int) }
-    unsafe { mem.free(buf, n + 1) }
-    rc
+    ffi.with_text_cstr(cmd, |p, _| unsafe { system(p.as(CStr)).as(Int) })
 }
 
 @target(os = "windows")

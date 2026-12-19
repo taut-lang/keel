@@ -5,22 +5,22 @@
 import kernel
 import std.mem
 
-extern "C" fn calloc(nmemb USize, size USize) USize
-extern "C" fn free(ptr USize)
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(ptr MutPtr[CVoid])
 
 fn alloc_words(n USize) USize
     ensures result != 0usize
     ensures (result & 7usize) == 0usize
     ensures result <= kernel.ARCH_CANONICAL_ADDR_MAX - 4096usize
 {
-    let p = unsafe { calloc(n, 8usize) }
+    let p = unsafe { calloc(n, 8usize) }.as(USize)
     assert p != 0usize && (p & 7usize) == 0usize && p <= kernel.ARCH_CANONICAL_ADDR_MAX - 4096usize
     p
 }
 
 fn free_buf(base USize) {
     unsafe {
-        free(base)
+        free(base.as(MutPtr[CVoid]))
     }
 }
 

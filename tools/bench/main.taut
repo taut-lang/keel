@@ -19,8 +19,8 @@ import std.text
 import std.time
 import tools.common
 
-extern "C" fn calloc(nmemb UInt64, size UInt64) USize
-extern "C" fn free(ptr USize)
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(ptr MutPtr[CVoid])
 
 record BenchSample {
     name     Text
@@ -67,7 +67,8 @@ fn make_sample(name Text, iters Int, total_ns Int, checksum UInt64) BenchSample
 fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_ring_spsc")
     }
@@ -95,21 +96,22 @@ fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
         let w1 = rings.peek(core.RING_SQ_OFF, 1)
         let ae = rings.pop_advance(core.RING_SQ_OFF)
         if pe != core.KernelErr.Ok || ae != core.KernelErr.Ok || w0 != v || w1 != (v ^ 0x5A5Au64) {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_ring_spsc invariant violation at iter {i}")
         }
         acc = wrapping { acc + w0 + w1 }
         i = i + 1
     }
     let dt = time.monotonic_ns() - t0
-    unsafe { free(raw) }
+    unsafe { free(raw_ptr) }
     Ok(make_sample("SharedRing SPSC push+peek+pop (wrap-safe)", iters, dt, acc))
 }
 
 fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_ring_mpsc_linear")
     }
@@ -126,7 +128,7 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
         let ticket = rings.mpsc_claim_ticket(core.RING_SQ_OFF, pos)
         if pos >= core.RING_CURSOR_MAX {
             ticket.release_empty()
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_ring_mpsc_linear unexpected full at iter {i}")
         }
         let tk = core.RingTicket.from(pos)
@@ -138,28 +140,29 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
             } else {
                 discard rings.cancel_and_reset_written(core.RING_SQ_OFF, w)
             }
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_ring_mpsc_linear publish failed at iter {i}")
         }
         w.finish_published()
         let w0 = rings.peek(core.RING_SQ_OFF, 0)
         let ae = rings.pop_advance(core.RING_SQ_OFF)
         if ae != core.KernelErr.Ok || w0 != v {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_ring_mpsc_linear pop mismatch at iter {i}")
         }
         acc = wrapping { acc + w0 }
         i = i + 1
     }
     let dt = time.monotonic_ns() - t0
-    unsafe { free(raw) }
+    unsafe { free(raw_ptr) }
     Ok(make_sample("SharedRing MPSC @linear claim+write+pub+pop", iters, dt, acc))
 }
 
 fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_ring_sq_cq")
     }
@@ -183,33 +186,38 @@ fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
             || r0 != v
             || r1 != (v ^ 0x5A5Au64)
         {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_ring_sq_cq mismatch at iter {i}")
         }
         acc = wrapping { acc + r1 }
         i = i + 1
     }
     let dt = time.monotonic_ns() - t0
-    unsafe { free(raw) }
+    unsafe { free(raw_ptr) }
     Ok(make_sample("SharedRing SQ->CQ submit+process+complete", iters, dt, acc))
 }
 
 fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
-    let info_raw = unsafe { calloc(32u64, 8u64) }
-    let tf_raw = unsafe { calloc(16u64, 8u64) }
-    let ubuf_raw = unsafe { calloc(16u64, 8u64) }
-    let pt_raw = unsafe { calloc(4096u64, 8u64) }
+    let kmem_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    let info_ptr = unsafe { calloc(32usize, 8usize) }
+    let tf_ptr = unsafe { calloc(16usize, 8usize) }
+    let ubuf_ptr = unsafe { calloc(16usize, 8usize) }
+    let pt_ptr = unsafe { calloc(4096usize, 8usize) }
+    let kmem_raw = kmem_ptr.as(USize)
+    let info_raw = info_ptr.as(USize)
+    let tf_raw = tf_ptr.as(USize)
+    let ubuf_raw = ubuf_ptr.as(USize)
+    let pt_raw = pt_ptr.as(USize)
     let info = kernel.BootInfoPtr.from(info_raw)
     let tf = kernel.TrapFramePtr.from(tf_raw)
     if kmem_raw == 0usize || ubuf_raw == 0usize || pt_raw == 0usize || !info.is_valid() || !tf.is_valid() {
-        if kmem_raw != 0usize { unsafe { free(kmem_raw) } }
-        if info_raw != 0usize { unsafe { free(info_raw) } }
-        if tf_raw != 0usize { unsafe { free(tf_raw) } }
-        if ubuf_raw != 0usize { unsafe { free(ubuf_raw) } }
-        if pt_raw != 0usize { unsafe { free(pt_raw) } }
+        if kmem_raw != 0usize { unsafe { free(kmem_ptr) } }
+        if info_raw != 0usize { unsafe { free(info_ptr) } }
+        if tf_raw != 0usize { unsafe { free(tf_ptr) } }
+        if ubuf_raw != 0usize { unsafe { free(ubuf_ptr) } }
+        if pt_raw != 0usize { unsafe { free(pt_ptr) } }
         return Err("calloc or alignment check failed for bench_syscall_ring_trap")
     }
     let arena = core.KernelArena.from_addr(kmem_raw)
@@ -286,11 +294,11 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
             || out_res != (v ^ 0x5A5Au64)
         {
             unsafe {
-                free(kmem_raw)
-                free(info_raw)
-                free(tf_raw)
-                free(ubuf_raw)
-                free(pt_raw)
+                free(kmem_ptr)
+                free(info_ptr)
+                free(tf_ptr)
+                free(ubuf_ptr)
+                free(pt_ptr)
             }
             return Err(f"bench_syscall_ring_trap failed at iter {i} (a1={a1}, a2={a2})")
         }
@@ -299,11 +307,11 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
     }
     let dt = time.monotonic_ns() - t0
     unsafe {
-        free(kmem_raw)
-        free(info_raw)
-        free(tf_raw)
-        free(ubuf_raw)
-        free(pt_raw)
+        free(kmem_ptr)
+        free(info_ptr)
+        free(tf_ptr)
+        free(ubuf_ptr)
+        free(pt_ptr)
     }
     Ok(make_sample("TrapDispatch SYS_RING_SUBMIT+COMPLETE (2 traps)", iters, dt, acc))
 }
@@ -311,7 +319,8 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
 fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_frame_alloc_free")
     }
@@ -325,26 +334,27 @@ fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
     while i < iters {
         let idx = fa.alloc()
         if idx < 0 {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_frame_alloc_free OOM at iter {i}")
         }
         let fe = fa.free(idx)
         if fe != core.KernelErr.Ok {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_frame_alloc_free free failed at iter {i}")
         }
         acc = wrapping { acc + idx.as(UInt64) }
         i = i + 1
     }
     let dt = time.monotonic_ns() - t0
-    unsafe { free(raw) }
+    unsafe { free(raw_ptr) }
     Ok(make_sample("FrameAllocator alloc+free (256-frame bitmap)", iters, dt, acc))
 }
 
 fn bench_cspace_check(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_cspace_check")
     }
@@ -359,21 +369,22 @@ fn bench_cspace_check(iters Int) Result[BenchSample, Text]
     while i < iters {
         let err = cs.check(1, 29, core.CapKind.SharedRing, core.RIGHT_WRITE)
         if err != core.KernelErr.Ok {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_cspace_check denied at iter {i}")
         }
         acc = wrapping { acc + 1u64 }
         i = i + 1
     }
     let dt = time.monotonic_ns() - t0
-    unsafe { free(raw) }
+    unsafe { free(raw_ptr) }
     Ok(make_sample("CSpace.check capability gate (owner+kind+rights)", iters, dt, acc))
 }
 
 fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
     requires iters > 0
 {
-    let raw = unsafe { calloc(128u64, 4u64) }
+    let raw_ptr = unsafe { calloc(128usize, 4usize) }
+    let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_mcu32_ring")
     }
@@ -391,14 +402,14 @@ fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
         let w0 = arena.ring_peek(sq, 0)
         let e2 = arena.ring_pop(sq)
         if e1 != core.KernelErr.Ok || e2 != core.KernelErr.Ok || w0 != v {
-            unsafe { free(raw) }
+            unsafe { free(raw_ptr) }
             return Err(f"bench_mcu32_ring mismatch at iter {i}")
         }
         acc = wrapping { acc + w0.as(UInt64) }
         i = i + 1
     }
     let dt = time.monotonic_ns() - t0
-    unsafe { free(raw) }
+    unsafe { free(raw_ptr) }
     Ok(make_sample("Mcu32Arena refined McuRingBase push+peek+pop", iters, dt, acc))
 }
 
