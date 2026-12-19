@@ -1058,6 +1058,10 @@ def SharedRingArena_arena (self : Int) : Int :=
 
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_try_publish`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_publish_retry`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
+
+-- Single-inout Lean 4 projection refused fail-closed for `RingClaimTicket_write_and_publish`: unsupported `inout` state type `KernelErr` (verified by Taut L0/L1)
+
 def romfs_asset_valid (raw_id : Int) : Bool :=
   (decide (raw_id < 4))
 

@@ -580,7 +580,7 @@ impl SharedRingArena {
         KernelErr.WouldBlock
     }
 
-    // Internal Phase-2 payload write shared by `mpsc_write`, `RingClaimTicket.write_slot`, and `write_and_publish`.
+    // Internal Phase-2 payload write shared by `mpsc_write_ticket` and `RingClaimTicket.write_and_publish`.
     @mem.no_heap
     fn mpsc_write_raw(self, ring_off RingBase, ticket RingTicket, w0 UInt64, w1 UInt64) {
         let arena = self.arena()
@@ -590,24 +590,25 @@ impl SharedRingArena {
         arena.store(ring_payload1_word(ring_off, slot), w1)
     }
 
-    // Internal Phase-3 bounded-retry publish loop shared by `mpsc_publish_retry` and `RingClaimTicket.write_and_publish`.
+    // Internal Phase-3 bounded-retry publish loop shared by `mpsc_publish_retry` and
+    // `RingClaimTicket.write_and_publish`. Stops immediately on `Ok` or terminal error;
+    // returns `WouldBlock` when `max_tries` retries exhaust without modifying ring cursors.
     @mem.no_heap
     fn mpsc_publish_retry_raw(self, ring_off RingBase, ticket RingTicket, max_tries Int) KernelErr
         requires max_tries > 0 && max_tries <= 64
     {
-        var err = KernelErr.WouldBlock
         var i Int = 0
-        while i < max_tries && err == KernelErr.WouldBlock
+        while i < max_tries
             invariant i >= 0 && i <= max_tries
             decreases max_tries - i
         {
-            err = self.mpsc_publish_step_raw(ring_off, ticket)
-            if ring_publish_err_is_terminal(err) {
+            let err = self.mpsc_publish_step_raw(ring_off, ticket)
+            if err == KernelErr.Ok || ring_publish_err_is_terminal(err) {
                 return err
             }
             i = i + 1
         }
-        err
+        KernelErr.WouldBlock
     }
 
     // Internal Phase-1 CAS claim loop shared by `mpsc_claim` and `mpsc_claim_ticket`.
@@ -730,7 +731,7 @@ impl SharedRingArena {
     // to `(ring_off, ticket)` and transitions its ghost protocol state strictly by outcome:
     //   - `KernelErr.Ok`:          `published = true,  aborted = false` -> caller MUST call `tok.finish_published()`
     //   - `KernelErr.WouldBlock`:  `published = false, aborted = false` -> `tok` stays LIVE (`finish_published` &
-    //     `finish_aborted` BOTH rejected by `V1003`!); caller MUST retry or hand to `mpsc_publish_retry`
+    //     `finish_aborted` BOTH rejected by `E0440`!); caller MUST retry, hand off, or invoke `cancel_and_reset_written`
     //   - terminal error (`InvalidSlot`): `published = false, aborted = true` -> caller MUST call `tok.finish_aborted()`
     @mem.no_heap
     pub fn mpsc_try_publish(
@@ -773,23 +774,77 @@ impl SharedRingArena {
         }
     }
 
-    // Bounded-retry terminal consumer: retries `mpsc_publish_step_raw` on `WouldBlock` up to `max_tries`
-    // times and discharges `tok` cleanly via package-private `consume_retry_internal` on exit.
-    @mem.consume
+    // Phase 3b (Linear Bounded-Retry Ordered Publish — Universal Ticket Conservation):
+    // Retries `mpsc_try_publish` on `WouldBlock` up to `max_tries` times while strictly conserving
+    // `inout tok WrittenReservation` across EVERY return branch:
+    //   - `KernelErr.Ok`:                 slot committed; `tok.published = true,  tok.aborted = false`
+    //                                     -> caller MUST discharge via `tok.finish_published()`
+    //   - `KernelErr.WouldBlock`:         retry budget exhausted, ring state unchanged;
+    //                                     `tok.ring == ring_off && tok.ticket == ticket.raw() && !tok.published && !tok.aborted`
+    //                                     -> caller retains the EXACT SAME live retryable `WrittenReservation`
+    //                                     (MUST retry, hand off, or invoke `cancel_and_reset_written`)
+    //   - terminal error (`InvalidSlot`): `tok.published = false, tok.aborted = true`
+    //                                     -> caller MUST discharge via `tok.finish_aborted()`
     @mem.no_heap
     pub fn mpsc_publish_retry(
         self,
         ring_off RingBase,
-        tok WrittenReservation,
+        inout tok WrittenReservation,
         ticket RingTicket,
         max_tries Int,
     ) KernelErr
         requires max_tries > 0 && max_tries <= 64
         requires tok.ring == ring_off && tok.ticket == ticket.raw() && !tok.published && !tok.aborted
+        ensures tok.ring == ring_off && tok.ticket == ticket.raw()
+        ensures tok.published == (result == KernelErr.Ok)
+        ensures tok.aborted == ring_publish_err_is_terminal(result)
     {
+        let raw_t = ticket.raw()
         let err = self.mpsc_publish_retry_raw(ring_off, ticket, max_tries)
-        tok.consume_retry_internal()
-        err
+        if err == KernelErr.Ok {
+            tok = WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = true,
+                aborted = false,
+            }
+            err
+        } else if ring_publish_err_is_terminal(err) {
+            tok = WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = false,
+                aborted = true,
+            }
+            err
+        } else {
+            tok = WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = false,
+                aborted = false,
+            }
+            err
+        }
+    }
+
+    // Verifiable Ring-Recovery Cancellation:
+    // Explicitly cancels an unpublished live `WrittenReservation` (`!published && !aborted`) bound
+    // to `ring_off` by physically reinitializing `ring_off` (`head = tail = claim_tail = 0`, zeroing
+    // all 16 payload slots) so no orphaned reservation can remain in a live ring.
+    @mem.consume
+    @mem.no_heap
+    pub fn cancel_and_reset_written(
+        self,
+        ring_off RingBase,
+        tok WrittenReservation,
+    ) KernelErr
+        requires tok.ring == ring_off && !tok.published && !tok.aborted
+        ensures result == KernelErr.Ok
+    {
+        discard self.init(ring_off)
+        tok.finish_reset_internal()
+        KernelErr.Ok
     }
 }
 
@@ -803,10 +858,16 @@ impl RingClaimTicket {
         requires self.pos >= 0x7FFFFFFFFFFFFFE0u64
     {}
 
-    // Consumes `self`, writes `(w0, w1)` into the exclusively claimed slot, and executes
-    // ordered Release/Acq-Rel CAS publication (`mpsc_publish_step_raw`, bounded retry up to
-    // `max_tries` on `WouldBlock`). Passing a mismatched `ring_off` (e.g. SQ ticket published
-    // to CQ) or mismatched `ticket` is statically rejected!
+    // Consumes `self`, writes `(w0, w1)` into the exclusively claimed slot, and executes ordered
+    // Release/Acq-Rel CAS publication (`mpsc_publish_retry`, bounded up to `max_tries` on
+    // `WouldBlock`) writing the outcome into `inout out_err` while returning the 0-byte `@linear
+    // WrittenReservation` under universal ticket conservation:
+    //   - `out_err == KernelErr.Ok`:               `result.published && !result.aborted` -> `result.finish_published()`
+    //   - `out_err == KernelErr.WouldBlock`:       `result.ring == ring_off && result.ticket == ticket.raw()
+    //                                               && !result.published && !result.aborted`
+    //                                               -> caller retains the EXACT SAME live retryable reservation
+    //   - `ring_publish_err_is_terminal(out_err)`: `result.aborted && !result.published` -> `result.finish_aborted()`
+    // Passing a mismatched `ring_off` (e.g. SQ ticket to CQ) or mismatched `ticket` is statically rejected!
     @mem.consume
     @mem.no_heap
     pub fn write_and_publish(
@@ -817,12 +878,39 @@ impl RingClaimTicket {
         w0 UInt64,
         w1 UInt64,
         max_tries Int,
-    ) KernelErr
+        inout out_err KernelErr,
+    ) WrittenReservation
         requires self.issued
         requires ring_claim_ticket_matches(self.ring_base, ring_off, self.pos, ticket.raw())
         requires max_tries > 0 && max_tries <= 64
+        ensures result.ring == ring_off && result.ticket == ticket.raw()
+        ensures result.published == (out_err == KernelErr.Ok)
+        ensures result.aborted == ring_publish_err_is_terminal(out_err)
     {
+        let raw_t = ticket.raw()
         arena.mpsc_write_raw(ring_off, ticket, w0, w1)
-        arena.mpsc_publish_retry_raw(ring_off, ticket, max_tries)
+        out_err = arena.mpsc_publish_retry_raw(ring_off, ticket, max_tries)
+        if out_err == KernelErr.Ok {
+            WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = true,
+                aborted = false,
+            }
+        } else if ring_publish_err_is_terminal(out_err) {
+            WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = false,
+                aborted = true,
+            }
+        } else {
+            WrittenReservation {
+                ring = ring_off,
+                ticket = raw_t,
+                published = false,
+                aborted = false,
+            }
+        }
     }
 }

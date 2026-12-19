@@ -9016,3 +9016,644 @@ theorem keel_concrete_ring_arena_projection_refines
             by rw [ite_eq_right (by omega)],
             by rw [ite_eq_right (by omega)],
             by rw [ite_eq_right (by omega)]⟩
+
+-- ============================================================================
+-- 24.7 Phase 4.3 C0: Bounded-Retry Universal Ticket Conservation,
+--      Verifiable Ring-Reset Cancellation & 2-Producer OOO FIFO Recovery
+-- ============================================================================
+
+-- Concrete bounded-retry MPSC publish loop matching production
+-- `SharedRingArena.mpsc_publish_retry` / `mpsc_publish_retry_raw`:
+-- invokes `concreteMpscPublish` up to `max_tries` times, stopping immediately on `Ok` or
+-- any terminal error (`ring_publish_err_is_terminal err = true`) and retrying on `WouldBlock`.
+def concreteMpscPublishRetry (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) :
+    Nat → ConcreteRingMem × Option Nat × KernelErr
+  | 0 => (c, none, KernelErr.WouldBlock)
+  | n + 1 =>
+      let (c1, valOpt, err) := concreteMpscPublish c pid target_ring pos
+      if err == KernelErr.Ok || ring_publish_err_is_terminal err then
+        (c1, valOpt, err)
+      else
+        concreteMpscPublishRetry c1 pid target_ring pos n
+
+-- Concrete combined write + bounded-retry publish matching `RingClaimTicket.write_and_publish`.
+def concreteMpscWriteAndPublishRetry (c : ConcreteRingMem) (pid : Nat)
+    (target_ring pos : Int) (v : Nat) (max_tries : Nat) :
+    ConcreteRingMem × Option Nat × KernelErr :=
+  let c1 := concreteMpscWrite c pid target_ring pos v
+  concreteMpscPublishRetry c1 pid target_ring pos max_tries
+
+-- Concrete verifiable ring-recovery cancellation matching `SharedRingArena.cancel_and_reset_written`:
+-- physically reinitializes `head = tail = claim_tail = 0`, zeroes all 16 payload slots, and clears
+-- all in-flight reservations (`tickets := []`) iff `target_ring = c.ring_base`.
+def concreteResetRing (c : ConcreteRingMem) (target_ring : Int) :
+    ConcreteRingMem × KernelErr :=
+  if target_ring = c.ring_base then
+    ({ ring_base := c.ring_base,
+       head := 0,
+       tail := 0,
+       claim_tail := 0,
+       mem := fun _ => 0,
+       tickets := [] }, KernelErr.Ok)
+  else
+    (c, KernelErr.PermDenied)
+
+private theorem concrete_findWritten_none_of_forall_pos_ne
+    {pid : Nat} {tr pos : Int} {ts : List ConcreteClaimTicket}
+    (hne : ∀ t ∈ ts, t.ticket.pos ≠ pos) :
+    concreteFindWritten pid tr pos ts = none := by
+  cases hfw : concreteFindWritten pid tr pos ts with
+  | none => rfl
+  | some v =>
+      rcases concrete_findWritten_some_mem hfw with ⟨t, ht_mem, _, _, _, ht_pos, _⟩
+      exact absurd ht_pos (hne t ht_mem)
+
+private theorem concreteMpscPublishRetry_eq_single
+    (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (max_tries : Nat)
+    (htries : max_tries > 0) :
+    concreteMpscPublishRetry c pid target_ring pos max_tries =
+      concreteMpscPublish c pid target_ring pos := by
+  induction max_tries with
+  | zero => omega
+  | succ n ih =>
+      dsimp only [concreteMpscPublishRetry]
+      have hwb_branch :
+          ∀ c1 valOpt err,
+            concreteMpscPublish c pid target_ring pos = (c1, valOpt, err) →
+            ¬ ((err == KernelErr.Ok || ring_publish_err_is_terminal err) = true) →
+            c1 = c ∧ valOpt = none ∧ err = KernelErr.WouldBlock := by
+        intro c1 valOpt err hpub hnot
+        have herr_wb : err = KernelErr.WouldBlock := by
+          have htri := keel_ring_publish_err_terminal_sound err
+          cases err <;> simp_all [ring_publish_err_is_terminal]
+        subst herr_wb
+        dsimp only [concreteMpscPublish] at hpub
+        by_cases hring : target_ring ≠ c.ring_base
+        · rw [ite_eq_left hring] at hpub
+          cases hpub
+        · rw [ite_eq_right hring] at hpub
+          cases hfw : concreteFindWritten pid target_ring pos c.tickets with
+          | none =>
+              rw [hfw] at hpub
+              cases hpub
+              exact ⟨rfl, rfl, rfl⟩
+          | some v =>
+              rw [hfw] at hpub
+              dsimp only at hpub
+              by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
+              · rw [ite_eq_left hcond] at hpub
+                cases hpub
+              · rw [ite_eq_right hcond] at hpub
+                cases hpub
+                exact ⟨rfl, rfl, rfl⟩
+      cases hpub : concreteMpscPublish c pid target_ring pos with
+      | mk c1 res =>
+        cases res with
+        | mk valOpt err =>
+          dsimp only
+          by_cases hstop : (err == KernelErr.Ok || ring_publish_err_is_terminal err) = true
+          · simp only [hstop, ite_true]
+          · have hstopf : (err == KernelErr.Ok || ring_publish_err_is_terminal err) = false := by
+              cases hb : (err == KernelErr.Ok || ring_publish_err_is_terminal err) <;> simp_all
+            simp only [hstopf, Bool.false_eq_true, ite_false]
+            rcases hwb_branch c1 valOpt err hpub hstop with ⟨hc1, hval, herr⟩
+            subst hc1; subst hval; subst herr
+            cases n with
+            | zero => rfl
+            | succ m =>
+                rw [ih (Nat.succ_pos m), hpub]
+
+-- Theorem 13 (Phase 4.3 C0 — Universal Bounded-Retry Ticket Conservation):
+-- For ANY valid `ConcreteRingMem` state `c`, producer `pid`, target ring `target_ring`,
+-- cursor `pos`, and retry budget `max_tries > 0`, EVERY outcome `(c', valOpt, err)` of
+-- `concreteMpscPublishRetry c pid target_ring pos max_tries` preserves `ConcreteRingInv c'`
+-- and obeys an exhaustive 3-way ticket-conservation trichotomy:
+--   (1) Published (`err = KernelErr.Ok`):
+--         `target_ring = c.ring_base`, `pos = c.tail`, `c'.tail = ring_next_pos c.tail`
+--         (exact `c.tail + 1` whenever `c.tail < RING_POS_MAX`), the ticket transitions from
+--         `written` in `c.tickets` to committed/consumed (`concreteFindWritten ... c'.tickets = none`
+--         and `∀ t ∈ c'.tickets, t.ticket.pos ≠ pos`), and `absRing c' = absRing c ++ [v]`;
+--   (2) Retryable (`err = KernelErr.WouldBlock`):
+--         `c' = c`, `valOpt = none`, `absRing c' = absRing c`, AND every live written ticket
+--         `concreteFindWritten pid c.ring_base pos c.tickets = some v` is strictly conserved in
+--         `c'.tickets` (`concreteFindWritten pid c.ring_base pos c'.tickets = some v`);
+--   (3) Terminal (`ring_publish_err_is_terminal err = true`):
+--         only on non-`Ok`, non-`WouldBlock` terminal errors (`target_ring ≠ c.ring_base`),
+--         with `c' = c`, `valOpt = none`, and `absRing c' = absRing c`.
+theorem concreteMpscPublishRetry_ticket_conservation
+    (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (max_tries : Nat)
+    (hinv : ConcreteRingInv c)
+    (htries : max_tries > 0) :
+    let (c', valOpt, err) := concreteMpscPublishRetry c pid target_ring pos max_tries
+    ConcreteRingInv c' ∧
+    (err = KernelErr.Ok ∨ err = KernelErr.WouldBlock ∨ ring_publish_err_is_terminal err = true) ∧
+    (err = KernelErr.Ok →
+      target_ring = c.ring_base ∧
+      pos = c.tail ∧
+      c'.tail = ring_next_pos c.tail ∧
+      (c.tail < RING_POS_MAX → c'.tail = c.tail + 1) ∧
+      ∃ v,
+        valOpt = some v ∧
+        concreteFindWritten pid c.ring_base pos c.tickets = some v ∧
+        concreteFindWritten pid c.ring_base pos c'.tickets = none ∧
+        (∀ t ∈ c'.tickets, t.ticket.pos ≠ pos) ∧
+        absRing c' = absRing c ++ [v]) ∧
+    (err = KernelErr.WouldBlock →
+      c' = c ∧
+      valOpt = none ∧
+      absRing c' = absRing c ∧
+      (∀ v, concreteFindWritten pid c.ring_base pos c.tickets = some v →
+        concreteFindWritten pid c.ring_base pos c'.tickets = some v)) ∧
+    (ring_publish_err_is_terminal err = true →
+      err ≠ KernelErr.Ok ∧
+      err ≠ KernelErr.WouldBlock ∧
+      target_ring ≠ c.ring_base ∧
+      c' = c ∧
+      valOpt = none ∧
+      absRing c' = absRing c) := by
+  rw [concreteMpscPublishRetry_eq_single c pid target_ring pos max_tries htries]
+  have href := keel_concrete_ring_mpsc_publish_refines c pid target_ring pos hinv
+  have htm : c.tail ≤ RING_POS_MAX := hinv.2.2.2.2.1
+  have ht0 : 0 ≤ c.tail := hinv.2.2.2.1
+  cases hp : concreteMpscPublish c pid target_ring pos with
+  | mk c' res =>
+    cases res with
+    | mk valOpt err =>
+      rw [hp] at href
+      dsimp only at href ⊢
+      have htri : err = KernelErr.Ok ∨ err = KernelErr.WouldBlock ∨ ring_publish_err_is_terminal err = true := by
+        have hsound := (keel_ring_publish_err_terminal_sound err).2.2.2
+        by_cases hok : err = KernelErr.Ok
+        · exact Or.inl hok
+        · by_cases hwb : err = KernelErr.WouldBlock
+          · exact Or.inr (Or.inl hwb)
+          · exact Or.inr (Or.inr (hsound.mpr ⟨hok, hwb⟩))
+      refine ⟨href.1, htri, ?_, ?_, ?_⟩
+      · -- Case 1: Published (`err = KernelErr.Ok`)
+        intro herr_ok
+        subst herr_ok
+        have htr_eq : target_ring = c.ring_base := by
+          by_cases h : target_ring = c.ring_base
+          · exact h
+          · have hpd := (href.2.1 h).1
+            cases hpd
+        subst htr_eq
+        dsimp only [concreteMpscPublish] at hp
+        have hnotne : ¬ (c.ring_base ≠ c.ring_base) := fun h => h rfl
+        rw [ite_eq_right hnotne] at hp
+        cases hfw : concreteFindWritten pid c.ring_base pos c.tickets with
+        | none =>
+            rw [hfw] at hp
+            cases hp
+        | some v =>
+            rw [hfw] at hp
+            dsimp only at hp
+            by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
+            · rw [ite_eq_left hcond] at hp
+              cases hp
+              have hok := href.2.2.1 v rfl
+              refine ⟨rfl, hok.2.1, hok.2.2.1, ?_,
+                ⟨v, rfl, rfl, concrete_findWritten_none_of_forall_pos_ne hok.2.2.2.2.2,
+                 hok.2.2.2.2.2, hok.2.2.2.2.1⟩⟩
+              intro hlt
+              dsimp only [ring_next_pos]
+              have hne : c.tail ≠ RING_POS_MAX := by omega
+              simp [hne]
+            · rw [ite_eq_right hcond] at hp
+              cases hp
+      · -- Case 2: Retryable (`err = KernelErr.WouldBlock`)
+        intro herr_wb
+        subst herr_wb
+        have hval_none : valOpt = none := by
+          cases hvo : valOpt with
+          | none => rfl
+          | some v =>
+              have hok := (href.2.2.1 v hvo).1
+              cases hok
+        have hnc := href.2.2.2 hval_none
+        refine ⟨hnc.1, hval_none, hnc.2, ?_⟩
+        intro v hfw
+        rw [hnc.1]
+        exact hfw
+      · -- Case 3: Terminal (`ring_publish_err_is_terminal err = true`)
+        intro hterm
+        have ⟨hne_ok, hne_wb⟩ := (keel_ring_publish_err_terminal_sound err).2.2.2.mp hterm
+        have htr_ne : target_ring ≠ c.ring_base := by
+          intro htr_eq
+          subst htr_eq
+          dsimp only [concreteMpscPublish] at hp
+          have hnotne : ¬ (c.ring_base ≠ c.ring_base) := fun h => h rfl
+          rw [ite_eq_right hnotne] at hp
+          cases hfw : concreteFindWritten pid c.ring_base pos c.tickets with
+          | none =>
+              rw [hfw] at hp
+              cases hp
+              exact hne_wb rfl
+          | some v =>
+              rw [hfw] at hp
+              dsimp only at hp
+              by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
+              · rw [ite_eq_left hcond] at hp
+                cases hp
+                exact hne_ok rfl
+              · rw [ite_eq_right hcond] at hp
+                cases hp
+                exact hne_wb rfl
+        have hval_none : valOpt = none := by
+          cases hvo : valOpt with
+          | none => rfl
+          | some v =>
+              exact absurd (href.2.2.1 v hvo).1 hne_ok
+        have hpd := href.2.1 htr_ne
+        exact ⟨hne_ok, hne_wb, htr_ne, hpd.2.1, hval_none, hpd.2.2⟩
+
+-- Theorem 14 (Phase 4.3 C0 — Universal Ticket Conservation for `RingClaimTicket.write_and_publish`):
+-- For ANY valid `ConcreteRingMem` state `c`, live claimed ticket `(pid, c.ring_base, pos)` in `c.tickets`,
+-- payload `v`, and retry budget `max_tries > 0`, `concreteMpscWriteAndPublishRetry c pid target_ring pos v max_tries`
+-- preserves `ConcreteRingInv c'` and satisfies the exact same universal conservation contract:
+--   - `Ok`:         committed (`pos = c.tail`, `c'.tail = ring_next_pos c.tail`, `absRing c' = absRing c ++ [v]`,
+--                   ticket removed from `c'.tickets`);
+--   - `WouldBlock`: `target_ring = c.ring_base`, `c'.tail = c.tail`, `absRing c' = absRing c`, AND the
+--                   newly written ticket is STILL LIVE in `c'.tickets`
+--                   (`concreteFindWritten pid c.ring_base pos c'.tickets = some v`) for retry!
+--   - Terminal:     only when `target_ring ≠ c.ring_base`, with `err = KernelErr.PermDenied` and `c' = c`.
+theorem concreteMpscWriteAndPublishRetry_ticket_conservation
+    (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (v : Nat) (max_tries : Nat)
+    (hinv : ConcreteRingInv c)
+    (htries : max_tries > 0)
+    (ht_mem : { pid := pid,
+                ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+                phase := ConcreteTicketPhase.claimed } ∈ c.tickets) :
+    let (c', valOpt, err) := concreteMpscWriteAndPublishRetry c pid target_ring pos v max_tries
+    ConcreteRingInv c' ∧
+    (err = KernelErr.Ok ∨ err = KernelErr.WouldBlock ∨ ring_publish_err_is_terminal err = true) ∧
+    (err = KernelErr.Ok →
+      target_ring = c.ring_base ∧
+      pos = c.tail ∧
+      c'.tail = ring_next_pos c.tail ∧
+      (c.tail < RING_POS_MAX → c'.tail = c.tail + 1) ∧
+      valOpt = some v ∧
+      concreteFindWritten pid c.ring_base pos c'.tickets = none ∧
+      (∀ t ∈ c'.tickets, t.ticket.pos ≠ pos) ∧
+      absRing c' = absRing c ++ [v]) ∧
+    (err = KernelErr.WouldBlock →
+      target_ring = c.ring_base ∧
+      c' = concreteMpscWrite c pid c.ring_base pos v ∧
+      c'.tail = c.tail ∧
+      valOpt = none ∧
+      absRing c' = absRing c ∧
+      concreteFindWritten pid c.ring_base pos c'.tickets = some v) ∧
+    (ring_publish_err_is_terminal err = true →
+      err = KernelErr.PermDenied ∧
+      target_ring ≠ c.ring_base ∧
+      c' = c ∧
+      valOpt = none ∧
+      absRing c' = absRing c) := by
+  have hw := keel_concrete_ring_mpsc_write_noninterference c pid target_ring pos v hinv
+  have hcons := concreteMpscPublishRetry_ticket_conservation
+    (concreteMpscWrite c pid target_ring pos v) pid target_ring pos max_tries hw.1 htries
+  have hpos_lt_cur : pos < RING_CURSOR_MAX := by
+    have hwin := (hinv.2.2.2.2.2.2.2.2.2.2.2.1 _ ht_mem).2.2
+    rcases hwin with ⟨j, hj0, hjlt, hpeq⟩
+    dsimp only at hpeq
+    have hpos_le : pos ≤ RING_POS_MAX := by
+      rw [hpeq]
+      dsimp only [ringPosAt, RING_POS_MOD, RING_POS_MAX]
+      omega
+    dsimp only [RING_POS_MAX, RING_CURSOR_MAX] at hpos_le ⊢
+    omega
+  have hmatch_self : ring_claim_ticket_matches c.ring_base c.ring_base pos pos = true := by
+    dsimp only [ring_claim_ticket_matches]
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+    exact ⟨⟨trivial, trivial⟩, hpos_lt_cur⟩
+  have hhas_claimed : concreteHasClaimed pid c.ring_base pos c.tickets = true := by
+    have hgo : ∀ ts : List ConcreteClaimTicket,
+        { pid := pid,
+          ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+          phase := ConcreteTicketPhase.claimed } ∈ ts →
+        concreteHasClaimed pid c.ring_base pos ts = true := by
+      intro ts hm
+      induction ts with
+      | nil => cases hm
+      | cons t rest ih =>
+          dsimp only [concreteHasClaimed]
+          cases hm with
+          | head _ => simp [hmatch_self]
+          | tail _ htl =>
+              split
+              · rfl
+              · exact ih htl
+    exact hgo c.tickets ht_mem
+  have hfw_after_write :
+      concreteFindWritten pid c.ring_base pos
+        (concreteMpscWrite c pid c.ring_base pos v).tickets = some v := by
+    have hwritten_mem :
+        { pid := pid,
+          ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+          phase := ConcreteTicketPhase.written v } ∈
+        (concreteMpscWrite c pid c.ring_base pos v).tickets := by
+      dsimp only [concreteMpscWrite]
+      rw [ite_eq_left ⟨rfl, hhas_claimed⟩]
+      dsimp only
+      have hpw := hinv.2.2.2.2.2.2.2.2.2.2.2.2.1
+      have hgo : ∀ ts : List ConcreteClaimTicket,
+          ts.Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos) →
+          { pid := pid,
+            ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+            phase := ConcreteTicketPhase.claimed } ∈ ts →
+          { pid := pid,
+            ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+            phase := ConcreteTicketPhase.written v } ∈
+          concreteMarkWritten pid c.ring_base pos v ts := by
+        intro ts hpw_ts hm
+        induction ts with
+        | nil => cases hm
+        | cons t rest ih =>
+            rw [List.pairwise_cons] at hpw_ts
+            dsimp only [concreteMarkWritten]
+            cases hm with
+            | head _ => simp [hmatch_self]
+            | tail _ htl =>
+                have hne : t.ticket.pos ≠ pos := hpw_ts.1 _ htl
+                have hmf : ring_claim_ticket_matches t.ticket.ring_base c.ring_base t.ticket.pos pos = false := by
+                  dsimp only [ring_claim_ticket_matches]
+                  have hpf : (t.ticket.pos == pos) = false := beq_false_of_ne hne
+                  simp [hpf]
+                simp only [hmf, Bool.and_false, Bool.false_and, Bool.false_eq_true, ite_false]
+                exact List.Mem.tail _ (ih hpw_ts.2 htl)
+      exact hgo c.tickets hpw ht_mem
+    have hw_same := keel_concrete_ring_mpsc_write_noninterference c pid c.ring_base pos v hinv
+    exact concrete_findWritten_of_mem_pairwise hwritten_mem
+      hw_same.1.2.2.2.2.2.2.2.2.2.2.2.2.1 rfl hpos_lt_cur rfl
+  have hrb_eq : (concreteMpscWrite c pid target_ring pos v).ring_base = c.ring_base := by
+    dsimp only [concreteMpscWrite]
+    split <;> rfl
+  dsimp only [concreteMpscWriteAndPublishRetry]
+  cases hp : concreteMpscPublishRetry (concreteMpscWrite c pid target_ring pos v) pid target_ring pos max_tries with
+  | mk c' res =>
+    cases res with
+    | mk valOpt err =>
+      rw [hp] at hcons
+      dsimp only at hcons ⊢
+      refine ⟨hcons.1, hcons.2.1, ?_, ?_, ?_⟩
+      · intro herr_ok
+        rcases hcons.2.2.1 herr_ok with ⟨htr, hpt, hnt, hnt1, v', hvo, hfw1, hfw2, hrem, habs⟩
+        rw [hrb_eq] at htr hfw1 hfw2
+        subst htr
+        rw [hw.2.2.1] at hpt hnt hnt1
+        rw [hw.2.2.2.2] at habs
+        rw [hfw_after_write] at hfw1
+        have hv_eq : v = v' := Option.some.inj hfw1
+        subst hv_eq
+        exact ⟨rfl, hpt, hnt, hnt1, hvo, hfw2, hrem, habs⟩
+      · intro herr_wb
+        rcases hcons.2.2.2.1 herr_wb with ⟨hc'eq, hvo, habs, hpres⟩
+        have htr_eq : target_ring = c.ring_base := by
+          by_cases h : target_ring = c.ring_base
+          · exact h
+          · have hne' : target_ring ≠ (concreteMpscWrite c pid target_ring pos v).ring_base := by
+              rw [hrb_eq]; exact h
+            rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ htries] at hp
+            dsimp only [concreteMpscPublish] at hp
+            rw [ite_eq_left hne'] at hp
+            cases hp
+            cases herr_wb
+        subst htr_eq
+        rw [hrb_eq] at hpres
+        have hfw_pres := hpres v hfw_after_write
+        refine ⟨rfl, hc'eq, ?_, hvo, ?_, hfw_pres⟩
+        · rw [hc'eq, hw.2.2.1]
+        · rw [habs, hw.2.2.2.2]
+      · intro hterm
+        rcases hcons.2.2.2.2 hterm with ⟨hne_ok, hne_wb, htr_ne, hc'eq, hvo, habs⟩
+        rw [hrb_eq] at htr_ne
+        have hwrite_noop : concreteMpscWrite c pid target_ring pos v = c := by
+          dsimp only [concreteMpscWrite]
+          have hnot : ¬ (target_ring = c.ring_base ∧ concreteHasClaimed pid target_ring pos c.tickets = true) :=
+            fun h => htr_ne h.1
+          rw [ite_eq_right hnot]
+        have herr_pd : err = KernelErr.PermDenied := by
+          rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ htries, hwrite_noop] at hp
+          dsimp only [concreteMpscPublish] at hp
+          rw [ite_eq_left htr_ne] at hp
+          cases hp
+          rfl
+        rw [hwrite_noop] at hc'eq habs
+        exact ⟨herr_pd, htr_ne, hc'eq, hvo, habs⟩
+
+-- Theorem 15 (Phase 4.3 C0 — Full 2-Producer Out-of-Order Bounded-Retry + FIFO Recovery):
+-- Starting from `emptySq`, Producer 0 claims slot 0 and Producer 1 claims slot 1.
+-- Producer 1 writes ANY payload `v1` and runs bounded-retry publish (`max_tries > 0`) out of order:
+--   1. Returns `WouldBlock` with ring cursors unchanged AND Producer 1's written ticket STILL LIVE
+--      in `c3.tickets` (`concreteFindWritten 1 RING_SQ_OFF 1 c3.tickets = some v1`);
+--   2. Producer 0 writes ANY payload `v0` and runs bounded-retry publish -> `Ok`, `c4.tail = 1`,
+--      `absRing c4 = [v0]`, while Producer 1's written ticket remains intact;
+--   3. Producer 1 retries with its preserved written ticket (`concreteMpscPublishRetry`) -> `Ok`,
+--      `c5.tail = 2`, `c5.tickets = []`, `absRing c5 = [v0, v1]`;
+--   4. Two consumer FIFO pops return `some v0` then `some v1`, emptying the ring (`absRing c7 = []`,
+--      `ConcreteRingInv c7`), and a third pop returns `RingEmpty`!
+theorem keel_concrete_ring_two_producer_ooo_retry_fifo_recovery
+    (v0 v1 : Nat) (max_tries : Nat) (htries : max_tries > 0) :
+    let emptySq : ConcreteRingMem :=
+      { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0,
+        mem := fun _ => 0, tickets := [] }
+    let (c1, tk0) := concreteMpscCasClaim emptySq 0 0 0 0 0
+    let (c2, tk1) := concreteMpscCasClaim c1 1 0 0 1 0
+    let (c3, pub1_val, pub1_err) := concreteMpscWriteAndPublishRetry c2 1 RING_SQ_OFF 1 v1 max_tries
+    let (c4, pub0_val, pub0_err) := concreteMpscWriteAndPublishRetry c3 0 RING_SQ_OFF 0 v0 max_tries
+    let (c5, retry1_val, retry1_err) := concreteMpscPublishRetry c4 1 RING_SQ_OFF 1 max_tries
+    let (c6, pop0_val, pop0_err) := concretePop c5
+    let (c7, pop1_val, pop1_err) := concretePop c6
+    let (c8, pop2_val, pop2_err) := concretePop c7
+    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, issued := true } ∧
+    tk1 = some { ring_base := RING_SQ_OFF, pos := 1, issued := true } ∧
+    (pub1_val = none ∧ pub1_err = KernelErr.WouldBlock ∧
+      c3.tail = 0 ∧ absRing c3 = [] ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 c3.tickets = some v1) ∧
+    (pub0_val = some v0 ∧ pub0_err = KernelErr.Ok ∧
+      c4.tail = 1 ∧ absRing c4 = [v0] ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 c4.tickets = some v1) ∧
+    (retry1_val = some v1 ∧ retry1_err = KernelErr.Ok ∧
+      c5.tail = 2 ∧ c5.tickets = [] ∧ absRing c5 = [v0, v1]) ∧
+    (pop0_val = some v0 ∧ pop0_err = KernelErr.Ok) ∧
+    (pop1_val = some v1 ∧ pop1_err = KernelErr.Ok) ∧
+    (c7.head = 2 ∧ c7.tail = 2 ∧ c7.claim_tail = 2 ∧ c7.tickets = [] ∧ absRing c7 = []) ∧
+    (c8 = c7 ∧ pop2_val = none ∧ pop2_err = KernelErr.RingEmpty) ∧
+    ConcreteRingInv c7 := by
+  let emptySq : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0,
+      mem := fun _ => 0, tickets := [] }
+  let t0c : ConcreteClaimTicket :=
+    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, issued := true },
+      phase := ConcreteTicketPhase.claimed }
+  let t1c : ConcreteClaimTicket :=
+    { pid := 1, ticket := { ring_base := RING_SQ_OFF, pos := 1, issued := true },
+      phase := ConcreteTicketPhase.claimed }
+  let t1w : ConcreteClaimTicket :=
+    { pid := 1, ticket := { ring_base := RING_SQ_OFF, pos := 1, issued := true },
+      phase := ConcreteTicketPhase.written v1 }
+  let t0w : ConcreteClaimTicket :=
+    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, issued := true },
+      phase := ConcreteTicketPhase.written v0 }
+  let m1 : Fin 16 → Nat := concreteMemWrite (fun _ => 0) (ringSlotFin 1) v1
+  let m01 : Fin 16 → Nat := concreteMemWrite m1 (ringSlotFin 0) v0
+  let s1 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1,
+      mem := fun _ => 0, tickets := [t0c] }
+  let s2 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2,
+      mem := fun _ => 0, tickets := [t1c, t0c] }
+  let s3 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2,
+      mem := m1, tickets := [t1w, t0c] }
+  let s4w : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2,
+      mem := m01, tickets := [t1w, t0w] }
+  let s4 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 1, claim_tail := 2,
+      mem := m01, tickets := [t1w] }
+  let s5 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 2, claim_tail := 2,
+      mem := m01, tickets := [] }
+  let s6 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 1, tail := 2, claim_tail := 2,
+      mem := m01, tickets := [] }
+  let s7 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 2, tail := 2, claim_tail := 2,
+      mem := m01, tickets := [] }
+  have hstep1 : concreteMpscCasClaim emptySq 0 0 0 0 0 =
+      (s1, some { ring_base := RING_SQ_OFF, pos := 0, issued := true }) := rfl
+  have hstep2 : concreteMpscCasClaim s1 1 0 0 1 0 =
+      (s2, some { ring_base := RING_SQ_OFF, pos := 1, issued := true }) := rfl
+  have hstep3w : concreteMpscWrite s2 1 RING_SQ_OFF 1 v1 = s3 := rfl
+  have hstep3 : concreteMpscWriteAndPublishRetry s2 1 RING_SQ_OFF 1 v1 max_tries =
+      (s3, none, KernelErr.WouldBlock) := by
+    dsimp only [concreteMpscWriteAndPublishRetry]
+    rw [hstep3w, concreteMpscPublishRetry_eq_single _ _ _ _ _ htries]
+    rfl
+  have hstep4w : concreteMpscWrite s3 0 RING_SQ_OFF 0 v0 = s4w := rfl
+  have hstep4 : concreteMpscWriteAndPublishRetry s3 0 RING_SQ_OFF 0 v0 max_tries =
+      (s4, some v0, KernelErr.Ok) := by
+    dsimp only [concreteMpscWriteAndPublishRetry]
+    rw [hstep4w, concreteMpscPublishRetry_eq_single _ _ _ _ _ htries]
+    rfl
+  have hstep5 : concreteMpscPublishRetry s4 1 RING_SQ_OFF 1 max_tries =
+      (s5, some v1, KernelErr.Ok) := by
+    rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ htries]
+    rfl
+  have hslot01 : ringSlotFin 1 ≠ ringSlotFin 0 := by
+    intro heq
+    have hval : (ringSlotFin 1).val = (ringSlotFin 0).val := congrArg Fin.val heq
+    cases hval
+  have hm01_0 : m01 (ringSlotFin 0) = v0 := by
+    dsimp only [m01, concreteMemWrite]
+    rw [ite_eq_left rfl]
+  have hm01_1 : m01 (ringSlotFin 1) = v1 := by
+    dsimp only [m01, m1, concreteMemWrite]
+    rw [ite_eq_right hslot01, ite_eq_left rfl]
+  have hstep6 : concretePop s5 = (s6, some v0, KernelErr.Ok) := by
+    have hpop : ring_can_pop 0 2 = true := rfl
+    have hnxt : ring_next_pos 0 = 1 := rfl
+    dsimp only [concretePop, s5, s6]
+    rw [ite_eq_left hpop, hm01_0, hnxt]
+  have hstep7 : concretePop s6 = (s7, some v1, KernelErr.Ok) := by
+    have hpop : ring_can_pop 1 2 = true := rfl
+    have hnxt : ring_next_pos 1 = 2 := rfl
+    dsimp only [concretePop, s6, s7]
+    rw [ite_eq_left hpop, hm01_1, hnxt]
+  have hstep8 : concretePop s7 = (s7, none, KernelErr.RingEmpty) := rfl
+  have habs3 : absRing s3 = [] := rfl
+  have habs4 : absRing s4 = [v0] := by
+    have hcnt : (ring_count_raw 0 1).toNat = 1 := rfl
+    have hp0 : ringPosAt 0 ((0 : Nat) : Int) = 0 := rfl
+    dsimp only [absRing, s4]
+    rw [hcnt]
+    simp only [List.range_succ, List.range_zero, List.nil_append, List.map_cons, List.map_nil]
+    rw [hp0, hm01_0]
+  have habs5 : absRing s5 = [v0, v1] := by
+    have hcnt : (ring_count_raw 0 2).toNat = 2 := rfl
+    have hp0 : ringPosAt 0 ((0 : Nat) : Int) = 0 := rfl
+    have hp1 : ringPosAt 0 ((1 : Nat) : Int) = 1 := rfl
+    dsimp only [absRing, s5]
+    rw [hcnt]
+    simp only [List.range_succ, List.range_zero, List.nil_append,
+               List.map_cons, List.map_nil, List.cons_append]
+    rw [hp0, hp1, hm01_0, hm01_1]
+  have habs7 : absRing s7 = [] := rfl
+  have hfw3 : concreteFindWritten 1 RING_SQ_OFF 1 s3.tickets = some v1 := rfl
+  have hfw4 : concreteFindWritten 1 RING_SQ_OFF 1 s4.tickets = some v1 := rfl
+  have hinv7 : ConcreteRingInv s7 :=
+    (keel_concrete_ring_init_refines RING_SQ_OFF 2 m01 (Or.inl rfl) (by omega)
+      (by dsimp only [RING_POS_MAX]; omega)).1
+  change
+    let (c1, tk0) := concreteMpscCasClaim emptySq 0 0 0 0 0
+    let (c2, tk1) := concreteMpscCasClaim c1 1 0 0 1 0
+    let (c3, pub1_val, pub1_err) := concreteMpscWriteAndPublishRetry c2 1 RING_SQ_OFF 1 v1 max_tries
+    let (c4, pub0_val, pub0_err) := concreteMpscWriteAndPublishRetry c3 0 RING_SQ_OFF 0 v0 max_tries
+    let (c5, retry1_val, retry1_err) := concreteMpscPublishRetry c4 1 RING_SQ_OFF 1 max_tries
+    let (c6, pop0_val, pop0_err) := concretePop c5
+    let (c7, pop1_val, pop1_err) := concretePop c6
+    let (c8, pop2_val, pop2_err) := concretePop c7
+    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, issued := true } ∧
+    tk1 = some { ring_base := RING_SQ_OFF, pos := 1, issued := true } ∧
+    (pub1_val = none ∧ pub1_err = KernelErr.WouldBlock ∧
+      c3.tail = 0 ∧ absRing c3 = [] ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 c3.tickets = some v1) ∧
+    (pub0_val = some v0 ∧ pub0_err = KernelErr.Ok ∧
+      c4.tail = 1 ∧ absRing c4 = [v0] ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 c4.tickets = some v1) ∧
+    (retry1_val = some v1 ∧ retry1_err = KernelErr.Ok ∧
+      c5.tail = 2 ∧ c5.tickets = [] ∧ absRing c5 = [v0, v1]) ∧
+    (pop0_val = some v0 ∧ pop0_err = KernelErr.Ok) ∧
+    (pop1_val = some v1 ∧ pop1_err = KernelErr.Ok) ∧
+    (c7.head = 2 ∧ c7.tail = 2 ∧ c7.claim_tail = 2 ∧ c7.tickets = [] ∧ absRing c7 = []) ∧
+    (c8 = c7 ∧ pop2_val = none ∧ pop2_err = KernelErr.RingEmpty) ∧
+    ConcreteRingInv c7
+  rw [hstep1]; dsimp only
+  rw [hstep2]; dsimp only
+  rw [hstep3]; dsimp only
+  rw [hstep4]; dsimp only
+  rw [hstep5]; dsimp only
+  rw [hstep6]; dsimp only
+  rw [hstep7]; dsimp only
+  rw [hstep8]; dsimp only
+  exact ⟨rfl, rfl,
+         ⟨rfl, rfl, rfl, habs3, hfw3⟩,
+         ⟨rfl, rfl, rfl, habs4, hfw4⟩,
+         ⟨rfl, rfl, rfl, rfl, habs5⟩,
+         ⟨rfl, rfl⟩,
+         ⟨rfl, rfl⟩,
+         ⟨rfl, rfl, rfl, rfl, habs7⟩,
+         ⟨rfl, rfl, rfl⟩,
+         hinv7⟩
+
+-- Theorem 16 (Phase 4.3 C0 — Verifiable Ring-Reset Cancellation Soundness):
+-- Proves that `concreteResetRing c target_ring` (modeling `SharedRingArena.cancel_and_reset_written`):
+--   (1) Preserves `ConcreteRingInv c'`;
+--   (2) When `target_ring = c.ring_base`, returns `KernelErr.Ok`, resets `(head, tail, claim_tail)` to
+--       `(0, 0, 0)`, clears all in-flight tickets (`c'.tickets = []`), empties `absRing c' = []`,
+--       and guarantees NO pre-reset written ticket remains live
+--       (`∀ pid pos, concreteFindWritten pid c.ring_base pos c'.tickets = none`);
+--   (3) When `target_ring ≠ c.ring_base`, rejects fail-closed with `KernelErr.PermDenied` and `c' = c`.
+theorem keel_concrete_ring_reset_cancels_tickets
+    (c : ConcreteRingMem) (target_ring : Int)
+    (hinv : ConcreteRingInv c) :
+    let (c', err) := concreteResetRing c target_ring
+    ConcreteRingInv c' ∧
+    (target_ring = c.ring_base →
+      err = KernelErr.Ok ∧
+      c'.head = 0 ∧ c'.tail = 0 ∧ c'.claim_tail = 0 ∧
+      c'.tickets = [] ∧
+      absRing c' = [] ∧
+      ∀ pid pos, concreteFindWritten pid c.ring_base pos c'.tickets = none) ∧
+    (target_ring ≠ c.ring_base →
+      err = KernelErr.PermDenied ∧ c' = c) := by
+  dsimp only [concreteResetRing]
+  by_cases htr : target_ring = c.ring_base
+  · rw [ite_eq_left htr]
+    have hinit := keel_concrete_ring_init_refines c.ring_base 0 (fun _ => 0) hinv.1 (by omega)
+      (by dsimp only [RING_POS_MAX]; omega)
+    refine ⟨hinit.1, fun _ => ⟨rfl, rfl, rfl, rfl, rfl, hinit.2, fun _ _ => rfl⟩,
+            fun hne => absurd htr hne⟩
+  · rw [ite_eq_right htr]
+    exact ⟨hinv, fun heq => absurd heq htr, fun _ => ⟨rfl, rfl⟩⟩

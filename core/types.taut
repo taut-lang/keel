@@ -174,11 +174,13 @@ impl WrittenReservation {
         requires self.aborted && !self.published
     {}
 
-    // Package-private terminal discharge for `core.SharedRingArena.mpsc_publish_retry` after completing
-    // its bounded retry loop (external callers cannot invoke `pub(pkg)` methods to bypass publish!).
+    // Package-private cancellation discharge invoked exclusively by
+    // `core.SharedRingArena.cancel_and_reset_written` AFTER physically reinitializing
+    // the ring (`head = tail = claim_tail = 0`, zeroing all 16 payload slots).
+    // External callers cannot invoke `pub(pkg)` methods to silently drop a live reservation!
     @mem.consume
     @mem.no_heap
-    pub(pkg) pure fn consume_retry_internal(self)
+    pub(pkg) pure fn finish_reset_internal(self)
         requires !self.published && !self.aborted
     {}
 }
