@@ -3,6 +3,7 @@
 // strict `SHF_ALLOC` section whitelists, Flash/SRAM PT_LOAD & linker budget bounds, and ABI alignment.
 
 import std.os.fs
+import std.os.process
 import std.text
 
 pure fn ramfs_forbidden_payloads() List[Text] {
@@ -384,4 +385,124 @@ fn audit_final_elf(elf_path Text) Result[Text, Text] {
         return Err(f"FAIL-CLOSED: final ELF64 {elf_path} has undefined symbols: [{joined}]")
     }
     Ok(f".text={text_sz} B, .rodata={ro_sz} B, .user.text={utext_sz} B, .user.rodata={uro_sz} B, .bss={bss_sz} B, .user.bss={ubss_sz} B, total={data.len()} B (0 undef)")
+}
+
+// Phase 4.3 W2-3: Pin real linked RV64 `micro` ELF SharedRing leaf functions end-to-end via
+// `kova verify-leaf-mc` (`z3 QF_BV unsat`, `abi="rv64-lp64"`, `endpoint="object"`), plus a
+// live fail-closed mutated-ELF negative control (`verdict == "MISMATCH"`).
+fn audit_rv64_elf_shared_ring_leaf(elf_path Text, kova_bin Text) Result[Text, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    let parsed = ElfParsed.parse_elf64(data)?
+    if parsed.e_type != 2 || parsed.e_machine != 243 {
+        return Err(
+            f"FAIL-CLOSED RV64 leaf audit: `{elf_path}` expected ET_EXEC(2)/EM_RISCV(243), got ({parsed.e_type}, {parsed.e_machine})"
+        )
+    }
+
+    let targets = [
+        ("taut_fn_ring_slot_raw", "ring_slot_raw"),
+        ("taut_fn_ring_next_pos", "ring_next_pos"),
+        ("taut_fn_ring_count_raw", "ring_count_raw"),
+    ]
+    var ti = 0
+    while ti < len(targets) {
+        let (sym_name, contract) = targets[ti]
+        let out = process.Process.spawn_capture(
+            kova_bin,
+            ["verify-leaf-mc", elf_path, sym_name, "--contract", contract, "--json"],
+        )
+        if !out.is_ok()
+            || !out.stdout.contains("\"verdict\": \"VERIFIED\"")
+            || !out.stdout.contains("\"abi\": \"rv64-lp64\"")
+            || !out.stdout.contains("\"endpoint\": \"object\"")
+        {
+            return Err(
+                f"FAIL-CLOSED RV64 leaf audit failed on `{sym_name}` ({contract}) in `{elf_path}` (exit={out.exit_code}): {out.stdout} {out.stderr}"
+            )
+        }
+        ti = ti + 1
+    }
+
+    // Locate `taut_fn_ring_slot_raw` in the linked ELF to construct a live mutated-ELF negative control!
+    var slot_file_off = -1
+    var slot_size = 0
+    var si = 0
+    while si < len(parsed.sections) && slot_file_off < 0 {
+        let sec = parsed.sections[si]
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link >= 0 && sec.link < len(parsed.sections) {
+            let strtab = parsed.sections[sec.link]
+            let str_end = strtab.offset + strtab.size
+            let count = sec.size / sec.entsize
+            var sym_i = 1
+            while sym_i < count {
+                let off = sec.offset + sym_i * sec.entsize
+                if off + 24 > data.len() { break }
+                let st_name = data.read_u32_le(off).as(Int)
+                let st_shndx = data.read_u16_le(off + 6).as(Int)
+                let st_value = data.read_u64_le(off + 8).as(Int)
+                let st_size = data.read_u64_le(off + 16).as(Int)
+                if st_shndx > 0 && st_shndx < len(parsed.sections) {
+                    let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                    if nm == "taut_fn_ring_slot_raw" {
+                        let tsec = parsed.sections[st_shndx]
+                        slot_file_off = tsec.offset + (st_value - tsec.sh_addr)
+                        slot_size = st_size
+                        break
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        si = si + 1
+    }
+    if slot_file_off < 0 || slot_size <= 0 || slot_file_off + slot_size > data.len() {
+        return Err(f"FAIL-CLOSED RV64 leaf audit: failed to locate `taut_fn_ring_slot_raw` bytes in `{elf_path}`")
+    }
+
+    // Find the 32-bit `and`/`andi` instruction inside `taut_fn_ring_slot_raw` and flip funct3 bit 0 (`and` -> `or`)
+    var mut_off = -1
+    var off = 0
+    while off < slot_size {
+        let h0 = data.read_u16_le(slot_file_off + off).as(Int)
+        if (h0 & 3) == 3 && off + 4 <= slot_size {
+            let w = data.read_u32_le(slot_file_off + off).as(Int)
+            let opc = w & 0x7f
+            let f3 = (w >> 12) & 7
+            if (opc == 0x33 || opc == 0x13) && f3 == 7 {
+                mut_off = slot_file_off + off
+                break
+            }
+            off = off + 4
+        } else {
+            off = off + 2
+        }
+    }
+    if mut_off < 0 {
+        return Err(f"FAIL-CLOSED RV64 leaf audit: could not locate 32-bit `and`/`andi` in `taut_fn_ring_slot_raw`")
+    }
+
+    var mutated = Bytes.new(data.len())
+    mutated.append(data)
+    let orig_w = mutated.read_u32_le(mut_off).as(Int)
+    mutated.write_u32_le(mut_off, (orig_w ^ (1 << 12)).as!(UInt32))
+    let tmp_mut = unique_tmp_path(f"{elf_path}.mut_neg")?
+    match fs.write_bytes(tmp_mut, mutated) {
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
+    }
+    let neg_out = process.Process.spawn_capture(
+        kova_bin,
+        ["verify-leaf-mc", tmp_mut, "taut_fn_ring_slot_raw", "--contract", "ring_slot_raw", "--json"],
+    )
+    discard fs.remove_file(tmp_mut)
+    if neg_out.is_ok() || !neg_out.stdout.contains("\"verdict\": \"MISMATCH\"") {
+        return Err(
+            f"FAIL-CLOSED RV64 leaf audit negative control FAILED: mutated ELF did not return MISMATCH (exit={neg_out.exit_code}): {neg_out.stdout} {neg_out.stderr}"
+        )
+    }
+
+    Ok("3/3 SharedRing symbols VERIFIED (taut_fn_ring_slot_raw, taut_fn_ring_next_pos, taut_fn_ring_count_raw) + mutated negative control MISMATCH (rv64-lp64, endpoint=object)")
 }
