@@ -1524,7 +1524,7 @@ def RingIdx_gen32 (self : Int) : Int :=
   (ring_gen32 self)
 
 def ring_cursors_ordered (head : Int) (tail : Int) (claim : Int) : Bool :=
-  (((((decide (head ≤ tail)) && (decide (tail ≤ claim))) && (decide (claim ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16)))) && (decide (claim ≤ (head + 16))))
+  (((((decide (head ≤ tail)) && (decide (tail ≤ claim))) && (decide (claim ≤ RING_CURSOR_MAX))) && (decide ((tail - head) ≤ 16))) && (decide ((claim - head) ≤ 16)))
 
 def ring_classify_publish_snapshot (head : Int) (tail : Int) (claim : Int) (head2 : Int) (claimed_ticket : Int) : Int :=
   (if (claimed_ticket ≥ RING_CURSOR_MAX) then 3 else (if (head2 ≠ head) then 2 else (if (¬ (ring_cursors_ordered head tail claim)) then 3 else (if ((claimed_ticket ≥ claim) ∨ (claimed_ticket < tail)) then 3 else (if (tail ≠ claimed_ticket) then 1 else 0)))))
@@ -1557,7 +1557,7 @@ theorem taut_obl_ring_payload1_word_ensures_0 (ring_off : Int) (slot : Int) (h_a
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def ring_ht_ordered (head : Int) (tail : Int) : Bool :=
-  (((decide (head ≤ tail)) && (decide (tail ≤ RING_CURSOR_MAX))) && (decide (tail ≤ (head + 16))))
+  (((decide (head ≤ tail)) && (decide (tail ≤ RING_CURSOR_MAX))) && (decide ((tail - head) ≤ 16)))
 
 def ring_ticket_slot (ticket : Int) : Int :=
   (ring_slot_raw (ring_pos32 ticket))

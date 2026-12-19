@@ -251,17 +251,19 @@ pure fn ring_payload1_word(ring_off RingBase, slot RingSlotIdx) Int
 }
 
 @mem.no_heap
+@verify.checkfree
 pure fn ring_ht_ordered(head UInt64, tail UInt64) Bool {
-    head <= tail && tail <= RING_CURSOR_MAX && tail <= (head + 16u64)
+    head <= tail && tail <= RING_CURSOR_MAX && (tail - head) <= 16u64
 }
 
 @mem.no_heap
+@verify.checkfree
 pure fn ring_cursors_ordered(head UInt64, tail UInt64, claim UInt64) Bool {
     head <= tail
         && tail <= claim
         && claim <= RING_CURSOR_MAX
-        && tail <= (head + 16u64)
-        && claim <= (head + 16u64)
+        && (tail - head) <= 16u64
+        && (claim - head) <= 16u64
 }
 
 @mem.no_heap
