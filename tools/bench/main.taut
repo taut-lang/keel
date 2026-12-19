@@ -130,11 +130,18 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
             return Err(f"bench_ring_mpsc_linear unexpected full at iter {i}")
         }
         let tk = core.RingTicket.from(pos)
-        let perr = ticket.write_and_publish(rings, core.RING_SQ_OFF, tk, v, v ^ 0x5A5Au64, 4)
+        var perr = core.KernelErr.WouldBlock
+        let w = ticket.write_and_publish(rings, core.RING_SQ_OFF, tk, v, v ^ 0x5A5Au64, 4, perr)
         if perr != core.KernelErr.Ok {
+            if core.ring_publish_err_is_terminal(perr) {
+                w.finish_aborted()
+            } else {
+                discard rings.cancel_and_reset_written(core.RING_SQ_OFF, w)
+            }
             unsafe { free(raw) }
             return Err(f"bench_ring_mpsc_linear publish failed at iter {i}")
         }
+        w.finish_published()
         let w0 = rings.peek(core.RING_SQ_OFF, 0)
         let ae = rings.pop_advance(core.RING_SQ_OFF)
         if ae != core.KernelErr.Ok || w0 != v {

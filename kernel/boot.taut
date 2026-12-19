@@ -352,8 +352,18 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
         return 69u64
     }
     let tk0 = RingTicket.from(mc0_pos)
-    if ticket0.write_and_publish(rings, RING_SQ_OFF, tk0, 0x10u64, 0x20u64, 4).tag() != KernelErr.Ok.tag()
-        || rings.process_sq_to_cq_one().tag() != KernelErr.Ok.tag()
+    var pub0_err = KernelErr.WouldBlock
+    let w0 = ticket0.write_and_publish(rings, RING_SQ_OFF, tk0, 0x10u64, 0x20u64, 4, pub0_err)
+    if pub0_err != KernelErr.Ok {
+        if ring_publish_err_is_terminal(pub0_err) {
+            w0.finish_aborted()
+        } else {
+            discard rings.cancel_and_reset_written(RING_SQ_OFF, w0)
+        }
+        return 69u64
+    }
+    w0.finish_published()
+    if rings.process_sq_to_cq_one().tag() != KernelErr.Ok.tag()
         || rings.peek(RING_CQ_OFF, 1) != (0x20u64 ^ 0x5A5Au64)
         || rings.pop_advance(RING_CQ_OFF).tag() != KernelErr.Ok.tag()
     {
