@@ -31,6 +31,11 @@ def arch_id_code  : Int :=
 def MmioUart_arch_default  : Int :=
   arch_uart_base
 
+-- Taut Obligation: MmioUart_arch_default::ret_refinement [ret_refinement] sha256=a05e1d3fd94b4764
+theorem taut_obl_MmioUart_arch_default_ret_refinement  : (let result := MmioUart_arch_default; (result ≤ ARCH_CANONICAL_ADDR_MAX)) := by
+  dsimp only [MmioUart_arch_default] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [arch_uart_base] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
+
 def arch_is_user_syscall_cause (cause : Int) : Bool :=
   ((tautBand (tautUshr cause 26) 63) == A64_ESR_EC_SVC64)
 

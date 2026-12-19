@@ -949,8 +949,15 @@ def taut_obl_prop_RingIdx_slot_ensures_0 : Prop :=
 def RingIdx_slot_typed (self : Int) : Int :=
   (ring_slot_raw self)
 
+-- Implicit return refinement `RingIdx_slot_typed::ret_refinement` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)
+
 def RingIdx_advance (self : Int) : Int :=
   (ring_next_pos self)
+
+-- Taut Obligation: RingIdx_advance::ret_refinement [ret_refinement] sha256=eb78b57e8b6913c4
+theorem taut_obl_RingIdx_advance_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ 9223372036854775776))) (h_req_0 : (self ≤ 4294967295)) : (let result := (RingIdx_advance self); (result ≤ 9223372036854775776)) := by
+  dsimp only [RingIdx_advance] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ring_next_pos] at * | dsimp only [RING_POS_MAX] at * | intro _h | trivial)
 
 def RingIdx_pos32 (self : Int) : Int :=
   (ring_pos32 self)
@@ -1273,6 +1280,8 @@ def PhysAddr_to_ppn (self : Int) : Int :=
 def taut_obl_prop_PhysAddr_to_ppn_ensures_0 : Prop :=
   ∀ (self : Int), (let result := (PhysAddr_to_ppn self); (result = (tautBand (tautUshr self PAGE_SHIFT) ARCH_PPN_MAX)))
 
+-- Implicit return refinement `PhysAddr_to_ppn::ret_refinement` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)
+
 def PhysAddr_add_bytes (self : Int) (delta : Int) : Int :=
   (self + delta)
 
@@ -1361,6 +1370,11 @@ theorem taut_obl_MmioAddr_offset_ensures_0 (self : Int) (delta : Int) (h_alias_s
   dsimp only [MmioAddr_offset] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
 
+-- Taut Obligation: MmioAddr_offset::ret_refinement [ret_refinement] sha256=917f0d3030a9d073
+theorem taut_obl_MmioAddr_offset_ret_refinement (self : Int) (delta : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_CANONICAL_ADDR_MAX))) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result ≤ ARCH_CANONICAL_ADDR_MAX)) := by
+  dsimp only [MmioAddr_offset] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
+
 def KernelArena_from_addr (addr : Int) : Int :=
   addr
 
@@ -1420,6 +1434,11 @@ def arch_id_code  : Int :=
 
 def MmioUart_arch_default  : Int :=
   arch_uart_base
+
+-- Taut Obligation: MmioUart_arch_default::ret_refinement [ret_refinement] sha256=a05e1d3fd94b4764
+theorem taut_obl_MmioUart_arch_default_ret_refinement  : (let result := MmioUart_arch_default; (result ≤ ARCH_CANONICAL_ADDR_MAX)) := by
+  dsimp only [MmioUart_arch_default] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [arch_uart_base] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
 
 def hex_nibble_ascii (n : Int) : Int :=
   (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
