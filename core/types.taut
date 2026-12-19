@@ -645,7 +645,12 @@ impl BootInfoPtr {
         requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
     {
-        self.load(idx).as(USize)
+        let raw = self.load(idx)
+        if raw <= ARCH_CANONICAL_ADDR_MAX.as(UInt64) {
+            raw.as(USize)
+        } else {
+            0usize
+        }
     }
 
     @mem.no_heap

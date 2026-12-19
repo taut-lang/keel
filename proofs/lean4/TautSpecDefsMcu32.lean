@@ -626,12 +626,12 @@ def RomAssetId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) �
 abbrev SchedCtxTable := Int
 abbrev PhysAddr := Int
 abbrev VirtAddr := Int
-def MmioAddr := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
-def Mcu32Addr := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_MCU32_ADDR_MAX)) }
-def ByteLen := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
-def AddrOffset := { value : Int // ((value ≥ ARCH_ADDR_OFFSET_MIN) ∧ (value ≤ ARCH_ADDR_OFFSET_MAX)) }
-def Ppn := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_PPN_MAX)) }
-def Mcu32Ppn := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_MCU32_PPN_MAX)) }
+def MmioAddr := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
+def Mcu32Addr := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_MCU32_ADDR_MAX)) }
+def ByteLen := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
+def AddrOffset := { value : Int // ((((-2147483648) ≤ value) ∧ (value ≤ 2147483647)) ∧ ((value ≥ ARCH_ADDR_OFFSET_MIN) ∧ (value ≤ ARCH_ADDR_OFFSET_MAX))) }
+def Ppn := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_PPN_MAX)) }
+def Mcu32Ppn := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_MCU32_PPN_MAX)) }
 abbrev KernelArena := Int
 abbrev BootInfoPtr := Int
 abbrev TrapFramePtr := Int
@@ -649,7 +649,7 @@ def RingBase := { value : Int // ((value = 632) ∨ (value = 668)) }
 def RingHdrField := { value : Int // ((value ≥ 0) ∧ (value < 4)) }
 def RingSlotIdx := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
 def IrqNum := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 256)) }
-def MmioUart := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
+def MmioUart := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
 abbrev Mcu32Arena := Int
 def McuCapSlot := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
 def McuSchedId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
@@ -1514,8 +1514,15 @@ def taut_obl_prop_RingIdx_slot_ensures_0 : Prop :=
 def RingIdx_slot_typed (self : Int) : Int :=
   (ring_slot_raw self)
 
+-- Implicit return refinement `RingIdx_slot_typed::ret_refinement` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)
+
 def RingIdx_advance (self : Int) : Int :=
   (ring_next_pos self)
+
+-- Taut Obligation: RingIdx_advance::ret_refinement [ret_refinement] sha256=eb78b57e8b6913c4
+theorem taut_obl_RingIdx_advance_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ 9223372036854775776))) (h_req_0 : (self ≤ 4294967295)) : (let result := (RingIdx_advance self); (result ≤ 9223372036854775776)) := by
+  dsimp only [RingIdx_advance] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ring_next_pos] at * | dsimp only [RING_POS_MAX] at * | intro _h | trivial)
 
 def RingIdx_pos32 (self : Int) : Int :=
   (ring_pos32 self)
@@ -1838,6 +1845,8 @@ def PhysAddr_to_ppn (self : Int) : Int :=
 def taut_obl_prop_PhysAddr_to_ppn_ensures_0 : Prop :=
   ∀ (self : Int), (let result := (PhysAddr_to_ppn self); (result = (tautBand (tautUshr self PAGE_SHIFT) ARCH_PPN_MAX)))
 
+-- Implicit return refinement `PhysAddr_to_ppn::ret_refinement` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)
+
 def PhysAddr_add_bytes (self : Int) (delta : Int) : Int :=
   (self + delta)
 
@@ -1893,26 +1902,26 @@ theorem taut_obl_VirtAddr_as_u64_ensures_0 (self : Int) : (let result := (VirtAd
 def Ppn_to_phys (self : Int) : Int :=
   (tautShl (tautBand self ARCH_PPN_MAX) PAGE_SHIFT)
 
--- Taut Obligation: Ppn_to_phys::ensures_0 [ensures] sha256=81cbb15595d39fe4
+-- Taut Obligation: Ppn_to_phys::ensures_0 [ensures] sha256=4cf1b85355842e30
 def taut_obl_prop_Ppn_to_phys_ensures_0 : Prop :=
-  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautBand result PAGE_MASK) = 0))
+  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautBand result PAGE_MASK) = 0))
 
--- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=689da432b2bc1e7d
+-- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=2b0ffefadd1bd441
 def taut_obl_prop_Ppn_to_phys_ensures_1 : Prop :=
-  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautUshr result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
+  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautUshr result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
 
 def Ppn_fits_mcu32 (self : Int) : Bool :=
   (decide (self ≤ ARCH_MCU32_PPN_MAX))
 
--- Taut Obligation: Ppn_fits_mcu32::ensures_0 [ensures] sha256=686682c0164f3dfb
-theorem taut_obl_Ppn_fits_mcu32_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))) : (let result := (Ppn_fits_mcu32 self); (result = (decide (self ≤ ARCH_MCU32_PPN_MAX)))) := by
+-- Taut Obligation: Ppn_fits_mcu32::ensures_0 [ensures] sha256=8c9cc80df44b08e4
+theorem taut_obl_Ppn_fits_mcu32_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))) : (let result := (Ppn_fits_mcu32 self); (result = (decide (self ≤ ARCH_MCU32_PPN_MAX)))) := by
   first | rfl | (dsimp only [Ppn_fits_mcu32]; rfl)
 
 def Ppn_as_u64 (self : Int) : Int :=
   self
 
--- Taut Obligation: Ppn_as_u64::ensures_0 [ensures] sha256=3efe2667e50f73ef
-theorem taut_obl_Ppn_as_u64_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_PPN_MAX))) : (let result := (Ppn_as_u64 self); (result = self)) := by
+-- Taut Obligation: Ppn_as_u64::ensures_0 [ensures] sha256=694bc49b868146c5
+theorem taut_obl_Ppn_as_u64_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))) : (let result := (Ppn_as_u64 self); (result = self)) := by
   first | rfl | (dsimp only [Ppn_as_u64]; rfl)
 
 def MmioAddr_fits_mcu32 (self : Int) : Bool :=
@@ -1921,8 +1930,13 @@ def MmioAddr_fits_mcu32 (self : Int) : Bool :=
 def MmioAddr_offset (self : Int) (delta : Int) : Int :=
   (self + delta)
 
--- Taut Obligation: MmioAddr_offset::ensures_0 [ensures] sha256=7fe9bb42c9f488f0
-theorem taut_obl_MmioAddr_offset_ensures_0 (self : Int) (delta : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ ARCH_CANONICAL_ADDR_MAX))) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result = (self + delta))) := by
+-- Taut Obligation: MmioAddr_offset::ensures_0 [ensures] sha256=29f6082e471b3b76
+theorem taut_obl_MmioAddr_offset_ensures_0 (self : Int) (delta : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_CANONICAL_ADDR_MAX))) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result = (self + delta))) := by
+  dsimp only [MmioAddr_offset] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: MmioAddr_offset::ret_refinement [ret_refinement] sha256=644d9b43a4ff85a2
+theorem taut_obl_MmioAddr_offset_ret_refinement (self : Int) (delta : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_CANONICAL_ADDR_MAX))) (h_req_0 : (delta ≤ (ARCH_CANONICAL_ADDR_MAX - self))) : (let result := (MmioAddr_offset self delta); (result ≤ ARCH_CANONICAL_ADDR_MAX)) := by
   dsimp only [MmioAddr_offset] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
 
@@ -1985,6 +1999,11 @@ def arch_id_code  : Int :=
 
 def MmioUart_arch_default  : Int :=
   arch_uart_base
+
+-- Taut Obligation: MmioUart_arch_default::ret_refinement [ret_refinement] sha256=a05e1d3fd94b4764
+theorem taut_obl_MmioUart_arch_default_ret_refinement  : (let result := MmioUart_arch_default; (result ≤ ARCH_CANONICAL_ADDR_MAX)) := by
+  dsimp only [MmioUart_arch_default] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [arch_uart_base] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX] at * | intro _h | trivial)
 
 def hex_nibble_ascii (n : Int) : Int :=
   (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
@@ -2630,8 +2649,18 @@ def taut_obl_prop_rv64_sifive_finisher_word_ensures_0 : Prop :=
 def McuRingBase_sq  : Int :=
   MCU32_SQ_OFF
 
+-- Taut Obligation: McuRingBase_sq::ret_refinement [ret_refinement] sha256=3a3032b30487a80a
+theorem taut_obl_McuRingBase_sq_ret_refinement  : (let result := McuRingBase_sq; ((result = 36) ∨ (result = 72))) := by
+  dsimp only [McuRingBase_sq] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [MCU32_SQ_OFF] at * | intro _h | trivial)
+
 def McuRingBase_cq  : Int :=
   MCU32_CQ_OFF
+
+-- Taut Obligation: McuRingBase_cq::ret_refinement [ret_refinement] sha256=1aec43dac807029e
+theorem taut_obl_McuRingBase_cq_ret_refinement  : (let result := McuRingBase_cq; ((result = 36) ∨ (result = 72))) := by
+  dsimp only [McuRingBase_cq] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [MCU32_CQ_OFF] at * | intro _h | trivial)
 
 -- Loop-invariant VC for `mcu_puts` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
