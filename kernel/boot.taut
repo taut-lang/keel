@@ -542,7 +542,7 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
     if arch_is_freestanding() {
         info.store(BOOT_ACTIVE_TID, 3u64)
         var abi_ok UInt64 = 0u64
-        let abi_ptr = unsafe { MutPtr.of(abi_ok).as(USize) }
+        let abi_ptr = unsafe { MutPtr.of(abi_ok) }
         let r_exit = arch_enter_user_check_abi(u_entry_va, u_sp_va, u_scratch_va, abi_ptr)
         let con = MmioUart.arch_default()
         if abi_ok != 1u64 {

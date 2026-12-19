@@ -6,18 +6,18 @@ import core
 import profiles.mcu32
 import std.mem
 
-extern "C" fn calloc(nmemb UInt64, size UInt64) USize
-extern "C" fn free(ptr USize)
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(ptr MutPtr[CVoid])
 
 fn alloc_u32_words(n UInt64) USize {
     unsafe {
-        calloc(n, 4u64)
+        calloc(n.as(USize), 4usize).as(USize)
     }
 }
 
 fn free_buf(base USize) {
     unsafe {
-        free(base)
+        free(base.as(MutPtr[CVoid]))
     }
 }
 
@@ -296,7 +296,7 @@ fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
 
     free_buf(arena_raw)
 
-    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(UInt64), 8u64) }
+    let kmem_raw = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }.as(USize)
     let kmem = core.KernelArena.from_addr(kmem_raw)
     let rings = core.SharedRingArena.from_arena(kmem)
     rings.init_sq_cq()
