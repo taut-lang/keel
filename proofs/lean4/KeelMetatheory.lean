@@ -9657,3 +9657,227 @@ theorem keel_concrete_ring_reset_cancels_tickets
             fun hne => absurd htr hne⟩
   · rw [ite_eq_right htr]
     exact ⟨hinv, fun heq => absurd heq htr, fun _ => ⟨rfl, rfl⟩⟩
+
+-- ============================================================================
+-- 25. Phase 4.3 W2-3 — RV64 LP64 Bitvector Leaf-Contract <-> SharedRing Bridge
+-- ============================================================================
+-- Connects the exact 64-bit `QF_BV` leaf machine-code contracts verified by
+-- `kova verify-leaf-mc` directly against the linked `keel-riscv64.elf` symbols
+-- (`taut_fn_ring_slot_raw`, `taut_fn_ring_next_pos`, `taut_fn_ring_count_raw`)
+-- to Keel's production `SharedRing` specifications (`ring_slot_raw`,
+-- `ring_next_pos`, `ring_count_raw`), `ConcreteRingInv`, `absRing`, and
+-- wrap-safe push/pop conservation across `0xFFFFFFFF -> 0`.
+
+def rv64LeafRingSlotSpec (pos : BitVec 64) : BitVec 64 :=
+  pos &&& 15#64
+
+def rv64LeafRingNextPosSpec (pos : BitVec 64) : BitVec 64 :=
+  if pos = 0xFFFFFFFF#64 then 0#64 else pos + 1#64
+
+def rv64LeafRingCountSpec (head tail : BitVec 64) : BitVec 64 :=
+  if BitVec.ult 0xFFFFFFFF#64 head || BitVec.ult 0xFFFFFFFF#64 tail then
+    17#64
+  else
+    let d : BitVec 64 :=
+      if BitVec.ule head tail then
+        tail - head
+      else
+        (0x100000000#64 - head) + tail
+    if BitVec.ule d 16#64 then d else 17#64
+
+theorem keel_rv64_leaf_ring_slot_refines (pos : Nat)
+    (hhi : pos ≤ 4294967295) :
+    (rv64LeafRingSlotSpec (BitVec.ofNat 64 pos)).toNat = (ring_slot_raw (pos : Int)).toNat ∧
+    (rv64LeafRingSlotSpec (BitVec.ofNat 64 pos)).toNat < 16 := by
+  have hslot : ring_slot_raw (pos : Int) = (pos : Int) % 16 :=
+    keel_ring_slot_eq_emod16 (pos : Int) (by omega) (by dsimp only [RING_POS_MAX]; omega)
+  have hlt64 : pos < 2 ^ 64 := by omega
+  have hand : (rv64LeafRingSlotSpec (BitVec.ofNat 64 pos)).toNat = pos % 16 := by
+    dsimp only [rv64LeafRingSlotSpec]
+    rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hlt64]
+    have h15 : (15#64 : BitVec 64).toNat = 15 := by decide
+    rw [h15]
+    simpa using (Nat.and_two_pow_sub_one_eq_mod pos 4)
+  rw [hand, hslot]
+  omega
+
+theorem keel_rv64_leaf_ring_next_pos_refines (pos : Nat)
+    (hhi : pos ≤ 4294967295) :
+    (rv64LeafRingNextPosSpec (BitVec.ofNat 64 pos)).toNat = (ring_next_pos (pos : Int)).toNat ∧
+    (rv64LeafRingNextPosSpec (BitVec.ofNat 64 pos)).toNat ≤ 4294967295 := by
+  dsimp only [rv64LeafRingNextPosSpec, ring_next_pos, RING_POS_MAX]
+  by_cases heq : pos = 4294967295
+  · subst heq
+    simp
+  · have hne_bv : (BitVec.ofNat 64 pos : BitVec 64) ≠ 0xFFFFFFFF#64 := by
+      intro h
+      have ht := congrArg BitVec.toNat h
+      simp only [BitVec.toNat_ofNat] at ht
+      omega
+    have hne_int : (pos : Int) ≠ 4294967295 := by omega
+    simp only [hne_bv, ↓reduceIte, hne_int]
+    rw [BitVec.toNat_add, BitVec.toNat_ofNat]
+    have h1 : (1#64 : BitVec 64).toNat = 1 := by decide
+    rw [h1]
+    omega
+
+theorem keel_rv64_leaf_ring_count_refines (h t : Nat)
+    (hh : h < 2 ^ 64) (ht : t < 2 ^ 64) :
+    (rv64LeafRingCountSpec (BitVec.ofNat 64 h) (BitVec.ofNat 64 t)).toNat =
+      (ring_count_raw (h : Int) (t : Int)).toNat := by
+  dsimp only [rv64LeafRingCountSpec, ring_count_raw, RING_POS_MAX, RING_POS_MOD]
+  have hh_to : (BitVec.ofNat 64 h).toNat = h := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt hh
+  have ht_to : (BitVec.ofNat 64 t).toNat = t := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt ht
+  have hmax : (0xFFFFFFFF#64 : BitVec 64).toNat = 4294967295 := by decide
+  have hmod : (0x100000000#64 : BitVec 64).toNat = 4294967296 := by decide
+  have h16 : (16#64 : BitVec 64).toNat = 16 := by decide
+  have h17 : (17#64 : BitVec 64).toNat = 17 := by decide
+  have hult_h : BitVec.ult 0xFFFFFFFF#64 (BitVec.ofNat 64 h) = decide (4294967295 < h) := by
+    simp [BitVec.ult, hmax, hh_to]
+  have hult_t : BitVec.ult 0xFFFFFFFF#64 (BitVec.ofNat 64 t) = decide (4294967295 < t) := by
+    simp [BitVec.ult, hmax, ht_to]
+  rw [hult_h, hult_t]
+  by_cases hgt_h : 4294967295 < h
+  · have hi : (h : Int) > 4294967295 := by omega
+    simp [hgt_h, hi, h17]
+  · by_cases hgt_t : 4294967295 < t
+    · have hi1 : ¬ ((h : Int) > 4294967295) := by omega
+      have hi2 : (t : Int) > 4294967295 := by omega
+      simp [hgt_h, hgt_t, hi1, hi2, h17]
+    · have hi1 : ¬ ((h : Int) > 4294967295) := by omega
+      have hi2 : ¬ ((t : Int) > 4294967295) := by omega
+      simp only [hgt_h, hgt_t, decide_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte, hi1, hi2]
+      have hule_ht : BitVec.ule (BitVec.ofNat 64 h) (BitVec.ofNat 64 t) = decide (h ≤ t) := by
+        simp [BitVec.ule, hh_to, ht_to]
+      rw [hule_ht]
+      by_cases hle : h ≤ t
+      · have hd_to : (BitVec.ofNat 64 t - BitVec.ofNat 64 h).toNat = t - h := by
+          rw [BitVec.toNat_sub, hh_to, ht_to]; omega
+        have hsum_ge : 4294967296 - (h : Int) + (t : Int) ≥ 4294967296 := by omega
+        have hule_d : BitVec.ule (BitVec.ofNat 64 t - BitVec.ofNat 64 h) 16#64 = decide (t - h ≤ 16) := by
+          simp [BitVec.ule, hd_to, h16]
+        simp only [hle, decide_true, ↓reduceIte, hule_d, hsum_ge]
+        by_cases hd16 : t - h ≤ 16
+        · have hi3 : 4294967296 - (h : Int) + (t : Int) - 4294967296 ≤ 16 := by omega
+          simp only [hd16, decide_true, ↓reduceIte, hi3, hd_to]
+          omega
+        · have hi3 : ¬ (4294967296 - (h : Int) + (t : Int) - 4294967296 ≤ 16) := by omega
+          simp only [hd16, decide_false, Bool.false_eq_true, ↓reduceIte, hi3, h17]
+          rfl
+      · have hd_to : ((0x100000000#64 - BitVec.ofNat 64 h) + BitVec.ofNat 64 t).toNat =
+            (4294967296 - h) + t := by
+          rw [BitVec.toNat_add, BitVec.toNat_sub, hmod, hh_to, ht_to]; omega
+        have hsum_lt : ¬ (4294967296 - (h : Int) + (t : Int) ≥ 4294967296) := by omega
+        have hule_d : BitVec.ule ((0x100000000#64 - BitVec.ofNat 64 h) + BitVec.ofNat 64 t) 16#64 =
+            decide ((4294967296 - h) + t ≤ 16) := by
+          simp [BitVec.ule, hd_to, h16]
+        simp only [hle, decide_false, Bool.false_eq_true, ↓reduceIte, hule_d, hsum_lt]
+        by_cases hd16 : (4294967296 - h) + t ≤ 16
+        · have hi3 : 4294967296 - (h : Int) + (t : Int) ≤ 16 := by omega
+          simp only [hd16, decide_true, ↓reduceIte, hi3, hd_to]
+          omega
+        · have hi3 : ¬ (4294967296 - (h : Int) + (t : Int) ≤ 16) := by omega
+          simp only [hd16, decide_false, Bool.false_eq_true, ↓reduceIte, hi3, h17]
+          rfl
+
+-- End-to-End Machine-Contract -> Concrete SharedRing Invariant & Conservation Theorem:
+-- For ANY RV64 LP64 machine functions `(f_slot, f_next, f_count)` discharged by Z3 `QF_BV`
+-- against `rv64LeafRingSlotSpec` / `rv64LeafRingNextPosSpec` / `rv64LeafRingCountSpec`,
+-- every valid concrete `SharedRingMem` state `c` (`ConcreteRingInv c`) obeys:
+--   (1) `f_slot` yields the exact in-bounds `ringSlotFin` index (`< 16`);
+--   (2) `f_count` equals the abstract FIFO queue length `(absRing c).length`;
+--   (3) When `f_count < 16` (`ring_can_push`), advancing `tail` via `f_next` increases `f_count`
+--       by exact `+1` across `0xFFFFFFFF -> 0` wraparound;
+--   (4) When `0 < f_count ≤ 16` (`ring_can_pop`), advancing `head` via `f_next` decreases `f_count`
+--       by exact `-1` across `0xFFFFFFFF -> 0` wraparound.
+theorem keel_rv64_leaf_ring_push_pop_conservation_and_fifo_bridge
+    (f_slot f_next : BitVec 64 → BitVec 64)
+    (f_count : BitVec 64 → BitVec 64 → BitVec 64)
+    (hf_slot : ∀ x, f_slot x = rv64LeafRingSlotSpec x)
+    (hf_next : ∀ x, f_next x = rv64LeafRingNextPosSpec x)
+    (hf_count : ∀ h t, f_count h t = rv64LeafRingCountSpec h t)
+    (c : ConcreteRingMem) (hinv : ConcreteRingInv c) :
+    let h_bv : BitVec 64 := BitVec.ofNat 64 c.head.toNat
+    let t_bv : BitVec 64 := BitVec.ofNat 64 c.tail.toNat
+    (f_slot t_bv).toNat = (ringSlotFin c.tail).val ∧
+    (f_count h_bv t_bv).toNat = (absRing c).length ∧
+    ((f_count h_bv t_bv).toNat < 16 →
+      (f_count h_bv (f_next t_bv)).toNat = (f_count h_bv t_bv).toNat + 1) ∧
+    (0 < (f_count h_bv t_bv).toNat →
+      (f_count (f_next h_bv) t_bv).toNat = (f_count h_bv t_bv).toNat - 1) := by
+  have hh0 : 0 ≤ c.head := hinv.2.1
+  have hhm : c.head ≤ RING_POS_MAX := hinv.2.2.1
+  have ht0 : 0 ≤ c.tail := hinv.2.2.2.1
+  have htm : c.tail ≤ RING_POS_MAX := hinv.2.2.2.2.1
+  have hvalid : ring_state_valid c.head c.tail = true := hinv.2.2.2.2.2.2.2.1
+  have hcnt_le16 : ring_count_raw c.head c.tail ≤ 16 := (keel_ring_state_valid_sound c.head c.tail).1 hvalid |>.2.2
+  have hh_nat_le : c.head.toNat ≤ 4294967295 := by dsimp only [RING_POS_MAX] at hhm; omega
+  have ht_nat_le : c.tail.toNat ≤ 4294967295 := by dsimp only [RING_POS_MAX] at htm; omega
+  have hh_cast : (c.head.toNat : Int) = c.head := by omega
+  have ht_cast : (c.tail.toNat : Int) = c.tail := by omega
+  have hslot_eq : (f_slot (BitVec.ofNat 64 c.tail.toNat)).toNat = (ringSlotFin c.tail).val := by
+    rw [hf_slot]
+    have hs := (keel_rv64_leaf_ring_slot_refines c.tail.toNat ht_nat_le).1
+    rw [ht_cast] at hs
+    simpa [ringSlotFin] using hs
+  have hcnt_eq : (f_count (BitVec.ofNat 64 c.head.toNat) (BitVec.ofNat 64 c.tail.toNat)).toNat =
+      (ring_count_raw c.head c.tail).toNat := by
+    rw [hf_count]
+    have hc := keel_rv64_leaf_ring_count_refines c.head.toNat c.tail.toNat (by omega) (by omega)
+    rw [hh_cast, ht_cast] at hc
+    exact hc
+  have habs_len : (absRing c).length = (ring_count_raw c.head c.tail).toNat := by
+    simp [absRing]
+  have hcnt_nonneg : 0 ≤ ring_count_raw c.head c.tail := by
+    dsimp only [ring_count_raw, RING_POS_MAX, RING_POS_MOD]
+    repeat (first | omega | split)
+  refine ⟨hslot_eq, by rw [hcnt_eq, habs_len], ?_, ?_⟩
+  · intro hlt16
+    rw [hcnt_eq] at hlt16 ⊢
+    have hpush : ring_can_push c.head c.tail = true := by
+      dsimp only [ring_can_push]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨⟨hhm, htm⟩, by omega⟩
+    have hnxt_t := keel_rv64_leaf_ring_next_pos_refines c.tail.toNat ht_nat_le
+    rw [ht_cast] at hnxt_t
+    have hnxt_bv : f_next (BitVec.ofNat 64 c.tail.toNat) =
+        BitVec.ofNat 64 (ring_next_pos c.tail).toNat := by
+      rw [hf_next]
+      apply BitVec.eq_of_toNat_eq
+      rw [hnxt_t.1, BitVec.toNat_ofNat]
+      have hnt_le : (ring_next_pos c.tail).toNat ≤ 4294967295 := by omega
+      exact (Nat.mod_eq_of_lt (by omega)).symm
+    rw [hnxt_bv, hf_count]
+    have hnt_bounds := keel_ring_next_pos_wrap c.tail ht0 htm
+    have hc2 := keel_rv64_leaf_ring_count_refines c.head.toNat (ring_next_pos c.tail).toNat
+      (by omega) (by dsimp only [RING_POS_MAX] at hnt_bounds; omega)
+    have hnt_cast : ((ring_next_pos c.tail).toNat : Int) = ring_next_pos c.tail := by omega
+    rw [hh_cast, hnt_cast] at hc2
+    rw [hc2, keel_ring_count_wrap_conservation c.head c.tail hh0 ht0 hpush]
+    omega
+  · intro hpos
+    rw [hcnt_eq] at hpos ⊢
+    have hpop : ring_can_pop c.head c.tail = true := by
+      dsimp only [ring_can_pop]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨⟨⟨hhm, htm⟩, by omega⟩, hcnt_le16⟩
+    have hnxt_h := keel_rv64_leaf_ring_next_pos_refines c.head.toNat hh_nat_le
+    rw [hh_cast] at hnxt_h
+    have hnxt_bv : f_next (BitVec.ofNat 64 c.head.toNat) =
+        BitVec.ofNat 64 (ring_next_pos c.head).toNat := by
+      rw [hf_next]
+      apply BitVec.eq_of_toNat_eq
+      rw [hnxt_h.1, BitVec.toNat_ofNat]
+      have hnh_le : (ring_next_pos c.head).toNat ≤ 4294967295 := by omega
+      exact (Nat.mod_eq_of_lt (by omega)).symm
+    rw [hnxt_bv, hf_count]
+    have hnh_bounds := keel_ring_next_pos_wrap c.head hh0 hhm
+    have hc2 := keel_rv64_leaf_ring_count_refines (ring_next_pos c.head).toNat c.tail.toNat
+      (by dsimp only [RING_POS_MAX] at hnh_bounds; omega) (by omega)
+    have hnh_cast : ((ring_next_pos c.head).toNat : Int) = ring_next_pos c.head := by omega
+    rw [hnh_cast, ht_cast] at hc2
+    rw [hc2, keel_ring_pop_wrap_conservation c.head c.tail hh0 ht0 hpop]
+    omega
+

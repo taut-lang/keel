@@ -33,6 +33,8 @@ pub fn main() Int {
     let obj_only = parsed.has_flag("obj-only") || env.Env.get("KEEL_OBJ_ONLY").unwrap_or("0") == "1"
     let validate_lowering = parsed.has_flag("validate-lowering")
         || env.Env.get("KEEL_VALIDATE_LOWERING").unwrap_or("0") == "1"
+    let verify_rv64_leaf = parsed.has_flag("verify-rv64-leaf")
+        || env.Env.get("KEEL_VERIFY_RV64_LEAF").unwrap_or("0") == "1"
 
     if profile != "micro" && profile != "bare" && profile != "mcu32" && profile != "all" {
         io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|mcu32|all)")
@@ -86,7 +88,7 @@ pub fn main() Int {
     var i = 0
     while i < len(arches) {
         if profile == "micro" || profile == "all" {
-            match build_arch(arches[i], backend, opt, obj_only, validate_lowering) {
+            match build_arch(arches[i], backend, opt, obj_only, validate_lowering, verify_rv64_leaf) {
                 Ok(_) => {}
                 Err(msg) => {
                     io.eprintln(f"ERROR: {msg}")

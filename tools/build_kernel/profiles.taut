@@ -136,6 +136,7 @@ fn build_arch(
     opt Text,
     obj_only Bool,
     validate_lowering Bool,
+    verify_rv64_leaf Bool,
 ) Result[Int, Text] {
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
@@ -277,6 +278,10 @@ fn build_arch(
         return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
     }
     io.println(f"[elf]  build/keel-{arch}{suffix}.elf: {summary}")
+    if is_rv64 && verify_rv64_leaf {
+        let leaf_summary = audit_rv64_elf_shared_ring_leaf(elf_path, kova)?
+        io.println(f"[gate] PASS RV64 ELF64 SharedRing leaf MC ({arch}/{backend}): {leaf_summary}")
+    }
     Ok(0)
 }
 
