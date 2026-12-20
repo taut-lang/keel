@@ -159,27 +159,40 @@ theorem keel_discharge_mcu32_Ppn_to_phys_ensures_0 :
 theorem keel_discharge_mcu32_Ppn_to_phys_ensures_1 :
     boot_mcu32.taut_obl_prop_Ppn_to_phys_ensures_1 := by
   intro self _h
-  dsimp only [boot_mcu32.Ppn_to_phys, boot_mcu32.PAGE_SHIFT, boot_mcu32.ARCH_PPN_MAX]
-  change ((BitVec.ofInt 64 (boot_mcu32.tautShl (boot_mcu32.tautBand self 1048575) 12)).ushiftRight (Int.toNat 12)).toInt =
-         (BitVec.ofInt 64 self &&& BitVec.ofInt 64 1048575).toInt
-  congr 1
-  rw [boot_mcu32.taut_bv_ofInt_shl, boot_mcu32.taut_bv_ofInt_band]
-  apply BitVec.eq_of_getLsbD_eq; intro i hi
-  simp only [BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_and]
-  have hm20 : (BitVec.ofInt 64 1048575).getLsbD i = decide (i < 20) :=
-    boot_mcu32.taut_bv_mask_getLsbD 20 i (by omega)
-  by_cases hi20 : i < 20
-  · have hsum : Int.toNat 12 + i < 64 := by omega
-    have hge : ¬ (Int.toNat 12 + i < Int.toNat 12) := by omega
-    have hsub : Int.toNat 12 + i - Int.toNat 12 = i := by omega
-    simp only [hsum, hge, hsub, decide_true, decide_false, Bool.not_false, Bool.true_and]
-  · rw [hm20]
-    by_cases hsum : Int.toNat 12 + i < 64
-    · have hge : ¬ (Int.toNat 12 + i < Int.toNat 12) := by omega
-      have hsub : Int.toNat 12 + i - Int.toNat 12 = i := by omega
-      simp only [hsum, hge, hsub, hm20, hi20, decide_true, decide_false, Bool.not_false,
-                 Bool.true_and, Bool.and_false]
-    · simp only [hsum, hi20, decide_false, Bool.false_and, Bool.and_false]
+  dsimp only [boot_mcu32.Ppn_to_phys, boot_mcu32.PAGE_SHIFT, boot_mcu32.ARCH_PPN_MAX,
+              boot_mcu32.tautUshr32, boot_mcu32.tautShl, boot_mcu32.tautBand]
+  let m : BitVec 64 := BitVec.ofInt 64 self &&& BitVec.ofInt 64 1048575
+  have hm_lt : m.toNat < 2 ^ 20 := by
+    dsimp only [m]
+    rw [BitVec.toNat_and]
+    have h1048575 : (BitVec.ofInt 64 1048575).toNat = 1048575 := by decide
+    rw [h1048575]
+    have hle : (BitVec.ofInt 64 self).toNat &&& 1048575 ≤ 1048575 := Nat.and_le_right
+    omega
+  have hm_int : m.toInt = (m.toNat : Int) := by
+    rw [BitVec.toInt_eq_toNat_cond]
+    have h2 : 2 * m.toNat < 2 ^ 64 := by omega
+    simp [h2]
+  have hsh_nat : ((BitVec.ofInt 64 m.toInt <<< (12 : Int).toNat)).toNat = m.toNat * 4096 := by
+    rw [hm_int, BitVec.ofInt_natCast, BitVec.toNat_shiftLeft, BitVec.toNat_ofNat]
+    have hmod1 : m.toNat % 2 ^ 64 = m.toNat := Nat.mod_eq_of_lt (by omega)
+    rw [hmod1]
+    have h12 : (12 : Int).toNat = 12 := rfl
+    rw [h12, Nat.shiftLeft_eq]
+    exact Nat.mod_eq_of_lt (by omega)
+  have hsh_int : (BitVec.ofInt 64 m.toInt <<< (12 : Int).toNat).toInt = ((m.toNat * 4096 : Nat) : Int) := by
+    rw [BitVec.toInt_eq_toNat_cond, hsh_nat]
+    have h2 : 2 * (m.toNat * 4096) < 2 ^ 64 := by omega
+    simp [h2]
+  change ((((BitVec.ofInt 32 (BitVec.ofInt 64 m.toInt <<< (12 : Int).toNat).toInt).ushiftRight (12 : Int).toNat).toNat : Int)) = m.toInt
+  rw [hsh_int, hm_int, BitVec.ofInt_natCast]
+  have hush : ((BitVec.ofNat 32 (m.toNat * 4096)).ushiftRight (12 : Int).toNat).toNat = m.toNat := by
+    change (BitVec.ofNat 32 (m.toNat * 4096) >>> 12).toNat = m.toNat
+    rw [BitVec.toNat_ushiftRight, BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow]
+    have hmod32 : (m.toNat * 4096) % 2 ^ 32 = m.toNat * 4096 := Nat.mod_eq_of_lt (by omega)
+    rw [hmod32]
+    omega
+  rw [hush]
 
 theorem keel_discharge_mcu32_a64_make_table_raw_ensures_1 :
     boot_mcu32.taut_obl_prop_a64_make_table_raw_ensures_1 :=

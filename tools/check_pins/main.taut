@@ -1,8 +1,10 @@
-// tools/check_pins/main.taut — Pure-Taut Native `@verify.lean` Verifier & Tamper Self-Test (0 Python!)
-// Wraps `taut verify-proofs --pins verify/pins.txt --report-json build/pin_receipt.json`,
-// validates the strict D-53 non-conflating JSON receipt, and with `--self-test` verifies:
-//   1. Comment & whitespace edits stay hash-invariant (PASS);
-//   2. A 1-token semantic tamper is rejected fail-closed (NON-ZERO exit)!
+// tools/check_pins/main.taut — Pure-Taut Native `@verify.lean` Verifier & Tamper Self-Test (backed by `taut_kit.verifykit`)
+// Uses `taut_kit.verifykit.NativePinAuditConfig`, `PinManifest.discover_in_source`, and `run_pin_self_test`
+// to verify `verify/pins.txt` against `core/`, `arch/`, `kernel/`, `profiles/`, validate the strict D-53
+// receipt, enforce exact 38/38 Tier-2 ModelCheck bijection + live execution, and under `--self-test` run:
+//   1. `verifykit.run_pin_self_test()` + Keel live comment/whitespace invariance & 1-token tamper check;
+//   2. 4/4 `@verify.unique_result` degenerate-body negative controls;
+//   3. 13/13 `@linear RingClaimTicket` & `WrittenReservation` (incl. `RingEpoch` branding) negative controls!
 
 import std.encoding.json
 import std.os.args
@@ -11,37 +13,39 @@ import std.os.fs
 import std.os.io
 import std.os.process
 import std.text
+import taut_kit.verifykit as vk
 import tools.common
 
-fn run_verify(taut Text, pins_path Text, root_dir Text, receipt_out Text) process.CommandOutput {
-    process.Process.spawn_capture(
-        taut,
-        [
-            "verify-proofs",
-            "--pins",
-            pins_path,
-            "--root",
-            root_dir,
-            "--scan",
-            "core",
-            "--scan",
-            "arch",
-            "--scan",
-            "kernel",
-            "--scan",
-            "profiles",
-            "--strict-wired",
-            "--report-json",
-            receipt_out,
-        ],
-    )
+const OFFLINE_CORE_TOML Text = "[package]\nname = \"keel\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\n"
+
+fn read_text(path Text) Result[Text, Text] {
+    match fs.read(path) {
+        Ok(s) => Ok(s)
+        Err(e) => Err(e.message())
+    }
+}
+
+fn write_text(path Text, body Text) Result[Int, Text] {
+    match fs.write(path, body) {
+        Ok(_) => Ok(0)
+        Err(e) => Err(e.message())
+    }
+}
+
+fn build_pin_audit(taut Text, pins_path Text, root_dir Text, receipt_out Text) vk.NativePinAuditConfig {
+    var cfg = vk.NativePinAuditConfig.new(root_dir, pins_path)
+    .with_strict_wired(true)
+    .with_report_json(receipt_out)
+    .with_taut_bin(taut)
+    cfg.add_scan_path("core")
+    cfg.add_scan_path("arch")
+    cfg.add_scan_path("kernel")
+    cfg.add_scan_path("profiles")
+    cfg
 }
 
 fn validate_receipt(receipt_path Text, min_pins Int) Result[Int, Text] {
-    let raw = match fs.read(receipt_path) {
-        Ok(s) => s
-        Err(e) => { return Err(e.message()) }
-    }
+    let raw = read_text(receipt_path)?
     let doc = match json.parse(raw) {
         Ok(v) => v
         Err(_) => { return Err(f"FAIL-CLOSED: invalid JSON in {receipt_path}") }
@@ -73,42 +77,44 @@ fn validate_receipt(receipt_path Text, min_pins Int) Result[Int, Text] {
     Ok(verified)
 }
 
+fn count_dir_pins(dir Text) Result[Int, Text] {
+    let entries = fs.read_dir(dir)
+    var count = 0
+    for _, name in entries {
+        if name.ends_with(".taut") {
+            let path = f"{dir}/{name}"
+            let src = read_text(path)?
+            let pins = vk.PinManifest.discover_in_source(path, src)?
+            count += len(pins)
+        }
+    }
+    Ok(count)
+}
+
 fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
+    discard vk.run_pin_self_test()?
     let tmp = f"{cwd}/build/pin_selftest_tmp"
     discard fs.remove_dir_all(tmp)
     discard fs.mkdir_all(tmp)
-    discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
-    discard common.copy_dir_recursive(f"{cwd}/arch", f"{tmp}/arch")?
-    discard common.copy_dir_recursive(f"{cwd}/kernel", f"{tmp}/kernel")?
-    discard common.copy_dir_recursive(f"{cwd}/profiles", f"{tmp}/profiles")?
-    discard common.copy_dir_recursive(f"{cwd}/proofs", f"{tmp}/proofs")?
-    discard common.copy_dir_recursive(f"{cwd}/verify", f"{tmp}/verify")?
+    for _, sub in ["core", "arch", "kernel", "profiles", "proofs", "verify"] {
+        discard common.copy_dir_recursive(f"{cwd}/{sub}", f"{tmp}/{sub}")?
+    }
 
     let cap_file = f"{tmp}/core/cap.taut"
-    let orig = match fs.read(cap_file) {
-        Ok(s) => s
-        Err(e) => {
-            discard fs.remove_dir_all(tmp)
-            return Err(e.message())
-        }
-    }
+    let orig = read_text(cap_file)?
     let needle = "(parent & requested) & 63u64"
     let commented = orig.replace_first(needle, "(parent & requested) & 63u64  // whitespace + comment invariance test")
     if commented == orig {
         discard fs.remove_dir_all(tmp)
         return Err("self-test setup failed: cap_attenuate_rights pattern not found")
     }
-    match fs.write(cap_file, commented) {
+    discard write_text(cap_file, commented)?
+    match build_pin_audit(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r1.json").run() {
         Ok(_) => {}
         Err(e) => {
             discard fs.remove_dir_all(tmp)
-            return Err(e.message())
+            return Err(f"self-test FAILED: comment edit unexpectedly broke pin:\n{e}")
         }
-    }
-    let r1 = run_verify(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r1.json")
-    if !r1.is_ok() {
-        discard fs.remove_dir_all(tmp)
-        return Err(f"self-test FAILED: comment edit unexpectedly broke pin:\n{r1.stdout}\n{r1.stderr}")
     }
 
     let tampered = orig.replace_first(needle, "(parent | requested) & 63u64")
@@ -116,20 +122,14 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
         discard fs.remove_dir_all(tmp)
         return Err("self-test setup failed: tamper pattern not found")
     }
-    match fs.write(cap_file, tampered) {
-        Ok(_) => {}
-        Err(e) => {
-            discard fs.remove_dir_all(tmp)
-            return Err(e.message())
-        }
-    }
-    let r2 = run_verify(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r2.json")
+    discard write_text(cap_file, tampered)?
+    let res2 = build_pin_audit(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r2.json").run()
     discard fs.remove_dir_all(tmp)
-    if r2.is_ok() {
+    if res2.is_ok() {
         return Err("self-test FAILED: 1-token semantic tamper was NOT rejected!")
     }
 
-    io.println("[pins]  self-test PASS: comment/whitespace invariance verified + 1-token tamper rejected fail-closed!")
+    io.println("[pins]  self-test PASS: verifykit + Keel comment/whitespace invariance verified + 1-token tamper rejected fail-closed!")
     Ok(0)
 }
 
@@ -138,13 +138,11 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
 fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Text, Text] {
     let lines = src.lines()
     var sig_idx = -1
-    var i = 0
-    while i < len(lines) {
-        if lines[i].trim().starts_with(fn_sig_prefix) {
-            sig_idx = i
+    for idx, ln in lines {
+        if ln.trim().starts_with(fn_sig_prefix) {
+            sig_idx = idx
             break
         }
-        i = i + 1
     }
     if sig_idx < 0 {
         return Err(f"FAIL-CLOSED: negative-control setup could not find `{fn_sig_prefix}`")
@@ -157,7 +155,7 @@ fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Te
             open_idx = j
             break
         }
-        j = j + 1
+        j += 1
     }
     if open_idx < 0 {
         return Err(f"FAIL-CLOSED: negative-control setup could not find body `{{` for `{fn_sig_prefix}`")
@@ -170,18 +168,14 @@ fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Te
         var ci = 0
         while ci < len(ln) {
             let b = ln.byte_at(ci)
-            if b == 123 {
-                depth = depth + 1
-            } else if b == 125 {
-                depth = depth - 1
-            }
-            ci = ci + 1
+            if b == 123 { depth += 1 } else if b == 125 { depth -= 1 }
+            ci += 1
         }
         if depth == 0 {
             close_idx = k
             break
         }
-        k = k + 1
+        k += 1
     }
     if close_idx < open_idx {
         return Err(f"FAIL-CLOSED: negative-control setup could not find closing `}}` for `{fn_sig_prefix}`")
@@ -190,149 +184,117 @@ fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Te
     var p = 0
     while p < open_idx {
         out.push(lines[p])
-        p = p + 1
+        p += 1
     }
-    let open_line = lines[open_idx]
-    if open_line.trim() == "{" {
-        out.push("{")
-    } else {
-        out.push(open_line)
-    }
+    out.push(if lines[open_idx].trim() == "{" { "{" } else { lines[open_idx] })
     out.push(f"    {degenerate_body}")
     out.push("}")
     var q = close_idx + 1
     while q < len(lines) {
         out.push(lines[q])
-        q = q + 1
+        q += 1
     }
     Ok(text.join_text(out, "\n") ++ "\n")
 }
 
-// Phase 4.1e negative-control suite: proves that all 4 Phase 4.0 degenerate return bodies
-// (`InvalidCtx`, `0u64`, `1u64`, `17u64`) are rejected fail-closed by `taut check` against
-// the strengthened `@verify.unique_result` contracts in `core/sched_ctx.taut` & `core/ring.taut`!
-fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
-    let tmp = f"{cwd}/build/unique_result_negctrl_tmp"
+fn prepare_core_sandbox(cwd Text, tmp Text) Result[Int, Text] {
     discard fs.remove_dir_all(tmp)
     discard fs.mkdir_all(tmp)
-    let toml_src = match fs.read(f"{cwd}/taut.toml") {
-        Ok(s) => s
-        Err(e) => {
-            discard fs.remove_dir_all(tmp)
-            return Err(e.message())
-        }
-    }
-    match fs.write(f"{tmp}/taut.toml", toml_src) {
-        Ok(_) => {}
-        Err(e) => {
-            discard fs.remove_dir_all(tmp)
-            return Err(e.message())
-        }
-    }
+    discard write_text(f"{tmp}/taut.toml", OFFLINE_CORE_TOML)?
     discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
+    Ok(0)
+}
 
+// Phase 4.1e negative-control suite: proves all 4 degenerate return bodies
+// (`InvalidCtx`, `0u64`, `1u64`, `17u64`) are rejected fail-closed by `taut check`.
+fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+    let tmp = f"{cwd}/build/unique_result_negctrl_tmp"
+    discard prepare_core_sandbox(cwd, tmp)?
     let cases = [
         ("core/sched_ctx.taut", "pub pure fn sched_ctx_decide_charge(", "SchedChargeDecision.InvalidCtx", "sched_ctx_decide_charge -> InvalidCtx"),
         ("core/sched_ctx.taut", "pub pure fn sched_ctx_attenuate_budget(", "0u64", "sched_ctx_attenuate_budget -> 0u64"),
         ("core/ring.taut", "pub pure fn ring_claim_snapshot_classify(", "1u64", "ring_claim_snapshot_classify -> 1u64"),
         ("core/ring.taut", "pub pure fn ring_count_raw(", "17u64", "ring_count_raw -> 17u64"),
     ]
-    var ci = 0
-    while ci < len(cases) {
-        let tc = cases[ci]
-        let rel_path = tc.0
-        let sig_prefix = tc.1
-        let degen_body = tc.2
-        let label = tc.3
-        let target_file = f"{tmp}/{rel_path}"
-        let orig_src = match fs.read(target_file) {
-            Ok(s) => s
-            Err(e) => {
-                discard fs.remove_dir_all(tmp)
-                return Err(e.message())
-            }
-        }
-        let mutated = match replace_fn_body(orig_src, sig_prefix, degen_body) {
-            Ok(s) => s
-            Err(err) => {
-                discard fs.remove_dir_all(tmp)
-                return Err(err)
-            }
-        }
-        match fs.write(target_file, mutated) {
-            Ok(_) => {}
-            Err(e) => {
-                discard fs.remove_dir_all(tmp)
-                return Err(e.message())
-            }
-        }
+    for _, tc in cases {
+        let target_file = f"{tmp}/{tc.0}"
+        let orig_src = read_text(target_file)?
+        let mutated = replace_fn_body(orig_src, tc.1, tc.2)?
+        discard write_text(target_file, mutated)?
         let proc = process.Process.spawn_capture(taut, ["check", f"{tmp}/core"])
-        // Restore original file before evaluating outcome
         discard fs.write(target_file, orig_src)
         let combined = f"{proc.stdout}\n{proc.stderr}"
         if proc.is_ok() {
             discard fs.remove_dir_all(tmp)
-            return Err(f"FAIL-CLOSED: negative-control `{label}` unexpectedly PASSED `taut check`!")
+            return Err(f"FAIL-CLOSED: negative-control `{tc.3}` unexpectedly PASSED `taut check`!")
         }
         if combined.contains("parse error") || combined.contains("syntax error") {
             discard fs.remove_dir_all(tmp)
-            return Err(f"FAIL-CLOSED: negative-control `{label}` failed with parse error instead of contract rejection:\n{combined}")
+            return Err(f"FAIL-CLOSED: negative-control `{tc.3}` failed with parse error:\n{combined}")
         }
         if !combined.contains("ensures") && !combined.contains("V100") && !combined.contains("postcondition") {
             discard fs.remove_dir_all(tmp)
-            return Err(f"FAIL-CLOSED: negative-control `{label}` failed without ensures/postcondition diagnostic:\n{combined}")
+            return Err(f"FAIL-CLOSED: negative-control `{tc.3}` failed without ensures/postcondition diagnostic:\n{combined}")
         }
-        ci = ci + 1
     }
     discard fs.remove_dir_all(tmp)
     io.println("[pins]  negative-control PASS: 4/4 degenerate bodies (InvalidCtx / 0u64 / 1u64 / 17u64) rejected fail-closed by strengthened @verify.unique_result contracts!")
     Ok(0)
 }
 
-// Phase 4.2 + 4.3 C0 negative-control suite: proves `@linear RingClaimTicket` &
-// `WrittenReservation` ticket conservation fail closed at compile time across 11 exploit classes:
-//   (a) Dropping an unpublished `RingClaimTicket` without publishing/releasing -> `E0821`;
-//   (b) Publishing an SQ `RingClaimTicket` to `RING_CQ_OFF` (mismatched ring) -> `E0440` / `V1004`;
-//   (c) Forging `RingClaimTicket { ... }` outside package `core` -> `E0235` (`D-63` private `issued`);
-//   (d) Calling `release_empty()` on a live claimed ticket (`pos < RING_CURSOR_MAX`) -> `E0440` / `V1003`;
-//   (e) Dropping `WrittenReservation` returned by `write_and_publish` on `WouldBlock` -> `E0821`;
-//   (f) Dropping `WrittenReservation` after `mpsc_publish_retry` returns `WouldBlock` -> `E0821`;
-//   (g) Calling `finish_published()` on a `WouldBlock` `WrittenReservation` -> `E0440` / `V1003`;
-//   (h) Calling `finish_aborted()` on a `WouldBlock` `WrittenReservation` -> `E0440` / `V1003`;
-//   (i) Retrying a `WouldBlock` `WrittenReservation` with mismatched `ring_off` (SQ -> CQ) -> `E0440` / `V1004`;
-//   (j) Retrying a `WouldBlock` `WrittenReservation` with mismatched `ticket` -> `E0440` / `V1004`;
-//   (k) Calling package-private `finish_reset_internal()` directly outside `core` -> `E0235` / `E0105`.
+pure fn ticket_probe_wrap(fn_name Text, body Text) Text {
+    f"import std.mem\nimport core\n\n@mem.no_heap\npub fn {fn_name}(ring core.SharedRingArena) core.KernelErr {{\n    var pos UInt64 = core.RING_CLAIM_NONE\n    var ep UInt64 = core.RING_EPOCH_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos, ep)\n    if pos < core.RING_CURSOR_MAX && ep >= 1u64 && ep <= core.RING_EPOCH_MAX {{\n        let ticket = core.RingTicket.from(pos)\n        let epoch = core.RingEpoch.from(ep)\n{body}\n    }} else {{\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }}\n}}\n"
+}
+
+// Phase 4.2 + 4.3 C0 + D-82 Slice 5 negative-control suite: proves `@linear RingClaimTicket`,
+// `WrittenReservation` conservation, and `RingEpoch` branding fail closed across 13 exploit classes!
 fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text] {
     let tmp = f"{cwd}/build/ring_ticket_negctrl_tmp"
-    discard fs.remove_dir_all(tmp)
-    discard fs.mkdir_all(tmp)
-    let toml_src = match fs.read(f"{cwd}/taut.toml") {
-        Ok(s) => s
-        Err(e) => {
-            discard fs.remove_dir_all(tmp)
-            return Err(e.message())
-        }
-    }
-    match fs.write(f"{tmp}/taut.toml", toml_src) {
-        Ok(_) => {}
-        Err(e) => {
-            discard fs.remove_dir_all(tmp)
-            return Err(e.message())
-        }
-    }
-    discard common.copy_dir_recursive(f"{cwd}/core", f"{tmp}/core")?
+    discard prepare_core_sandbox(cwd, tmp)?
 
-    let drop_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop(ring core.SharedRingArena) UInt64 {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    pos\n}\n"
-    let mismatch_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_ring_mismatch(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_CQ_OFF, ticket, 1u64, 2u64, 16, err)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n        } else {\n            discard ring.cancel_and_reset_written(core.RING_CQ_OFF, w)\n        }\n        err\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let forge_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_forge(ring core.SharedRingArena) core.KernelErr {\n    let fake = core.RingClaimTicket { ring_base = core.RING_SQ_OFF, pos = 0u64, issued = true }\n    let ticket = core.RingTicket.from(0u64)\n    var err = core.KernelErr.WouldBlock\n    let w = fake.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 16, err)\n    if err == core.KernelErr.Ok {\n        w.finish_published()\n    } else if core.ring_publish_err_is_terminal(err) {\n        w.finish_aborted()\n    } else {\n        discard ring.cancel_and_reset_written(core.RING_SQ_OFF, w)\n    }\n    err\n}\n"
-    let live_release_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_live_release(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        tk.release_empty()\n        core.KernelErr.Ok\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let drop_wb_wap_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop_wb_write_and_publish(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            core.KernelErr.WouldBlock\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let drop_wb_retry_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop_wb_retry(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var w = ring.mpsc_write_ticket(core.RING_SQ_OFF, tk, ticket, 1u64, 2u64)\n        let err = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, ticket, 4)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            core.KernelErr.WouldBlock\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let wb_finish_pub_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_wb_finish_published(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            w.finish_published()\n            core.KernelErr.WouldBlock\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let wb_finish_abort_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_wb_finish_aborted(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var w = ring.mpsc_write_ticket(core.RING_SQ_OFF, tk, ticket, 1u64, 2u64)\n        let err = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, ticket, 4)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            w.finish_aborted()\n            core.KernelErr.WouldBlock\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let wb_wrong_ring_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_wb_retry_wrong_ring(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var err = core.KernelErr.WouldBlock\n        var w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            let err2 = ring.mpsc_publish_retry(core.RING_CQ_OFF, w, ticket, 4)\n            if err2 == core.KernelErr.Ok {\n                w.finish_published()\n            } else if core.ring_publish_err_is_terminal(err2) {\n                w.finish_aborted()\n            } else {\n                discard ring.cancel_and_reset_written(core.RING_CQ_OFF, w)\n            }\n            err2\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let wb_wrong_ticket_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_wb_retry_wrong_ticket(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var err = core.KernelErr.WouldBlock\n        var w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            let other = core.RingTicket.from(0u64)\n            let err2 = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, other, 4)\n            if err2 == core.KernelErr.Ok {\n                w.finish_published()\n            } else if core.ring_publish_err_is_terminal(err2) {\n                w.finish_aborted()\n            } else {\n                discard ring.cancel_and_reset_written(core.RING_SQ_OFF, w)\n            }\n            err2\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
-    let wb_private_reset_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_private_finish_reset(ring core.SharedRingArena) core.KernelErr {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos)\n    if pos < core.RING_CURSOR_MAX {\n        let ticket = core.RingTicket.from(pos)\n        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok {\n            w.finish_published()\n            core.KernelErr.Ok\n        } else if core.ring_publish_err_is_terminal(err) {\n            w.finish_aborted()\n            err\n        } else {\n            w.finish_reset_internal()\n            core.KernelErr.WouldBlock\n        }\n    } else {\n        tk.release_empty()\n        core.KernelErr.RingFull\n    }\n}\n"
+    let drop_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop(ring core.SharedRingArena) UInt64 {\n    var pos UInt64 = core.RING_CLAIM_NONE\n    var ep UInt64 = core.RING_EPOCH_NONE\n    let tk = ring.mpsc_claim_ticket(core.RING_SQ_OFF, pos, ep)\n    pos\n}\n"
+    let forge_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_forge(ring core.SharedRingArena) core.KernelErr {\n    let fake = core.RingClaimTicket { ring_base = core.RING_SQ_OFF, pos = 0u64, epoch = 1u64, issued = true }\n    let ticket = core.RingTicket.from(0u64)\n    let epoch = core.RingEpoch.from(1u64)\n    var err = core.KernelErr.WouldBlock\n    let w = fake.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 16, err)\n    if err == core.KernelErr.Ok { w.finish_published() } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted() } else { discard ring.cancel_and_reset_written(core.RING_SQ_OFF, w) }\n    err\n}\n"
+    let mismatch_src = ticket_probe_wrap(
+        "bad_ring_mismatch",
+        "        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_CQ_OFF, ticket, epoch, 1u64, 2u64, 16, err)\n        if err == core.KernelErr.Ok { w.finish_published() } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted() } else { discard ring.cancel_and_reset_written(core.RING_CQ_OFF, w) }\n        err",
+    )
+    let live_release_src = ticket_probe_wrap("bad_live_release", "        tk.release_empty()\n        core.KernelErr.Ok")
+    let drop_wb_wap_src = ticket_probe_wrap(
+        "bad_drop_wb_wap",
+        "        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else { core.KernelErr.WouldBlock }",
+    )
+    let drop_wb_retry_src = ticket_probe_wrap(
+        "bad_drop_wb_retry",
+        "        var w = ring.mpsc_write_ticket(core.RING_SQ_OFF, tk, ticket, epoch, 1u64, 2u64)\n        let err = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, ticket, epoch, 4)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else { core.KernelErr.WouldBlock }",
+    )
+    let wb_finish_pub_src = ticket_probe_wrap(
+        "bad_wb_finish_pub",
+        "        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else { w.finish_published(); core.KernelErr.WouldBlock }",
+    )
+    let wb_finish_abort_src = ticket_probe_wrap(
+        "bad_wb_finish_abort",
+        "        var w = ring.mpsc_write_ticket(core.RING_SQ_OFF, tk, ticket, epoch, 1u64, 2u64)\n        let err = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, ticket, epoch, 4)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else { w.finish_aborted(); core.KernelErr.WouldBlock }",
+    )
+    let wb_wrong_ring_src = ticket_probe_wrap(
+        "bad_wb_wrong_ring",
+        "        var err = core.KernelErr.WouldBlock\n        var w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else {\n            let err2 = ring.mpsc_publish_retry(core.RING_CQ_OFF, w, ticket, epoch, 4)\n            if err2 == core.KernelErr.Ok { w.finish_published() } else if core.ring_publish_err_is_terminal(err2) { w.finish_aborted() } else { discard ring.cancel_and_reset_written(core.RING_CQ_OFF, w) }\n            err2\n        }",
+    )
+    let wb_wrong_ticket_src = ticket_probe_wrap(
+        "bad_wb_wrong_ticket",
+        "        var err = core.KernelErr.WouldBlock\n        var w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else {\n            let other = core.RingTicket.from(0u64)\n            let err2 = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, other, epoch, 4)\n            if err2 == core.KernelErr.Ok { w.finish_published() } else if core.ring_publish_err_is_terminal(err2) { w.finish_aborted() } else { discard ring.cancel_and_reset_written(core.RING_SQ_OFF, w) }\n            err2\n        }",
+    )
+    let wb_private_reset_src = ticket_probe_wrap(
+        "bad_private_finish_reset",
+        "        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else { w.finish_reset_internal(); core.KernelErr.WouldBlock }",
+    )
+    let wrong_epoch_wap_src = ticket_probe_wrap(
+        "bad_wrong_epoch_wap",
+        "        let fake_ep = core.RingEpoch.from(2u64)\n        var err = core.KernelErr.WouldBlock\n        let w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, fake_ep, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published() } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted() } else { discard ring.cancel_and_reset_written(core.RING_SQ_OFF, w) }\n        err",
+    )
+    let wrong_epoch_retry_src = ticket_probe_wrap(
+        "bad_wrong_epoch_retry",
+        "        var err = core.KernelErr.WouldBlock\n        var w = tk.write_and_publish(ring, core.RING_SQ_OFF, ticket, epoch, 1u64, 2u64, 4, err)\n        if err == core.KernelErr.Ok { w.finish_published(); core.KernelErr.Ok } else if core.ring_publish_err_is_terminal(err) { w.finish_aborted(); err } else {\n            let fake_ep = core.RingEpoch.from(2u64)\n            let err2 = ring.mpsc_publish_retry(core.RING_SQ_OFF, w, ticket, fake_ep, 4)\n            if err2 == core.KernelErr.Ok { w.finish_published() } else if core.ring_publish_err_is_terminal(err2) { w.finish_aborted() } else { discard ring.cancel_and_reset_written(core.RING_SQ_OFF, w) }\n            err2\n        }",
+    )
 
     let cases = [
         ("neg_drop.taut", drop_src, "E0821", "E0821", "drop unpublished RingClaimTicket -> E0821"),
@@ -346,69 +308,30 @@ fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text
         ("neg_wb_wrong_ring.taut", wb_wrong_ring_src, "E0440", "V1004", "retry WouldBlock WrittenReservation on wrong ring -> E0440/V1004"),
         ("neg_wb_wrong_ticket.taut", wb_wrong_ticket_src, "E0440", "V1004", "retry WouldBlock WrittenReservation with wrong ticket -> E0440/V1004"),
         ("neg_wb_private_reset.taut", wb_private_reset_src, "E0235", "E0105", "call pub(pkg) finish_reset_internal outside core -> E0235/E0105"),
+        ("neg_wrong_epoch_wap.taut", wrong_epoch_wap_src, "E0440", "V1004", "write_and_publish with forged/mismatched RingEpoch -> E0440/V1004"),
+        ("neg_wrong_epoch_retry.taut", wrong_epoch_retry_src, "E0440", "V1004", "retry WrittenReservation with mismatched RingEpoch -> E0440/V1004"),
     ]
-    var ci = 0
-    while ci < len(cases) {
-        let tc = cases[ci]
+    for _, tc in cases {
         let file_path = f"{tmp}/{tc.0}"
-        let src = tc.1
-        let code_a = tc.2
-        let code_b = tc.3
-        let label = tc.4
-        match fs.write(file_path, src) {
-            Ok(_) => {}
-            Err(e) => {
-                discard fs.remove_dir_all(tmp)
-                return Err(e.message())
-            }
-        }
+        discard write_text(file_path, tc.1)?
         let proc = process.Process.spawn_capture(taut, ["check", file_path])
         let combined = f"{proc.stdout}\n{proc.stderr}"
         if proc.is_ok() {
             discard fs.remove_dir_all(tmp)
-            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{label}` unexpectedly PASSED `taut check`!")
+            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{tc.4}` unexpectedly PASSED `taut check`!")
         }
         if combined.contains("parse error") || combined.contains("syntax error") {
             discard fs.remove_dir_all(tmp)
-            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{label}` failed with parse error:\n{combined}")
+            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{tc.4}` failed with parse error:\n{combined}")
         }
-        if !combined.contains(code_a) && !combined.contains(code_b) {
+        if !combined.contains(tc.2) && !combined.contains(tc.3) {
             discard fs.remove_dir_all(tmp)
-            return Err(
-                f"FAIL-CLOSED: RingClaimTicket negative-control `{label}` did not report `{code_a}`/`{code_b}`:\n{combined}"
-            )
+            return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{tc.4}` did not report `{tc.2}`/`{tc.3}`:\n{combined}")
         }
-        ci = ci + 1
     }
     discard fs.remove_dir_all(tmp)
-    io.println("[pins]  negative-control PASS: 11/11 @linear RingClaimTicket & WrittenReservation checks (4 claim + 7 Phase 4.3 C0 WouldBlock conservation/visibility) rejected fail-closed!")
+    io.println("[pins]  negative-control PASS: 13/13 @linear RingClaimTicket & WrittenReservation checks (4 claim + 7 WouldBlock conservation + 2 RingEpoch branding) rejected fail-closed!")
     Ok(0)
-}
-
-fn count_kernel_pin_annotations(kernel_dir Text) Result[Int, Text] {
-    let entries = fs.read_dir(kernel_dir)
-    var count = 0
-    var i = 0
-    while i < len(entries) {
-        let name = entries[i]
-        if name.ends_with(".taut") {
-            let src = match fs.read(f"{kernel_dir}/{name}") {
-                Ok(s) => s
-                Err(e) => { return Err(e.message()) }
-            }
-            let lines = src.lines()
-            var li = 0
-            while li < len(lines) {
-                let trimmed = lines[li].trim()
-                if trimmed.starts_with("@verify.lean(") || trimmed.starts_with("@verify.pin(") {
-                    count = count + 1
-                }
-                li = li + 1
-            }
-        }
-        i = i + 1
-    }
-    Ok(count)
 }
 
 record ModelCheckInventory {
@@ -436,6 +359,7 @@ pure fn expected_safety_models() List[Text] {
         "keel_mpsc_reservation_retry_safe",
         "keel_mpsc_r4_cas_linearizable_safe",
         "keel_shared_ring_rel_acq_safe",
+        "keel_mpsc_reset_branded_epoch_safe",
         "keel_romfs_xip_safe",
         "keel_romfs_readonly_safe",
         "keel_arch_csr_mpu_safe",
@@ -459,6 +383,7 @@ pure fn expected_fault_models() List[Text] {
         "keel_mpsc_reservation_retry_fault_stall",
         "keel_mpsc_r4_cas_linearizable_fault",
         "keel_shared_ring_rel_acq_fault_relaxed",
+        "keel_mpsc_reset_branded_epoch_fault_aba",
         "keel_romfs_xip_fault_oob",
         "keel_romfs_readonly_fault_sram_write",
         "keel_arch_csr_mpu_fault_escalate",
@@ -466,12 +391,8 @@ pure fn expected_fault_models() List[Text] {
 }
 
 pure fn list_has_text(xs List[Text], needle Text) Bool {
-    var i = 0
-    while i < len(xs) {
-        if xs[i] == needle {
-            return true
-        }
-        i = i + 1
+    for _, x in xs {
+        if x == needle { return true }
     }
     false
 }
@@ -480,84 +401,60 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
     let parts = ln.split("\"")
     if len(parts) >= 3 && parts[0].contains("name") {
         let nm = parts[1].trim()
-        if len(nm) > 0 {
-            return Some(nm)
-        }
+        if len(nm) > 0 { return Some(nm) }
     }
     None
 }
 
 impl ModelCheckInventory {
     pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text] {
-        let required_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m4.taut"]
-        var ri = 0
-        while ri < len(required_files) {
-            let req_path = f"{verify_dir}/{required_files[ri]}"
+        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m4.taut"] {
+            let req_path = f"{verify_dir}/{rf}"
             if !fs.is_file(req_path) {
                 return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
             }
-            ri = ri + 1
         }
-
-        let entries = fs.read_dir(verify_dir)
         var safety_names List[Text] = []
         var fault_names List[Text] = []
         var all_names List[Text] = []
-        var ei = 0
-        while ei < len(entries) {
-            let name = entries[ei]
-            if name.ends_with(".taut") {
-                let src = match fs.read(f"{verify_dir}/{name}") {
-                    Ok(s) => s
-                    Err(e) => { return Err(e.message()) }
-                }
-                let lines = src.lines()
-                var in_attr = false
-                var cur_fault = false
-                var cur_name = ""
-                var i = 0
-                while i < len(lines) {
-                    let ln = lines[i].trim()
-                    if ln.starts_with("@verify.model_check(") {
-                        in_attr = true
-                        cur_fault = false
-                        cur_name = ""
-                    } else if in_attr {
-                        match extract_quoted_model_name(ln) {
-                            Some(nm) => { cur_name = nm }
-                            None => {}
-                        }
-                        if ln.contains("expect_violation") {
-                            cur_fault = true
-                        }
-                        if ln == ")" {
-                            if len(cur_name) == 0 {
-                                return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
-                            }
-                            if list_has_text(all_names, cur_name) {
-                                return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
-                            }
-                            all_names.push(cur_name)
-                            if cur_fault {
-                                fault_names.push(cur_name)
-                            } else {
-                                safety_names.push(cur_name)
-                            }
-                            in_attr = false
-                        }
+        for _, name in fs.read_dir(verify_dir) {
+            if !name.ends_with(".taut") { continue }
+            let src = read_text(f"{verify_dir}/{name}")?
+            var in_attr = false
+            var cur_fault = false
+            var cur_name = ""
+            for _, raw_ln in src.lines() {
+                let ln = raw_ln.trim()
+                if ln.starts_with("@verify.model_check(") {
+                    in_attr = true
+                    cur_fault = false
+                    cur_name = ""
+                } else if in_attr {
+                    match extract_quoted_model_name(ln) {
+                        Some(nm) => { cur_name = nm }
+                        None => {}
                     }
-                    i = i + 1
+                    if ln.contains("expect_violation") { cur_fault = true }
+                    if ln == ")" {
+                        if len(cur_name) == 0 {
+                            return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
+                        }
+                        if list_has_text(all_names, cur_name) {
+                            return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
+                        }
+                        all_names.push(cur_name)
+                        if cur_fault { fault_names.push(cur_name) } else { safety_names.push(cur_name) }
+                        in_attr = false
+                    }
                 }
             }
-            ei = ei + 1
         }
-        let total = len(safety_names) + len(fault_names)
         Ok(ModelCheckInventory {
-                total = total,
+                total = len(safety_names) + len(fault_names),
                 safety = len(safety_names),
                 fault = len(fault_names),
-                safety_names = safety_names,
-                fault_names = fault_names,
+                safety_names,
+                fault_names,
         })
     }
 
@@ -570,21 +467,15 @@ impl ModelCheckInventory {
                 f"FAIL-CLOSED: verify/*.taut inventory mismatch (got total={self.total} safety={self.safety} fault={self.fault}, expected total={exp_total} safety={len(exp_safety)} fault={len(exp_fault)})"
             )
         }
-        var i = 0
-        while i < len(exp_safety) {
-            let nm = exp_safety[i]
+        for _, nm in exp_safety {
             if !list_has_text(self.safety_names, nm) {
                 return Err(f"FAIL-CLOSED: missing expected safety model `{nm}` in verify/*.taut")
             }
-            i = i + 1
         }
-        var j = 0
-        while j < len(exp_fault) {
-            let nm = exp_fault[j]
+        for _, nm in exp_fault {
             if !list_has_text(self.fault_names, nm) {
                 return Err(f"FAIL-CLOSED: missing expected fault-injected model `{nm}` in verify/*.taut")
             }
-            j = j + 1
         }
         Ok(exp_total)
     }
@@ -593,76 +484,51 @@ impl ModelCheckInventory {
 fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
     let exp_safety = expected_safety_models()
     let exp_fault = expected_fault_models()
-    let targets = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m4.taut"]
-    var ti = 0
-    while ti < len(targets) {
-        let rel = targets[ti]
-        let out = common.run_spawn_checked(
-            taut,
-            ["modelcheck", f"{cwd}/{rel}"],
-            f"taut modelcheck {rel}",
-            false
-        )?
-        let exp_total = len(exp_safety) + len(exp_fault)
-        let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
+    let exp_total = len(exp_safety) + len(exp_fault)
+    let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
+    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m4.taut"] {
+        let out = common.run_spawn_checked(taut, ["modelcheck", f"{cwd}/{rel}"], f"taut modelcheck {rel}", false)?
         if !out.contains(expected_pass_line) {
             return Err(f"FAIL-CLOSED: `{rel}` did not report `{expected_pass_line}`")
         }
         let lines = out.lines()
-        var si = 0
-        while si < len(exp_safety) {
-            let nm = exp_safety[si]
+        for _, nm in exp_safety {
             let marker = f":: {nm} (safety-proof)"
             var found = false
-            var li = 0
-            while li < len(lines) {
-                let ln = lines[li]
+            for _, ln in lines {
                 if ln.contains("[PASS | ExhaustiveInModel]") && ln.contains(marker) {
                     found = true
                     break
                 }
-                li = li + 1
             }
             if !found {
                 return Err(f"FAIL-CLOSED: `{rel}` execution did not pass expected safety model `{nm}`")
             }
-            si = si + 1
         }
-        var fi = 0
-        while fi < len(exp_fault) {
-            let nm = exp_fault[fi]
+        for _, nm in exp_fault {
             let marker = f":: {nm} (negative-control, fault-traversed)"
             var found = false
-            var li = 0
-            while li < len(lines) {
-                let ln = lines[li]
+            for _, ln in lines {
                 if ln.contains("[PASS | CounterexampleFound]") && ln.contains(marker) {
                     found = true
                     break
                 }
-                li = li + 1
             }
             if !found {
                 return Err(f"FAIL-CLOSED: `{rel}` execution did not pass expected fault model `{nm}`")
             }
-            fi = fi + 1
         }
-        ti = ti + 1
     }
-    let total_checked = len(exp_safety) + len(exp_fault)
     io.println(
-        f"[pins]  modelcheck PASS: {total_checked}/{total_checked} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m4}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m4}}.taut)"
     )
-    Ok(total_checked)
+    Ok(exp_total)
 }
 
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = match parsed.get_int_opt("min-pins", 112) {
-        Ok(v) => v
-        Err(_) => 112
-    }
+    let min_pins = parsed.get_int_opt("min-pins", 115).unwrap_or(115)
 
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
@@ -679,10 +545,10 @@ fn run_main() Result[Int, Text] {
     }
     match common.find_tool([f"{pinned_lean_dir}/lean", "lean", f"{home}/.elan/bin/lean", "/opt/homebrew/bin/lean"]) {
         Some(_) => {
-            let olean_common = f"{export_dir}/TautSpecDefsCommon.olean"
-            let olean = f"{export_dir}/TautSpecDefs.olean"
-            let olean_a64 = f"{export_dir}/TautSpecDefsA64.olean"
-            if !fs.is_file(olean_common) || !fs.is_file(olean) || !fs.is_file(olean_a64) {
+            if !fs.is_file(f"{export_dir}/TautSpecDefsCommon.olean")
+                || !fs.is_file(f"{export_dir}/TautSpecDefs.olean")
+                || !fs.is_file(f"{export_dir}/TautSpecDefsA64.olean")
+            {
                 let vl_bin = f"{build_dir}/tools/verify_lean4"
                 if fs.is_file(vl_bin) {
                     discard common.run_spawn_checked(vl_bin, [], "verify_lean4 (prepare TautSpecDefs*.olean)", false)?
@@ -701,44 +567,28 @@ fn run_main() Result[Int, Text] {
     }
 
     let receipt = f"{build_dir}/pin_receipt.json"
-    let res = run_verify(taut, f"{cwd}/verify/pins.txt", cwd, receipt)
-    if len(res.stdout.trim()) > 0 {
-        io.println(res.stdout.trim())
-    }
-    if !res.is_ok() {
-        if len(res.stderr.trim()) > 0 {
-            io.eprintln(res.stderr.trim())
-        }
-        return Err(f"taut verify-proofs failed with exit code {res.exit_code}")
+    let audit_res = build_pin_audit(taut, f"{cwd}/verify/pins.txt", cwd, receipt).run()?
+    if len(audit_res.stdout.trim()) > 0 {
+        io.println(audit_res.stdout.trim())
     }
     let verified_pins = validate_receipt(receipt, min_pins)?
-    let core_pins = count_kernel_pin_annotations(f"{cwd}/core")?
-    let arch_pins = count_kernel_pin_annotations(f"{cwd}/arch")?
-    let kern_pins = count_kernel_pin_annotations(f"{cwd}/kernel")?
-    let annotated_pins = core_pins + arch_pins + kern_pins
+    let annotated_pins = count_dir_pins(f"{cwd}/core")? + count_dir_pins(f"{cwd}/arch")? + count_dir_pins(f"{cwd}/kernel")?
     if verified_pins != annotated_pins {
         return Err(
-            f"FAIL-CLOSED: core/+arch/+kernel/ @verify.lean inventory mismatch (pins.txt verified={verified_pins}, core+arch+kernel @verify.lean={annotated_pins})"
+            f"FAIL-CLOSED: core/+arch/+kernel/ @verify.lean inventory mismatch (pins.txt verified={verified_pins}, verifykit discovered={annotated_pins})"
         )
     }
-    let ramfs_src = match fs.read(f"{cwd}/core/ramfs.taut") {
-        Ok(s) => s
-        Err(e) => { return Err(e.message()) }
-    }
+    let ramfs_src = read_text(f"{cwd}/core/ramfs.taut")?
     let expected_pins_banner = f"Native Pins: {verified_pins}/{verified_pins}"
     if !ramfs_src.contains(expected_pins_banner) {
-        return Err(
-            f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)"
-        )
+        return Err(f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` pin telemetry drifted (expected `{expected_pins_banner}`)")
     }
     let mc = ModelCheckInventory.collect(f"{cwd}/verify")?
     discard mc.verify_bijection()?
     discard verify_modelcheck_execution(taut, cwd)?
     let expected_mc_banner = f"Tier-2 ModelCheck: {mc.total}/{mc.total} exhaustive BFS ({mc.safety} safety + {mc.fault} fault-injected)"
     if !ramfs_src.contains(expected_mc_banner) {
-        return Err(
-            f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` Tier-2 telemetry drifted (expected `{expected_mc_banner}`)"
-        )
+        return Err(f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` Tier-2 telemetry drifted (expected `{expected_mc_banner}`)")
     }
     if self_test {
         discard run_self_test(taut, cwd)?

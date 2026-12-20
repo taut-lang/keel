@@ -112,10 +112,10 @@ jobs:
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m4.taut
 
-      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 725/725 Clean Axioms, 0 sorry) & Native Pins (112/112 + Strict-Wired + Tamper & Linear Self-Tests)
+      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 781/781 Clean Axioms, 0 sorry) & Native Pins (115/115 + Strict-Wired + Tamper & Linear Self-Tests)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 112 --self-test
+          ./build/tools/check_pins --min-pins 115 --self-test
 
       - name: Build Freestanding ELF64 Bare + Micro (Kova + KIR Translation Validation + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |

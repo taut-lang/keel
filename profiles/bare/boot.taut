@@ -99,61 +99,65 @@ fn bare_test_ring(arena KernelArena) UInt64 {
         return 34u64
     }
     var c0 UInt64 = RING_CLAIM_NONE
-    let r0 = rings.mpsc_claim_ticket(RING_SQ_OFF, c0)
+    var e0 UInt64 = RING_EPOCH_NONE
+    let r0 = rings.mpsc_claim_ticket(RING_SQ_OFF, c0, e0)
     if c0 >= RING_CURSOR_MAX {
         r0.release_empty()
         return 35u64
     }
     let tk0 = RingTicket.from(c0)
+    let ep0 = RingEpoch.from(e0)
     var c1 UInt64 = RING_CLAIM_NONE
-    let r1 = rings.mpsc_claim_ticket(RING_SQ_OFF, c1)
+    var e1 UInt64 = RING_EPOCH_NONE
+    let r1 = rings.mpsc_claim_ticket(RING_SQ_OFF, c1, e1)
     if c1 >= RING_CURSOR_MAX {
         r1.release_empty()
-        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort)
+        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, ep0, 0u64, 0u64)
+        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort, ep0)
         return 35u64
     }
     let tk1 = RingTicket.from(c1)
+    let ep1 = RingEpoch.from(e1)
     if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
-        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
-        let w1_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r1, tk1, 0u64, 0u64)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w1_abort)
+        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, ep0, 0u64, 0u64)
+        let w1_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r1, tk1, ep1, 0u64, 0u64)
+        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort, ep0)
+        discard rings.cancel_and_reset_written(RING_SQ_OFF, w1_abort, ep1)
         return 35u64
     }
     // Out-of-order bounded `write_and_publish` of c1 BEFORE c0 hits `WouldBlock` while conserving `w1` live!
     var err1 = KernelErr.WouldBlock
-    var w1 = r1.write_and_publish(rings, RING_SQ_OFF, tk1, 0xB1u64, 0x22u64, 2, err1)
+    var w1 = r1.write_and_publish(rings, RING_SQ_OFF, tk1, ep1, 0xB1u64, 0x22u64, 2, err1)
     if err1 != KernelErr.WouldBlock {
         if err1 == KernelErr.Ok {
             w1.finish_published()
         } else {
             w1.finish_aborted()
         }
-        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, 0u64, 0u64)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort)
+        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, ep0, 0u64, 0u64)
+        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort, ep0)
         return 38u64
     }
     // Producer 0 writes & publishes c0 first (`Ok` -> `w0.finish_published()`), unblocking Producer 1!
     var err0 = KernelErr.WouldBlock
-    let w0 = r0.write_and_publish(rings, RING_SQ_OFF, tk0, 0xA0u64, 0x11u64, 4, err0)
+    let w0 = r0.write_and_publish(rings, RING_SQ_OFF, tk0, ep0, 0xA0u64, 0x11u64, 4, err0)
     if err0 != KernelErr.Ok {
         if ring_publish_err_is_terminal(err0) {
             w0.finish_aborted()
         } else {
-            discard rings.cancel_and_reset_written(RING_SQ_OFF, w0)
+            discard rings.cancel_and_reset_written(RING_SQ_OFF, w0, ep0)
         }
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w1)
+        discard rings.cancel_and_reset_written(RING_SQ_OFF, w1, ep1)
         return 39u64
     }
     w0.finish_published()
     // Producer 1 retries preserved live `w1` via `mpsc_publish_retry` -> `Ok` -> `w1.finish_published()`!
-    let p1 = rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, 4)
+    let p1 = rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, ep1, 4)
     if p1 != KernelErr.Ok {
         if ring_publish_err_is_terminal(p1) {
             w1.finish_aborted()
         } else {
-            discard rings.cancel_and_reset_written(RING_SQ_OFF, w1)
+            discard rings.cancel_and_reset_written(RING_SQ_OFF, w1, ep1)
         }
         return 39u64
     }
