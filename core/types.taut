@@ -111,6 +111,12 @@ pub type RingSlot = UInt64 where self < 16u64
 @layout.niche(0x7FFFFFFFFFFFFFFFu64)
 pub type RingTicket = UInt64 where self < 0x7FFFFFFFFFFFFFE0u64
 
+// Monotonic non-zero SharedRing lifecycle epoch (`1..=0x7FFFFFFFFFFFFFFE`, stored in header word 2).
+// Incremented on every ring reset (`init` / `cancel_and_reset_written`) so pre-reset tickets
+// ALWAYS fail closed with `KernelErr.InvalidSlot` even after close/reopen + same-slot re-claim (`D-82` Slice 5).
+@derive(Eq, Ord)
+pub type RingEpoch = UInt64 where self >= 1u64 && self <= 0x7FFFFFFFFFFFFFFEu64
+
 // Zero-overhead compile-time refinements for `.bss` SharedRing SQ (`632`) / CQ (`668`) bases,
 // 4-word headers, and 16 payload slots (eliminating all redundant runtime `ring_base_ok` guards).
 pub alias RingBase = Int where self == 632 || self == 668
@@ -128,6 +134,7 @@ pub alias RingSlotIdx = Int where self >= 0 && self < 16
 pub ghost record RingReservation {
     ring   RingBase
     ticket UInt64
+    epoch  UInt64
 }
 
 @ffi.repr(C)
@@ -135,21 +142,23 @@ pub ghost record RingReservation {
 pub ghost record WrittenReservation {
     ring      RingBase
     ticket    UInt64
+    epoch     UInt64
     published Bool
     aborted   Bool
 }
 
-// Phase 4.2 unified zero-byte `@mem.no_heap`-compatible `@linear` MPSC claim-to-publish ticket
+// Phase 4.2 + D-82 Slice 5 unified zero-byte `@mem.no_heap`-compatible `@linear` MPSC claim-to-publish ticket
 // (`D-62`, `D-63`):
 //   - Package-private `issued` makes external forgery impossible (`E0235`);
-//   - `pub ring_base` and `pub pos` expose verified ring-owner & cursor identity
-//     to contracts while Pass-5 ghost erasure compiles `RingClaimTicket` to 0 bytes / 0 stack / 0 `.bss`
+//   - `pub ring_base`, `pub pos`, and `pub epoch` expose verified ring-owner, cursor, and lifecycle-epoch
+//     identity to contracts while Pass-5 ghost erasure compiles `RingClaimTicket` to 0 bytes / 0 stack / 0 `.bss`
 //     on freestanding Kova & LLVM ELF64 (`E0821` single-consumption enforced on every CFG path!).
 @ffi.repr(C)
 @linear
 pub ghost record RingClaimTicket {
     pub ring_base RingBase
     pub pos       UInt64
+    pub epoch     UInt64
     issued        Bool
 }
 
@@ -295,8 +304,8 @@ pub const RING_MASK UInt64 = 15u64
 //   [536..544)  M1/M2 Trap/Syscall telemetry & UART framing state
 //   [544..552)  Static 64-byte (8 x UInt64) kernel-private RamFS path scratch buffer (KEEL-06 TOCTOU guard)
 //   [552..632)  M3 MCS SchedContext table: 16 contexts x 5 words (valid, budget, period, consumed, refills)
-//   [632..668)  M3 Zero-copy SharedRing SQ: 4 header words (head, tail, flags, claim_tail) + 16x2 entry words
-//   [668..704)  M3 Zero-copy SharedRing CQ: 4 header words (head, tail, flags, claim_tail) + 16x2 entry words
+//   [632..668)  M3 Zero-copy SharedRing SQ: 4 header words (head, tail, epoch, claim_tail) + 16x2 entry words
+//   [668..704)  M3 Zero-copy SharedRing CQ: 4 header words (head, tail, epoch, claim_tail) + 16x2 entry words
 //   [704..1024) Reserved for Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize

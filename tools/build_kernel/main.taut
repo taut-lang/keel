@@ -34,6 +34,7 @@ pub fn main() Int {
     let validate_lowering = parsed.has_flag("validate-lowering")
         || env.Env.get("KEEL_VALIDATE_LOWERING").unwrap_or("0") == "1"
     let verify_rv64_leaf = parsed.has_flag("verify-rv64-leaf")
+        || parsed.has_flag("verify-leaf-mc")
         || env.Env.get("KEEL_VERIFY_RV64_LEAF").unwrap_or("0") == "1"
 
     if profile != "micro" && profile != "bare" && profile != "mcu32" && profile != "all" {

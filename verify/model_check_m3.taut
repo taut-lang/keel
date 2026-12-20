@@ -1682,3 +1682,359 @@ impl StateMachine for RingWeakMemState {
         }
     }
 }
+
+// ============================================================================
+// Model 19 (D-82 Slice 5): Branded Lifecycle-Epoch Ring Reset & Reopen ABA Rejection
+// ============================================================================
+// Models close/reopen (`cancel_and_reset_written` advancing `epoch: 1 -> 2` and resetting cursors
+// to `(0, 0, 0)`) followed by same-slot re-claim (`pos == 0` in epoch 2):
+//   - Epoch 1: P0 claims `pos=0` (`p0_epoch=1`) and writes `101`; P1 claims `pos=1` (`p1_epoch=1`),
+//     writes `202`, hits `WouldBlock`, then resets the ring via `P1ResetRing` (`epoch = ring_next_epoch(1) = 2`).
+//   - Epoch 2 (reopen): P2 claims THE EXACT SAME SLOT `pos=0` (`p2_epoch=2`, `claim=1`), writes `303`,
+//     publishes via production `kernel.ring_classify_publish_snapshot_branded`, and Consumer pops `303`.
+//   - At EVERY interleaved point after reset (both before and after P2 re-claims `pos=0`), stale P0
+//     (`pos=0, epoch=1`) invoking `P0TryPublishStale` via `kernel.ring_classify_publish_snapshot_branded`
+//     MUST receive `3u64` (`InvalidSlot`, terminal -> `p0_state = 4 Aborted`) — NEVER `WouldBlock` and
+//     NEVER `0u64` (`Ready`)!
+//   - Paired fault negative control (`FaultPublishIgnoreEpoch`): passes `ticket_epoch = self.epoch`
+//     (omitting the lifecycle epoch check), allowing stale P0 (`pos=0, epoch=1`) to hijack P2's
+//     reopened slot `0` in epoch 2 -> caught directly by `inv_mpsc_branded_no_stale_hijack`!
+
+pub enum MpscBrandedResetEvent {
+    P0Claim,
+    P1Claim,
+    P0Write,
+    P1Write,
+    P1TryPublishWouldBlock,
+    P1ResetRing,
+    P0TryPublishStale,
+    P2ReopenClaim,
+    P2Write,
+    P2TryPublish,
+    ConsumerPop,
+    FaultPublishIgnoreEpoch,
+}
+
+// Producer state: 0=Idle, 1=Claimed, 2=Written, 3=Published, 4=Aborted(InvalidSlot), 5=ResetDone
+pub record MpscBrandedResetState {
+    epoch                       UInt64
+    head                        UInt64
+    tail                        UInt64
+    claim                       UInt64
+    slot0_val                   UInt64
+    p0_state                    Int
+    p0_ticket                   UInt64
+    p0_epoch                    UInt64
+    p1_state                    Int
+    p1_ticket                   UInt64
+    p1_epoch                    UInt64
+    p2_state                    Int
+    p2_ticket                   UInt64
+    p2_epoch                    UInt64
+    popped_val                  UInt64
+    saw_wouldblock              Bool
+    saw_reset                   Bool
+    saw_post_reopen_invalid     Bool
+    stale_hijack_bug            Bool
+}
+
+pub pure fn init_mpsc_branded_reset_model() MpscBrandedResetState {
+    MpscBrandedResetState {
+        epoch = 1u64,
+        head = 0u64,
+        tail = 0u64,
+        claim = 0u64,
+        slot0_val = 0u64,
+        p0_state = 0,
+        p0_ticket = 0u64,
+        p0_epoch = 0u64,
+        p1_state = 0,
+        p1_ticket = 0u64,
+        p1_epoch = 0u64,
+        p2_state = 0,
+        p2_ticket = 0u64,
+        p2_epoch = 0u64,
+        popped_val = 0u64,
+        saw_wouldblock = false,
+        saw_reset = false,
+        saw_post_reopen_invalid = false,
+        stale_hijack_bug = false,
+    }
+}
+
+pub pure fn mpsc_branded_reset_safe_events(s MpscBrandedResetState) List[MpscBrandedResetEvent] {
+    discard s
+    [
+        MpscBrandedResetEvent.P0Claim,
+        MpscBrandedResetEvent.P1Claim,
+        MpscBrandedResetEvent.P0Write,
+        MpscBrandedResetEvent.P1Write,
+        MpscBrandedResetEvent.P1TryPublishWouldBlock,
+        MpscBrandedResetEvent.P1ResetRing,
+        MpscBrandedResetEvent.P0TryPublishStale,
+        MpscBrandedResetEvent.P2ReopenClaim,
+        MpscBrandedResetEvent.P2Write,
+        MpscBrandedResetEvent.P2TryPublish,
+        MpscBrandedResetEvent.ConsumerPop,
+    ]
+}
+
+pub pure fn mpsc_branded_reset_fault_events(s MpscBrandedResetState) List[MpscBrandedResetEvent] {
+    discard s
+    [
+        MpscBrandedResetEvent.P0Claim,
+        MpscBrandedResetEvent.P1Claim,
+        MpscBrandedResetEvent.P0Write,
+        MpscBrandedResetEvent.P1Write,
+        MpscBrandedResetEvent.P1TryPublishWouldBlock,
+        MpscBrandedResetEvent.P1ResetRing,
+        MpscBrandedResetEvent.P2ReopenClaim,
+        MpscBrandedResetEvent.FaultPublishIgnoreEpoch,
+        MpscBrandedResetEvent.ConsumerPop,
+    ]
+}
+
+// Pure structural invariant:
+//   - Pre-reset P0 (`p0_epoch == 1`) NEVER publishes after reset (`epoch == 2`);
+//   - Any popped value in epoch 2 MUST be P2's genuine payload (`303`), NEVER stale/unwritten (`0` or `101`);
+//   - Ring cursors remain well-ordered (`head <= tail <= claim <= 2`).
+pub pure fn inv_mpsc_branded_no_stale_hijack(s MpscBrandedResetState) Bool {
+    let no_p0_post_reset_pub = !(s.saw_reset && s.p0_state == 3)
+    let pop_is_genuine = s.popped_val == 0u64 || s.popped_val == 303u64
+    !s.stale_hijack_bug
+        && no_p0_post_reset_pub
+        && pop_is_genuine
+        && s.epoch >= 1u64
+        && s.epoch <= 2u64
+        && s.head <= s.tail
+        && s.tail <= s.claim
+        && s.claim <= 2u64
+}
+
+pub pure fn witness_mpsc_branded_reset_reopen_complete(s MpscBrandedResetState) Bool {
+    s.saw_wouldblock
+        && s.saw_reset
+        && s.saw_post_reopen_invalid
+        && s.p0_state == 4
+        && s.p2_state == 3
+        && s.popped_val == 303u64
+        && s.epoch == 2u64
+        && s.head == 1u64
+        && s.tail == 1u64
+        && s.claim == 1u64
+}
+
+@verify.model_check(
+    name = "keel_mpsc_reset_branded_epoch_safe",
+    init = init_mpsc_branded_reset_model,
+    events = mpsc_branded_reset_safe_events,
+    invariants = [inv_mpsc_branded_no_stale_hijack],
+    witnesses = [witness_mpsc_branded_reset_reopen_complete],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "keel_mpsc_reset_branded_epoch_fault_aba",
+    baseline = keel_mpsc_reset_branded_epoch_safe,
+    fault_action = FaultPublishIgnoreEpoch,
+    init = init_mpsc_branded_reset_model,
+    events = mpsc_branded_reset_fault_events,
+    invariants = [inv_mpsc_branded_no_stale_hijack],
+    expect_violation = "inv_mpsc_branded_no_stale_hijack",
+    max_states = 4096
+)
+impl StateMachine for MpscBrandedResetState {
+    type Event = MpscBrandedResetEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev MpscBrandedResetEvent) Result[MpscBrandedResetState, ModelReject] {
+        match ev {
+            MpscBrandedResetEvent.P0Claim => {
+                if self.epoch == 1u64 && self.p0_state == 0 && self.claim == 0u64 {
+                    Ok(MpscBrandedResetState {
+                            ..self,
+                            claim = 1u64,
+                            p0_state = 1,
+                            p0_ticket = 0u64,
+                            p0_epoch = self.epoch,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P1Claim => {
+                if self.epoch == 1u64 && self.p1_state == 0 && self.claim == 1u64 {
+                    Ok(MpscBrandedResetState {
+                            ..self,
+                            claim = 2u64,
+                            p1_state = 1,
+                            p1_ticket = 1u64,
+                            p1_epoch = self.epoch,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P0Write => {
+                if self.p0_state == 1 && self.epoch == self.p0_epoch {
+                    Ok(MpscBrandedResetState { ..self, slot0_val = 101u64, p0_state = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P1Write => {
+                if self.p1_state == 1 && self.epoch == self.p1_epoch {
+                    Ok(MpscBrandedResetState { ..self, p1_state = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P1TryPublishWouldBlock => {
+                if self.p1_state == 2 && !self.saw_wouldblock && self.epoch == self.p1_epoch {
+                    let cls = kernel.ring_classify_publish_snapshot_branded(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.epoch,
+                        self.epoch,
+                        self.p1_ticket,
+                        self.p1_epoch,
+                    )
+                    if cls == 1u64 {
+                        Ok(MpscBrandedResetState { ..self, saw_wouldblock = true })
+                    } else {
+                        Ok(MpscBrandedResetState { ..self, stale_hijack_bug = true })
+                    }
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P1ResetRing => {
+                if self.p1_state == 2 && self.saw_wouldblock && !self.saw_reset && self.epoch == self.p1_epoch {
+                    let next_ep = kernel.ring_next_epoch(self.epoch)
+                    Ok(MpscBrandedResetState {
+                            ..self,
+                            epoch = next_ep,
+                            head = 0u64,
+                            tail = 0u64,
+                            claim = 0u64,
+                            slot0_val = 0u64,
+                            p1_state = 5,
+                            saw_reset = true,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P0TryPublishStale => {
+                if self.p0_state == 2 && self.saw_reset {
+                    let cls = kernel.ring_classify_publish_snapshot_branded(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.epoch,
+                        self.epoch,
+                        self.p0_ticket,
+                        self.p0_epoch,
+                    )
+                    if cls == 3u64 {
+                        // Terminal InvalidSlot -> P0 discharges cleanly via `finish_aborted()`!
+                        let post_reopen = self.p2_state >= 1
+                        Ok(MpscBrandedResetState {
+                                ..self,
+                                p0_state = 4,
+                                saw_post_reopen_invalid = self.saw_post_reopen_invalid || post_reopen,
+                        })
+                    } else {
+                        // Stale post-reset ticket MUST NEVER return Ready (0) or WouldBlock (1)!
+                        Ok(MpscBrandedResetState { ..self, stale_hijack_bug = true })
+                    }
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P2ReopenClaim => {
+                if self.saw_reset && self.epoch == 2u64 && self.p2_state == 0 && self.claim == 0u64 {
+                    Ok(MpscBrandedResetState {
+                            ..self,
+                            claim = 1u64,
+                            p2_state = 1,
+                            p2_ticket = 0u64,
+                            p2_epoch = self.epoch,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P2Write => {
+                if self.p2_state == 1 && self.epoch == self.p2_epoch {
+                    Ok(MpscBrandedResetState { ..self, slot0_val = 303u64, p2_state = 2 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.P2TryPublish => {
+                if self.p2_state == 2 && self.epoch == self.p2_epoch {
+                    let cls = kernel.ring_classify_publish_snapshot_branded(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.epoch,
+                        self.epoch,
+                        self.p2_ticket,
+                        self.p2_epoch,
+                    )
+                    if cls == 0u64 && self.tail == 0u64 {
+                        Ok(MpscBrandedResetState {
+                                ..self,
+                                tail = 1u64,
+                                p2_state = 3,
+                        })
+                    } else {
+                        Ok(MpscBrandedResetState { ..self, stale_hijack_bug = true })
+                    }
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.ConsumerPop => {
+                if self.saw_reset && self.head < self.tail && self.head == 0u64 {
+                    Ok(MpscBrandedResetState {
+                            ..self,
+                            head = 1u64,
+                            popped_val = self.slot0_val,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+            MpscBrandedResetEvent.FaultPublishIgnoreEpoch => {
+                // Negative-control bug: omits epoch validation (calls unbranded snapshot check or
+                // substitutes `self.epoch` for `p0_epoch`) -> stale P0 (`pos=0, epoch=1`) hijacks
+                // P2's freshly reopened slot `0` in epoch 2 and publishes unwritten `slot0_val == 0`!
+                if self.p0_state == 2 && self.saw_reset && self.p2_state == 1 && self.tail == 0u64 {
+                    let cls = kernel.ring_classify_publish_snapshot(
+                        self.head,
+                        self.tail,
+                        self.claim,
+                        self.head,
+                        self.p0_ticket,
+                    )
+                    if cls == 0u64 {
+                        Ok(MpscBrandedResetState {
+                                ..self,
+                                tail = 1u64,
+                                p0_state = 3,
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            },
+        }
+    }
+}

@@ -206,6 +206,10 @@ fn build_arch(
         hal_allowed,
     )?
     io.println(f"[gate] PASS kernel ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {k_audit.obj_bytes} B, {k_audit.defined_count} defined, hal_imports={len(k_audit.hal_undef)}, .text.boot={k_audit.req_sec_bytes} B")
+    if run_kova_tv || verify_rv64_leaf {
+        let obj_leaf_summary = audit_dual_arch_ipc_ring_leaves(kern_obj, e_machine)?
+        io.println(f"[gate] PASS D-81 ELF64 leaf MC obj ({arch}/{backend}): {obj_leaf_summary}")
+    }
 
     // 2. Build Pure-Taut interactive userspace shell (`user/ksh.taut`)
     let user_obj = f"{build_dir}/user-{arch}-{backend}.o"
@@ -278,7 +282,11 @@ fn build_arch(
         return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
     }
     io.println(f"[elf]  build/keel-{arch}{suffix}.elf: {summary}")
-    if is_rv64 && verify_rv64_leaf {
+    if run_kova_tv || verify_rv64_leaf {
+        let elf_leaf_summary = audit_dual_arch_ipc_ring_leaves(elf_path, e_machine)?
+        io.println(f"[gate] PASS D-81 ELF64 leaf MC linked ({arch}/{backend}): {elf_leaf_summary}")
+    }
+    if is_rv64 && (run_kova_tv || verify_rv64_leaf) {
         let leaf_summary = audit_rv64_elf_shared_ring_leaf(elf_path, kova)?
         io.println(f"[gate] PASS RV64 ELF64 SharedRing leaf MC ({arch}/{backend}): {leaf_summary}")
     }

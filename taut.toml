@@ -2,3 +2,7 @@
 name = "keel"
 version = "0.1.0"
 taut = "0.6"
+min_taut_version = "0.6.1"
+
+[dependencies]
+taut_kit = { git = "https://github.com/taut-lang/taut-kit.git", rev = "5aa97b80ccbbc931171ee71cf3cf9244e173972d" }

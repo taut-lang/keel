@@ -45,6 +45,72 @@ def tautBxor (a b : Int) : Int := (BitVec.ofInt 64 a ^^^ BitVec.ofInt 64 b).toIn
 def tautShl  (a b : Int) : Int := (BitVec.ofInt 64 a <<< b.toNat).toInt
 def tautShr  (a b : Int) : Int := ((BitVec.ofInt 64 a).sshiftRight b.toNat).toInt
 def tautUshr (a b : Int) : Int := ((BitVec.ofInt 64 a).ushiftRight b.toNat).toInt
+def tautShr32  (a b : Int) : Int := ((BitVec.ofInt 32 a).sshiftRight b.toNat).toInt
+def tautUshr32 (a b : Int) : Int := (((BitVec.ofInt 32 a).ushiftRight b.toNat).toNat : Int)
+
+theorem taut_ushr32_bounds (a s : Int) (hs0 : 0 ≤ s) (hs : s ≤ 32) :
+    0 ≤ tautUshr32 a s ∧ tautUshr32 a s < ((2 ^ (32 - s.toNat) : Nat) : Int) := by
+  dsimp only [tautUshr32]
+  have hlt : (BitVec.ofInt 32 a).toNat < 2 ^ 32 := (BitVec.ofInt 32 a).isLt
+  have hto : ((BitVec.ofInt 32 a).ushiftRight s.toNat).toNat = (BitVec.ofInt 32 a).toNat / 2 ^ s.toNat := by
+    change (BitVec.ofInt 32 a >>> s.toNat).toNat = _
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+  have hpow : 2 ^ 32 = 2 ^ (32 - s.toNat) * 2 ^ s.toNat := by
+    rw [← Nat.pow_add, Nat.sub_add_cancel (by omega)]
+  have hdiv : (BitVec.ofInt 32 a).toNat / 2 ^ s.toNat < 2 ^ (32 - s.toNat) := by
+    rw [Nat.div_lt_iff_lt_mul (Nat.two_pow_pos _)]
+    omega
+  rw [hto]
+  omega
+
+theorem taut_shr32_bounds (a s : Int) (hs0 : 0 ≤ s) (hs : s ≤ 31) :
+    -((2 ^ (31 - s.toNat) : Nat) : Int) ≤ tautShr32 a s ∧
+    tautShr32 a s < ((2 ^ (31 - s.toNat) : Nat) : Int) := by
+  dsimp only [tautShr32]
+  rw [BitVec.toInt_sshiftRight, Int.shiftRight_eq_div_pow]
+  have hlo : -((2 ^ 31 : Nat) : Int) ≤ (BitVec.ofInt 32 a).toInt := BitVec.le_toInt _
+  have hhi : (BitVec.ofInt 32 a).toInt < ((2 ^ 31 : Nat) : Int) := BitVec.toInt_lt
+  have hpow : (2 ^ 31 : Nat) = 2 ^ (31 - s.toNat) * 2 ^ s.toNat := by
+    rw [← Nat.pow_add, Nat.sub_add_cancel (by omega)]
+  have hpos : (0 : Int) < ((2 ^ s.toNat : Nat) : Int) := Int.natCast_pos.mpr (Nat.two_pow_pos _)
+  have hpow_i : ((2 ^ 31 : Nat) : Int) = ((2 ^ (31 - s.toNat) : Nat) : Int) * ((2 ^ s.toNat : Nat) : Int) := by
+    exact_mod_cast hpow
+  constructor
+  · exact Int.le_ediv_of_mul_le hpos (by rw [Int.neg_mul, ← hpow_i]; exact hlo)
+  · exact Int.ediv_lt_of_lt_mul hpos (by rw [← hpow_i]; exact hhi)
+
+theorem taut_ushr64_bounds (a s : Int) (hs1 : 1 ≤ s) (hs : s ≤ 64) :
+    0 ≤ tautUshr a s ∧ tautUshr a s < ((2 ^ (64 - s.toNat) : Nat) : Int) := by
+  dsimp only [tautUshr]
+  rw [BitVec.toInt_eq_toNat_cond]
+  have hlt : (BitVec.ofInt 64 a).toNat < 2 ^ 64 := (BitVec.ofInt 64 a).isLt
+  have hto : ((BitVec.ofInt 64 a).ushiftRight s.toNat).toNat = (BitVec.ofInt 64 a).toNat / 2 ^ s.toNat := by
+    change (BitVec.ofInt 64 a >>> s.toNat).toNat = _
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+  have hpow : 2 ^ 64 = 2 ^ (64 - s.toNat) * 2 ^ s.toNat := by
+    rw [← Nat.pow_add, Nat.sub_add_cancel (by omega)]
+  have hdiv : (BitVec.ofInt 64 a).toNat / 2 ^ s.toNat < 2 ^ (64 - s.toNat) := by
+    rw [Nat.div_lt_iff_lt_mul (Nat.two_pow_pos _)]
+    omega
+  have hhalf : 2 ^ (64 - s.toNat) ≤ 2 ^ 63 := Nat.pow_le_pow_right (by omega) (by omega)
+  rw [hto]
+  split <;> omega
+
+theorem taut_shr64_bounds (a s : Int) (hs0 : 0 ≤ s) (hs : s ≤ 63) :
+    -((2 ^ (63 - s.toNat) : Nat) : Int) ≤ tautShr a s ∧
+    tautShr a s < ((2 ^ (63 - s.toNat) : Nat) : Int) := by
+  dsimp only [tautShr]
+  rw [BitVec.toInt_sshiftRight, Int.shiftRight_eq_div_pow]
+  have hlo : -((2 ^ 63 : Nat) : Int) ≤ (BitVec.ofInt 64 a).toInt := BitVec.le_toInt _
+  have hhi : (BitVec.ofInt 64 a).toInt < ((2 ^ 63 : Nat) : Int) := BitVec.toInt_lt
+  have hpow : (2 ^ 63 : Nat) = 2 ^ (63 - s.toNat) * 2 ^ s.toNat := by
+    rw [← Nat.pow_add, Nat.sub_add_cancel (by omega)]
+  have hpos : (0 : Int) < ((2 ^ s.toNat : Nat) : Int) := Int.natCast_pos.mpr (Nat.two_pow_pos _)
+  have hpow_i : ((2 ^ 63 : Nat) : Int) = ((2 ^ (63 - s.toNat) : Nat) : Int) * ((2 ^ s.toNat : Nat) : Int) := by
+    exact_mod_cast hpow
+  constructor
+  · exact Int.le_ediv_of_mul_le hpos (by rw [Int.neg_mul, ← hpow_i]; exact hlo)
+  · exact Int.ediv_lt_of_lt_mul hpos (by rw [← hpow_i]; exact hhi)
 
 theorem taut_bv_ofInt_bor (a b : Int) :
     BitVec.ofInt 64 (tautBor a b) = BitVec.ofInt 64 a ||| BitVec.ofInt 64 b := BitVec.ofInt_toInt
@@ -424,6 +490,8 @@ def RING_POS_MOD : Int := 4294967296
 def RING_COUNT_OVERFLOW : Int := 17
 def RING_CURSOR_MAX : Int := 9223372036854775776
 def RING_CLAIM_NONE : Int := 9223372036854775807
+def RING_EPOCH_NONE : Int := 0
+def RING_EPOCH_MAX : Int := 9223372036854775806
 def ROMFS_ASSET_COUNT : Int := 4
 def ROMFS_ASSET_COUNT_U32 : Int := 4
 def ROMFS_BLOB_LEN : Int := 72
@@ -645,6 +713,7 @@ def SchedCtxId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709
 def RingIdx := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 9223372036854775776)) }
 def RingSlot := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
 def RingTicket := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 9223372036854775776)) }
+def RingEpoch := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value ≥ 1) ∧ (value ≤ 9223372036854775806))) }
 def RingBase := { value : Int // ((value = 632) ∨ (value = 668)) }
 def RingHdrField := { value : Int // ((value ≥ 0) ∧ (value < 4)) }
 def RingSlotIdx := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
@@ -754,11 +823,13 @@ def Span.inv (T : Type) (self : (Span T)) : Prop :=
 structure RingReservation where
   ring : Int
   ticket : Int
+  epoch : Int
   deriving Inhabited
 
 structure WrittenReservation where
   ring : Int
   ticket : Int
+  epoch : Int
   published : Bool
   aborted : Bool
   deriving Inhabited
@@ -766,6 +837,7 @@ structure WrittenReservation where
 structure RingClaimTicket where
   ring_base : Int
   pos : Int
+  epoch : Int
   issued : Bool
   deriving Inhabited
 
@@ -1504,6 +1576,29 @@ theorem taut_obl_ring_cursor_next_ensures_0 (cursor : Int) (h_req_0 : (cursor < 
   dsimp only [ring_cursor_next] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
+def ring_next_epoch (epoch : Int) : Int :=
+  (if ((epoch < 1) ∨ (epoch ≥ RING_EPOCH_MAX)) then 1 else (epoch + 1))
+
+-- Taut Obligation: ring_next_epoch::ensures_0 [ensures] sha256=85294cc9a5034cf4
+theorem taut_obl_ring_next_epoch_ensures_0 (epoch : Int) : (let result := (ring_next_epoch epoch); ((result ≥ 1) ∧ (result ≤ RING_EPOCH_MAX))) := by
+  dsimp only [ring_next_epoch] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_EPOCH_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_next_epoch::ensures_1 [ensures] sha256=ea2f670cf68df82a
+theorem taut_obl_ring_next_epoch_ensures_1 (epoch : Int) : (let result := (ring_next_epoch epoch); (result ≠ epoch)) := by
+  dsimp only [ring_next_epoch] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_EPOCH_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_next_epoch::ensures_2 [ensures] sha256=2514e823f5b10165
+theorem taut_obl_ring_next_epoch_ensures_2 (epoch : Int) : (let result := (ring_next_epoch epoch); (((epoch = 0) ∨ (epoch ≥ RING_EPOCH_MAX)) → (result = 1))) := by
+  dsimp only [ring_next_epoch] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_EPOCH_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_next_epoch::ensures_3 [ensures] sha256=d2f9e2f3958e20fd
+theorem taut_obl_ring_next_epoch_ensures_3 (epoch : Int) : (let result := (ring_next_epoch epoch); (((epoch ≥ 1) ∧ (epoch < RING_EPOCH_MAX)) → (result = (epoch + 1)))) := by
+  dsimp only [ring_next_epoch] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [RING_EPOCH_MAX] at * | intro _h | trivial)
+
 def RingIdx_slot (self : Int) : Int :=
   (ring_slot_raw self)
 
@@ -1535,6 +1630,24 @@ def ring_cursors_ordered (head : Int) (tail : Int) (claim : Int) : Bool :=
 
 def ring_classify_publish_snapshot (head : Int) (tail : Int) (claim : Int) (head2 : Int) (claimed_ticket : Int) : Int :=
   (if (claimed_ticket ≥ RING_CURSOR_MAX) then 3 else (if (head2 ≠ head) then 2 else (if (¬ (ring_cursors_ordered head tail claim)) then 3 else (if ((claimed_ticket ≥ claim) ∨ (claimed_ticket < tail)) then 3 else (if (tail ≠ claimed_ticket) then 1 else 0)))))
+
+def ring_classify_publish_snapshot_branded (head : Int) (tail : Int) (claim : Int) (head2 : Int) (ep1 : Int) (ep2 : Int) (claimed_ticket : Int) (ticket_epoch : Int) : Int :=
+  (if (ep1 ≠ ep2) then 2 else (if ((ticket_epoch = 0) ∨ (ep1 ≠ ticket_epoch)) then 3 else (ring_classify_publish_snapshot head tail claim head2 claimed_ticket)))
+
+-- Taut Obligation: ring_classify_publish_snapshot_branded::ensures_0 [ensures] sha256=a0e076617fd15381
+theorem taut_obl_ring_classify_publish_snapshot_branded_ensures_0 (head : Int) (tail : Int) (claim : Int) (head2 : Int) (ep1 : Int) (ep2 : Int) (claimed_ticket : Int) (ticket_epoch : Int) : (let result := (ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch); ((ep1 ≠ ep2) → (result = 2))) := by
+  dsimp only [ring_classify_publish_snapshot_branded] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ring_classify_publish_snapshot, ring_cursors_ordered] at * | dsimp only [RING_CURSOR_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_classify_publish_snapshot_branded::ensures_1 [ensures] sha256=e84b7e6fe030efd4
+theorem taut_obl_ring_classify_publish_snapshot_branded_ensures_1 (head : Int) (tail : Int) (claim : Int) (head2 : Int) (ep1 : Int) (ep2 : Int) (claimed_ticket : Int) (ticket_epoch : Int) : (let result := (ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch); (((ep1 = ep2) ∧ ((ticket_epoch = 0) ∨ (ep1 ≠ ticket_epoch))) → (result = 3))) := by
+  dsimp only [ring_classify_publish_snapshot_branded] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ring_classify_publish_snapshot, ring_cursors_ordered] at * | dsimp only [RING_CURSOR_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: ring_classify_publish_snapshot_branded::ensures_2 [ensures] sha256=272b6430d1e0b055
+theorem taut_obl_ring_classify_publish_snapshot_branded_ensures_2 (head : Int) (tail : Int) (claim : Int) (head2 : Int) (ep1 : Int) (ep2 : Int) (claimed_ticket : Int) (ticket_epoch : Int) : (let result := (ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch); ((((ep1 = ep2) ∧ (ticket_epoch ≠ 0)) ∧ (ep1 = ticket_epoch)) → (result = (ring_classify_publish_snapshot head tail claim head2 claimed_ticket)))) := by
+  dsimp only [ring_classify_publish_snapshot_branded] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ring_classify_publish_snapshot, ring_cursors_ordered] at * | dsimp only [RING_CURSOR_MAX] at * | intro _h | trivial)
 
 def ring_submit_classify (push_err : KernelErr) (proc_err : KernelErr) : KernelErr :=
   (if (push_err ≠ KernelErr.Ok) then (if (push_err = KernelErr.RingEnqueuedCqFull) then KernelErr.RingFull else push_err) else (if (proc_err = KernelErr.Ok) then KernelErr.Ok else KernelErr.RingEnqueuedCqFull))
@@ -1610,6 +1723,13 @@ def ring_claim_ticket_matches (ticket_ring : Int) (target_ring : Int) (ticket_po
 theorem taut_obl_ring_claim_ticket_matches_ensures_0 (ticket_ring : Int) (target_ring : Int) (ticket_pos : Int) (cursor : Int) (h_alias_ticket_ring : ((ticket_ring = 632) ∨ (ticket_ring = 668))) (h_alias_target_ring : ((target_ring = 632) ∨ (target_ring = 668))) : (let result := (ring_claim_ticket_matches ticket_ring target_ring ticket_pos cursor); (result = (((ticket_ring == target_ring) && (ticket_pos == cursor)) && (decide (cursor < RING_CURSOR_MAX))))) := by
   first | rfl | (dsimp only [ring_claim_ticket_matches]; rfl)
 
+def ring_claim_ticket_matches_branded (ticket_ring : Int) (target_ring : Int) (ticket_pos : Int) (cursor : Int) (ticket_epoch : Int) (ring_epoch : Int) : Bool :=
+  ((((ring_claim_ticket_matches ticket_ring target_ring ticket_pos cursor) && (ticket_epoch == ring_epoch)) && (decide (ring_epoch ≥ 1))) && (decide (ring_epoch ≤ RING_EPOCH_MAX)))
+
+-- Taut Obligation: ring_claim_ticket_matches_branded::ensures_0 [ensures] sha256=54754b8bc84f0ce0
+theorem taut_obl_ring_claim_ticket_matches_branded_ensures_0 (ticket_ring : Int) (target_ring : Int) (ticket_pos : Int) (cursor : Int) (ticket_epoch : Int) (ring_epoch : Int) (h_alias_ticket_ring : ((ticket_ring = 632) ∨ (ticket_ring = 668))) (h_alias_target_ring : ((target_ring = 632) ∨ (target_ring = 668))) : (let result := (ring_claim_ticket_matches_branded ticket_ring target_ring ticket_pos cursor ticket_epoch ring_epoch); (result = ((((ring_claim_ticket_matches ticket_ring target_ring ticket_pos cursor) && (ticket_epoch == ring_epoch)) && (decide (ring_epoch ≥ 1))) && (decide (ring_epoch ≤ RING_EPOCH_MAX))))) := by
+  first | rfl | (dsimp only [ring_claim_ticket_matches_branded]; rfl)
+
 def ring_publish_err_is_terminal (err : KernelErr) : Bool :=
   ((err != KernelErr.Ok) && (err != KernelErr.WouldBlock))
 
@@ -1624,9 +1744,13 @@ def SharedRingArena_from_arena (arena : Int) : Int :=
 def SharedRingArena_arena (self : Int) : Int :=
   self
 
--- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim_ticket`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
+-- Loop-invariant VC for `SharedRingArena_mpsc_claim_raw` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
--- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim_raw`: unsupported statement `local `var`` in single-inout body (verified by Taut L0/L1)
+
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim_ticket`: multiple `inout` parameters (2) outside single-inout scope (verified by Taut L0/L1)
+
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_claim`: multiple `inout` parameters (2) outside single-inout scope (verified by Taut L0/L1)
 
 -- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_mpsc_try_publish`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
@@ -1839,11 +1963,11 @@ theorem taut_obl_PhysAddr_fits_canonical_ensures_0 (self : Int) : (let result :=
   first | rfl | (dsimp only [PhysAddr_fits_canonical]; rfl)
 
 def PhysAddr_to_ppn (self : Int) : Int :=
-  (tautBand (tautUshr self PAGE_SHIFT) ARCH_PPN_MAX)
+  (tautBand (tautUshr32 self PAGE_SHIFT) ARCH_PPN_MAX)
 
--- Taut Obligation: PhysAddr_to_ppn::ensures_0 [ensures] sha256=ef006af5d58817d9
+-- Taut Obligation: PhysAddr_to_ppn::ensures_0 [ensures] sha256=8476bc5914004642
 def taut_obl_prop_PhysAddr_to_ppn_ensures_0 : Prop :=
-  ∀ (self : Int), (let result := (PhysAddr_to_ppn self); (result = (tautBand (tautUshr self PAGE_SHIFT) ARCH_PPN_MAX)))
+  ∀ (self : Int), (let result := (PhysAddr_to_ppn self); (result = (tautBand (tautUshr32 self PAGE_SHIFT) ARCH_PPN_MAX)))
 
 -- Implicit return refinement `PhysAddr_to_ppn::ret_refinement` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)
 
@@ -1906,9 +2030,9 @@ def Ppn_to_phys (self : Int) : Int :=
 def taut_obl_prop_Ppn_to_phys_ensures_0 : Prop :=
   ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautBand result PAGE_MASK) = 0))
 
--- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=2b0ffefadd1bd441
+-- Taut Obligation: Ppn_to_phys::ensures_1 [ensures] sha256=6ece159ab3b2bd10
 def taut_obl_prop_Ppn_to_phys_ensures_1 : Prop :=
-  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautUshr result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
+  ∀ (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 4294967295)) ∧ (self ≤ ARCH_PPN_MAX))), (let result := (Ppn_to_phys self); ((tautUshr32 result PAGE_SHIFT) = (tautBand self ARCH_PPN_MAX)))
 
 def Ppn_fits_mcu32 (self : Int) : Bool :=
   (decide (self ≤ ARCH_MCU32_PPN_MAX))
@@ -2769,6 +2893,9 @@ def RingSlot_try_from (v : Int) : (Option Int) :=
 
 def RingTicket_try_from (v : Int) : (Option Int) :=
   (if (v < 9223372036854775776) then (Option.some v) else Option.none)
+
+def RingEpoch_try_from (v : Int) : (Option Int) :=
+  (if ((v ≥ 1) ∧ (v ≤ 9223372036854775806)) then (Option.some v) else Option.none)
 
 def IrqNum_try_from (v : Int) : (Option Int) :=
   (if (v < 256) then (Option.some v) else Option.none)

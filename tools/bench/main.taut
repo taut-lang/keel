@@ -125,20 +125,22 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
     while i < iters {
         let v = i.as(UInt64)
         var pos UInt64 = core.RING_CLAIM_NONE
-        let ticket = rings.mpsc_claim_ticket(core.RING_SQ_OFF, pos)
+        var ep_raw UInt64 = core.RING_EPOCH_NONE
+        let ticket = rings.mpsc_claim_ticket(core.RING_SQ_OFF, pos, ep_raw)
         if pos >= core.RING_CURSOR_MAX {
             ticket.release_empty()
             unsafe { free(raw_ptr) }
             return Err(f"bench_ring_mpsc_linear unexpected full at iter {i}")
         }
         let tk = core.RingTicket.from(pos)
+        let ep = core.RingEpoch.from(ep_raw)
         var perr = core.KernelErr.WouldBlock
-        let w = ticket.write_and_publish(rings, core.RING_SQ_OFF, tk, v, v ^ 0x5A5Au64, 4, perr)
+        let w = ticket.write_and_publish(rings, core.RING_SQ_OFF, tk, ep, v, v ^ 0x5A5Au64, 4, perr)
         if perr != core.KernelErr.Ok {
             if core.ring_publish_err_is_terminal(perr) {
                 w.finish_aborted()
             } else {
-                discard rings.cancel_and_reset_written(core.RING_SQ_OFF, w)
+                discard rings.cancel_and_reset_written(core.RING_SQ_OFF, w, ep)
             }
             unsafe { free(raw_ptr) }
             return Err(f"bench_ring_mpsc_linear publish failed at iter {i}")

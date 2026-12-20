@@ -6854,6 +6854,7 @@ def ringResCanReleaseEmpty (r : RingReservation) : Prop :=
 def ringWrittenStep (w : WrittenReservation) (err : KernelErr) : WrittenReservation :=
   { ring := w.ring,
     ticket := w.ticket,
+    epoch := w.epoch,
     published := decide (err = KernelErr.Ok),
     aborted := ring_publish_err_is_terminal err }
 
@@ -6874,21 +6875,92 @@ theorem keel_ring_publish_err_terminal_sound (err : KernelErr) :
       err ≠ KernelErr.Ok ∧ err ≠ KernelErr.WouldBlock) := by
   cases err <;> decide
 
+-- Pinned to `core/ring.taut::ring_next_epoch`:
+-- Proves ring close/reopen epoch transitions are strictly valid (`1 ≤ e' ≤ RING_EPOCH_MAX`)
+-- and NEVER collide with the immediately preceding epoch (`ring_next_epoch e ≠ e`),
+-- guaranteeing every reset immediately invalidates all pre-reset branded tickets!
+theorem keel_ring_next_epoch_distinct (epoch : Int) :
+    1 ≤ ring_next_epoch epoch ∧
+    ring_next_epoch epoch ≤ RING_EPOCH_MAX ∧
+    ring_next_epoch epoch ≠ epoch ∧
+    ((epoch < 1 ∨ epoch ≥ RING_EPOCH_MAX) → ring_next_epoch epoch = 1) ∧
+    ((1 ≤ epoch ∧ epoch < RING_EPOCH_MAX) → ring_next_epoch epoch = epoch + 1) := by
+  dsimp only [ring_next_epoch, RING_EPOCH_MAX]
+  by_cases h : epoch < 1 ∨ epoch ≥ 9223372036854775806 <;> simp [h] <;> omega
+
+-- Pinned to `core/ring.taut::ring_classify_publish_snapshot_branded`:
+-- Proves epoch-branded MPSC publish snapshot classification:
+--   - Torn epoch read (`ep1 ≠ ep2`) -> `2` (retryable);
+--   - Stale/zero epoch (`ep1 = ep2 ∧ (ticket_epoch = 0 ∨ ep1 ≠ ticket_epoch)`) -> `3` (terminal `InvalidSlot`);
+--   - Matching live epoch -> exact delegation to `ring_classify_publish_snapshot`;
+--   - Commit (`= 0`) strictly requires untorn matching live epoch AND `tail = claimed_ticket`.
+theorem keel_ring_publish_branded_snapshot_sound
+    (head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch : Int) :
+    (ep1 ≠ ep2 →
+      ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch = 2) ∧
+    (ep1 = ep2 → (ticket_epoch = 0 ∨ ep1 ≠ ticket_epoch) →
+      ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch = 3) ∧
+    (ep1 = ep2 → ticket_epoch ≠ 0 → ep1 = ticket_epoch →
+      ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch =
+        ring_classify_publish_snapshot head tail claim head2 claimed_ticket) ∧
+    (ring_classify_publish_snapshot_branded head tail claim head2 ep1 ep2 claimed_ticket ticket_epoch = 0 →
+      ep1 = ep2 ∧ ticket_epoch ≠ 0 ∧ ep1 = ticket_epoch ∧
+      head2 = head ∧ tail = claimed_ticket ∧ claimed_ticket < RING_CURSOR_MAX) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro hne
+    dsimp only [ring_classify_publish_snapshot_branded]
+    rw [ite_eq_left hne]
+  · intro heq hbad
+    dsimp only [ring_classify_publish_snapshot_branded]
+    have hnot : ¬ (ep1 ≠ ep2) := fun h => h heq
+    rw [ite_eq_right hnot, ite_eq_left hbad]
+  · intro heq hnz hteq
+    dsimp only [ring_classify_publish_snapshot_branded]
+    have hnot1 : ¬ (ep1 ≠ ep2) := fun h => h heq
+    have hnot2 : ¬ (ticket_epoch = 0 ∨ ep1 ≠ ticket_epoch) := by
+      rintro (h0 | hne)
+      · exact hnz h0
+      · exact hne hteq
+    rw [ite_eq_right hnot1, ite_eq_right hnot2]
+  · intro h0
+    dsimp only [ring_classify_publish_snapshot_branded] at h0
+    by_cases h1 : ep1 ≠ ep2
+    · rw [ite_eq_left h1] at h0; omega
+    · rw [ite_eq_right h1] at h0
+      by_cases h2 : ticket_epoch = 0 ∨ ep1 ≠ ticket_epoch
+      · rw [ite_eq_left h2] at h0; omega
+      · rw [ite_eq_right h2] at h0
+        have heq12 : ep1 = ep2 := Classical.not_not.mp h1
+        have hnz : ticket_epoch ≠ 0 := fun hz => h2 (Or.inl hz)
+        have hteq : ep1 = ticket_epoch := Classical.not_not.mp (fun hne => h2 (Or.inr hne))
+        dsimp only [ring_classify_publish_snapshot] at h0
+        split at h0
+        · omega
+        · split at h0
+          · omega
+          · split at h0
+            · omega
+            · split at h0
+              · omega
+              · split at h0
+                · omega
+                · refine ⟨heq12, hnz, hteq, ?_, ?_, ?_⟩ <;> omega
+
 -- Anti-Forgery #1: A live claimed `RingReservation` (`ticket < RING_CURSOR_MAX`) can NEVER
 -- satisfy `RingReservation.release_empty`'s precondition (`self.ticket ≥ RING_CURSOR_MAX`),
 -- while an empty claim sentinel (`RING_CLAIM_NONE`) ALWAYS satisfies it.
-theorem keel_ring_r3_live_claim_forbids_release_empty (ring_off ticket : Int)
+theorem keel_ring_r3_live_claim_forbids_release_empty (ring_off ticket epoch : Int)
     (hlive : ticket < RING_CURSOR_MAX) :
-    ¬ ringResCanReleaseEmpty { ring := ring_off, ticket := ticket } ∧
-    ringResCanReleaseEmpty { ring := ring_off, ticket := RING_CLAIM_NONE } := by
+    ¬ ringResCanReleaseEmpty { ring := ring_off, ticket := ticket, epoch := epoch } ∧
+    ringResCanReleaseEmpty { ring := ring_off, ticket := RING_CLAIM_NONE, epoch := RING_EPOCH_NONE } := by
   dsimp only [ringResCanReleaseEmpty, RING_CURSOR_MAX, RING_CLAIM_NONE] at hlive ⊢
   omega
 
 -- Anti-Forgery #2: Immediately after `mpsc_write`, a fresh `WrittenReservation`
 -- (`published = false, aborted = false`) enables NEITHER `finish_published` NOR `finish_aborted`.
-theorem keel_ring_r3_initial_written_forbids_premature_discharge (ring_off ticket : Int) :
+theorem keel_ring_r3_initial_written_forbids_premature_discharge (ring_off ticket epoch : Int) :
     let w0 : WrittenReservation :=
-      { ring := ring_off, ticket := ticket, published := false, aborted := false }
+      { ring := ring_off, ticket := ticket, epoch := epoch, published := false, aborted := false }
     ¬ ringWrittenCanFinishPublished w0 ∧
     ¬ ringWrittenCanFinishAborted w0 := by
   dsimp only [ringWrittenCanFinishPublished, ringWrittenCanFinishAborted]
@@ -6899,7 +6971,7 @@ theorem keel_ring_r3_initial_written_forbids_premature_discharge (ring_off ticke
 --   (2) `finish_published` is enabled IFF `err = KernelErr.Ok`;
 --   (3) On `KernelErr.WouldBlock`, NEITHER `finish_published` NOR `finish_aborted` is enabled
 --       (caller is statically forced to retry or hand to `mpsc_publish_retry`);
---   (4) `(ring, ticket)` binding is preserved across every transition.
+--   (4) `(ring, ticket, epoch)` binding is preserved across every transition.
 theorem keel_ring_r3_written_step_trichotomy (w : WrittenReservation) (err : KernelErr) :
     let w' := ringWrittenStep w err
     ¬ (ringWrittenCanFinishPublished w' ∧ ringWrittenCanFinishAborted w') ∧
@@ -6908,7 +6980,8 @@ theorem keel_ring_r3_written_step_trichotomy (w : WrittenReservation) (err : Ker
     (err = KernelErr.WouldBlock →
       ¬ ringWrittenCanFinishPublished w' ∧ ¬ ringWrittenCanFinishAborted w') ∧
     w'.ring = w.ring ∧
-    w'.ticket = w.ticket := by
+    w'.ticket = w.ticket ∧
+    w'.epoch = w.epoch := by
   dsimp only [ringWrittenStep, ringWrittenCanFinishPublished, ringWrittenCanFinishAborted,
     ring_publish_err_is_terminal]
   cases err <;> simp
@@ -6920,12 +6993,12 @@ theorem keel_ring_r3_written_step_trichotomy (w : WrittenReservation) (err : Ker
 --   (2) Whenever `st.tail ≠ ticket`, `ringMpscPublishStep` returns `WouldBlock`, leaves concrete
 --       memory & `st.active` completely unchanged, and locks BOTH `finish_published` & `finish_aborted`.
 theorem keel_ring_r3_written_transition_refines_mpsc (st : RingMpscState)
-    (ring_off : Int) (pid : Nat) (ticket : Int) (v : Int × Int)
+    (ring_off : Int) (pid : Nat) (ticket epoch : Int) (v : Int × Int)
     (hinv : RingMpscInv st)
     (hmem : { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st.active) :
     let (st', valOpt, err) := ringMpscPublishStep st pid ticket st.head st.tail st.claim st.head
     let w0 : WrittenReservation :=
-      { ring := ring_off, ticket := ticket, published := false, aborted := false }
+      { ring := ring_off, ticket := ticket, epoch := epoch, published := false, aborted := false }
     let w' := ringWrittenStep w0 err
     (ringWrittenCanFinishPublished w' ↔ st.tail = ticket) ∧
     (st.tail = ticket →
@@ -6948,7 +7021,7 @@ theorem keel_ring_r3_written_transition_refines_mpsc (st : RingMpscState)
       rw [hp] at hpub
       dsimp only at hpub ⊢
       have htri := keel_ring_r3_written_step_trichotomy
-        { ring := ring_off, ticket := ticket, published := false, aborted := false } err
+        { ring := ring_off, ticket := ticket, epoch := epoch, published := false, aborted := false } err
       dsimp only at htri
       refine ⟨htri.2.1.trans hpub.1, ?_, ?_⟩
       · intro heq
@@ -7531,6 +7604,7 @@ structure ConcreteClaimTicket where
 --   `head`:       32-bit wrap-safe consumer cursor (`0..=0xFFFFFFFF`)
 --   `tail`:       32-bit wrap-safe published cursor (`0..=0xFFFFFFFF`)
 --   `claim_tail`: 32-bit wrap-safe MPSC CAS claim cursor (`0..=0xFFFFFFFF`)
+--   `epoch`:      monotonic non-zero ring lifecycle epoch (`1..=RING_EPOCH_MAX`), stored in header word 2
 --   `mem`:        16-slot physical payload array (`Fin 16 → Nat`)
 --   `tickets`:    per-producer in-flight `@linear RingClaimTicket` reservations in `[tail .. claim_tail)`
 structure ConcreteRingMem where
@@ -7538,6 +7612,7 @@ structure ConcreteRingMem where
   head       : Int
   tail       : Int
   claim_tail : Int
+  epoch      : Int
   mem        : Fin 16 → Nat
   tickets    : List ConcreteClaimTicket
 
@@ -7550,10 +7625,11 @@ def absRing (c : ConcreteRingMem) : List Nat :=
 -- Concrete `SharedRingArena` invariant:
 --   1. Valid ring base (`RING_SQ_OFF` or `RING_CQ_OFF`) and 32-bit cursor bounds `0..=RING_POS_MAX`;
 --   2. Committed count + uncommitted claimed count `≤ 16` with wrap-consistent `claim_tail`;
---   3. Every in-flight `RingClaimTicket` is sealed (`issued = true`), bound to `c.ring_base`,
+--   3. Every in-flight `RingClaimTicket` is sealed (`issued = true`), bound to `(c.ring_base, c.epoch)`,
 --      and positioned in the uncommitted window `[tail .. claim_tail)` (mod `2^32`);
 --   4. Pairwise-distinct positions across all in-flight tickets and bijective coverage of `[tail .. claim_tail)`;
---   5. Every `.written v` ticket faithfully matches concrete `c.mem (ringSlotFin t.ticket.pos)`.
+--   5. Every `.written v` ticket faithfully matches concrete `c.mem (ringSlotFin t.ticket.pos)`;
+--   6. Valid lifecycle epoch `1 ≤ c.epoch ≤ RING_EPOCH_MAX` matching all in-flight tickets.
 def ConcreteRingInv (c : ConcreteRingMem) : Prop :=
   (c.ring_base = RING_SQ_OFF ∨ c.ring_base = RING_CQ_OFF) ∧
   0 ≤ c.head ∧ c.head ≤ RING_POS_MAX ∧
@@ -7571,7 +7647,9 @@ def ConcreteRingInv (c : ConcreteRingMem) : Prop :=
   (∀ k : Int, 0 ≤ k → k < ring_count_raw c.tail c.claim_tail →
     ∃ t ∈ c.tickets, t.ticket.pos = ringPosAt c.tail k) ∧
   (∀ t ∈ c.tickets, ∀ v, t.phase = ConcreteTicketPhase.written v →
-    c.mem (ringSlotFin t.ticket.pos) = v)
+    c.mem (ringSlotFin t.ticket.pos) = v) ∧
+  1 ≤ c.epoch ∧ c.epoch ≤ RING_EPOCH_MAX ∧
+  (∀ t ∈ c.tickets, t.ticket.epoch = c.epoch)
 
 -- 24.3 Concrete Operations, Transitions (Driven by Live Exported Production Helpers) & Abstract `RingModel`
 
@@ -7580,8 +7658,8 @@ inductive ConcreteRingOp where
   | spscPop
   | mpscCasClaim (pid : Nat) (snapHead snapTail snapClaim snapHead2 : Int)
   | mpscCasRetry (pid : Nat)
-  | mpscWrite (pid : Nat) (target_ring pos : Int) (v : Nat)
-  | mpscPublish (pid : Nat) (target_ring pos : Int)
+  | mpscWrite (pid : Nat) (target_ring pos ticket_epoch : Int) (v : Nat)
+  | mpscPublish (pid : Nat) (target_ring pos ticket_epoch : Int)
   | mpscPop
 
 inductive RingModelOp where
@@ -7607,40 +7685,44 @@ def ringModelRun (q : List Nat) : List RingModelOp → List Nat × List (Option 
       let (qF, outs) := ringModelRun q1 rest
       (qF, out1 :: outs)
 
-def concreteHasClaimed (pid : Nat) (target_ring pos : Int) : List ConcreteClaimTicket → Bool
+def concreteHasClaimed (pid : Nat) (target_ring pos ticket_epoch : Int) :
+    List ConcreteClaimTicket → Bool
   | [] => false
   | t :: ts =>
       if t.pid == pid && t.ticket.issued &&
-         ring_claim_ticket_matches t.ticket.ring_base target_ring t.ticket.pos pos &&
+         ring_claim_ticket_matches_branded t.ticket.ring_base target_ring t.ticket.pos pos
+           t.ticket.epoch ticket_epoch &&
          t.phase == ConcreteTicketPhase.claimed then
         true
       else
-        concreteHasClaimed pid target_ring pos ts
+        concreteHasClaimed pid target_ring pos ticket_epoch ts
 
-def concreteMarkWritten (pid : Nat) (target_ring pos : Int) (v : Nat) :
+def concreteMarkWritten (pid : Nat) (target_ring pos ticket_epoch : Int) (v : Nat) :
     List ConcreteClaimTicket → List ConcreteClaimTicket
   | [] => []
   | t :: ts =>
       if t.pid == pid && t.ticket.issued &&
-         ring_claim_ticket_matches t.ticket.ring_base target_ring t.ticket.pos pos &&
+         ring_claim_ticket_matches_branded t.ticket.ring_base target_ring t.ticket.pos pos
+           t.ticket.epoch ticket_epoch &&
          t.phase == ConcreteTicketPhase.claimed then
         { t with phase := ConcreteTicketPhase.written v } :: ts
       else
-        t :: concreteMarkWritten pid target_ring pos v ts
+        t :: concreteMarkWritten pid target_ring pos ticket_epoch v ts
 
-def concreteFindWritten (pid : Nat) (target_ring pos : Int) :
+def concreteFindWritten (pid : Nat) (target_ring pos ticket_epoch : Int) :
     List ConcreteClaimTicket → Option Nat
   | [] => none
   | t :: ts =>
       match t.phase with
       | ConcreteTicketPhase.written v =>
           if t.pid == pid && t.ticket.issued &&
-             ring_claim_ticket_matches t.ticket.ring_base target_ring t.ticket.pos pos then
+             ring_claim_ticket_matches_branded t.ticket.ring_base target_ring t.ticket.pos pos
+               t.ticket.epoch ticket_epoch then
             some v
           else
-            concreteFindWritten pid target_ring pos ts
+            concreteFindWritten pid target_ring pos ticket_epoch ts
       | ConcreteTicketPhase.claimed =>
-          concreteFindWritten pid target_ring pos ts
+          concreteFindWritten pid target_ring pos ticket_epoch ts
 
 def concreteRemoveTicketPos (pos : Int) : List ConcreteClaimTicket → List ConcreteClaimTicket
   | [] => []
@@ -7658,6 +7740,7 @@ def concreteSpscPush (c : ConcreteRingMem) (v : Nat) : ConcreteRingMem × Kernel
          head := c.head,
          tail := next_t,
          claim_tail := next_t,
+         epoch := c.epoch,
          mem := concreteMemWrite c.mem (ringSlotFin c.tail) v,
          tickets := [] }, KernelErr.Ok)
     else
@@ -7674,6 +7757,7 @@ def concretePop (c : ConcreteRingMem) : ConcreteRingMem × Option Nat × KernelE
        head := ring_next_pos c.head,
        tail := c.tail,
        claim_tail := c.claim_tail,
+       epoch := c.epoch,
        mem := c.mem,
        tickets := c.tickets }, some v, KernelErr.Ok)
   else
@@ -7685,60 +7769,71 @@ def concreteMpscCasRetry (c : ConcreteRingMem) (_pid : Nat) :
   (c, none)
 
 -- Concrete MPSC CAS Claim: guarded by production `ring_claim_snapshot_classify` and
--- `ring_mpsc_can_claim`, issuing a sealed `RingClaimTicket` bound to `(c.ring_base, c.claim_tail)`
+-- `ring_mpsc_can_claim`, issuing a sealed `RingClaimTicket` bound to `(c.ring_base, c.claim_tail, c.epoch)`
 -- and advancing `claim_tail := ring_next_pos c.claim_tail`.
 def concreteMpscCasClaim (c : ConcreteRingMem) (pid : Nat)
     (snapHead snapTail snapClaim snapHead2 : Int) :
     ConcreteRingMem × Option RingClaimTicket :=
   let cls := ring_claim_snapshot_classify snapHead snapTail snapClaim snapHead2
   if cls = 0 ∧ ring_mpsc_can_claim c.head c.tail c.claim_tail = true ∧ snapClaim = c.claim_tail then
-    let tk : RingClaimTicket := { ring_base := c.ring_base, pos := c.claim_tail, issued := true }
+    let tk : RingClaimTicket :=
+      { ring_base := c.ring_base, pos := c.claim_tail, epoch := c.epoch, issued := true }
     ({ ring_base := c.ring_base,
        head := c.head,
        tail := c.tail,
        claim_tail := ring_next_pos c.claim_tail,
+       epoch := c.epoch,
        mem := c.mem,
        tickets := { pid := pid, ticket := tk, phase := ConcreteTicketPhase.claimed } :: c.tickets },
      some tk)
   else
     (c, none)
 
--- Concrete MPSC Payload Write: guarded by production `ring_claim_ticket_matches`, writes `v`
--- strictly to `mem[ringSlotFin pos]` and transitions the ticket to `.written v`.
-def concreteMpscWrite (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (v : Nat) :
+-- Concrete MPSC Payload Write: guarded by `target_ring = c.ring_base`, `ticket_epoch = c.epoch`,
+-- and production `ring_claim_ticket_matches_branded`, writes `v` strictly to `mem[ringSlotFin pos]`
+-- and transitions the ticket to `.written v` (stale-epoch writes are silent no-ops protecting reopened slots!).
+def concreteMpscWrite (c : ConcreteRingMem) (pid : Nat) (target_ring pos ticket_epoch : Int) (v : Nat) :
     ConcreteRingMem :=
-  if target_ring = c.ring_base ∧ concreteHasClaimed pid target_ring pos c.tickets = true then
+  if target_ring = c.ring_base ∧ ticket_epoch = c.epoch ∧
+     concreteHasClaimed pid target_ring pos ticket_epoch c.tickets = true then
     { ring_base := c.ring_base,
       head := c.head,
       tail := c.tail,
       claim_tail := c.claim_tail,
+      epoch := c.epoch,
       mem := concreteMemWrite c.mem (ringSlotFin pos) v,
-      tickets := concreteMarkWritten pid target_ring pos v c.tickets }
+      tickets := concreteMarkWritten pid target_ring pos ticket_epoch v c.tickets }
   else
     c
 
--- Concrete MPSC Ordered Publish: requires matching `target_ring = c.ring_base`, matching written
--- ticket in `c.tickets`, and ordered cursor `pos = c.tail`; consumes ticket and advances
--- `tail := ring_next_pos c.tail`.
-def concreteMpscPublish (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) :
+-- Concrete MPSC Ordered Publish (aligned 100% with production `SharedRingArena.mpsc_publish_step_raw`):
+--   - Wrong ring (`target_ring ≠ c.ring_base`) -> terminal `KernelErr.PermDenied`
+--   - Stale epoch (`ticket_epoch ≠ c.epoch`)   -> terminal `KernelErr.InvalidSlot`
+--   - Absent / post-reset / unwritten ticket (`concreteFindWritten = none`) -> terminal `KernelErr.InvalidSlot`
+--   - Live written ticket out-of-order (`pos ≠ c.tail` or full) -> retryable `KernelErr.WouldBlock`
+--   - Live written ticket at `pos = c.tail ∧ ring_can_push` -> `KernelErr.Ok` (ticket consumed, `tail` advanced).
+def concreteMpscPublish (c : ConcreteRingMem) (pid : Nat) (target_ring pos ticket_epoch : Int) :
     ConcreteRingMem × Option Nat × KernelErr :=
   if target_ring ≠ c.ring_base then
     (c, none, KernelErr.PermDenied)
+  else if ticket_epoch ≠ c.epoch then
+    (c, none, KernelErr.InvalidSlot)
   else
-    match concreteFindWritten pid target_ring pos c.tickets with
+    match concreteFindWritten pid target_ring pos ticket_epoch c.tickets with
     | some v =>
         if pos = c.tail ∧ ring_can_push c.head c.tail = true then
           ({ ring_base := c.ring_base,
              head := c.head,
              tail := ring_next_pos c.tail,
              claim_tail := c.claim_tail,
+             epoch := c.epoch,
              mem := c.mem,
              tickets := concreteRemoveTicketPos pos c.tickets },
            some v, KernelErr.Ok)
         else
           (c, none, KernelErr.WouldBlock)
     | none =>
-        (c, none, KernelErr.WouldBlock)
+        (c, none, KernelErr.InvalidSlot)
 
 -- Unified single-step concrete transition returning `(c', linearized RingModel ops, observations)`.
 def concreteRingStep (c : ConcreteRingMem) (op : ConcreteRingOp) :
@@ -7759,10 +7854,10 @@ def concreteRingStep (c : ConcreteRingMem) (op : ConcreteRingOp) :
   | ConcreteRingOp.mpscCasRetry pid =>
       let (c', _) := concreteMpscCasRetry c pid
       (c', [], [])
-  | ConcreteRingOp.mpscWrite pid tr pos v =>
-      (concreteMpscWrite c pid tr pos v, [], [])
-  | ConcreteRingOp.mpscPublish pid tr pos =>
-      let (c', valOpt, err) := concreteMpscPublish c pid tr pos
+  | ConcreteRingOp.mpscWrite pid tr pos ep v =>
+      (concreteMpscWrite c pid tr pos ep v, [], [])
+  | ConcreteRingOp.mpscPublish pid tr pos ep =>
+      let (c', valOpt, err) := concreteMpscPublish c pid tr pos ep
       match valOpt, err with
       | some v, KernelErr.Ok => (c', [RingModelOp.push v], [(none, KernelErr.Ok)])
       | _, _ => (c', [], [])
@@ -7799,7 +7894,7 @@ private theorem ringModelRun_append (q : List Nat) (ops1 ops2 : List RingModelOp
 
 private theorem concrete_inv_tail_eq (c : ConcreteRingMem) (hinv : ConcreteRingInv c) :
     c.tail = ringPosAt c.head (ring_count_raw c.head c.tail) := by
-  rcases hinv with ⟨_, hh0, hhm, ht0, htm, _, _, hval, _, _, _, _, _, _, _⟩
+  rcases hinv with ⟨_, hh0, hhm, ht0, htm, _, _, hval, _, _, _, _, _, _, _, _, _, _⟩
   have hvb := (keel_ring_state_valid_sound c.head c.tail).mp hval
   exact keel_ring_tail_eq_head_add_count c.head c.tail hh0 hhm ht0 htm hvb.2.2
 
@@ -7814,35 +7909,41 @@ private theorem concrete_inv_window_to_head (c : ConcreteRingMem) (hinv : Concre
         congrArg (fun x => ringPosAt x j) (concrete_inv_tail_eq c hinv)
     _ = ringPosAt c.head (ring_count_raw c.head c.tail + j) := ringPosAt_add _ _ _
 
-private theorem concrete_hasClaimed_mem {pid : Nat} {tr pos : Int} {ts : List ConcreteClaimTicket}
-    (h : concreteHasClaimed pid tr pos ts = true) :
+private theorem concrete_hasClaimed_mem {pid : Nat} {tr pos ep : Int} {ts : List ConcreteClaimTicket}
+    (h : concreteHasClaimed pid tr pos ep ts = true) :
     ∃ t ∈ ts, t.pid = pid ∧ t.ticket.issued = true ∧
-      t.ticket.ring_base = tr ∧ t.ticket.pos = pos ∧ t.phase = ConcreteTicketPhase.claimed := by
+      t.ticket.ring_base = tr ∧ t.ticket.pos = pos ∧ t.ticket.epoch = ep ∧
+      t.phase = ConcreteTicketPhase.claimed := by
   induction ts with
   | nil => simp [concreteHasClaimed] at h
   | cons t rest ih =>
       dsimp only [concreteHasClaimed] at h
       by_cases hm :
           (t.pid == pid && t.ticket.issued &&
-           ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos &&
+           ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+             t.ticket.epoch ep &&
            t.phase == ConcreteTicketPhase.claimed) = true
-      · simp only [Bool.and_eq_true, beq_iff_eq, ring_claim_ticket_matches, decide_eq_true_eq] at hm
-        exact ⟨t, List.Mem.head _, hm.1.1.1, hm.1.1.2, hm.1.2.1.1, hm.1.2.1.2, hm.2⟩
+      · simp only [Bool.and_eq_true, beq_iff_eq, ring_claim_ticket_matches_branded,
+          ring_claim_ticket_matches, decide_eq_true_eq] at hm
+        exact ⟨t, List.Mem.head _, hm.1.1.1, hm.1.1.2, hm.1.2.1.1.1.1.1, hm.1.2.1.1.1.1.2,
+               hm.1.2.1.1.2, hm.2⟩
       · have hmf :
             (t.pid == pid && t.ticket.issued &&
-             ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos &&
+             ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+               t.ticket.epoch ep &&
              t.phase == ConcreteTicketPhase.claimed) = false := by
           cases hc :
             (t.pid == pid && t.ticket.issued &&
-             ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos &&
+             ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+               t.ticket.epoch ep &&
              t.phase == ConcreteTicketPhase.claimed) <;> simp_all
         simp only [hmf, Bool.false_eq_true, ite_false] at h
         rcases ih h with ⟨t', hmem, rest_p⟩
         exact ⟨t', List.Mem.tail _ hmem, rest_p⟩
 
-private theorem concrete_markWritten_pos_map (pid : Nat) (tr pos : Int) (v : Nat)
+private theorem concrete_markWritten_pos_map (pid : Nat) (tr pos ep : Int) (v : Nat)
     (ts : List ConcreteClaimTicket) :
-    (concreteMarkWritten pid tr pos v ts).map (fun t => t.ticket.pos) =
+    (concreteMarkWritten pid tr pos ep v ts).map (fun t => t.ticket.pos) =
     ts.map (fun t => t.ticket.pos) := by
   induction ts with
   | nil => rfl
@@ -7852,12 +7953,12 @@ private theorem concrete_markWritten_pos_map (pid : Nat) (tr pos : Int) (v : Nat
       · rfl
       · simp only [List.map_cons, ih]
 
-private theorem concrete_markWritten_mem_imp {pid : Nat} {tr pos : Int} {v : Nat}
+private theorem concrete_markWritten_mem_imp {pid : Nat} {tr pos ep : Int} {v : Nat}
     {ts : List ConcreteClaimTicket} {t' : ConcreteClaimTicket}
-    (h : t' ∈ concreteMarkWritten pid tr pos v ts) :
+    (h : t' ∈ concreteMarkWritten pid tr pos ep v ts) :
     t' ∈ ts ∨
       (∃ t0 ∈ ts, t0.pid = pid ∧ t0.ticket.issued = true ∧
-        t0.ticket.ring_base = tr ∧ t0.ticket.pos = pos ∧
+        t0.ticket.ring_base = tr ∧ t0.ticket.pos = pos ∧ t0.ticket.epoch = ep ∧
         t0.phase = ConcreteTicketPhase.claimed ∧
         t' = { t0 with phase := ConcreteTicketPhase.written v }) := by
   induction ts with
@@ -7866,22 +7967,27 @@ private theorem concrete_markWritten_mem_imp {pid : Nat} {tr pos : Int} {v : Nat
       dsimp only [concreteMarkWritten] at h
       by_cases hm :
           (t.pid == pid && t.ticket.issued &&
-           ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos &&
+           ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+             t.ticket.epoch ep &&
            t.phase == ConcreteTicketPhase.claimed) = true
       · simp only [hm, ite_true] at h
-        simp only [Bool.and_eq_true, beq_iff_eq, ring_claim_ticket_matches, decide_eq_true_eq] at hm
+        simp only [Bool.and_eq_true, beq_iff_eq, ring_claim_ticket_matches_branded,
+          ring_claim_ticket_matches, decide_eq_true_eq] at hm
         cases h with
         | head _ =>
             right
-            exact ⟨t, List.Mem.head _, hm.1.1.1, hm.1.1.2, hm.1.2.1.1, hm.1.2.1.2, hm.2, rfl⟩
+            exact ⟨t, List.Mem.head _, hm.1.1.1, hm.1.1.2, hm.1.2.1.1.1.1.1, hm.1.2.1.1.1.1.2,
+                   hm.1.2.1.1.2, hm.2, rfl⟩
         | tail _ htl => left; exact List.Mem.tail _ htl
       · have hmf :
             (t.pid == pid && t.ticket.issued &&
-             ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos &&
+             ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+               t.ticket.epoch ep &&
              t.phase == ConcreteTicketPhase.claimed) = false := by
           cases hc :
             (t.pid == pid && t.ticket.issued &&
-             ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos &&
+             ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+               t.ticket.epoch ep &&
              t.phase == ConcreteTicketPhase.claimed) <;> simp_all
         simp only [hmf, Bool.false_eq_true, ite_false] at h
         cases h with
@@ -7908,30 +8014,30 @@ private theorem concrete_pairwise_pos_iff (ts : List ConcreteClaimTicket) :
         intro t2 ht2
         exact h1 t2.ticket.pos ⟨t2, ht2, rfl⟩
 
-private theorem concrete_markWritten_pairwise (pid : Nat) (tr pos : Int) (v : Nat)
+private theorem concrete_markWritten_pairwise (pid : Nat) (tr pos ep : Int) (v : Nat)
     (ts : List ConcreteClaimTicket)
     (hpw : ts.Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos)) :
-    (concreteMarkWritten pid tr pos v ts).Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos) := by
+    (concreteMarkWritten pid tr pos ep v ts).Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos) := by
   rw [concrete_pairwise_pos_iff] at hpw ⊢
   rw [concrete_markWritten_pos_map]
   exact hpw
 
-private theorem concrete_markWritten_preserves_pos_mem (pid : Nat) (tr pos : Int) (v : Nat)
+private theorem concrete_markWritten_preserves_pos_mem (pid : Nat) (tr pos ep : Int) (v : Nat)
     (ts : List ConcreteClaimTicket) (p : Int) :
     (∃ t ∈ ts, t.ticket.pos = p) →
-    (∃ t ∈ concreteMarkWritten pid tr pos v ts, t.ticket.pos = p) := by
+    (∃ t ∈ concreteMarkWritten pid tr pos ep v ts, t.ticket.pos = p) := by
   intro ⟨t, hmem, htp⟩
-  have hm : p ∈ (concreteMarkWritten pid tr pos v ts).map (fun x => x.ticket.pos) := by
+  have hm : p ∈ (concreteMarkWritten pid tr pos ep v ts).map (fun x => x.ticket.pos) := by
     rw [concrete_markWritten_pos_map]
     exact List.mem_map.mpr ⟨t, hmem, htp⟩
   rcases List.mem_map.mp hm with ⟨t', ht', ht'p⟩
   exact ⟨t', ht', ht'p⟩
 
-private theorem concrete_findWritten_some_mem {pid : Nat} {tr pos : Int} {v : Nat}
+private theorem concrete_findWritten_some_mem {pid : Nat} {tr pos ep : Int} {v : Nat}
     {ts : List ConcreteClaimTicket}
-    (h : concreteFindWritten pid tr pos ts = some v) :
+    (h : concreteFindWritten pid tr pos ep ts = some v) :
     ∃ t ∈ ts, t.pid = pid ∧ t.ticket.issued = true ∧
-      t.ticket.ring_base = tr ∧ t.ticket.pos = pos ∧
+      t.ticket.ring_base = tr ∧ t.ticket.pos = pos ∧ t.ticket.epoch = ep ∧
       t.phase = ConcreteTicketPhase.written v := by
   induction ts with
   | nil => simp [concreteFindWritten] at h
@@ -7947,18 +8053,23 @@ private theorem concrete_findWritten_some_mem {pid : Nat} {tr pos : Int} {v : Na
           dsimp only at h
           by_cases hm :
               (t.pid == pid && t.ticket.issued &&
-               ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos) = true
+               ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+                 t.ticket.epoch ep) = true
           · simp only [hm, ite_true] at h
             have hv : v0 = v := Option.some.inj h
             subst hv
-            simp only [Bool.and_eq_true, beq_iff_eq, ring_claim_ticket_matches, decide_eq_true_eq] at hm
-            exact ⟨t, List.Mem.head _, hm.1.1, hm.1.2, hm.2.1.1, hm.2.1.2, hph⟩
+            simp only [Bool.and_eq_true, beq_iff_eq, ring_claim_ticket_matches_branded,
+              ring_claim_ticket_matches, decide_eq_true_eq] at hm
+            exact ⟨t, List.Mem.head _, hm.1.1, hm.1.2, hm.2.1.1.1.1.1, hm.2.1.1.1.1.2,
+                   hm.2.1.1.2, hph⟩
           · have hmf :
                 (t.pid == pid && t.ticket.issued &&
-                 ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos) = false := by
+                 ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+                   t.ticket.epoch ep) = false := by
               cases hc :
                 (t.pid == pid && t.ticket.issued &&
-                 ring_claim_ticket_matches t.ticket.ring_base tr t.ticket.pos pos) <;> simp_all
+                 ring_claim_ticket_matches_branded t.ticket.ring_base tr t.ticket.pos pos
+                   t.ticket.epoch ep) <;> simp_all
             simp only [hmf, Bool.false_eq_true, ite_false] at h
             rcases ih h with ⟨t', hm', hp'⟩
             exact ⟨t', List.Mem.tail _ hm', hp'⟩
@@ -7969,8 +8080,10 @@ private theorem concrete_findWritten_of_mem_pairwise
     (hpw : ts.Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos))
     (hiss : t0.ticket.issued = true)
     (hpos_lt : t0.ticket.pos < RING_CURSOR_MAX)
+    (hep1 : 1 ≤ t0.ticket.epoch)
+    (hepm : t0.ticket.epoch ≤ RING_EPOCH_MAX)
     (hph : t0.phase = ConcreteTicketPhase.written v) :
-    concreteFindWritten t0.pid t0.ticket.ring_base t0.ticket.pos ts = some v := by
+    concreteFindWritten t0.pid t0.ticket.ring_base t0.ticket.pos t0.ticket.epoch ts = some v := by
   induction ts with
   | nil => cases hmem
   | cons t rest ih =>
@@ -7980,10 +8093,11 @@ private theorem concrete_findWritten_of_mem_pairwise
           dsimp only [concreteFindWritten]
           rw [hph]
           dsimp only
-          have hmatch : ring_claim_ticket_matches t0.ticket.ring_base t0.ticket.ring_base t0.ticket.pos t0.ticket.pos = true := by
-            dsimp only [ring_claim_ticket_matches]
+          have hmatch : ring_claim_ticket_matches_branded t0.ticket.ring_base t0.ticket.ring_base
+              t0.ticket.pos t0.ticket.pos t0.ticket.epoch t0.ticket.epoch = true := by
+            dsimp only [ring_claim_ticket_matches_branded, ring_claim_ticket_matches]
             simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-            exact ⟨⟨trivial, trivial⟩, hpos_lt⟩
+            exact ⟨⟨⟨⟨⟨trivial, trivial⟩, hpos_lt⟩, trivial⟩, hep1⟩, hepm⟩
           simp [hiss, hmatch]
       | tail _ htl =>
           have hne : t.ticket.pos ≠ t0.ticket.pos := hpw.1 t0 htl
@@ -7992,8 +8106,9 @@ private theorem concrete_findWritten_of_mem_pairwise
           | claimed => exact ih htl hpw.2
           | written v1 =>
               dsimp only
-              have hmf : ring_claim_ticket_matches t.ticket.ring_base t0.ticket.ring_base t.ticket.pos t0.ticket.pos = false := by
-                dsimp only [ring_claim_ticket_matches]
+              have hmf : ring_claim_ticket_matches_branded t.ticket.ring_base t0.ticket.ring_base
+                  t.ticket.pos t0.ticket.pos t.ticket.epoch t0.ticket.epoch = false := by
+                dsimp only [ring_claim_ticket_matches_branded, ring_claim_ticket_matches]
                 have hpf : (t.ticket.pos == t0.ticket.pos) = false := beq_false_of_ne hne
                 simp [hpf]
               simp only [hmf, Bool.and_false, Bool.false_eq_true, ite_false]
@@ -8105,27 +8220,31 @@ theorem keel_concrete_ring_slot_disjoint (c : ConcreteRingMem) (hinv : ConcreteR
       (by omega) (by omega) (by omega) (by omega) (by omega)
 
 -- Theorem 2 (Init Refinement):
--- Initializing `ConcreteRingMem` at any valid 32-bit cursor `base ∈ [0, 0xFFFFFFFF]` and ring base
--- (`RING_SQ_OFF` or `RING_CQ_OFF`) establishes `ConcreteRingInv` and refines the empty FIFO `[]`.
-theorem keel_concrete_ring_init_refines (ring_base base : Int) (mem0 : Fin 16 → Nat)
+-- Initializing `ConcreteRingMem` at any valid 32-bit cursor `base ∈ [0, 0xFFFFFFFF]`, ring base
+-- (`RING_SQ_OFF` or `RING_CQ_OFF`), and valid epoch (`1 ≤ epoch ≤ RING_EPOCH_MAX`) establishes
+-- `ConcreteRingInv` and refines the empty FIFO `[]`.
+theorem keel_concrete_ring_init_refines (ring_base base epoch : Int) (mem0 : Fin 16 → Nat)
     (hrb : ring_base = RING_SQ_OFF ∨ ring_base = RING_CQ_OFF)
-    (hlo : 0 ≤ base) (hhi : base ≤ RING_POS_MAX) :
+    (hlo : 0 ≤ base) (hhi : base ≤ RING_POS_MAX)
+    (hep1 : 1 ≤ epoch) (hepm : epoch ≤ RING_EPOCH_MAX) :
     let c0 : ConcreteRingMem :=
       { ring_base := ring_base, head := base, tail := base, claim_tail := base,
-        mem := mem0, tickets := [] }
+        epoch := epoch, mem := mem0, tickets := [] }
     ConcreteRingInv c0 ∧ absRing c0 = [] := by
   have hcnt : ring_count_raw base base = 0 := by
     have h0 := ring_count_raw_ringPosAt base 0 hlo hhi (by omega) (by omega)
     rw [ringPosAt_zero base hlo hhi] at h0
     exact h0
   dsimp only [ConcreteRingInv, absRing]
-  refine ⟨⟨hrb, hlo, hhi, hlo, hhi, hlo, hhi, ?_, ?_, ?_, ?_, ?_, List.Pairwise.nil, ?_, ?_⟩, ?_⟩
+  refine ⟨⟨hrb, hlo, hhi, hlo, hhi, hlo, hhi, ?_, ?_, ?_, ?_, ?_, List.Pairwise.nil, ?_, ?_,
+           hep1, hepm, ?_⟩, ?_⟩
   · exact (keel_ring_state_valid_sound base base).mpr ⟨hhi, hhi, by omega⟩
   · omega
   · omega
   · rw [hcnt]; simpa using (ringPosAt_zero base hlo hhi).symm
   · intro t ht; cases ht
   · intro k hk0 hklt; omega
+  · intro t ht; cases ht
   · intro t ht; cases ht
   · rw [hcnt]; simp
 
@@ -8144,7 +8263,8 @@ theorem keel_concrete_ring_spsc_push_refines (c : ConcreteRingMem) (v : Nat)
       err = KernelErr.Ok ∧ absRing c' = absRing c ++ [v]) ∧
     (ring_count_raw c.head c.tail = 16 →
       err = KernelErr.RingFull ∧ c' = c) := by
-  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr⟩
+  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr,
+                    hep1, hepm, hte⟩
   have hvb := (keel_ring_state_valid_sound c.head c.tail).mp hval
   have hcn0 := ring_count_raw_nonneg c.head c.tail hh0 ht0
   have htc0 : ring_count_raw c.tail c.claim_tail = 0 := by
@@ -8181,7 +8301,7 @@ theorem keel_concrete_ring_spsc_push_refines (c : ConcreteRingMem) (v : Nat)
     have habs' :
         absRing
           { ring_base := c.ring_base, head := c.head, tail := ring_next_pos c.tail,
-            claim_tail := ring_next_pos c.tail,
+            claim_tail := ring_next_pos c.tail, epoch := c.epoch,
             mem := concreteMemWrite c.mem (ringSlotFin c.tail) v, tickets := [] } =
         absRing c ++ [v] := by
       dsimp only [absRing]
@@ -8207,7 +8327,7 @@ theorem keel_concrete_ring_spsc_push_refines (c : ConcreteRingMem) (v : Nat)
     refine ⟨?_, habs', trivial, fun _ => ⟨trivial, habs'⟩, fun h16 => by omega⟩
     dsimp only [ConcreteRingInv]
     refine ⟨hrb, hh0, hhm, hnext.1, hnext.2.1, hnext.1, hnext.2.1, ?_, ?_, ?_, ?_, ?_,
-            List.Pairwise.nil, ?_, ?_⟩
+            List.Pairwise.nil, ?_, ?_, hep1, hepm, ?_⟩
     · exact (keel_ring_state_valid_sound c.head (ring_next_pos c.tail)).mpr ⟨hhm, hnext.2.1, by omega⟩
     · omega
     · omega
@@ -8215,12 +8335,14 @@ theorem keel_concrete_ring_spsc_push_refines (c : ConcreteRingMem) (v : Nat)
     · intro t ht; cases ht
     · intro k hk0 hklt; omega
     · intro t ht; cases ht
+    · intro t ht; cases ht
   · have heq16 : ring_count_raw c.head c.tail = 16 := by omega
     have hnotlt_nat : ¬ ((ring_count_raw c.head c.tail).toNat < 16) := by omega
     have hnotpush : ring_can_push c.head c.tail = false :=
       keel_ring_full_rejects_push c.head c.tail heq16
     simp only [hnotpush, hnotlt_nat, Bool.false_eq_true, ite_false]
-    refine ⟨⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr⟩,
+    refine ⟨⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr,
+             hep1, hepm, hte⟩,
             trivial, trivial, fun h => by omega, fun _ => ⟨trivial, trivial⟩⟩
 
 -- Theorem 4 (Concrete SPSC/MPSC Pop Refinement):
@@ -8237,7 +8359,8 @@ theorem keel_concrete_ring_spsc_pop_refines (c : ConcreteRingMem) (hinv : Concre
     (∀ v, valOpt = some v → err = KernelErr.Ok ∧ absRing c = v :: absRing c') ∧
     (ring_count_raw c.head c.tail = 0 → err = KernelErr.RingEmpty ∧ c' = c) := by
   have hinv_copy := hinv
-  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr⟩
+  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr,
+                    hep1, hepm, hte⟩
   have hvb := (keel_ring_state_valid_sound c.head c.tail).mp hval
   have hcn0 := ring_count_raw_nonneg c.head c.tail hh0 ht0
   dsimp only [concretePop, ringModelStep]
@@ -8253,7 +8376,7 @@ theorem keel_concrete_ring_spsc_pop_refines (c : ConcreteRingMem) (hinv : Concre
       ring_next_pos_eq_ringPosAt c.head hh0 hhm
     let c' : ConcreteRingMem :=
       { ring_base := c.ring_base, head := ring_next_pos c.head, tail := c.tail,
-        claim_tail := c.claim_tail, mem := c.mem, tickets := c.tickets }
+        claim_tail := c.claim_tail, epoch := c.epoch, mem := c.mem, tickets := c.tickets }
     have habs_cons : absRing c = c.mem (ringSlotFin c.head) :: absRing c' := by
       dsimp only [absRing, c']
       rw [hcnt']
@@ -8271,7 +8394,8 @@ theorem keel_concrete_ring_spsc_pop_refines (c : ConcreteRingMem) (hinv : Concre
     dsimp only
     have hinv' : ConcreteRingInv c' := by
       dsimp only [ConcreteRingInv, c']
-      refine ⟨hrb, hnext.1, hnext.2.1, ht0, htm, hc0, hcm, ?_, htc16, by omega, ?_, htks, hpw, hcov, hwr⟩
+      refine ⟨hrb, hnext.1, hnext.2.1, ht0, htm, hc0, hcm, ?_, htc16, by omega, ?_, htks, hpw, hcov, hwr,
+              hep1, hepm, hte⟩
       · exact (keel_ring_state_valid_sound (ring_next_pos c.head) c.tail).mpr ⟨hnext.2.1, htm, by omega⟩
       · calc c.claim_tail
             = ringPosAt c.head (ring_count_raw c.head c.tail + ring_count_raw c.tail c.claim_tail) := hceq
@@ -8299,7 +8423,7 @@ theorem keel_concrete_ring_mpsc_cas_retry_unchanged (c : ConcreteRingMem) (pid :
 
 -- Theorem 6 (MPSC CAS Claim Refinement & Disjointness):
 -- Successful CAS claim (guarded by production `ring_claim_snapshot_classify` + `ring_mpsc_can_claim`)
--- mints a unique sealed `RingClaimTicket` at `pos = c.claim_tail` bound to `c.ring_base`,
+-- mints a unique sealed `RingClaimTicket` at `pos = c.claim_tail` bound to `(c.ring_base, c.epoch)`,
 -- advances `claim_tail := ring_next_pos c.claim_tail`, preserves `ConcreteRingInv`, keeps
 -- `absRing c' = absRing c`, and guarantees `ringSlotFin tk.pos` is disjoint from ALL committed
 -- slots `[head .. tail)` and ALL prior in-flight tickets!
@@ -8313,13 +8437,15 @@ theorem keel_concrete_ring_mpsc_cas_claim_refines (c : ConcreteRingMem) (pid : N
       tk.issued = true ∧
       tk.ring_base = c.ring_base ∧
       tk.pos = c.claim_tail ∧
+      tk.epoch = c.epoch ∧
       c'.claim_tail = ring_next_pos c.claim_tail ∧
       (∀ k : Int, 0 ≤ k → k < ring_count_raw c.head c.tail →
         ringSlotFin tk.pos ≠ ringSlotFin (ringPosAt c.head k)) ∧
       (∀ t ∈ c.tickets, t.ticket.pos ≠ tk.pos ∧ ringSlotFin t.ticket.pos ≠ ringSlotFin tk.pos)) ∧
     (tkOpt = none → c' = c) := by
   have hinv_copy := hinv
-  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr⟩
+  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr,
+                    hep1, hepm, hte⟩
   have hcn0 := ring_count_raw_nonneg c.head c.tail hh0 ht0
   have htc0 := ring_count_raw_nonneg c.tail c.claim_tail ht0 hc0
   dsimp only [concreteMpscCasClaim]
@@ -8362,7 +8488,8 @@ theorem keel_concrete_ring_mpsc_cas_claim_refines (c : ConcreteRingMem) (pid : N
             ringPosAt_add _ _ _
         _ = ringPosAt c.head (ring_count_raw c.head c.tail + ring_count_raw c.tail (ring_next_pos c.claim_tail)) := by
             rw [htc']; congr 1; omega
-    let newTk : RingClaimTicket := { ring_base := c.ring_base, pos := c.claim_tail, issued := true }
+    let newTk : RingClaimTicket :=
+      { ring_base := c.ring_base, pos := c.claim_tail, epoch := c.epoch, issued := true }
     let newEntry : ConcreteClaimTicket :=
       { pid := pid, ticket := newTk, phase := ConcreteTicketPhase.claimed }
     have hnot_in_old : ∀ t ∈ c.tickets, t.ticket.pos ≠ c.claim_tail := by
@@ -8374,11 +8501,11 @@ theorem keel_concrete_ring_mpsc_cas_claim_refines (c : ConcreteRingMem) (pid : N
       omega
     have hinv' : ConcreteRingInv
         { ring_base := c.ring_base, head := c.head, tail := c.tail,
-          claim_tail := ring_next_pos c.claim_tail, mem := c.mem,
+          claim_tail := ring_next_pos c.claim_tail, epoch := c.epoch, mem := c.mem,
           tickets := newEntry :: c.tickets } := by
       dsimp only [ConcreteRingInv]
       refine ⟨hrb, hh0, hhm, ht0, htm, hnext_c.1, hnext_c.2.1, hval, by omega, by omega,
-              hnext_ceq, ?_, ?_, ?_, ?_⟩
+              hnext_ceq, ?_, ?_, ?_, ?_, hep1, hepm, ?_⟩
       · intro t ht
         cases ht with
         | head _ =>
@@ -8400,12 +8527,16 @@ theorem keel_concrete_ring_mpsc_cas_claim_refines (c : ConcreteRingMem) (pid : N
         cases ht with
         | head _ => cases hv
         | tail _ htl => exact hwr t htl v hv
+      · intro t ht
+        cases ht with
+        | head _ => rfl
+        | tail _ htl => exact hte t htl
     dsimp only
     refine ⟨hinv', rfl, ?_, fun h => by cases h⟩
     intro tk htk
     have hteq : newTk = tk := Option.some.inj htk
     subst hteq
-    refine ⟨rfl, rfl, rfl, rfl, ?_, ?_⟩
+    refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
     · intro k hk0 hklt
       have hdis := (keel_concrete_ring_slot_disjoint _ hinv').1 newEntry (List.Mem.head _) k hk0 hklt
       exact hdis
@@ -8418,30 +8549,34 @@ theorem keel_concrete_ring_mpsc_cas_claim_refines (c : ConcreteRingMem) (pid : N
     exact ⟨hinv_copy, rfl, (fun _ h => by cases h), fun _ => rfl⟩
 
 -- Theorem 7 (MPSC Payload Write Non-Interference):
--- Writing payload `v` to `mem[ring_slot_raw ticket.pos]` modifies ONLY an uncommitted slot,
--- preserves `ConcreteRingInv`, and leaves `absRing c' = absRing c` bit-for-bit identical
--- (complete non-interference with any concurrent consumer)!
+-- Writing payload `v` to `mem[ring_slot_raw ticket.pos]` modifies ONLY an uncommitted slot
+-- in the current epoch (`ticket_epoch = c.epoch`), preserves `ConcreteRingInv`, and leaves
+-- `absRing c' = absRing c` bit-for-bit identical (and stale-epoch writes are pure no-ops!).
 theorem keel_concrete_ring_mpsc_write_noninterference (c : ConcreteRingMem)
-    (pid : Nat) (target_ring pos : Int) (v : Nat)
+    (pid : Nat) (target_ring pos ticket_epoch : Int) (v : Nat)
     (hinv : ConcreteRingInv c) :
-    let c' := concreteMpscWrite c pid target_ring pos v
+    let c' := concreteMpscWrite c pid target_ring pos ticket_epoch v
     ConcreteRingInv c' ∧
     c'.head = c.head ∧
     c'.tail = c.tail ∧
     c'.claim_tail = c.claim_tail ∧
+    c'.epoch = c.epoch ∧
     absRing c' = absRing c := by
   have hinv_copy := hinv
-  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr⟩
+  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr,
+                    hep1, hepm, hte⟩
   dsimp only [concreteMpscWrite]
-  by_cases hcond : target_ring = c.ring_base ∧ concreteHasClaimed pid target_ring pos c.tickets = true
+  by_cases hcond :
+      target_ring = c.ring_base ∧ ticket_epoch = c.epoch ∧
+      concreteHasClaimed pid target_ring pos ticket_epoch c.tickets = true
   · rw [ite_eq_left hcond]
-    rcases concrete_hasClaimed_mem hcond.2 with ⟨t0, ht0_mem, _, _, _, ht0_pos, ht0_cl⟩
+    rcases concrete_hasClaimed_mem hcond.2.2 with ⟨t0, ht0_mem, _, _, _, ht0_pos, _, ht0_cl⟩
     have hdisj := keel_concrete_ring_slot_disjoint c hinv_copy
     have habs' :
         absRing
           { ring_base := c.ring_base, head := c.head, tail := c.tail, claim_tail := c.claim_tail,
-            mem := concreteMemWrite c.mem (ringSlotFin pos) v,
-            tickets := concreteMarkWritten pid target_ring pos v c.tickets } = absRing c := by
+            epoch := c.epoch, mem := concreteMemWrite c.mem (ringSlotFin pos) v,
+            tickets := concreteMarkWritten pid target_ring pos ticket_epoch v c.tickets } = absRing c := by
       dsimp only [absRing]
       apply List.map_congr_left
       intro k hk
@@ -8454,21 +8589,22 @@ theorem keel_concrete_ring_mpsc_write_noninterference (c : ConcreteRingMem)
       rw [ite_eq_right hneq]
     have hinv' : ConcreteRingInv
         { ring_base := c.ring_base, head := c.head, tail := c.tail, claim_tail := c.claim_tail,
-          mem := concreteMemWrite c.mem (ringSlotFin pos) v,
-          tickets := concreteMarkWritten pid target_ring pos v c.tickets } := by
+          epoch := c.epoch, mem := concreteMemWrite c.mem (ringSlotFin pos) v,
+          tickets := concreteMarkWritten pid target_ring pos ticket_epoch v c.tickets } := by
       dsimp only [ConcreteRingInv]
-      refine ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, ?_, ?_, ?_, ?_⟩
+      refine ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, ?_, ?_, ?_, ?_,
+              hep1, hepm, ?_⟩
       · intro t ht
-        rcases concrete_markWritten_mem_imp ht with hm | ⟨tb, htb, _, _, _, _, _, rfl⟩
+        rcases concrete_markWritten_mem_imp ht with hm | ⟨tb, htb, _, _, _, _, _, _, rfl⟩
         · exact htks t hm
         · exact htks tb htb
-      · exact concrete_markWritten_pairwise pid target_ring pos v c.tickets hpw
+      · exact concrete_markWritten_pairwise pid target_ring pos ticket_epoch v c.tickets hpw
       · intro k hk0 hklt
-        exact concrete_markWritten_preserves_pos_mem pid target_ring pos v c.tickets
+        exact concrete_markWritten_preserves_pos_mem pid target_ring pos ticket_epoch v c.tickets
           (ringPosAt c.tail k) (hcov k hk0 hklt)
       · intro t ht v' hv'
         dsimp only [concreteMemWrite]
-        rcases concrete_markWritten_mem_imp ht with hm | ⟨tb, _, _, _, _, htb_pos, _, rfl⟩
+        rcases concrete_markWritten_mem_imp ht with hm | ⟨tb, _, _, _, _, htb_pos, _, _, rfl⟩
         · by_cases hpeq : t.ticket.pos = pos
           · exfalso
             have hph_eq := concrete_pairwise_same_pos_same_phase hpw hm ht0_mem (by rw [hpeq, ht0_pos])
@@ -8482,24 +8618,36 @@ theorem keel_concrete_ring_mpsc_write_noninterference (c : ConcreteRingMem)
         · dsimp only at hv' ⊢
           have hveq : v = v' := by injection hv'
           rw [htb_pos, ite_eq_left rfl, hveq]
-    exact ⟨hinv', rfl, rfl, rfl, habs'⟩
+      · intro t ht
+        rcases concrete_markWritten_mem_imp ht with hm | ⟨tb, htb, _, _, _, _, _, _, rfl⟩
+        · exact hte t hm
+        · exact hte tb htb
+    exact ⟨hinv', rfl, rfl, rfl, rfl, habs'⟩
   · rw [ite_eq_right hcond]
-    exact ⟨hinv_copy, rfl, rfl, rfl, rfl⟩
+    exact ⟨hinv_copy, rfl, rfl, rfl, rfl, rfl⟩
 
 -- Theorem 8 (MPSC Ordered Publish Refinement):
--- Ordered publish (when `ticket.pos = c.tail`, `target_ring = c.ring_base`, and payload written)
--- advances `tail := ring_next_pos c.tail`, consumes the ticket, preserves `ConcreteRingInv`,
--- and yields `absRing c' = absRing c ++ [v]`!
--- Mismatched ring fails with `PermDenied` (`c' = c`), and out-of-order `pos ≠ c.tail` fails with
--- `WouldBlock` (`c' = c`).
+-- Ordered publish (when `ticket.pos = c.tail`, `target_ring = c.ring_base`, `ticket_epoch = c.epoch`,
+-- and payload written) advances `tail := ring_next_pos c.tail`, consumes the ticket, preserves
+-- `ConcreteRingInv`, and yields `absRing c' = absRing c ++ [v]`!
+-- Mismatched ring fails with terminal `PermDenied` (`c' = c`), stale epoch OR absent/post-reset
+-- ticket fails with terminal `InvalidSlot` (`c' = c`), and out-of-order live written ticket
+-- (`pos ≠ c.tail`) fails with retryable `WouldBlock` (`c' = c`).
 theorem keel_concrete_ring_mpsc_publish_refines (c : ConcreteRingMem)
-    (pid : Nat) (target_ring pos : Int)
+    (pid : Nat) (target_ring pos ticket_epoch : Int)
     (hinv : ConcreteRingInv c) :
-    let (c', valOpt, err) := concreteMpscPublish c pid target_ring pos
+    let (c', valOpt, err) := concreteMpscPublish c pid target_ring pos ticket_epoch
     ConcreteRingInv c' ∧
     (target_ring ≠ c.ring_base → err = KernelErr.PermDenied ∧ c' = c ∧ absRing c' = absRing c) ∧
+    (target_ring = c.ring_base → ticket_epoch ≠ c.epoch →
+      err = KernelErr.InvalidSlot ∧ c' = c ∧ absRing c' = absRing c) ∧
+    (target_ring = c.ring_base → ticket_epoch = c.epoch →
+      concreteFindWritten pid target_ring pos ticket_epoch c.tickets = none →
+      err = KernelErr.InvalidSlot ∧ c' = c ∧ absRing c' = absRing c) ∧
     (∀ v, valOpt = some v →
       err = KernelErr.Ok ∧
+      target_ring = c.ring_base ∧
+      ticket_epoch = c.epoch ∧
       pos = c.tail ∧
       c'.tail = ring_next_pos c.tail ∧
       ring_count_raw c.head c.tail < 16 ∧
@@ -8507,134 +8655,164 @@ theorem keel_concrete_ring_mpsc_publish_refines (c : ConcreteRingMem)
       (∀ t ∈ c'.tickets, t.ticket.pos ≠ pos)) ∧
     (valOpt = none → c' = c ∧ absRing c' = absRing c) := by
   have hinv_copy := hinv
-  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr⟩
+  rcases hinv with ⟨hrb, hh0, hhm, ht0, htm, hc0, hcm, hval, htc16, hsum, hceq, htks, hpw, hcov, hwr,
+                    hep1, hepm, hte⟩
   have hvb := (keel_ring_state_valid_sound c.head c.tail).mp hval
   have hcn0 := ring_count_raw_nonneg c.head c.tail hh0 ht0
   have htc0 := ring_count_raw_nonneg c.tail c.claim_tail ht0 hc0
   dsimp only [concreteMpscPublish]
   by_cases hring_ne : target_ring ≠ c.ring_base
   · rw [ite_eq_left hring_ne]
-    exact ⟨hinv_copy, fun _ => ⟨rfl, rfl, rfl⟩, (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
+    exact ⟨hinv_copy, fun _ => ⟨rfl, rfl, rfl⟩,
+           fun heq _ => absurd heq hring_ne,
+           fun heq _ _ => absurd heq hring_ne,
+           (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
   · rw [ite_eq_right hring_ne]
-    cases hfw : concreteFindWritten pid target_ring pos c.tickets with
-    | none =>
-        dsimp only
-        exact ⟨hinv_copy, fun h => absurd h hring_ne, (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
-    | some v =>
-        dsimp only
-        rcases concrete_findWritten_some_mem hfw with ⟨t0, ht0_mem, _, _, _, ht0_pos, ht0_ph⟩
-        by_cases hpub : pos = c.tail ∧ ring_can_push c.head c.tail = true
-        · rw [ite_eq_left hpub]
-          rcases hpub with ⟨hpos_tail, hcan_push⟩
-          have hcnt_lt : ring_count_raw c.head c.tail < 16 := by
-            dsimp only [ring_can_push] at hcan_push
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at hcan_push
-            exact hcan_push.2
-          have htc_pos : 0 < ring_count_raw c.tail c.claim_tail := by
-            rcases (htks t0 ht0_mem).2.2 with ⟨j, hj0, hjlt, _⟩
-            omega
-          have hcan_tc_pop : ring_can_pop c.tail c.claim_tail = true := by
-            dsimp only [ring_can_pop]
-            simp only [Bool.and_eq_true, decide_eq_true_eq]
-            exact ⟨⟨⟨htm, hcm⟩, htc_pos⟩, htc16⟩
-          have hnext_t := keel_ring_next_pos_wrap c.tail ht0 htm
-          have hcnt' := keel_ring_count_wrap_conservation c.head c.tail hh0 ht0 hcan_push
-          have htc' := keel_ring_pop_wrap_conservation c.tail c.claim_tail ht0 hc0 hcan_tc_pop
-          have htail_pos : c.tail = ringPosAt c.head (ring_count_raw c.head c.tail) :=
-            keel_ring_tail_eq_head_add_count c.head c.tail hh0 hhm ht0 htm hvb.2.2
-          have hval_at_tail : c.mem (ringSlotFin c.tail) = v := by
-            have hv0 := hwr t0 ht0_mem v ht0_ph
-            rw [ht0_pos, hpos_tail] at hv0
-            exact hv0
-          have habs' :
-              absRing
+    have hring_eq : target_ring = c.ring_base := Classical.not_not.mp hring_ne
+    by_cases hep_ne : ticket_epoch ≠ c.epoch
+    · rw [ite_eq_left hep_ne]
+      exact ⟨hinv_copy, fun h => absurd h hring_ne,
+             fun _ _ => ⟨rfl, rfl, rfl⟩,
+             fun _ heq _ => absurd heq hep_ne,
+             (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
+    · rw [ite_eq_right hep_ne]
+      have hep_eq : ticket_epoch = c.epoch := Classical.not_not.mp hep_ne
+      cases hfw : concreteFindWritten pid target_ring pos ticket_epoch c.tickets with
+      | none =>
+          dsimp only
+          exact ⟨hinv_copy, fun h => absurd h hring_ne,
+                 fun _ h => absurd h hep_ne,
+                 fun _ _ _ => ⟨rfl, rfl, rfl⟩,
+                 (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
+      | some v =>
+          dsimp only
+          rcases concrete_findWritten_some_mem hfw with ⟨t0, ht0_mem, _, _, _, ht0_pos, _, ht0_ph⟩
+          by_cases hpub : pos = c.tail ∧ ring_can_push c.head c.tail = true
+          · rw [ite_eq_left hpub]
+            rcases hpub with ⟨hpos_tail, hcan_push⟩
+            have hcnt_lt : ring_count_raw c.head c.tail < 16 := by
+              dsimp only [ring_can_push] at hcan_push
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hcan_push
+              exact hcan_push.2
+            have htc_pos : 0 < ring_count_raw c.tail c.claim_tail := by
+              rcases (htks t0 ht0_mem).2.2 with ⟨j, hj0, hjlt, _⟩
+              omega
+            have hcan_tc_pop : ring_can_pop c.tail c.claim_tail = true := by
+              dsimp only [ring_can_pop]
+              simp only [Bool.and_eq_true, decide_eq_true_eq]
+              exact ⟨⟨⟨htm, hcm⟩, htc_pos⟩, htc16⟩
+            have hnext_t := keel_ring_next_pos_wrap c.tail ht0 htm
+            have hcnt' := keel_ring_count_wrap_conservation c.head c.tail hh0 ht0 hcan_push
+            have htc' := keel_ring_pop_wrap_conservation c.tail c.claim_tail ht0 hc0 hcan_tc_pop
+            have htail_pos : c.tail = ringPosAt c.head (ring_count_raw c.head c.tail) :=
+              keel_ring_tail_eq_head_add_count c.head c.tail hh0 hhm ht0 htm hvb.2.2
+            have hval_at_tail : c.mem (ringSlotFin c.tail) = v := by
+              have hv0 := hwr t0 ht0_mem v ht0_ph
+              rw [ht0_pos, hpos_tail] at hv0
+              exact hv0
+            have habs' :
+                absRing
+                  { ring_base := c.ring_base, head := c.head, tail := ring_next_pos c.tail,
+                    claim_tail := c.claim_tail, epoch := c.epoch, mem := c.mem,
+                    tickets := concreteRemoveTicketPos pos c.tickets } =
+                absRing c ++ [v] := by
+              dsimp only [absRing]
+              rw [hcnt']
+              have htonat : (ring_count_raw c.head c.tail + 1).toNat = (ring_count_raw c.head c.tail).toNat + 1 := by omega
+              rw [htonat, List.range_succ, List.map_append, List.map_singleton]
+              congr 1
+              have heq_pos : ringPosAt c.head ((ring_count_raw c.head c.tail).toNat : Int) = c.tail := by
+                calc ringPosAt c.head ((ring_count_raw c.head c.tail).toNat : Int)
+                    = ringPosAt c.head (ring_count_raw c.head c.tail) := by congr 1; omega
+                  _ = c.tail := htail_pos.symm
+              rw [heq_pos, hval_at_tail]
+            have hinv' : ConcreteRingInv
                 { ring_base := c.ring_base, head := c.head, tail := ring_next_pos c.tail,
-                  claim_tail := c.claim_tail, mem := c.mem,
-                  tickets := concreteRemoveTicketPos pos c.tickets } =
-              absRing c ++ [v] := by
-            dsimp only [absRing]
-            rw [hcnt']
-            have htonat : (ring_count_raw c.head c.tail + 1).toNat = (ring_count_raw c.head c.tail).toNat + 1 := by omega
-            rw [htonat, List.range_succ, List.map_append, List.map_singleton]
-            congr 1
-            have heq_pos : ringPosAt c.head ((ring_count_raw c.head c.tail).toNat : Int) = c.tail := by
-              calc ringPosAt c.head ((ring_count_raw c.head c.tail).toNat : Int)
-                  = ringPosAt c.head (ring_count_raw c.head c.tail) := by congr 1; omega
-                _ = c.tail := htail_pos.symm
-            rw [heq_pos, hval_at_tail]
-          have hinv' : ConcreteRingInv
-              { ring_base := c.ring_base, head := c.head, tail := ring_next_pos c.tail,
-                claim_tail := c.claim_tail, mem := c.mem,
-                tickets := concreteRemoveTicketPos pos c.tickets } := by
-            dsimp only [ConcreteRingInv]
-            refine ⟨hrb, hh0, hhm, hnext_t.1, hnext_t.2.1, hc0, hcm, ?_, by omega, by omega, ?_,
-                    ?_, concrete_removePos_pairwise hpw, ?_, ?_⟩
-            · exact (keel_ring_state_valid_sound c.head (ring_next_pos c.tail)).mpr
-                ⟨hhm, hnext_t.2.1, by omega⟩
-            · calc c.claim_tail
-                  = ringPosAt c.head (ring_count_raw c.head c.tail + ring_count_raw c.tail c.claim_tail) := hceq
-                _ = ringPosAt c.head (ring_count_raw c.head (ring_next_pos c.tail) + ring_count_raw (ring_next_pos c.tail) c.claim_tail) := by
-                    rw [hcnt', htc']; congr 1; omega
-            · intro t ht
-              have ⟨hm, hne⟩ := (concrete_removePos_mem_iff hpw t).mp ht
-              rcases htks t hm with ⟨hi, hb, ⟨j, hj0, hjlt, htp⟩⟩
-              have hjne0 : j ≠ 0 := by
-                intro hj0eq
-                subst hj0eq
-                rw [ringPosAt_zero c.tail ht0 htm] at htp
-                exact hne (by rw [htp, hpos_tail])
-              refine ⟨hi, hb, ⟨j - 1, by omega, by omega, ?_⟩⟩
-              rw [htp, ring_next_pos_eq_ringPosAt c.tail ht0 htm, ringPosAt_add]
-              congr 1; omega
-            · intro k hk0 hklt
-              rcases hcov (k + 1) (by omega) (by omega) with ⟨t, ht, htp⟩
-              have hne : t.ticket.pos ≠ pos := by
-                intro heq
-                rw [heq, hpos_tail] at htp
-                have htp' : ringPosAt c.tail 0 = ringPosAt c.tail (k + 1) := by
-                  calc ringPosAt c.tail 0 = c.tail := ringPosAt_zero c.tail ht0 htm
-                    _ = ringPosAt c.tail (k + 1) := htp
-                have h0eq := ringPosAt_window_inj c.tail 0 (k + 1)
-                  (by omega) (by omega) (by omega) (by omega) htp'
-                omega
-              refine ⟨t, (concrete_removePos_mem_iff hpw t).mpr ⟨ht, hne⟩, ?_⟩
-              rw [htp, ring_next_pos_eq_ringPosAt c.tail ht0 htm, ringPosAt_add]
-              congr 1; omega
-            · intro t ht v' hv'
-              exact hwr t ((concrete_removePos_mem_iff hpw t).mp ht).1 v' hv'
-          refine ⟨hinv', fun h => absurd h hring_ne, ?_, (fun h => by cases h)⟩
-          intro v' hv'
-          have hveq : v = v' := Option.some.inj hv'
-          subst hveq
-          refine ⟨rfl, hpos_tail, rfl, hcnt_lt, habs', ?_⟩
-          intro t ht
-          exact ((concrete_removePos_mem_iff hpw t).mp ht).2
-        · rw [ite_eq_right hpub]
-          exact ⟨hinv_copy, fun h => absurd h hring_ne, (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
+                  claim_tail := c.claim_tail, epoch := c.epoch, mem := c.mem,
+                  tickets := concreteRemoveTicketPos pos c.tickets } := by
+              dsimp only [ConcreteRingInv]
+              refine ⟨hrb, hh0, hhm, hnext_t.1, hnext_t.2.1, hc0, hcm, ?_, by omega, by omega, ?_,
+                      ?_, concrete_removePos_pairwise hpw, ?_, ?_, hep1, hepm, ?_⟩
+              · exact (keel_ring_state_valid_sound c.head (ring_next_pos c.tail)).mpr
+                  ⟨hhm, hnext_t.2.1, by omega⟩
+              · calc c.claim_tail
+                    = ringPosAt c.head (ring_count_raw c.head c.tail + ring_count_raw c.tail c.claim_tail) := hceq
+                  _ = ringPosAt c.head (ring_count_raw c.head (ring_next_pos c.tail) + ring_count_raw (ring_next_pos c.tail) c.claim_tail) := by
+                      rw [hcnt', htc']; congr 1; omega
+              · intro t ht
+                have ⟨hm, hne⟩ := (concrete_removePos_mem_iff hpw t).mp ht
+                rcases htks t hm with ⟨hi, hb, ⟨j, hj0, hjlt, htp⟩⟩
+                have hjne0 : j ≠ 0 := by
+                  intro hj0eq
+                  subst hj0eq
+                  rw [ringPosAt_zero c.tail ht0 htm] at htp
+                  exact hne (by rw [htp, hpos_tail])
+                refine ⟨hi, hb, ⟨j - 1, by omega, by omega, ?_⟩⟩
+                rw [htp, ring_next_pos_eq_ringPosAt c.tail ht0 htm, ringPosAt_add]
+                congr 1; omega
+              · intro k hk0 hklt
+                rcases hcov (k + 1) (by omega) (by omega) with ⟨t, ht, htp⟩
+                have hne : t.ticket.pos ≠ pos := by
+                  intro heq
+                  rw [heq, hpos_tail] at htp
+                  have htp' : ringPosAt c.tail 0 = ringPosAt c.tail (k + 1) := by
+                    calc ringPosAt c.tail 0 = c.tail := ringPosAt_zero c.tail ht0 htm
+                      _ = ringPosAt c.tail (k + 1) := htp
+                  have h0eq := ringPosAt_window_inj c.tail 0 (k + 1)
+                    (by omega) (by omega) (by omega) (by omega) htp'
+                  omega
+                refine ⟨t, (concrete_removePos_mem_iff hpw t).mpr ⟨ht, hne⟩, ?_⟩
+                rw [htp, ring_next_pos_eq_ringPosAt c.tail ht0 htm, ringPosAt_add]
+                congr 1; omega
+              · intro t ht v' hv'
+                exact hwr t ((concrete_removePos_mem_iff hpw t).mp ht).1 v' hv'
+              · intro t ht
+                exact hte t ((concrete_removePos_mem_iff hpw t).mp ht).1
+            refine ⟨hinv', fun h => absurd h hring_ne,
+                    fun _ h => absurd h hep_ne,
+                    (fun _ _ hnone => by cases hnone),
+                    ?_, (fun h => by cases h)⟩
+            intro v' hv'
+            have hveq : v = v' := Option.some.inj hv'
+            subst hveq
+            refine ⟨rfl, hring_eq, hep_eq, hpos_tail, rfl, hcnt_lt, habs', ?_⟩
+            intro t ht
+            exact ((concrete_removePos_mem_iff hpw t).mp ht).2
+          · rw [ite_eq_right hpub]
+            exact ⟨hinv_copy, fun h => absurd h hring_ne,
+                   fun _ h => absurd h hep_ne,
+                   (fun _ _ hnone => by cases hnone),
+                   (fun _ h => by cases h), fun _ => ⟨rfl, rfl⟩⟩
 
--- Theorem 9 (Pinned to `core/ring.taut::ring_claim_ticket_matches`):
--- Proves `@linear RingClaimTicket` ring-owner binding & anti-forgery soundness:
---   (1) Exact iff characterization of production `ring_claim_ticket_matches`;
+-- Theorem 9 (Pinned to `core/ring.taut::ring_claim_ticket_matches` & `ring_claim_ticket_matches_branded`):
+-- Proves `@linear RingClaimTicket` ring-owner AND lifecycle-epoch binding & anti-forgery soundness:
+--   (1) Exact iff characterizations of production `ring_claim_ticket_matches` and `ring_claim_ticket_matches_branded`;
 --   (2) `RING_SQ_OFF ≠ RING_CQ_OFF`, so an SQ ticket NEVER matches CQ (and vice versa);
---   (3) Live claimed tickets (`pos < RING_CURSOR_MAX`) can NEVER satisfy `release_empty`;
---   (4) Composing `concreteMpscWrite` + ordered `concreteMpscPublish` (the exact semantics of
+--   (3) Stale-epoch ticket (`te ≠ re`) NEVER satisfies `ring_claim_ticket_matches_branded`, even on the same ring & slot;
+--   (4) Live claimed tickets (`pos < RING_CURSOR_MAX`) can NEVER satisfy `release_empty`;
+--   (5) Composing `concreteMpscWrite` + ordered `concreteMpscPublish` (the exact semantics of
 --       `RingClaimTicket.write_and_publish`) consumes the ticket, preserves `ConcreteRingInv`,
 --       and refines `absRing c'' = absRing c ++ [v]`!
 theorem keel_concrete_ring_ticket_ring_binding_sound
     (c : ConcreteRingMem) (pid : Nat) (v : Nat)
     (hinv : ConcreteRingInv c)
     (ht_mem : { pid := pid,
-                ticket := { ring_base := c.ring_base, pos := c.tail, issued := true },
+                ticket := { ring_base := c.ring_base, pos := c.tail, epoch := c.epoch, issued := true },
                 phase := ConcreteTicketPhase.claimed } ∈ c.tickets) :
     (∀ tr1 tr2 p1 p2 : Int,
       ring_claim_ticket_matches tr1 tr2 p1 p2 = true ↔
         tr1 = tr2 ∧ p1 = p2 ∧ p2 < RING_CURSOR_MAX) ∧
+    (∀ tr1 tr2 p1 p2 te re : Int,
+      ring_claim_ticket_matches_branded tr1 tr2 p1 p2 te re = true ↔
+        tr1 = tr2 ∧ p1 = p2 ∧ p2 < RING_CURSOR_MAX ∧ te = re ∧ 1 ≤ re ∧ re ≤ RING_EPOCH_MAX) ∧
     (∀ p : Int,
       ring_claim_ticket_matches RING_SQ_OFF RING_CQ_OFF p p = false ∧
       ring_claim_ticket_matches RING_CQ_OFF RING_SQ_OFF p p = false) ∧
+    (∀ tr p te re : Int, te ≠ re →
+      ring_claim_ticket_matches_branded tr tr p p te re = false) ∧
     (c.tail < RING_CURSOR_MAX) ∧
-    (let c1 := concreteMpscWrite c pid c.ring_base c.tail v
-     let (c2, valOpt, err) := concreteMpscPublish c1 pid c.ring_base c.tail
+    (let c1 := concreteMpscWrite c pid c.ring_base c.tail c.epoch v
+     let (c2, valOpt, err) := concreteMpscPublish c1 pid c.ring_base c.tail c.epoch
      ConcreteRingInv c2 ∧
      err = KernelErr.Ok ∧
      valOpt = some v ∧
@@ -8646,57 +8824,75 @@ theorem keel_concrete_ring_ticket_ring_binding_sound
     dsimp only [ring_claim_ticket_matches]
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
     exact ⟨fun ⟨⟨h1, h2⟩, h3⟩ => ⟨h1, h2, h3⟩, fun ⟨h1, h2, h3⟩ => ⟨⟨h1, h2⟩, h3⟩⟩
+  have hbranded_iff : ∀ tr1 tr2 p1 p2 te re : Int,
+      ring_claim_ticket_matches_branded tr1 tr2 p1 p2 te re = true ↔
+        tr1 = tr2 ∧ p1 = p2 ∧ p2 < RING_CURSOR_MAX ∧ te = re ∧ 1 ≤ re ∧ re ≤ RING_EPOCH_MAX := by
+    intro tr1 tr2 p1 p2 te re
+    dsimp only [ring_claim_ticket_matches_branded, ring_claim_ticket_matches]
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+    exact ⟨fun ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ => ⟨h1, h2, h3, h4, h5, h6⟩,
+           fun ⟨h1, h2, h3, h4, h5, h6⟩ => ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩⟩
   have hcross : ∀ p : Int,
       ring_claim_ticket_matches RING_SQ_OFF RING_CQ_OFF p p = false ∧
       ring_claim_ticket_matches RING_CQ_OFF RING_SQ_OFF p p = false := by
     intro p
     dsimp only [ring_claim_ticket_matches, RING_SQ_OFF, RING_CQ_OFF]
     constructor <;> simp
+  have hstale_ep : ∀ tr p te re : Int, te ≠ re →
+      ring_claim_ticket_matches_branded tr tr p p te re = false := by
+    intro tr p te re hne
+    dsimp only [ring_claim_ticket_matches_branded]
+    have hbf : (te == re) = false := beq_false_of_ne hne
+    simp [hbf]
   have htail_lt_cur : c.tail < RING_CURSOR_MAX := by
     have htm := hinv.2.2.2.2.1
     dsimp only [RING_POS_MAX, RING_CURSOR_MAX] at htm ⊢
     omega
-  refine ⟨hmatch_iff, hcross, htail_lt_cur, ?_⟩
-  have hhas : concreteHasClaimed pid c.ring_base c.tail c.tickets = true := by
+  have hep1 : 1 ≤ c.epoch := hinv.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have hepm : c.epoch ≤ RING_EPOCH_MAX := hinv.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have hmt_branded :
+      ring_claim_ticket_matches_branded c.ring_base c.ring_base c.tail c.tail c.epoch c.epoch = true :=
+    (hbranded_iff c.ring_base c.ring_base c.tail c.tail c.epoch c.epoch).mpr
+      ⟨rfl, rfl, htail_lt_cur, rfl, hep1, hepm⟩
+  refine ⟨hmatch_iff, hbranded_iff, hcross, hstale_ep, htail_lt_cur, ?_⟩
+  have hhas : concreteHasClaimed pid c.ring_base c.tail c.epoch c.tickets = true := by
     have hgo : ∀ ts : List ConcreteClaimTicket,
         { pid := pid,
-          ticket := { ring_base := c.ring_base, pos := c.tail, issued := true },
+          ticket := { ring_base := c.ring_base, pos := c.tail, epoch := c.epoch, issued := true },
           phase := ConcreteTicketPhase.claimed } ∈ ts →
-        concreteHasClaimed pid c.ring_base c.tail ts = true := by
+        concreteHasClaimed pid c.ring_base c.tail c.epoch ts = true := by
       intro ts hm
       induction ts with
       | nil => cases hm
       | cons t rest ih =>
           dsimp only [concreteHasClaimed]
           cases hm with
-          | head _ =>
-              have hmt := (hmatch_iff c.ring_base c.ring_base c.tail c.tail).mpr ⟨rfl, rfl, htail_lt_cur⟩
-              simp [hmt]
+          | head _ => simp [hmt_branded]
           | tail _ htl =>
               split
               · rfl
               · exact ih htl
     exact hgo c.tickets ht_mem
-  have hw_step := keel_concrete_ring_mpsc_write_noninterference c pid c.ring_base c.tail v hinv
-  have hc1_inv : ConcreteRingInv (concreteMpscWrite c pid c.ring_base c.tail v) := hw_step.1
+  have hw_step := keel_concrete_ring_mpsc_write_noninterference c pid c.ring_base c.tail c.epoch v hinv
+  have hc1_inv : ConcreteRingInv (concreteMpscWrite c pid c.ring_base c.tail c.epoch v) := hw_step.1
   have hwritten_mem :
       { pid := pid,
-        ticket := { ring_base := c.ring_base, pos := c.tail, issued := true },
+        ticket := { ring_base := c.ring_base, pos := c.tail, epoch := c.epoch, issued := true },
         phase := ConcreteTicketPhase.written v } ∈
-      (concreteMpscWrite c pid c.ring_base c.tail v).tickets := by
+      (concreteMpscWrite c pid c.ring_base c.tail c.epoch v).tickets := by
     dsimp only [concreteMpscWrite]
-    rw [ite_eq_left ⟨rfl, hhas⟩]
+    rw [ite_eq_left ⟨rfl, rfl, hhas⟩]
     dsimp only
     have hpw := hinv.2.2.2.2.2.2.2.2.2.2.2.2.1
     have hgo : ∀ ts : List ConcreteClaimTicket,
         ts.Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos) →
         { pid := pid,
-          ticket := { ring_base := c.ring_base, pos := c.tail, issued := true },
+          ticket := { ring_base := c.ring_base, pos := c.tail, epoch := c.epoch, issued := true },
           phase := ConcreteTicketPhase.claimed } ∈ ts →
         { pid := pid,
-          ticket := { ring_base := c.ring_base, pos := c.tail, issued := true },
+          ticket := { ring_base := c.ring_base, pos := c.tail, epoch := c.epoch, issued := true },
           phase := ConcreteTicketPhase.written v } ∈
-        concreteMarkWritten pid c.ring_base c.tail v ts := by
+        concreteMarkWritten pid c.ring_base c.tail c.epoch v ts := by
       intro ts hpw_ts hm
       induction ts with
       | nil => cases hm
@@ -8704,22 +8900,21 @@ theorem keel_concrete_ring_ticket_ring_binding_sound
           rw [List.pairwise_cons] at hpw_ts
           dsimp only [concreteMarkWritten]
           cases hm with
-          | head _ =>
-              have hmt := (hmatch_iff c.ring_base c.ring_base c.tail c.tail).mpr ⟨rfl, rfl, htail_lt_cur⟩
-              simp [hmt]
+          | head _ => simp [hmt_branded]
           | tail _ htl =>
               have hne : t.ticket.pos ≠ c.tail := hpw_ts.1 _ htl
-              have hmf : ring_claim_ticket_matches t.ticket.ring_base c.ring_base t.ticket.pos c.tail = false := by
-                dsimp only [ring_claim_ticket_matches]
+              have hmf : ring_claim_ticket_matches_branded t.ticket.ring_base c.ring_base
+                  t.ticket.pos c.tail t.ticket.epoch c.epoch = false := by
+                dsimp only [ring_claim_ticket_matches_branded, ring_claim_ticket_matches]
                 have hpf : (t.ticket.pos == c.tail) = false := beq_false_of_ne hne
                 simp [hpf]
               simp only [hmf, Bool.and_false, Bool.false_and, Bool.false_eq_true, ite_false]
               exact List.Mem.tail _ (ih hpw_ts.2 htl)
     exact hgo c.tickets hpw ht_mem
-  have hfw : concreteFindWritten pid c.ring_base c.tail
-      (concreteMpscWrite c pid c.ring_base c.tail v).tickets = some v := by
+  have hfw : concreteFindWritten pid c.ring_base c.tail c.epoch
+      (concreteMpscWrite c pid c.ring_base c.tail c.epoch v).tickets = some v := by
     exact concrete_findWritten_of_mem_pairwise hwritten_mem
-      hc1_inv.2.2.2.2.2.2.2.2.2.2.2.2.1 rfl htail_lt_cur rfl
+      hc1_inv.2.2.2.2.2.2.2.2.2.2.2.2.1 rfl htail_lt_cur hep1 hepm rfl
   have hcan_push : ring_can_push c.head c.tail = true := by
     have hhm := hinv.2.2.1
     have htm := hinv.2.2.2.2.1
@@ -8731,26 +8926,30 @@ theorem keel_concrete_ring_ticket_ring_binding_sound
     simp only [Bool.and_eq_true, decide_eq_true_eq]
     exact ⟨⟨hhm, htm⟩, by omega⟩
   have hpub_step := keel_concrete_ring_mpsc_publish_refines
-    (concreteMpscWrite c pid c.ring_base c.tail v) pid c.ring_base c.tail hc1_inv
-  have hrb1 : (concreteMpscWrite c pid c.ring_base c.tail v).ring_base = c.ring_base := by
-    dsimp only [concreteMpscWrite]; rw [ite_eq_left ⟨rfl, hhas⟩]
-  have hval_some : (concreteMpscPublish (concreteMpscWrite c pid c.ring_base c.tail v) pid c.ring_base c.tail).2.1 = some v := by
+    (concreteMpscWrite c pid c.ring_base c.tail c.epoch v) pid c.ring_base c.tail c.epoch hc1_inv
+  have hrb1 : (concreteMpscWrite c pid c.ring_base c.tail c.epoch v).ring_base = c.ring_base := by
+    dsimp only [concreteMpscWrite]; rw [ite_eq_left ⟨rfl, rfl, hhas⟩]
+  have hval_some : (concreteMpscPublish (concreteMpscWrite c pid c.ring_base c.tail c.epoch v)
+      pid c.ring_base c.tail c.epoch).2.1 = some v := by
     dsimp only [concreteMpscPublish]
-    have hnotne : ¬ (c.ring_base ≠ (concreteMpscWrite c pid c.ring_base c.tail v).ring_base) :=
+    have hnotne : ¬ (c.ring_base ≠ (concreteMpscWrite c pid c.ring_base c.tail c.epoch v).ring_base) :=
       fun hne => hne hrb1.symm
-    rw [ite_eq_right hnotne, hfw]
+    have hnotne_ep : ¬ (c.epoch ≠ (concreteMpscWrite c pid c.ring_base c.tail c.epoch v).epoch) :=
+      fun hne => hne hw_step.2.2.2.2.1.symm
+    rw [ite_eq_right hnotne, ite_eq_right hnotne_ep, hfw]
     dsimp only
     rw [hw_step.2.1, hw_step.2.2.1, ite_eq_left ⟨rfl, hcan_push⟩]
-  cases hp : concreteMpscPublish (concreteMpscWrite c pid c.ring_base c.tail v) pid c.ring_base c.tail with
+  cases hp : concreteMpscPublish (concreteMpscWrite c pid c.ring_base c.tail c.epoch v)
+      pid c.ring_base c.tail c.epoch with
   | mk c2 res =>
     cases res with
     | mk valOpt err =>
       dsimp only
       rw [hp] at hpub_step hval_some ⊢
       dsimp only at hpub_step hval_some ⊢
-      have hok := hpub_step.2.2.1 v hval_some
+      have hok := hpub_step.2.2.2.2.1 v hval_some
       refine ⟨hpub_step.1, hok.1, hval_some, ?_⟩
-      rw [hok.2.2.2.2.1, hw_step.2.2.2.2]
+      rw [hok.2.2.2.2.2.2.1, hw_step.2.2.2.2.2]
 
 -- Theorem 10 (Unified Single-Step Concrete-to-Abstract Refinement):
 theorem keel_concrete_ring_step_refines (c : ConcreteRingMem) (op : ConcreteRingOp)
@@ -8815,14 +9014,14 @@ theorem keel_concrete_ring_step_refines (c : ConcreteRingMem) (op : ConcreteRing
   | mpscCasRetry pid =>
       dsimp only [concreteRingStep, ringModelRun]
       exact ⟨hinv, rfl, rfl⟩
-  | mpscWrite pid tr pos v =>
+  | mpscWrite pid tr pos ep v =>
       dsimp only [concreteRingStep, ringModelRun]
-      have hstep := keel_concrete_ring_mpsc_write_noninterference c pid tr pos v hinv
-      exact ⟨hstep.1, hstep.2.2.2.2, rfl⟩
-  | mpscPublish pid tr pos =>
+      have hstep := keel_concrete_ring_mpsc_write_noninterference c pid tr pos ep v hinv
+      exact ⟨hstep.1, hstep.2.2.2.2.2, rfl⟩
+  | mpscPublish pid tr pos ep =>
       dsimp only [concreteRingStep]
-      have hstep := keel_concrete_ring_mpsc_publish_refines c pid tr pos hinv
-      cases hp : concreteMpscPublish c pid tr pos with
+      have hstep := keel_concrete_ring_mpsc_publish_refines c pid tr pos ep hinv
+      cases hp : concreteMpscPublish c pid tr pos ep with
       | mk c1 pres =>
         cases pres with
         | mk valOpt err =>
@@ -8830,9 +9029,9 @@ theorem keel_concrete_ring_step_refines (c : ConcreteRingMem) (op : ConcreteRing
           cases valOpt with
           | none =>
               dsimp only [ringModelRun] at hstep ⊢
-              exact ⟨hstep.1, (hstep.2.2.2 rfl).2, rfl⟩
+              exact ⟨hstep.1, (hstep.2.2.2.2.2 rfl).2, rfl⟩
           | some v =>
-              have hok := hstep.2.2.1 v rfl
+              have hok := hstep.2.2.2.2.1 v rfl
               have herr : err = KernelErr.Ok := hok.1
               subst herr
               dsimp only [ringModelRun, ringModelStep]
@@ -8841,7 +9040,7 @@ theorem keel_concrete_ring_step_refines (c : ConcreteRingMem) (op : ConcreteRing
                 have hcn0 := ring_count_raw_nonneg c.head c.tail hinv.2.1 hinv.2.2.2.1
                 omega
               simp only [hlen_lt, ite_true]
-              exact ⟨hstep.1, hok.2.2.2.2.1, trivial⟩
+              exact ⟨hstep.1, hok.2.2.2.2.2.2.1, trivial⟩
   | mpscPop =>
       dsimp only [concreteRingStep]
       have hstep := keel_concrete_ring_spsc_pop_refines c hinv
@@ -8915,40 +9114,43 @@ def arenaWordWrite (kmem : Int → Int) (idx val : Int) : Int → Int :=
 def ArenaMemRefinesRing (kmem : Int → Int) (c : ConcreteRingMem) : Prop :=
   kmem (ring_hdr_word c.ring_base 0) = c.head ∧
   kmem (ring_hdr_word c.ring_base 1) = c.tail ∧
+  kmem (ring_hdr_word c.ring_base 2) = c.epoch ∧
   kmem (ring_hdr_word c.ring_base 3) = c.claim_tail ∧
   ∀ (i : Fin 16), kmem (ring_payload0_word c.ring_base (i.val : Int)) = (c.mem i : Int)
 
 -- Theorem 12 (Pinned to `core/ring.taut::ring_hdr_word`, `ring_payload0_word`, `ring_payload1_word`):
 -- Proves flat 1024-word `.bss` `KernelArena` updates on `c.ring_base ∈ {RING_SQ_OFF, RING_CQ_OFF}`:
 --   (1) Writing payload word 0 at `ring_payload0_word c.ring_base (ring_slot_raw pos)` refines
---       `concreteMemWrite c.mem (ringSlotFin pos) v` while keeping header words, sibling ring
+--       `concreteMemWrite c.mem (ringSlotFin pos) v` while keeping all 4 header words, sibling ring
 --       words, and all kernel tables `[0, 632)` / `[704, 1024)` bit-for-bit untouched;
---   (2) Advancing `head` (field 0), `tail` (field 1), or `claim_tail` (field 3) at
---       `ring_hdr_word c.ring_base f` updates ONLY that exact header cursor while keeping all 16
+--   (2) Advancing `head` (field 0), `tail` (field 1), `epoch` (field 2), or `claim_tail` (field 3)
+--       at `ring_hdr_word c.ring_base f` updates ONLY that exact header word while keeping all 16
 --       payload slots, the sibling ring, and all non-ring kernel arena words bit-for-bit untouched!
 theorem keel_concrete_ring_arena_projection_refines
     (kmem : Int → Int) (c : ConcreteRingMem)
-    (pos newHead newTail newClaim : Int) (v : Nat)
+    (pos newHead newTail newEpoch newClaim : Int) (v : Nat)
     (hinv : ConcreteRingInv c)
     (href : ArenaMemRefinesRing kmem c) :
     let kmem_p := arenaWordWrite kmem (ring_payload0_word c.ring_base (ring_slot_raw pos)) (v : Int)
     let kmem_h := arenaWordWrite kmem (ring_hdr_word c.ring_base 0) newHead
     let kmem_t := arenaWordWrite kmem (ring_hdr_word c.ring_base 1) newTail
+    let kmem_e := arenaWordWrite kmem (ring_hdr_word c.ring_base 2) newEpoch
     let kmem_c := arenaWordWrite kmem (ring_hdr_word c.ring_base 3) newClaim
     ArenaMemRefinesRing kmem_p { c with mem := concreteMemWrite c.mem (ringSlotFin pos) v } ∧
     ArenaMemRefinesRing kmem_h { c with head := newHead } ∧
     ArenaMemRefinesRing kmem_t { c with tail := newTail } ∧
+    ArenaMemRefinesRing kmem_e { c with epoch := newEpoch } ∧
     ArenaMemRefinesRing kmem_c { c with claim_tail := newClaim } ∧
     (∀ w : Int, (w < c.ring_base ∨ w ≥ c.ring_base + 36) →
-      kmem_p w = kmem w ∧ kmem_h w = kmem w ∧ kmem_t w = kmem w ∧ kmem_c w = kmem w) := by
+      kmem_p w = kmem w ∧ kmem_h w = kmem w ∧ kmem_t w = kmem w ∧ kmem_e w = kmem w ∧ kmem_c w = kmem w) := by
   have hrb := hinv.1
-  rcases href with ⟨hh, ht, hc, hmem⟩
+  rcases href with ⟨hh, ht, he, hc, hmem⟩
   have hslot_b := keel_ring_slot_in_bounds pos
   have hslot_val : ((ringSlotFin pos).val : Int) = ring_slot_raw pos := by
     dsimp only [ringSlotFin]; omega
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · -- Payload write projection
-    refine ⟨?_, ?_, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · dsimp only [arenaWordWrite]
       have hne := (keel_ring_arena_layout_disjoint c.ring_base c.ring_base 0 0
         (ring_slot_raw pos) 0 hrb hrb ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
@@ -8959,6 +9161,11 @@ theorem keel_concrete_ring_arena_projection_refines
         (ring_slot_raw pos) 0 hrb hrb ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
         hslot_b ⟨by omega, by omega⟩).2.2.2.2.2.2.1
       rw [ite_eq_right hne]; exact ht
+    · dsimp only [arenaWordWrite]
+      have hne := (keel_ring_arena_layout_disjoint c.ring_base c.ring_base 2 0
+        (ring_slot_raw pos) 0 hrb hrb ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
+        hslot_b ⟨by omega, by omega⟩).2.2.2.2.2.2.1
+      rw [ite_eq_right hne]; exact he
     · dsimp only [arenaWordWrite]
       have hne := (keel_ring_arena_layout_disjoint c.ring_base c.ring_base 3 0
         (ring_slot_raw pos) 0 hrb hrb ⟨by omega, by omega⟩ ⟨by omega, by omega⟩
@@ -8984,29 +9191,46 @@ theorem keel_concrete_ring_arena_projection_refines
         rw [ite_eq_right hne_w, ite_eq_right hi]
         exact hmem i
   · -- Head advance projection
-    refine ⟨by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_, ?_, ?_⟩
+    refine ⟨by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_, ?_, ?_, ?_⟩
     · dsimp only [arenaWordWrite, ring_hdr_word]
       rw [ite_eq_right (by omega)]; exact ht
+    · dsimp only [arenaWordWrite, ring_hdr_word]
+      rw [ite_eq_right (by omega)]; exact he
     · dsimp only [arenaWordWrite, ring_hdr_word]
       rw [ite_eq_right (by omega)]; exact hc
     · intro i
       dsimp only [arenaWordWrite, ring_hdr_word, ring_payload0_word]
       rw [ite_eq_right (by omega)]; exact hmem i
   · -- Tail advance projection
-    refine ⟨?_, by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_, ?_⟩
+    refine ⟨?_, by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_, ?_, ?_⟩
     · dsimp only [arenaWordWrite, ring_hdr_word]
       rw [ite_eq_right (by omega)]; exact hh
+    · dsimp only [arenaWordWrite, ring_hdr_word]
+      rw [ite_eq_right (by omega)]; exact he
+    · dsimp only [arenaWordWrite, ring_hdr_word]
+      rw [ite_eq_right (by omega)]; exact hc
+    · intro i
+      dsimp only [arenaWordWrite, ring_hdr_word, ring_payload0_word]
+      rw [ite_eq_right (by omega)]; exact hmem i
+  · -- Epoch advance projection
+    refine ⟨?_, ?_, by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_, ?_⟩
+    · dsimp only [arenaWordWrite, ring_hdr_word]
+      rw [ite_eq_right (by omega)]; exact hh
+    · dsimp only [arenaWordWrite, ring_hdr_word]
+      rw [ite_eq_right (by omega)]; exact ht
     · dsimp only [arenaWordWrite, ring_hdr_word]
       rw [ite_eq_right (by omega)]; exact hc
     · intro i
       dsimp only [arenaWordWrite, ring_hdr_word, ring_payload0_word]
       rw [ite_eq_right (by omega)]; exact hmem i
   · -- Claim-tail advance projection
-    refine ⟨?_, ?_, by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_⟩
+    refine ⟨?_, ?_, ?_, by dsimp only [arenaWordWrite]; rw [ite_eq_left rfl], ?_⟩
     · dsimp only [arenaWordWrite, ring_hdr_word]
       rw [ite_eq_right (by omega)]; exact hh
     · dsimp only [arenaWordWrite, ring_hdr_word]
       rw [ite_eq_right (by omega)]; exact ht
+    · dsimp only [arenaWordWrite, ring_hdr_word]
+      rw [ite_eq_right (by omega)]; exact he
     · intro i
       dsimp only [arenaWordWrite, ring_hdr_word, ring_payload0_word]
       rw [ite_eq_right (by omega)]; exact hmem i
@@ -9016,71 +9240,80 @@ theorem keel_concrete_ring_arena_projection_refines
     refine ⟨by rw [ite_eq_right (by omega)],
             by rw [ite_eq_right (by omega)],
             by rw [ite_eq_right (by omega)],
+            by rw [ite_eq_right (by omega)],
             by rw [ite_eq_right (by omega)]⟩
 
 -- ============================================================================
--- 24.7 Phase 4.3 C0: Bounded-Retry Universal Ticket Conservation,
---      Verifiable Ring-Reset Cancellation & 2-Producer OOO FIFO Recovery
+-- 24.7 Phase 4.3 C0 + D-82 Slice 5: Bounded-Retry Universal Ticket Conservation,
+--      Branded Close/Reopen Epoch Soundness, Aligned `InvalidSlot` Rejection
+--      & 2-Producer OOO FIFO Recovery
 -- ============================================================================
 
 -- Concrete bounded-retry MPSC publish loop matching production
 -- `SharedRingArena.mpsc_publish_retry` / `mpsc_publish_retry_raw`:
 -- invokes `concreteMpscPublish` up to `max_tries` times, stopping immediately on `Ok` or
--- any terminal error (`ring_publish_err_is_terminal err = true`) and retrying on `WouldBlock`.
-def concreteMpscPublishRetry (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) :
+-- any terminal error (`ring_publish_err_is_terminal err = true`, i.e., `PermDenied` or `InvalidSlot`)
+-- and retrying strictly on `WouldBlock`.
+def concreteMpscPublishRetry (c : ConcreteRingMem) (pid : Nat)
+    (target_ring pos ticket_epoch : Int) :
     Nat → ConcreteRingMem × Option Nat × KernelErr
   | 0 => (c, none, KernelErr.WouldBlock)
   | n + 1 =>
-      let (c1, valOpt, err) := concreteMpscPublish c pid target_ring pos
+      let (c1, valOpt, err) := concreteMpscPublish c pid target_ring pos ticket_epoch
       if err == KernelErr.Ok || ring_publish_err_is_terminal err then
         (c1, valOpt, err)
       else
-        concreteMpscPublishRetry c1 pid target_ring pos n
+        concreteMpscPublishRetry c1 pid target_ring pos ticket_epoch n
 
 -- Concrete combined write + bounded-retry publish matching `RingClaimTicket.write_and_publish`.
 def concreteMpscWriteAndPublishRetry (c : ConcreteRingMem) (pid : Nat)
-    (target_ring pos : Int) (v : Nat) (max_tries : Nat) :
+    (target_ring pos ticket_epoch : Int) (v : Nat) (max_tries : Nat) :
     ConcreteRingMem × Option Nat × KernelErr :=
-  let c1 := concreteMpscWrite c pid target_ring pos v
-  concreteMpscPublishRetry c1 pid target_ring pos max_tries
+  let c1 := concreteMpscWrite c pid target_ring pos ticket_epoch v
+  concreteMpscPublishRetry c1 pid target_ring pos ticket_epoch max_tries
 
 -- Concrete verifiable ring-recovery cancellation matching `SharedRingArena.cancel_and_reset_written`:
--- physically reinitializes `head = tail = claim_tail = 0`, zeroes all 16 payload slots, and clears
--- all in-flight reservations (`tickets := []`) iff `target_ring = c.ring_base`.
-def concreteResetRing (c : ConcreteRingMem) (target_ring : Int) :
+--   - Wrong ring (`target_ring ≠ c.ring_base`) -> `PermDenied` (ring untouched);
+--   - Stale epoch (`ticket_epoch ≠ c.epoch`)   -> `InvalidSlot` (reopened ring untouched!);
+--   - Matching `(ring_base, epoch)`            -> `Ok`, resets `(head, tail, claim_tail) = (0, 0, 0)`,
+--     advances `epoch := ring_next_epoch c.epoch ≠ c.epoch`, zeroes all 16 slots, and clears `tickets := []`.
+def concreteResetRing (c : ConcreteRingMem) (target_ring ticket_epoch : Int) :
     ConcreteRingMem × KernelErr :=
-  if target_ring = c.ring_base then
+  if target_ring ≠ c.ring_base then
+    (c, KernelErr.PermDenied)
+  else if ticket_epoch ≠ c.epoch then
+    (c, KernelErr.InvalidSlot)
+  else
     ({ ring_base := c.ring_base,
        head := 0,
        tail := 0,
        claim_tail := 0,
+       epoch := ring_next_epoch c.epoch,
        mem := fun _ => 0,
        tickets := [] }, KernelErr.Ok)
-  else
-    (c, KernelErr.PermDenied)
 
 private theorem concrete_findWritten_none_of_forall_pos_ne
-    {pid : Nat} {tr pos : Int} {ts : List ConcreteClaimTicket}
+    {pid : Nat} {tr pos ep : Int} {ts : List ConcreteClaimTicket}
     (hne : ∀ t ∈ ts, t.ticket.pos ≠ pos) :
-    concreteFindWritten pid tr pos ts = none := by
-  cases hfw : concreteFindWritten pid tr pos ts with
+    concreteFindWritten pid tr pos ep ts = none := by
+  cases hfw : concreteFindWritten pid tr pos ep ts with
   | none => rfl
   | some v =>
-      rcases concrete_findWritten_some_mem hfw with ⟨t, ht_mem, _, _, _, ht_pos, _⟩
+      rcases concrete_findWritten_some_mem hfw with ⟨t, ht_mem, _, _, _, ht_pos, _, _⟩
       exact absurd ht_pos (hne t ht_mem)
 
 private theorem concreteMpscPublishRetry_eq_single
-    (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (max_tries : Nat)
+    (c : ConcreteRingMem) (pid : Nat) (target_ring pos ticket_epoch : Int) (max_tries : Nat)
     (htries : max_tries > 0) :
-    concreteMpscPublishRetry c pid target_ring pos max_tries =
-      concreteMpscPublish c pid target_ring pos := by
+    concreteMpscPublishRetry c pid target_ring pos ticket_epoch max_tries =
+      concreteMpscPublish c pid target_ring pos ticket_epoch := by
   induction max_tries with
   | zero => omega
   | succ n ih =>
       dsimp only [concreteMpscPublishRetry]
       have hwb_branch :
           ∀ c1 valOpt err,
-            concreteMpscPublish c pid target_ring pos = (c1, valOpt, err) →
+            concreteMpscPublish c pid target_ring pos ticket_epoch = (c1, valOpt, err) →
             ¬ ((err == KernelErr.Ok || ring_publish_err_is_terminal err) = true) →
             c1 = c ∧ valOpt = none ∧ err = KernelErr.WouldBlock := by
         intro c1 valOpt err hpub hnot
@@ -9093,21 +9326,24 @@ private theorem concreteMpscPublishRetry_eq_single
         · rw [ite_eq_left hring] at hpub
           cases hpub
         · rw [ite_eq_right hring] at hpub
-          cases hfw : concreteFindWritten pid target_ring pos c.tickets with
-          | none =>
-              rw [hfw] at hpub
-              cases hpub
-              exact ⟨rfl, rfl, rfl⟩
-          | some v =>
-              rw [hfw] at hpub
-              dsimp only at hpub
-              by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
-              · rw [ite_eq_left hcond] at hpub
+          by_cases hep : ticket_epoch ≠ c.epoch
+          · rw [ite_eq_left hep] at hpub
+            cases hpub
+          · rw [ite_eq_right hep] at hpub
+            cases hfw : concreteFindWritten pid target_ring pos ticket_epoch c.tickets with
+            | none =>
+                rw [hfw] at hpub
                 cases hpub
-              · rw [ite_eq_right hcond] at hpub
-                cases hpub
-                exact ⟨rfl, rfl, rfl⟩
-      cases hpub : concreteMpscPublish c pid target_ring pos with
+            | some v =>
+                rw [hfw] at hpub
+                dsimp only at hpub
+                by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
+                · rw [ite_eq_left hcond] at hpub
+                  cases hpub
+                · rw [ite_eq_right hcond] at hpub
+                  cases hpub
+                  exact ⟨rfl, rfl, rfl⟩
+      cases hpub : concreteMpscPublish c pid target_ring pos ticket_epoch with
       | mk c1 res =>
         cases res with
         | mk valOpt err =>
@@ -9124,59 +9360,65 @@ private theorem concreteMpscPublishRetry_eq_single
             | succ m =>
                 rw [ih (Nat.succ_pos m), hpub]
 
--- Theorem 13 (Phase 4.3 C0 — Universal Bounded-Retry Ticket Conservation):
--- For ANY valid `ConcreteRingMem` state `c`, producer `pid`, target ring `target_ring`,
--- cursor `pos`, and retry budget `max_tries > 0`, EVERY outcome `(c', valOpt, err)` of
--- `concreteMpscPublishRetry c pid target_ring pos max_tries` preserves `ConcreteRingInv c'`
--- and obeys an exhaustive 3-way ticket-conservation trichotomy:
+-- Theorem 13 (Phase 4.3 C0 + D-82 Slice 5 — Universal Bounded-Retry Ticket Conservation &
+-- Stale-Ticket `InvalidSlot` Alignment):
+-- For ANY valid `ConcreteRingMem` state `c`, producer `pid`, `(target_ring, pos, ticket_epoch)`,
+-- and retry budget `max_tries > 0`, EVERY outcome `(c', valOpt, err)` preserves `ConcreteRingInv c'`
+-- and obeys an exact 3-way trichotomy aligned 100% with production `core/ring.taut`:
 --   (1) Published (`err = KernelErr.Ok`):
---         `target_ring = c.ring_base`, `pos = c.tail`, `c'.tail = ring_next_pos c.tail`
---         (exact `c.tail + 1` whenever `c.tail < RING_POS_MAX`), the ticket transitions from
---         `written` in `c.tickets` to committed/consumed (`concreteFindWritten ... c'.tickets = none`
---         and `∀ t ∈ c'.tickets, t.ticket.pos ≠ pos`), and `absRing c' = absRing c ++ [v]`;
+--         `target_ring = c.ring_base`, `ticket_epoch = c.epoch`, `pos = c.tail`,
+--         `c'.tail = ring_next_pos c.tail`, ticket consumed, `absRing c' = absRing c ++ [v]`;
 --   (2) Retryable (`err = KernelErr.WouldBlock`):
---         `c' = c`, `valOpt = none`, `absRing c' = absRing c`, AND every live written ticket
---         `concreteFindWritten pid c.ring_base pos c.tickets = some v` is strictly conserved in
---         `c'.tickets` (`concreteFindWritten pid c.ring_base pos c'.tickets = some v`);
+--         `target_ring = c.ring_base`, `ticket_epoch = c.epoch`, `c' = c`, `valOpt = none`,
+--         `absRing c' = absRing c`, AND a live written ticket MUST exist and be conserved
+--         (`∃ v, concreteFindWritten ... c.tickets = some v ∧ ... c'.tickets = some v`);
 --   (3) Terminal (`ring_publish_err_is_terminal err = true`):
---         only on non-`Ok`, non-`WouldBlock` terminal errors (`target_ring ≠ c.ring_base`),
---         with `c' = c`, `valOpt = none`, and `absRing c' = absRing c`.
+--         `c' = c`, `valOpt = none`, `absRing c' = absRing c`, with `PermDenied` on wrong ring
+--         and `InvalidSlot` on stale epoch OR absent/post-reset ticket!
 theorem concreteMpscPublishRetry_ticket_conservation
-    (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (max_tries : Nat)
+    (c : ConcreteRingMem) (pid : Nat) (target_ring pos ticket_epoch : Int) (max_tries : Nat)
     (hinv : ConcreteRingInv c)
     (htries : max_tries > 0) :
-    let (c', valOpt, err) := concreteMpscPublishRetry c pid target_ring pos max_tries
+    let (c', valOpt, err) := concreteMpscPublishRetry c pid target_ring pos ticket_epoch max_tries
     ConcreteRingInv c' ∧
     (err = KernelErr.Ok ∨ err = KernelErr.WouldBlock ∨ ring_publish_err_is_terminal err = true) ∧
     (err = KernelErr.Ok →
       target_ring = c.ring_base ∧
+      ticket_epoch = c.epoch ∧
       pos = c.tail ∧
       c'.tail = ring_next_pos c.tail ∧
       (c.tail < RING_POS_MAX → c'.tail = c.tail + 1) ∧
       ∃ v,
         valOpt = some v ∧
-        concreteFindWritten pid c.ring_base pos c.tickets = some v ∧
-        concreteFindWritten pid c.ring_base pos c'.tickets = none ∧
+        concreteFindWritten pid c.ring_base pos c.epoch c.tickets = some v ∧
+        concreteFindWritten pid c.ring_base pos c.epoch c'.tickets = none ∧
         (∀ t ∈ c'.tickets, t.ticket.pos ≠ pos) ∧
         absRing c' = absRing c ++ [v]) ∧
     (err = KernelErr.WouldBlock →
+      target_ring = c.ring_base ∧
+      ticket_epoch = c.epoch ∧
       c' = c ∧
       valOpt = none ∧
       absRing c' = absRing c ∧
-      (∀ v, concreteFindWritten pid c.ring_base pos c.tickets = some v →
-        concreteFindWritten pid c.ring_base pos c'.tickets = some v)) ∧
+      ∃ v,
+        concreteFindWritten pid c.ring_base pos c.epoch c.tickets = some v ∧
+        concreteFindWritten pid c.ring_base pos c'.epoch c'.tickets = some v) ∧
     (ring_publish_err_is_terminal err = true →
       err ≠ KernelErr.Ok ∧
       err ≠ KernelErr.WouldBlock ∧
-      target_ring ≠ c.ring_base ∧
+      (target_ring ≠ c.ring_base → err = KernelErr.PermDenied) ∧
+      (target_ring = c.ring_base →
+        err = KernelErr.InvalidSlot ∧
+        (ticket_epoch ≠ c.epoch ∨
+          concreteFindWritten pid c.ring_base pos ticket_epoch c.tickets = none)) ∧
       c' = c ∧
       valOpt = none ∧
       absRing c' = absRing c) := by
-  rw [concreteMpscPublishRetry_eq_single c pid target_ring pos max_tries htries]
-  have href := keel_concrete_ring_mpsc_publish_refines c pid target_ring pos hinv
+  rw [concreteMpscPublishRetry_eq_single c pid target_ring pos ticket_epoch max_tries htries]
+  have href := keel_concrete_ring_mpsc_publish_refines c pid target_ring pos ticket_epoch hinv
   have htm : c.tail ≤ RING_POS_MAX := hinv.2.2.2.2.1
   have ht0 : 0 ≤ c.tail := hinv.2.2.2.1
-  cases hp : concreteMpscPublish c pid target_ring pos with
+  cases hp : concreteMpscPublish c pid target_ring pos ticket_epoch with
   | mk c' res =>
     cases res with
     | mk valOpt err =>
@@ -9199,10 +9441,17 @@ theorem concreteMpscPublishRetry_ticket_conservation
           · have hpd := (href.2.1 h).1
             cases hpd
         subst htr_eq
+        have hep_eq : ticket_epoch = c.epoch := by
+          by_cases h : ticket_epoch = c.epoch
+          · exact h
+          · have his := (href.2.2.1 rfl h).1
+            cases his
+        subst hep_eq
         dsimp only [concreteMpscPublish] at hp
         have hnotne : ¬ (c.ring_base ≠ c.ring_base) := fun h => h rfl
-        rw [ite_eq_right hnotne] at hp
-        cases hfw : concreteFindWritten pid c.ring_base pos c.tickets with
+        have hnotep : ¬ (c.epoch ≠ c.epoch) := fun h => h rfl
+        rw [ite_eq_right hnotne, ite_eq_right hnotep] at hp
+        cases hfw : concreteFindWritten pid c.ring_base pos c.epoch c.tickets with
         | none =>
             rw [hfw] at hp
             cases hp
@@ -9212,10 +9461,10 @@ theorem concreteMpscPublishRetry_ticket_conservation
             by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
             · rw [ite_eq_left hcond] at hp
               cases hp
-              have hok := href.2.2.1 v rfl
-              refine ⟨rfl, hok.2.1, hok.2.2.1, ?_,
-                ⟨v, rfl, rfl, concrete_findWritten_none_of_forall_pos_ne hok.2.2.2.2.2,
-                 hok.2.2.2.2.2, hok.2.2.2.2.1⟩⟩
+              have hok := href.2.2.2.2.1 v rfl
+              refine ⟨rfl, rfl, hok.2.2.2.1, hok.2.2.2.2.1, ?_,
+                ⟨v, rfl, rfl, concrete_findWritten_none_of_forall_pos_ne hok.2.2.2.2.2.2.2,
+                 hok.2.2.2.2.2.2.2, hok.2.2.2.2.2.2.1⟩⟩
               intro hlt
               dsimp only [ring_next_pos]
               have hne : c.tail ≠ RING_POS_MAX := by omega
@@ -9225,94 +9474,120 @@ theorem concreteMpscPublishRetry_ticket_conservation
       · -- Case 2: Retryable (`err = KernelErr.WouldBlock`)
         intro herr_wb
         subst herr_wb
+        have htr_eq : target_ring = c.ring_base := by
+          by_cases h : target_ring = c.ring_base
+          · exact h
+          · have hpd := (href.2.1 h).1
+            cases hpd
+        subst htr_eq
+        have hep_eq : ticket_epoch = c.epoch := by
+          by_cases h : ticket_epoch = c.epoch
+          · exact h
+          · have his := (href.2.2.1 rfl h).1
+            cases his
+        subst hep_eq
+        dsimp only [concreteMpscPublish] at hp
+        have hnotne : ¬ (c.ring_base ≠ c.ring_base) := fun h => h rfl
+        have hnotep : ¬ (c.epoch ≠ c.epoch) := fun h => h rfl
+        rw [ite_eq_right hnotne, ite_eq_right hnotep] at hp
+        cases hfw : concreteFindWritten pid c.ring_base pos c.epoch c.tickets with
+        | none =>
+            rw [hfw] at hp
+            cases hp
+        | some v =>
+            rw [hfw] at hp
+            dsimp only at hp
+            by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
+            · rw [ite_eq_left hcond] at hp
+              cases hp
+            · rw [ite_eq_right hcond] at hp
+              cases hp
+              exact ⟨rfl, rfl, rfl, rfl, rfl, ⟨v, rfl, hfw⟩⟩
+      · -- Case 3: Terminal (`ring_publish_err_is_terminal err = true`)
+        intro hterm
+        have ⟨hne_ok, hne_wb⟩ := (keel_ring_publish_err_terminal_sound err).2.2.2.mp hterm
         have hval_none : valOpt = none := by
           cases hvo : valOpt with
           | none => rfl
           | some v =>
-              have hok := (href.2.2.1 v hvo).1
-              cases hok
-        have hnc := href.2.2.2 hval_none
-        refine ⟨hnc.1, hval_none, hnc.2, ?_⟩
-        intro v hfw
-        rw [hnc.1]
-        exact hfw
-      · -- Case 3: Terminal (`ring_publish_err_is_terminal err = true`)
-        intro hterm
-        have ⟨hne_ok, hne_wb⟩ := (keel_ring_publish_err_terminal_sound err).2.2.2.mp hterm
-        have htr_ne : target_ring ≠ c.ring_base := by
-          intro htr_eq
+              exact absurd (href.2.2.2.2.1 v hvo).1 hne_ok
+        have hnc := href.2.2.2.2.2 hval_none
+        refine ⟨hne_ok, hne_wb, ?_, ?_, hnc.1, hval_none, hnc.2⟩
+        · intro htr_ne
+          exact (href.2.1 htr_ne).1
+        · intro htr_eq
           subst htr_eq
           dsimp only [concreteMpscPublish] at hp
           have hnotne : ¬ (c.ring_base ≠ c.ring_base) := fun h => h rfl
           rw [ite_eq_right hnotne] at hp
-          cases hfw : concreteFindWritten pid c.ring_base pos c.tickets with
-          | none =>
-              rw [hfw] at hp
-              cases hp
-              exact hne_wb rfl
-          | some v =>
-              rw [hfw] at hp
-              dsimp only at hp
-              by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
-              · rw [ite_eq_left hcond] at hp
+          by_cases hep_ne : ticket_epoch ≠ c.epoch
+          · rw [ite_eq_left hep_ne] at hp
+            cases hp
+            exact ⟨rfl, Or.inl hep_ne⟩
+          · rw [ite_eq_right hep_ne] at hp
+            cases hfw : concreteFindWritten pid c.ring_base pos ticket_epoch c.tickets with
+            | none =>
+                rw [hfw] at hp
                 cases hp
-                exact hne_ok rfl
-              · rw [ite_eq_right hcond] at hp
-                cases hp
-                exact hne_wb rfl
-        have hval_none : valOpt = none := by
-          cases hvo : valOpt with
-          | none => rfl
-          | some v =>
-              exact absurd (href.2.2.1 v hvo).1 hne_ok
-        have hpd := href.2.1 htr_ne
-        exact ⟨hne_ok, hne_wb, htr_ne, hpd.2.1, hval_none, hpd.2.2⟩
+                exact ⟨rfl, Or.inr rfl⟩
+            | some v =>
+                rw [hfw] at hp
+                dsimp only at hp
+                by_cases hcond : pos = c.tail ∧ ring_can_push c.head c.tail = true
+                · rw [ite_eq_left hcond] at hp
+                  cases hp
+                  exact absurd rfl hne_ok
+                · rw [ite_eq_right hcond] at hp
+                  cases hp
+                  exact absurd rfl hne_wb
 
--- Theorem 14 (Phase 4.3 C0 — Universal Ticket Conservation for `RingClaimTicket.write_and_publish`):
--- For ANY valid `ConcreteRingMem` state `c`, live claimed ticket `(pid, c.ring_base, pos)` in `c.tickets`,
--- payload `v`, and retry budget `max_tries > 0`, `concreteMpscWriteAndPublishRetry c pid target_ring pos v max_tries`
+-- Theorem 14 (Phase 4.3 C0 + D-82 Slice 5 — Universal Ticket Conservation for `RingClaimTicket.write_and_publish`):
+-- For ANY valid `ConcreteRingMem` state `c`, live claimed ticket `(pid, c.ring_base, pos, c.epoch)`
+-- in `c.tickets`, payload `v`, and retry budget `max_tries > 0`, `concreteMpscWriteAndPublishRetry`
 -- preserves `ConcreteRingInv c'` and satisfies the exact same universal conservation contract:
---   - `Ok`:         committed (`pos = c.tail`, `c'.tail = ring_next_pos c.tail`, `absRing c' = absRing c ++ [v]`,
---                   ticket removed from `c'.tickets`);
---   - `WouldBlock`: `target_ring = c.ring_base`, `c'.tail = c.tail`, `absRing c' = absRing c`, AND the
---                   newly written ticket is STILL LIVE in `c'.tickets`
---                   (`concreteFindWritten pid c.ring_base pos c'.tickets = some v`) for retry!
---   - Terminal:     only when `target_ring ≠ c.ring_base`, with `err = KernelErr.PermDenied` and `c' = c`.
+--   - `Ok`:         committed (`target_ring = c.ring_base`, `ticket_epoch = c.epoch`, `pos = c.tail`,
+--                   `absRing c' = absRing c ++ [v]`, ticket removed);
+--   - `WouldBlock`: `target_ring = c.ring_base`, `ticket_epoch = c.epoch`, `c'.tail = c.tail`,
+--                   AND newly written ticket is STILL LIVE in `c'.tickets` for retry;
+--   - Terminal:     `PermDenied` on wrong ring (`target_ring ≠ c.ring_base`) OR `InvalidSlot` on
+--                   stale epoch (`ticket_epoch ≠ c.epoch`), with `c' = c` (zero slot clobbering!).
 theorem concreteMpscWriteAndPublishRetry_ticket_conservation
-    (c : ConcreteRingMem) (pid : Nat) (target_ring pos : Int) (v : Nat) (max_tries : Nat)
+    (c : ConcreteRingMem) (pid : Nat) (target_ring pos ticket_epoch : Int) (v : Nat) (max_tries : Nat)
     (hinv : ConcreteRingInv c)
     (htries : max_tries > 0)
     (ht_mem : { pid := pid,
-                ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+                ticket := { ring_base := c.ring_base, pos := pos, epoch := c.epoch, issued := true },
                 phase := ConcreteTicketPhase.claimed } ∈ c.tickets) :
-    let (c', valOpt, err) := concreteMpscWriteAndPublishRetry c pid target_ring pos v max_tries
+    let (c', valOpt, err) := concreteMpscWriteAndPublishRetry c pid target_ring pos ticket_epoch v max_tries
     ConcreteRingInv c' ∧
     (err = KernelErr.Ok ∨ err = KernelErr.WouldBlock ∨ ring_publish_err_is_terminal err = true) ∧
     (err = KernelErr.Ok →
       target_ring = c.ring_base ∧
+      ticket_epoch = c.epoch ∧
       pos = c.tail ∧
       c'.tail = ring_next_pos c.tail ∧
       (c.tail < RING_POS_MAX → c'.tail = c.tail + 1) ∧
       valOpt = some v ∧
-      concreteFindWritten pid c.ring_base pos c'.tickets = none ∧
+      concreteFindWritten pid c.ring_base pos c.epoch c'.tickets = none ∧
       (∀ t ∈ c'.tickets, t.ticket.pos ≠ pos) ∧
       absRing c' = absRing c ++ [v]) ∧
     (err = KernelErr.WouldBlock →
       target_ring = c.ring_base ∧
-      c' = concreteMpscWrite c pid c.ring_base pos v ∧
+      ticket_epoch = c.epoch ∧
+      c' = concreteMpscWrite c pid c.ring_base pos c.epoch v ∧
       c'.tail = c.tail ∧
       valOpt = none ∧
       absRing c' = absRing c ∧
-      concreteFindWritten pid c.ring_base pos c'.tickets = some v) ∧
+      concreteFindWritten pid c.ring_base pos c.epoch c'.tickets = some v) ∧
     (ring_publish_err_is_terminal err = true →
-      err = KernelErr.PermDenied ∧
-      target_ring ≠ c.ring_base ∧
+      (target_ring ≠ c.ring_base → err = KernelErr.PermDenied) ∧
+      (target_ring = c.ring_base → ticket_epoch ≠ c.epoch ∧ err = KernelErr.InvalidSlot) ∧
       c' = c ∧
       valOpt = none ∧
       absRing c' = absRing c) := by
-  have hw := keel_concrete_ring_mpsc_write_noninterference c pid target_ring pos v hinv
+  have hw := keel_concrete_ring_mpsc_write_noninterference c pid target_ring pos ticket_epoch v hinv
   have hcons := concreteMpscPublishRetry_ticket_conservation
-    (concreteMpscWrite c pid target_ring pos v) pid target_ring pos max_tries hw.1 htries
+    (concreteMpscWrite c pid target_ring pos ticket_epoch v) pid target_ring pos ticket_epoch max_tries hw.1 htries
   have hpos_lt_cur : pos < RING_CURSOR_MAX := by
     have hwin := (hinv.2.2.2.2.2.2.2.2.2.2.2.1 _ ht_mem).2.2
     rcases hwin with ⟨j, hj0, hjlt, hpeq⟩
@@ -9323,16 +9598,19 @@ theorem concreteMpscWriteAndPublishRetry_ticket_conservation
       omega
     dsimp only [RING_POS_MAX, RING_CURSOR_MAX] at hpos_le ⊢
     omega
-  have hmatch_self : ring_claim_ticket_matches c.ring_base c.ring_base pos pos = true := by
-    dsimp only [ring_claim_ticket_matches]
+  have hep1 : 1 ≤ c.epoch := hinv.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have hepm : c.epoch ≤ RING_EPOCH_MAX := hinv.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have hmatch_self :
+      ring_claim_ticket_matches_branded c.ring_base c.ring_base pos pos c.epoch c.epoch = true := by
+    dsimp only [ring_claim_ticket_matches_branded, ring_claim_ticket_matches]
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-    exact ⟨⟨trivial, trivial⟩, hpos_lt_cur⟩
-  have hhas_claimed : concreteHasClaimed pid c.ring_base pos c.tickets = true := by
+    exact ⟨⟨⟨⟨⟨trivial, trivial⟩, hpos_lt_cur⟩, trivial⟩, hep1⟩, hepm⟩
+  have hhas_claimed : concreteHasClaimed pid c.ring_base pos c.epoch c.tickets = true := by
     have hgo : ∀ ts : List ConcreteClaimTicket,
         { pid := pid,
-          ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+          ticket := { ring_base := c.ring_base, pos := pos, epoch := c.epoch, issued := true },
           phase := ConcreteTicketPhase.claimed } ∈ ts →
-        concreteHasClaimed pid c.ring_base pos ts = true := by
+        concreteHasClaimed pid c.ring_base pos c.epoch ts = true := by
       intro ts hm
       induction ts with
       | nil => cases hm
@@ -9346,26 +9624,26 @@ theorem concreteMpscWriteAndPublishRetry_ticket_conservation
               · exact ih htl
     exact hgo c.tickets ht_mem
   have hfw_after_write :
-      concreteFindWritten pid c.ring_base pos
-        (concreteMpscWrite c pid c.ring_base pos v).tickets = some v := by
+      concreteFindWritten pid c.ring_base pos c.epoch
+        (concreteMpscWrite c pid c.ring_base pos c.epoch v).tickets = some v := by
     have hwritten_mem :
         { pid := pid,
-          ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+          ticket := { ring_base := c.ring_base, pos := pos, epoch := c.epoch, issued := true },
           phase := ConcreteTicketPhase.written v } ∈
-        (concreteMpscWrite c pid c.ring_base pos v).tickets := by
+        (concreteMpscWrite c pid c.ring_base pos c.epoch v).tickets := by
       dsimp only [concreteMpscWrite]
-      rw [ite_eq_left ⟨rfl, hhas_claimed⟩]
+      rw [ite_eq_left ⟨rfl, rfl, hhas_claimed⟩]
       dsimp only
       have hpw := hinv.2.2.2.2.2.2.2.2.2.2.2.2.1
       have hgo : ∀ ts : List ConcreteClaimTicket,
           ts.Pairwise (fun t1 t2 => t1.ticket.pos ≠ t2.ticket.pos) →
           { pid := pid,
-            ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+            ticket := { ring_base := c.ring_base, pos := pos, epoch := c.epoch, issued := true },
             phase := ConcreteTicketPhase.claimed } ∈ ts →
           { pid := pid,
-            ticket := { ring_base := c.ring_base, pos := pos, issued := true },
+            ticket := { ring_base := c.ring_base, pos := pos, epoch := c.epoch, issued := true },
             phase := ConcreteTicketPhase.written v } ∈
-          concreteMarkWritten pid c.ring_base pos v ts := by
+          concreteMarkWritten pid c.ring_base pos c.epoch v ts := by
         intro ts hpw_ts hm
         induction ts with
         | nil => cases hm
@@ -9376,21 +9654,25 @@ theorem concreteMpscWriteAndPublishRetry_ticket_conservation
             | head _ => simp [hmatch_self]
             | tail _ htl =>
                 have hne : t.ticket.pos ≠ pos := hpw_ts.1 _ htl
-                have hmf : ring_claim_ticket_matches t.ticket.ring_base c.ring_base t.ticket.pos pos = false := by
-                  dsimp only [ring_claim_ticket_matches]
+                have hmf : ring_claim_ticket_matches_branded t.ticket.ring_base c.ring_base
+                    t.ticket.pos pos t.ticket.epoch c.epoch = false := by
+                  dsimp only [ring_claim_ticket_matches_branded, ring_claim_ticket_matches]
                   have hpf : (t.ticket.pos == pos) = false := beq_false_of_ne hne
                   simp [hpf]
                 simp only [hmf, Bool.and_false, Bool.false_and, Bool.false_eq_true, ite_false]
                 exact List.Mem.tail _ (ih hpw_ts.2 htl)
       exact hgo c.tickets hpw ht_mem
-    have hw_same := keel_concrete_ring_mpsc_write_noninterference c pid c.ring_base pos v hinv
+    have hw_same := keel_concrete_ring_mpsc_write_noninterference c pid c.ring_base pos c.epoch v hinv
     exact concrete_findWritten_of_mem_pairwise hwritten_mem
-      hw_same.1.2.2.2.2.2.2.2.2.2.2.2.2.1 rfl hpos_lt_cur rfl
-  have hrb_eq : (concreteMpscWrite c pid target_ring pos v).ring_base = c.ring_base := by
+      hw_same.1.2.2.2.2.2.2.2.2.2.2.2.2.1 rfl hpos_lt_cur hep1 hepm rfl
+  have hrb_eq : (concreteMpscWrite c pid target_ring pos ticket_epoch v).ring_base = c.ring_base := by
     dsimp only [concreteMpscWrite]
     split <;> rfl
+  have hep_eq_w : (concreteMpscWrite c pid target_ring pos ticket_epoch v).epoch = c.epoch :=
+    hw.2.2.2.2.1
   dsimp only [concreteMpscWriteAndPublishRetry]
-  cases hp : concreteMpscPublishRetry (concreteMpscWrite c pid target_ring pos v) pid target_ring pos max_tries with
+  cases hp : concreteMpscPublishRetry
+      (concreteMpscWrite c pid target_ring pos ticket_epoch v) pid target_ring pos ticket_epoch max_tries with
   | mk c' res =>
     cases res with
     | mk valOpt err =>
@@ -9398,55 +9680,69 @@ theorem concreteMpscWriteAndPublishRetry_ticket_conservation
       dsimp only at hcons ⊢
       refine ⟨hcons.1, hcons.2.1, ?_, ?_, ?_⟩
       · intro herr_ok
-        rcases hcons.2.2.1 herr_ok with ⟨htr, hpt, hnt, hnt1, v', hvo, hfw1, hfw2, hrem, habs⟩
+        rcases hcons.2.2.1 herr_ok with ⟨htr, hep, hpt, hnt, hnt1, v', hvo, hfw1, hfw2, hrem, habs⟩
         rw [hrb_eq] at htr hfw1 hfw2
-        subst htr
+        rw [hep_eq_w] at hep hfw1 hfw2
+        subst htr; subst hep
         rw [hw.2.2.1] at hpt hnt hnt1
-        rw [hw.2.2.2.2] at habs
+        rw [hw.2.2.2.2.2] at habs
         rw [hfw_after_write] at hfw1
         have hv_eq : v = v' := Option.some.inj hfw1
         subst hv_eq
-        exact ⟨rfl, hpt, hnt, hnt1, hvo, hfw2, hrem, habs⟩
+        exact ⟨rfl, rfl, hpt, hnt, hnt1, hvo, hfw2, hrem, habs⟩
       · intro herr_wb
-        rcases hcons.2.2.2.1 herr_wb with ⟨hc'eq, hvo, habs, hpres⟩
-        have htr_eq : target_ring = c.ring_base := by
-          by_cases h : target_ring = c.ring_base
-          · exact h
-          · have hne' : target_ring ≠ (concreteMpscWrite c pid target_ring pos v).ring_base := by
-              rw [hrb_eq]; exact h
-            rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ htries] at hp
-            dsimp only [concreteMpscPublish] at hp
-            rw [ite_eq_left hne'] at hp
-            cases hp
-            cases herr_wb
-        subst htr_eq
-        rw [hrb_eq] at hpres
-        have hfw_pres := hpres v hfw_after_write
-        refine ⟨rfl, hc'eq, ?_, hvo, ?_, hfw_pres⟩
+        rcases hcons.2.2.2.1 herr_wb with ⟨htr, hep, hc'eq, hvo, habs, v', hfw1, hfw2⟩
+        rw [hrb_eq] at htr
+        rw [hep_eq_w] at hep
+        subst htr; subst hep
+        rw [hrb_eq, hep_eq_w, hfw_after_write] at hfw1
+        have hv_eq : v = v' := Option.some.inj hfw1
+        subst hv_eq
+        refine ⟨rfl, rfl, hc'eq, ?_, hvo, ?_, ?_⟩
         · rw [hc'eq, hw.2.2.1]
-        · rw [habs, hw.2.2.2.2]
+        · rw [habs, hw.2.2.2.2.2]
+        · rw [hc'eq, hfw_after_write]
       · intro hterm
-        rcases hcons.2.2.2.2 hterm with ⟨hne_ok, hne_wb, htr_ne, hc'eq, hvo, habs⟩
-        rw [hrb_eq] at htr_ne
-        have hwrite_noop : concreteMpscWrite c pid target_ring pos v = c := by
+        rcases hcons.2.2.2.2 hterm with ⟨_, _, htr_ne_imp, htr_eq_imp, hc'eq, hvo, habs⟩
+        rw [hrb_eq] at htr_ne_imp htr_eq_imp
+        rw [hep_eq_w] at htr_eq_imp
+        have hbad : target_ring ≠ c.ring_base ∨ ticket_epoch ≠ c.epoch := by
+          by_cases htr : target_ring = c.ring_base
+          · subst htr
+            rcases htr_eq_imp rfl with ⟨_, hep_ne | hnone⟩
+            · exact Or.inr hep_ne
+            · by_cases hep : ticket_epoch = c.epoch
+              · subst hep
+                rw [hfw_after_write] at hnone
+                cases hnone
+              · exact Or.inr hep
+          · exact Or.inl htr
+        have hwrite_noop : concreteMpscWrite c pid target_ring pos ticket_epoch v = c := by
           dsimp only [concreteMpscWrite]
-          have hnot : ¬ (target_ring = c.ring_base ∧ concreteHasClaimed pid target_ring pos c.tickets = true) :=
-            fun h => htr_ne h.1
+          have hnot : ¬ (target_ring = c.ring_base ∧ ticket_epoch = c.epoch ∧
+              concreteHasClaimed pid target_ring pos ticket_epoch c.tickets = true) := by
+            intro h
+            rcases hbad with h1 | h2
+            · exact h1 h.1
+            · exact h2 h.2.1
           rw [ite_eq_right hnot]
-        have herr_pd : err = KernelErr.PermDenied := by
-          rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ htries, hwrite_noop] at hp
-          dsimp only [concreteMpscPublish] at hp
-          rw [ite_eq_left htr_ne] at hp
-          cases hp
-          rfl
         rw [hwrite_noop] at hc'eq habs
-        exact ⟨herr_pd, htr_ne, hc'eq, hvo, habs⟩
+        refine ⟨htr_ne_imp, ?_, hc'eq, hvo, habs⟩
+        intro htr_eq
+        rcases htr_eq_imp htr_eq with ⟨herr_is, hep_ne | hnone⟩
+        · exact ⟨hep_ne, herr_is⟩
+        · subst htr_eq
+          by_cases hep : ticket_epoch = c.epoch
+          · subst hep
+            rw [hfw_after_write] at hnone
+            cases hnone
+          · exact ⟨hep, herr_is⟩
 
 -- Theorem 15 (Phase 4.3 C0 — Full 2-Producer Out-of-Order Bounded-Retry + FIFO Recovery):
--- Starting from `emptySq`, Producer 0 claims slot 0 and Producer 1 claims slot 1.
+-- Starting from `emptySq` (epoch 1), Producer 0 claims slot 0 and Producer 1 claims slot 1.
 -- Producer 1 writes ANY payload `v1` and runs bounded-retry publish (`max_tries > 0`) out of order:
 --   1. Returns `WouldBlock` with ring cursors unchanged AND Producer 1's written ticket STILL LIVE
---      in `c3.tickets` (`concreteFindWritten 1 RING_SQ_OFF 1 c3.tickets = some v1`);
+--      in `c3.tickets` (`concreteFindWritten 1 RING_SQ_OFF 1 1 c3.tickets = some v1`);
 --   2. Producer 0 writes ANY payload `v0` and runs bounded-retry publish -> `Ok`, `c4.tail = 1`,
 --      `absRing c4 = [v0]`, while Producer 1's written ticket remains intact;
 --   3. Producer 1 retries with its preserved written ticket (`concreteMpscPublishRetry`) -> `Ok`,
@@ -9456,24 +9752,24 @@ theorem concreteMpscWriteAndPublishRetry_ticket_conservation
 theorem keel_concrete_ring_two_producer_ooo_retry_fifo_recovery
     (v0 v1 : Nat) (max_tries : Nat) (htries : max_tries > 0) :
     let emptySq : ConcreteRingMem :=
-      { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0,
+      { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0, epoch := 1,
         mem := fun _ => 0, tickets := [] }
     let (c1, tk0) := concreteMpscCasClaim emptySq 0 0 0 0 0
     let (c2, tk1) := concreteMpscCasClaim c1 1 0 0 1 0
-    let (c3, pub1_val, pub1_err) := concreteMpscWriteAndPublishRetry c2 1 RING_SQ_OFF 1 v1 max_tries
-    let (c4, pub0_val, pub0_err) := concreteMpscWriteAndPublishRetry c3 0 RING_SQ_OFF 0 v0 max_tries
-    let (c5, retry1_val, retry1_err) := concreteMpscPublishRetry c4 1 RING_SQ_OFF 1 max_tries
+    let (c3, pub1_val, pub1_err) := concreteMpscWriteAndPublishRetry c2 1 RING_SQ_OFF 1 1 v1 max_tries
+    let (c4, pub0_val, pub0_err) := concreteMpscWriteAndPublishRetry c3 0 RING_SQ_OFF 0 1 v0 max_tries
+    let (c5, retry1_val, retry1_err) := concreteMpscPublishRetry c4 1 RING_SQ_OFF 1 1 max_tries
     let (c6, pop0_val, pop0_err) := concretePop c5
     let (c7, pop1_val, pop1_err) := concretePop c6
     let (c8, pop2_val, pop2_err) := concretePop c7
-    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, issued := true } ∧
-    tk1 = some { ring_base := RING_SQ_OFF, pos := 1, issued := true } ∧
+    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true } ∧
+    tk1 = some { ring_base := RING_SQ_OFF, pos := 1, epoch := 1, issued := true } ∧
     (pub1_val = none ∧ pub1_err = KernelErr.WouldBlock ∧
       c3.tail = 0 ∧ absRing c3 = [] ∧
-      concreteFindWritten 1 RING_SQ_OFF 1 c3.tickets = some v1) ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 1 c3.tickets = some v1) ∧
     (pub0_val = some v0 ∧ pub0_err = KernelErr.Ok ∧
       c4.tail = 1 ∧ absRing c4 = [v0] ∧
-      concreteFindWritten 1 RING_SQ_OFF 1 c4.tickets = some v1) ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 1 c4.tickets = some v1) ∧
     (retry1_val = some v1 ∧ retry1_err = KernelErr.Ok ∧
       c5.tail = 2 ∧ c5.tickets = [] ∧ absRing c5 = [v0, v1]) ∧
     (pop0_val = some v0 ∧ pop0_err = KernelErr.Ok) ∧
@@ -9482,65 +9778,65 @@ theorem keel_concrete_ring_two_producer_ooo_retry_fifo_recovery
     (c8 = c7 ∧ pop2_val = none ∧ pop2_err = KernelErr.RingEmpty) ∧
     ConcreteRingInv c7 := by
   let emptySq : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0, epoch := 1,
       mem := fun _ => 0, tickets := [] }
   let t0c : ConcreteClaimTicket :=
-    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, issued := true },
+    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true },
       phase := ConcreteTicketPhase.claimed }
   let t1c : ConcreteClaimTicket :=
-    { pid := 1, ticket := { ring_base := RING_SQ_OFF, pos := 1, issued := true },
+    { pid := 1, ticket := { ring_base := RING_SQ_OFF, pos := 1, epoch := 1, issued := true },
       phase := ConcreteTicketPhase.claimed }
   let t1w : ConcreteClaimTicket :=
-    { pid := 1, ticket := { ring_base := RING_SQ_OFF, pos := 1, issued := true },
+    { pid := 1, ticket := { ring_base := RING_SQ_OFF, pos := 1, epoch := 1, issued := true },
       phase := ConcreteTicketPhase.written v1 }
   let t0w : ConcreteClaimTicket :=
-    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, issued := true },
+    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true },
       phase := ConcreteTicketPhase.written v0 }
   let m1 : Fin 16 → Nat := concreteMemWrite (fun _ => 0) (ringSlotFin 1) v1
   let m01 : Fin 16 → Nat := concreteMemWrite m1 (ringSlotFin 0) v0
   let s1 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1, epoch := 1,
       mem := fun _ => 0, tickets := [t0c] }
   let s2 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2, epoch := 1,
       mem := fun _ => 0, tickets := [t1c, t0c] }
   let s3 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2, epoch := 1,
       mem := m1, tickets := [t1w, t0c] }
   let s4w : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 2, epoch := 1,
       mem := m01, tickets := [t1w, t0w] }
   let s4 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 1, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 1, claim_tail := 2, epoch := 1,
       mem := m01, tickets := [t1w] }
   let s5 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 0, tail := 2, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 0, tail := 2, claim_tail := 2, epoch := 1,
       mem := m01, tickets := [] }
   let s6 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 1, tail := 2, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 1, tail := 2, claim_tail := 2, epoch := 1,
       mem := m01, tickets := [] }
   let s7 : ConcreteRingMem :=
-    { ring_base := RING_SQ_OFF, head := 2, tail := 2, claim_tail := 2,
+    { ring_base := RING_SQ_OFF, head := 2, tail := 2, claim_tail := 2, epoch := 1,
       mem := m01, tickets := [] }
   have hstep1 : concreteMpscCasClaim emptySq 0 0 0 0 0 =
-      (s1, some { ring_base := RING_SQ_OFF, pos := 0, issued := true }) := rfl
+      (s1, some { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true }) := rfl
   have hstep2 : concreteMpscCasClaim s1 1 0 0 1 0 =
-      (s2, some { ring_base := RING_SQ_OFF, pos := 1, issued := true }) := rfl
-  have hstep3w : concreteMpscWrite s2 1 RING_SQ_OFF 1 v1 = s3 := rfl
-  have hstep3 : concreteMpscWriteAndPublishRetry s2 1 RING_SQ_OFF 1 v1 max_tries =
+      (s2, some { ring_base := RING_SQ_OFF, pos := 1, epoch := 1, issued := true }) := rfl
+  have hstep3w : concreteMpscWrite s2 1 RING_SQ_OFF 1 1 v1 = s3 := rfl
+  have hstep3 : concreteMpscWriteAndPublishRetry s2 1 RING_SQ_OFF 1 1 v1 max_tries =
       (s3, none, KernelErr.WouldBlock) := by
     dsimp only [concreteMpscWriteAndPublishRetry]
-    rw [hstep3w, concreteMpscPublishRetry_eq_single _ _ _ _ _ htries]
+    rw [hstep3w, concreteMpscPublishRetry_eq_single _ _ _ _ _ _ htries]
     rfl
-  have hstep4w : concreteMpscWrite s3 0 RING_SQ_OFF 0 v0 = s4w := rfl
-  have hstep4 : concreteMpscWriteAndPublishRetry s3 0 RING_SQ_OFF 0 v0 max_tries =
+  have hstep4w : concreteMpscWrite s3 0 RING_SQ_OFF 0 1 v0 = s4w := rfl
+  have hstep4 : concreteMpscWriteAndPublishRetry s3 0 RING_SQ_OFF 0 1 v0 max_tries =
       (s4, some v0, KernelErr.Ok) := by
     dsimp only [concreteMpscWriteAndPublishRetry]
-    rw [hstep4w, concreteMpscPublishRetry_eq_single _ _ _ _ _ htries]
+    rw [hstep4w, concreteMpscPublishRetry_eq_single _ _ _ _ _ _ htries]
     rfl
-  have hstep5 : concreteMpscPublishRetry s4 1 RING_SQ_OFF 1 max_tries =
+  have hstep5 : concreteMpscPublishRetry s4 1 RING_SQ_OFF 1 1 max_tries =
       (s5, some v1, KernelErr.Ok) := by
-    rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ htries]
+    rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ _ htries]
     rfl
   have hslot01 : ringSlotFin 1 ≠ ringSlotFin 0 := by
     intro heq
@@ -9581,28 +9877,29 @@ theorem keel_concrete_ring_two_producer_ooo_retry_fifo_recovery
                List.map_cons, List.map_nil, List.cons_append]
     rw [hp0, hp1, hm01_0, hm01_1]
   have habs7 : absRing s7 = [] := rfl
-  have hfw3 : concreteFindWritten 1 RING_SQ_OFF 1 s3.tickets = some v1 := rfl
-  have hfw4 : concreteFindWritten 1 RING_SQ_OFF 1 s4.tickets = some v1 := rfl
+  have hfw3 : concreteFindWritten 1 RING_SQ_OFF 1 1 s3.tickets = some v1 := rfl
+  have hfw4 : concreteFindWritten 1 RING_SQ_OFF 1 1 s4.tickets = some v1 := rfl
   have hinv7 : ConcreteRingInv s7 :=
-    (keel_concrete_ring_init_refines RING_SQ_OFF 2 m01 (Or.inl rfl) (by omega)
-      (by dsimp only [RING_POS_MAX]; omega)).1
+    (keel_concrete_ring_init_refines RING_SQ_OFF 2 1 m01 (Or.inl rfl) (by omega)
+      (by dsimp only [RING_POS_MAX]; omega) (by omega)
+      (by dsimp only [RING_EPOCH_MAX]; omega)).1
   change
     let (c1, tk0) := concreteMpscCasClaim emptySq 0 0 0 0 0
     let (c2, tk1) := concreteMpscCasClaim c1 1 0 0 1 0
-    let (c3, pub1_val, pub1_err) := concreteMpscWriteAndPublishRetry c2 1 RING_SQ_OFF 1 v1 max_tries
-    let (c4, pub0_val, pub0_err) := concreteMpscWriteAndPublishRetry c3 0 RING_SQ_OFF 0 v0 max_tries
-    let (c5, retry1_val, retry1_err) := concreteMpscPublishRetry c4 1 RING_SQ_OFF 1 max_tries
+    let (c3, pub1_val, pub1_err) := concreteMpscWriteAndPublishRetry c2 1 RING_SQ_OFF 1 1 v1 max_tries
+    let (c4, pub0_val, pub0_err) := concreteMpscWriteAndPublishRetry c3 0 RING_SQ_OFF 0 1 v0 max_tries
+    let (c5, retry1_val, retry1_err) := concreteMpscPublishRetry c4 1 RING_SQ_OFF 1 1 max_tries
     let (c6, pop0_val, pop0_err) := concretePop c5
     let (c7, pop1_val, pop1_err) := concretePop c6
     let (c8, pop2_val, pop2_err) := concretePop c7
-    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, issued := true } ∧
-    tk1 = some { ring_base := RING_SQ_OFF, pos := 1, issued := true } ∧
+    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true } ∧
+    tk1 = some { ring_base := RING_SQ_OFF, pos := 1, epoch := 1, issued := true } ∧
     (pub1_val = none ∧ pub1_err = KernelErr.WouldBlock ∧
       c3.tail = 0 ∧ absRing c3 = [] ∧
-      concreteFindWritten 1 RING_SQ_OFF 1 c3.tickets = some v1) ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 1 c3.tickets = some v1) ∧
     (pub0_val = some v0 ∧ pub0_err = KernelErr.Ok ∧
       c4.tail = 1 ∧ absRing c4 = [v0] ∧
-      concreteFindWritten 1 RING_SQ_OFF 1 c4.tickets = some v1) ∧
+      concreteFindWritten 1 RING_SQ_OFF 1 1 c4.tickets = some v1) ∧
     (retry1_val = some v1 ∧ retry1_err = KernelErr.Ok ∧
       c5.tail = 2 ∧ c5.tickets = [] ∧ absRing c5 = [v0, v1]) ∧
     (pop0_val = some v0 ∧ pop0_err = KernelErr.Ok) ∧
@@ -9628,36 +9925,212 @@ theorem keel_concrete_ring_two_producer_ooo_retry_fifo_recovery
          ⟨rfl, rfl, rfl⟩,
          hinv7⟩
 
--- Theorem 16 (Phase 4.3 C0 — Verifiable Ring-Reset Cancellation Soundness):
--- Proves that `concreteResetRing c target_ring` (modeling `SharedRingArena.cancel_and_reset_written`):
+-- Theorem 16 (Phase 4.3 C0 + D-82 Slice 5 — Verifiable Branded Ring-Reset Cancellation Soundness):
+-- Proves that `concreteResetRing c target_ring ticket_epoch` (modeling `SharedRingArena.cancel_and_reset_written`):
 --   (1) Preserves `ConcreteRingInv c'`;
---   (2) When `target_ring = c.ring_base`, returns `KernelErr.Ok`, resets `(head, tail, claim_tail)` to
---       `(0, 0, 0)`, clears all in-flight tickets (`c'.tickets = []`), empties `absRing c' = []`,
---       and guarantees NO pre-reset written ticket remains live
---       (`∀ pid pos, concreteFindWritten pid c.ring_base pos c'.tickets = none`);
---   (3) When `target_ring ≠ c.ring_base`, rejects fail-closed with `KernelErr.PermDenied` and `c' = c`.
+--   (2) When `target_ring = c.ring_base ∧ ticket_epoch = c.epoch`, returns `KernelErr.Ok`, resets
+--       `(head, tail, claim_tail) = (0, 0, 0)`, advances `c'.epoch = ring_next_epoch c.epoch ≠ c.epoch`,
+--       clears `c'.tickets = []`, empties `absRing c' = []`, AND guarantees EVERY subsequent publish
+--       attempt using the pre-reset epoch `c.epoch` fails closed with terminal `KernelErr.InvalidSlot`!
+--   (3) When `target_ring ≠ c.ring_base`, rejects fail-closed with `KernelErr.PermDenied` and `c' = c`;
+--   (4) When `target_ring = c.ring_base ∧ ticket_epoch ≠ c.epoch`, rejects fail-closed with
+--       `KernelErr.InvalidSlot` and `c' = c` (stale cancel NEVER wipes a reopened ring!).
 theorem keel_concrete_ring_reset_cancels_tickets
-    (c : ConcreteRingMem) (target_ring : Int)
+    (c : ConcreteRingMem) (target_ring ticket_epoch : Int)
     (hinv : ConcreteRingInv c) :
-    let (c', err) := concreteResetRing c target_ring
+    let (c', err) := concreteResetRing c target_ring ticket_epoch
     ConcreteRingInv c' ∧
-    (target_ring = c.ring_base →
+    (target_ring = c.ring_base → ticket_epoch = c.epoch →
       err = KernelErr.Ok ∧
       c'.head = 0 ∧ c'.tail = 0 ∧ c'.claim_tail = 0 ∧
+      c'.epoch = ring_next_epoch c.epoch ∧
+      c'.epoch ≠ c.epoch ∧
       c'.tickets = [] ∧
       absRing c' = [] ∧
-      ∀ pid pos, concreteFindWritten pid c.ring_base pos c'.tickets = none) ∧
+      (∀ pid pos ep, concreteFindWritten pid c.ring_base pos ep c'.tickets = none) ∧
+      (∀ pid pos, (concreteMpscPublish c' pid c.ring_base pos c.epoch).2.2 = KernelErr.InvalidSlot)) ∧
     (target_ring ≠ c.ring_base →
-      err = KernelErr.PermDenied ∧ c' = c) := by
+      err = KernelErr.PermDenied ∧ c' = c) ∧
+    (target_ring = c.ring_base → ticket_epoch ≠ c.epoch →
+      err = KernelErr.InvalidSlot ∧ c' = c) := by
   dsimp only [concreteResetRing]
-  by_cases htr : target_ring = c.ring_base
-  · rw [ite_eq_left htr]
-    have hinit := keel_concrete_ring_init_refines c.ring_base 0 (fun _ => 0) hinv.1 (by omega)
-      (by dsimp only [RING_POS_MAX]; omega)
-    refine ⟨hinit.1, fun _ => ⟨rfl, rfl, rfl, rfl, rfl, hinit.2, fun _ _ => rfl⟩,
-            fun hne => absurd htr hne⟩
-  · rw [ite_eq_right htr]
-    exact ⟨hinv, fun heq => absurd heq htr, fun _ => ⟨rfl, rfl⟩⟩
+  by_cases htr_ne : target_ring ≠ c.ring_base
+  · rw [ite_eq_left htr_ne]
+    exact ⟨hinv, fun h _ => absurd h htr_ne, fun _ => ⟨rfl, rfl⟩, fun h _ => absurd h htr_ne⟩
+  · rw [ite_eq_right htr_ne]
+    by_cases hep_ne : ticket_epoch ≠ c.epoch
+    · rw [ite_eq_left hep_ne]
+      exact ⟨hinv, fun _ h => absurd h hep_ne, fun h => absurd h htr_ne, fun _ _ => ⟨rfl, rfl⟩⟩
+    · rw [ite_eq_right hep_ne]
+      have hne := keel_ring_next_epoch_distinct c.epoch
+      have hinit := keel_concrete_ring_init_refines c.ring_base 0 (ring_next_epoch c.epoch)
+        (fun _ => 0) hinv.1 (by omega) (by dsimp only [RING_POS_MAX]; omega) hne.1 hne.2.1
+      refine ⟨hinit.1, fun _ _ => ⟨rfl, rfl, rfl, rfl, rfl, hne.2.2.1, rfl, hinit.2,
+              fun _ _ _ => rfl, ?_⟩,
+              fun h => absurd h htr_ne, fun _ h => absurd h hep_ne⟩
+      intro pid pos
+      dsimp only [concreteMpscPublish]
+      have hnotne : ¬ (c.ring_base ≠ c.ring_base) := fun h => h rfl
+      have hne_ep : c.epoch ≠ ring_next_epoch c.epoch := hne.2.2.1.symm
+      rw [ite_eq_right hnotne, ite_eq_left hne_ep]
+
+-- Theorem 17 (D-82 Slice 5 — End-to-End Close/Reopen Same-Slot ABA Rejection & Isolation):
+-- Proves that after epoch-1 producers claim slots 0 & 1, Producer 1 cancels/resets (advancing epoch 1 -> 2),
+-- and Producer 2 reopens the ring in epoch 2 and claims the EXACT SAME slot `pos = 0`:
+--   1. Stale epoch-1 Producer 0 publish -> terminal `KernelErr.InvalidSlot` (NOT `WouldBlock`, NOT `Ok`!);
+--   2. Stale epoch-1 Producer 0 write -> silent no-op (epoch-2 payload `vNew` NOT clobbered!);
+--   3. Stale epoch-1 Producer 0 cancel/reset -> terminal `KernelErr.InvalidSlot` (epoch-2 ring NOT wiped!);
+--   4. Genuine epoch-2 Producer 2 publish -> `KernelErr.Ok`, `absRing = [vNew]`, and consumer pop returns `some vNew`!
+theorem keel_concrete_ring_reset_reopen_stale_ticket_rejected
+    (vOld vStale vNew : Nat) (max_tries : Nat) (htries : max_tries > 0) :
+    let emptySq : ConcreteRingMem :=
+      { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0, epoch := 1,
+        mem := fun _ => 0, tickets := [] }
+    let (c1, tk0) := concreteMpscCasClaim emptySq 0 0 0 0 0
+    let c1w := concreteMpscWrite c1 0 RING_SQ_OFF 0 1 vOld
+    let (c2, reset_err) := concreteResetRing c1w RING_SQ_OFF 1
+    let (c3, tkNew) := concreteMpscCasClaim c2 2 0 0 0 0
+    let c4 := concreteMpscWrite c3 2 RING_SQ_OFF 0 2 vNew
+    let (c_stale_pub, stale_val, stale_pub_err) := concreteMpscPublishRetry c4 0 RING_SQ_OFF 0 1 max_tries
+    let c_stale_wr := concreteMpscWrite c4 0 RING_SQ_OFF 0 1 vStale
+    let (c_stale_rst, stale_rst_err) := concreteResetRing c4 RING_SQ_OFF 1
+    let (c5, ok_val, ok_err) := concreteMpscPublishRetry c4 2 RING_SQ_OFF 0 2 max_tries
+    let (c6, pop_val, pop_err) := concretePop c5
+    tk0 = some { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true } ∧
+    (reset_err = KernelErr.Ok ∧ c2.epoch = 2 ∧ c2.tickets = []) ∧
+    tkNew = some { ring_base := RING_SQ_OFF, pos := 0, epoch := 2, issued := true } ∧
+    (c_stale_pub = c4 ∧ stale_val = none ∧ stale_pub_err = KernelErr.InvalidSlot) ∧
+    (c_stale_wr = c4) ∧
+    (c_stale_rst = c4 ∧ stale_rst_err = KernelErr.InvalidSlot) ∧
+    (ok_val = some vNew ∧ ok_err = KernelErr.Ok ∧ absRing c5 = [vNew]) ∧
+    (pop_val = some vNew ∧ pop_err = KernelErr.Ok ∧ absRing c6 = [] ∧ ConcreteRingInv c6) := by
+  let t0c : ConcreteClaimTicket :=
+    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true },
+      phase := ConcreteTicketPhase.claimed }
+  let t0w : ConcreteClaimTicket :=
+    { pid := 0, ticket := { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true },
+      phase := ConcreteTicketPhase.written vOld }
+  let t2c : ConcreteClaimTicket :=
+    { pid := 2, ticket := { ring_base := RING_SQ_OFF, pos := 0, epoch := 2, issued := true },
+      phase := ConcreteTicketPhase.claimed }
+  let t2w : ConcreteClaimTicket :=
+    { pid := 2, ticket := { ring_base := RING_SQ_OFF, pos := 0, epoch := 2, issued := true },
+      phase := ConcreteTicketPhase.written vNew }
+  let mOld : Fin 16 → Nat := concreteMemWrite (fun _ => 0) (ringSlotFin 0) vOld
+  let mNew : Fin 16 → Nat := concreteMemWrite (fun _ => 0) (ringSlotFin 0) vNew
+  let s1 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1, epoch := 1,
+      mem := fun _ => 0, tickets := [t0c] }
+  let s1w : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1, epoch := 1,
+      mem := mOld, tickets := [t0w] }
+  let s2 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 0, epoch := 2,
+      mem := fun _ => 0, tickets := [] }
+  let s3 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1, epoch := 2,
+      mem := fun _ => 0, tickets := [t2c] }
+  let s4 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 0, claim_tail := 1, epoch := 2,
+      mem := mNew, tickets := [t2w] }
+  let s5 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 0, tail := 1, claim_tail := 1, epoch := 2,
+      mem := mNew, tickets := [] }
+  let s6 : ConcreteRingMem :=
+    { ring_base := RING_SQ_OFF, head := 1, tail := 1, claim_tail := 1, epoch := 2,
+      mem := mNew, tickets := [] }
+  intro emptySq
+  have h1 : concreteMpscCasClaim emptySq 0 0 0 0 0 =
+      (s1, some { ring_base := RING_SQ_OFF, pos := 0, epoch := 1, issued := true }) := by
+    dsimp only [concreteMpscCasClaim, emptySq, s1, t0c]
+    have hc : ring_claim_snapshot_classify 0 0 0 0 = 0 := by decide
+    have hm : ring_mpsc_can_claim 0 0 0 = true := by decide
+    have hn : ring_next_pos 0 = 1 := by decide
+    simp [hc, hm, hn]
+  rw [h1]; dsimp only
+  have h1w : concreteMpscWrite s1 0 RING_SQ_OFF 0 1 vOld = s1w := by
+    dsimp only [concreteMpscWrite, s1, s1w, t0c, t0w, mOld, concreteHasClaimed, concreteMarkWritten]
+    have hmb : ring_claim_ticket_matches_branded RING_SQ_OFF RING_SQ_OFF 0 0 1 1 = true := by decide
+    simp [hmb]
+  rw [h1w]
+  have h2 : concreteResetRing s1w RING_SQ_OFF 1 = (s2, KernelErr.Ok) := by
+    dsimp only [concreteResetRing, s1w, s2]
+    have hne : ring_next_epoch 1 = 2 := by decide
+    simp [hne]
+  rw [h2]; dsimp only
+  have h3 : concreteMpscCasClaim s2 2 0 0 0 0 =
+      (s3, some { ring_base := RING_SQ_OFF, pos := 0, epoch := 2, issued := true }) := by
+    dsimp only [concreteMpscCasClaim, s2, s3, t2c]
+    have hc : ring_claim_snapshot_classify 0 0 0 0 = 0 := by decide
+    have hm : ring_mpsc_can_claim 0 0 0 = true := by decide
+    have hn : ring_next_pos 0 = 1 := by decide
+    simp [hc, hm, hn]
+  rw [h3]; dsimp only
+  have h4 : concreteMpscWrite s3 2 RING_SQ_OFF 0 2 vNew = s4 := by
+    dsimp only [concreteMpscWrite, s3, s4, t2c, t2w, mNew, concreteHasClaimed, concreteMarkWritten]
+    have hmb : ring_claim_ticket_matches_branded RING_SQ_OFF RING_SQ_OFF 0 0 2 2 = true := by decide
+    simp [hmb]
+  rw [h4]
+  have hstale_pub : concreteMpscPublishRetry s4 0 RING_SQ_OFF 0 1 max_tries =
+      (s4, none, KernelErr.InvalidSlot) := by
+    rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ _ htries]
+    dsimp only [concreteMpscPublish, s4]
+    simp
+  rw [hstale_pub]; dsimp only
+  have hstale_wr : concreteMpscWrite s4 0 RING_SQ_OFF 0 1 vStale = s4 := by
+    dsimp only [concreteMpscWrite, s4]
+    simp
+  rw [hstale_wr]
+  have hstale_rst : concreteResetRing s4 RING_SQ_OFF 1 = (s4, KernelErr.InvalidSlot) := by
+    dsimp only [concreteResetRing, s4]
+    simp
+  rw [hstale_rst]; dsimp only
+  have h5 : concreteMpscPublishRetry s4 2 RING_SQ_OFF 0 2 max_tries =
+      (s5, some vNew, KernelErr.Ok) := by
+    rw [concreteMpscPublishRetry_eq_single _ _ _ _ _ _ htries]
+    dsimp only [concreteMpscPublish, s4, s5, t2w, concreteFindWritten, concreteRemoveTicketPos]
+    have hmb : ring_claim_ticket_matches_branded RING_SQ_OFF RING_SQ_OFF 0 0 2 2 = true := by decide
+    have hcp : ring_can_push 0 0 = true := by decide
+    have hn : ring_next_pos 0 = 1 := by decide
+    simp [hmb, hcp, hn]
+  rw [h5]; dsimp only
+  have hmNew0 : mNew (ringSlotFin 0) = vNew := by
+    dsimp only [mNew, concreteMemWrite]
+    rw [ite_eq_left rfl]
+  have h6 : concretePop s5 = (s6, some vNew, KernelErr.Ok) := by
+    have hpop : ring_can_pop 0 1 = true := rfl
+    have hnxt : ring_next_pos 0 = 1 := rfl
+    dsimp only [concretePop, s5, s6]
+    rw [ite_eq_left hpop, hmNew0, hnxt]
+  rw [h6]; dsimp only
+  have habs5 : absRing s5 = [vNew] := by
+    have hcnt : (ring_count_raw 0 1).toNat = 1 := rfl
+    have hp0 : ringPosAt 0 ((0 : Nat) : Int) = 0 := rfl
+    dsimp only [absRing, s5]
+    rw [hcnt]
+    simp only [List.range_succ, List.range_zero, List.nil_append, List.map_cons, List.map_nil]
+    rw [hp0, hmNew0]
+  have habs6 : absRing s6 = [] := rfl
+  have hinv6 : ConcreteRingInv s6 :=
+    (keel_concrete_ring_init_refines RING_SQ_OFF 1 2 mNew (Or.inl rfl) (by omega)
+      (by dsimp only [RING_POS_MAX]; omega) (by omega)
+      (by dsimp only [RING_EPOCH_MAX]; omega)).1
+  exact ⟨rfl, ⟨rfl, rfl, rfl⟩, rfl, ⟨rfl, rfl, rfl⟩, rfl, ⟨rfl, rfl⟩,
+         ⟨rfl, rfl, habs5⟩, ⟨rfl, rfl, habs6, hinv6⟩⟩
+
+-- Theorem 18 (D-82 Slice 5 — Mechanized Negative Control: Unbranded Close/Reopen ABA Counterexample):
+-- Concrete proof witness demonstrating why epoch branding is strictly necessary:
+-- After ring reset (epoch 1 -> 2) and reopen claim of `pos = 0` (`head=0, tail=0, claim=1`),
+-- the legacy unbranded classifier `ring_classify_publish_snapshot` FALSELY returns `0` (commit!)
+-- and unbranded `ring_claim_ticket_matches` FALSELY returns `true`, whereas branded
+-- `ring_classify_publish_snapshot_branded` rejects fail-closed with `3` (terminal `InvalidSlot`)
+-- and `ring_claim_ticket_matches_branded` returns `false`!
+theorem keel_concrete_ring_unbranded_reopen_aba_counterexample :
+    ring_classify_publish_snapshot 0 0 1 0 0 = 0 ∧
+    ring_classify_publish_snapshot_branded 0 0 1 0 2 2 0 1 = 3 ∧
+    ring_claim_ticket_matches RING_SQ_OFF RING_SQ_OFF 0 0 = true ∧
+    ring_claim_ticket_matches_branded RING_SQ_OFF RING_SQ_OFF 0 0 1 2 = false := by
+  decide
 
 -- ============================================================================
 -- 25. Phase 4.3 W2-3 — RV64 LP64 Bitvector Leaf-Contract <-> SharedRing Bridge
@@ -9881,4 +10354,345 @@ theorem keel_rv64_leaf_ring_push_pop_conservation_and_fifo_bridge
     rw [hnh_cast, ht_cast] at hc2
     rw [hc2, keel_ring_pop_wrap_conservation c.head c.tail hh0 ht0 hpop]
     omega
+
+-- ============================================================================
+-- 26. D-81 Dual-Arch (RV64 LP64 + AArch64 AAPCS64) Machine-Code Leaf ->
+--     IPC Capability Authorization, Reply State-Transition & Ring Epoch Bridge
+-- ============================================================================
+-- Connects the exact 64-bit `QF_BV` leaf machine-code contracts verified by
+-- `tools/build_kernel/leaf_mc_audit.taut` directly against BOTH compiled ELF64
+-- objects (`keel-{riscv64,aarch64}-kova.o`) AND linked executables
+-- (`keel-{riscv64,aarch64}.elf`) for 8 real Keel IPC/Capability/SharedRing leaves:
+--   - `taut_fn_cap_attenuate_rights`
+--   - `taut_fn_cap_has_rights`
+--   - `taut_fn_cap_owner_matches`
+--   - `taut_fn_ipc_task_can_initiate`
+--   - `taut_fn_ipc_reply_endpoint_matches`
+--   - `taut_fn_ring_slot_raw` (Section 25)
+--   - `taut_fn_ring_next_pos` (Section 25)
+--   - `taut_fn_ring_next_epoch`
+-- to Keel's live exported Lean 4 specifications (`cap_attenuate_rights`,
+-- `cap_has_rights`, `cap_owner_matches`, `ipc_task_can_initiate`,
+-- `ipc_reply_endpoint_matches`, `ipc_decide_reply`, `ring_next_epoch`)!
+
+def mcLeafCapAttenuateSpec (parent req : BitVec 64) : BitVec 64 :=
+  (parent &&& req) &&& 63#64
+
+def mcLeafCapHasRightsSpec (held needed : BitVec 64) : BitVec 64 :=
+  if (held &&& needed) = needed then 1#64 else 0#64
+
+def mcLeafCapOwnerMatchesSpec (owner caller : BitVec 64) : BitVec 64 :=
+  if BitVec.ult owner 16#64 && owner == caller then 1#64 else 0#64
+
+def mcLeafIpcTaskCanInitiateSpec (st pend : BitVec 64) : BitVec 64 :=
+  if (st == 1#64 || st == 2#64) && pend == 0xFFFFFFFF#64 then 1#64 else 0#64
+
+def mcLeafIpcReplyMatchesSpec (tst tpend epst epsend epid ttid : BitVec 64) : BitVec 64 :=
+  if tst == 3#64 && tpend == epid && epst == 2#64 && epsend == ttid then 1#64 else 0#64
+
+def mcLeafRingNextEpochSpec (ep : BitVec 64) : BitVec 64 :=
+  if ep == 0#64 || BitVec.ule 0x7FFFFFFFFFFFFFFE#64 ep then 1#64 else ep + 1#64
+
+private theorem bv64_ofInt_toNat (x : BitVec 64) :
+    BitVec.ofInt 64 (x.toNat : Int) = x := by
+  rw [BitVec.ofInt_natCast, BitVec.ofNat_toNat]
+  simp
+
+private theorem bv64_toInt_eq_nat_of_lt_half (x : BitVec 64) (h : x.toNat < 2 ^ 63) :
+    x.toInt = (x.toNat : Int) := by
+  rw [BitVec.toInt_eq_toNat_cond]
+  have h2 : 2 * x.toNat < 2 ^ 64 := by omega
+  simp [h2]
+
+theorem keel_mc_leaf_cap_attenuate_refines (parent req : BitVec 64) :
+    let res := mcLeafCapAttenuateSpec parent req
+    (res.toNat : Int) = cap_attenuate_rights (parent.toNat : Int) (req.toNat : Int) ∧
+    res.toNat ≤ 63 ∧
+    (res &&& ~~~parent) = 0#64 ∧
+    (res &&& ~~~63#64) = 0#64 ∧
+    (parent &&& res) = res := by
+  dsimp only [mcLeafCapAttenuateSpec, cap_attenuate_rights, tautBand]
+  have hp : BitVec.ofInt 64 (parent.toNat : Int) = parent := bv64_ofInt_toNat parent
+  have hr : BitVec.ofInt 64 (req.toNat : Int) = req := bv64_ofInt_toNat req
+  have h63 : BitVec.ofInt 64 63 = 63#64 := rfl
+  have hlt64 : ((parent &&& req) &&& 63#64).toNat < 64 := by
+    rw [BitVec.toNat_and]
+    have h63n : (63#64 : BitVec 64).toNat = 63 := by decide
+    rw [h63n]
+    have hmod : (parent &&& req).toNat &&& 63 = (parent &&& req).toNat % 64 := by
+      simpa using (Nat.and_two_pow_sub_one_eq_mod (parent &&& req).toNat 6)
+    rw [hmod]
+    exact Nat.mod_lt _ (by omega)
+  have hres_int : ((parent &&& req) &&& 63#64).toInt = (((parent &&& req) &&& 63#64).toNat : Int) :=
+    bv64_toInt_eq_nat_of_lt_half _ (by omega)
+  have hinner : BitVec.ofInt 64 (parent &&& req).toInt = (parent &&& req) := BitVec.ofInt_toInt
+  refine ⟨?_, by omega, ?_, ?_, ?_⟩
+  · rw [hp, hr, hinner, h63, hres_int]
+  · apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [BitVec.getElem_and, BitVec.getElem_not, BitVec.getElem_zero]
+    cases parent[i] <;> simp
+  · apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [BitVec.getElem_and, BitVec.getElem_not, BitVec.getElem_zero]
+    cases (63#64 : BitVec 64)[i] <;> simp
+  · apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [BitVec.getElem_and]
+    cases parent[i] <;> simp
+
+theorem keel_mc_leaf_cap_has_rights_refines (held needed : BitVec 64)
+    (hneeded : needed.toNat < 2 ^ 63) :
+    let res := mcLeafCapHasRightsSpec held needed
+    (res = 1#64 ∨ res = 0#64) ∧
+    (res = 1#64 ↔ cap_has_rights (held.toNat : Int) (needed.toNat : Int) = true) := by
+  dsimp only [mcLeafCapHasRightsSpec, cap_has_rights, tautBand]
+  have hh : BitVec.ofInt 64 (held.toNat : Int) = held := bv64_ofInt_toNat held
+  have hn : BitVec.ofInt 64 (needed.toNat : Int) = needed := bv64_ofInt_toNat needed
+  have hand_le : (held &&& needed).toNat ≤ needed.toNat := by
+    rw [BitVec.toNat_and]
+    exact Nat.and_le_right
+  have hand_int : (held &&& needed).toInt = ((held &&& needed).toNat : Int) :=
+    bv64_toInt_eq_nat_of_lt_half _ (by omega)
+  rw [hh, hn, hand_int]
+  by_cases heq : (held &&& needed) = needed
+  · rw [ite_eq_left heq]
+    refine ⟨Or.inl rfl, ⟨fun _ => ?_, fun _ => rfl⟩⟩
+    rw [heq]
+    simp
+  · rw [ite_eq_right heq]
+    refine ⟨Or.inr rfl, ⟨(fun h => by cases h), fun h => ?_⟩⟩
+    simp only [beq_iff_eq] at h
+    have hnat : (held &&& needed).toNat = needed.toNat := by omega
+    exact absurd (BitVec.eq_of_toNat_eq hnat) heq
+
+theorem keel_mc_leaf_cap_owner_matches_refines (owner caller : BitVec 64) :
+    let res := mcLeafCapOwnerMatchesSpec owner caller
+    (res = 1#64 ∨ res = 0#64) ∧
+    (res = 1#64 ↔ cap_owner_matches (owner.toNat : Int) (caller.toNat : Int) = true) := by
+  dsimp only [mcLeafCapOwnerMatchesSpec, cap_owner_matches]
+  have h16 : (16#64 : BitVec 64).toNat = 16 := by decide
+  have hult : BitVec.ult owner 16#64 = decide ((owner.toNat : Int) < 16) := by
+    simp [BitVec.ult, h16]
+    omega
+  have hbeq : (owner == caller) = ((owner.toNat : Int) == (caller.toNat : Int)) := by
+    by_cases h : owner = caller
+    · subst h; simp
+    · have hne : owner.toNat ≠ caller.toNat := fun heq => h (BitVec.eq_of_toNat_eq heq)
+      have hbf1 : (owner == caller) = false := beq_false_of_ne h
+      have hbf2 : ((owner.toNat : Int) == (caller.toNat : Int)) = false :=
+        beq_false_of_ne (by omega)
+      rw [hbf1, hbf2]
+  rw [hult, hbeq]
+  cases hc : (decide ((owner.toNat : Int) < 16) && ((owner.toNat : Int) == (caller.toNat : Int))) <;> simp
+
+theorem keel_mc_leaf_ipc_task_can_initiate_refines (st pend : BitVec 64) :
+    let res := mcLeafIpcTaskCanInitiateSpec st pend
+    (res = 1#64 ∨ res = 0#64) ∧
+    (res = 1#64 ↔ ipc_task_can_initiate (st.toNat : Int) (pend.toNat : Int) = true) := by
+  dsimp only [mcLeafIpcTaskCanInitiateSpec, ipc_task_can_initiate, NO_EP]
+  have h1 : (st == 1#64) = ((st.toNat : Int) == 1) := by
+    by_cases h : st = 1#64
+    · subst h; decide
+    · have hne : st.toNat ≠ 1 := fun heq => h (BitVec.eq_of_toNat_eq (by simpa using heq))
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  have h2 : (st == 2#64) = ((st.toNat : Int) == 2) := by
+    by_cases h : st = 2#64
+    · subst h; decide
+    · have hne : st.toNat ≠ 2 := fun heq => h (BitVec.eq_of_toNat_eq (by simpa using heq))
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  have hno : (pend == 0xFFFFFFFF#64) = ((pend.toNat : Int) == 4294967295) := by
+    by_cases h : pend = 0xFFFFFFFF#64
+    · subst h; decide
+    · have hne : pend.toNat ≠ 4294967295 := fun heq =>
+        h (BitVec.eq_of_toNat_eq (by simpa using heq))
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  rw [h1, h2, hno]
+  cases hc : ((((st.toNat : Int) == 1) || ((st.toNat : Int) == 2)) &&
+              ((pend.toNat : Int) == 4294967295)) <;> simp
+
+theorem keel_mc_leaf_ipc_reply_matches_refines
+    (tst tpend epst epsend epid ttid : BitVec 64) :
+    let res := mcLeafIpcReplyMatchesSpec tst tpend epst epsend epid ttid
+    (res = 1#64 ∨ res = 0#64) ∧
+    (res = 1#64 ↔
+      ipc_reply_endpoint_matches (tst.toNat : Int) (tpend.toNat : Int)
+        (epst.toNat : Int) (epsend.toNat : Int) (epid.toNat : Int) (ttid.toNat : Int) = true) := by
+  dsimp only [mcLeafIpcReplyMatchesSpec, ipc_reply_endpoint_matches, EP_SEND_WAIT]
+  have h3 : (tst == 3#64) = ((tst.toNat : Int) == 3) := by
+    by_cases h : tst = 3#64
+    · subst h; decide
+    · have hne : tst.toNat ≠ 3 := fun heq => h (BitVec.eq_of_toNat_eq (by simpa using heq))
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  have hp : (tpend == epid) = ((tpend.toNat : Int) == (epid.toNat : Int)) := by
+    by_cases h : tpend = epid
+    · subst h; simp
+    · have hne : tpend.toNat ≠ epid.toNat := fun heq => h (BitVec.eq_of_toNat_eq heq)
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  have he : (epst == 2#64) = ((epst.toNat : Int) == 2) := by
+    by_cases h : epst = 2#64
+    · subst h; decide
+    · have hne : epst.toNat ≠ 2 := fun heq => h (BitVec.eq_of_toNat_eq (by simpa using heq))
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  have hs : (epsend == ttid) = ((epsend.toNat : Int) == (ttid.toNat : Int)) := by
+    by_cases h : epsend = ttid
+    · subst h; simp
+    · have hne : epsend.toNat ≠ ttid.toNat := fun heq => h (BitVec.eq_of_toNat_eq heq)
+      rw [beq_false_of_ne h, beq_false_of_ne (by omega)]
+  rw [h3, hp, he, hs]
+  cases hc : (((((tst.toNat : Int) == 3) && ((tpend.toNat : Int) == (epid.toNat : Int))) &&
+               ((epst.toNat : Int) == 2)) && ((epsend.toNat : Int) == (ttid.toNat : Int))) <;> simp
+
+theorem keel_mc_leaf_ring_next_epoch_refines (ep : BitVec 64) :
+    let res := mcLeafRingNextEpochSpec ep
+    (res.toNat : Int) = ring_next_epoch (ep.toNat : Int) ∧
+    1 ≤ res.toNat ∧
+    res.toNat ≤ RING_EPOCH_MAX.toNat ∧
+    res ≠ ep := by
+  dsimp only [mcLeafRingNextEpochSpec, ring_next_epoch, RING_EPOCH_MAX]
+  have hmax_nat : (0x7FFFFFFFFFFFFFFE#64 : BitVec 64).toNat = 9223372036854775806 := by decide
+  have h0_iff : (ep == 0#64) = decide ((ep.toNat : Int) < 1) := by
+    by_cases h : ep = 0#64
+    · subst h; decide
+    · have hne : ep.toNat ≠ 0 := fun heq => h (BitVec.eq_of_toNat_eq (by simpa using heq))
+      have hbf : (ep == 0#64) = false := beq_false_of_ne h
+      have hdf : decide ((ep.toNat : Int) < 1) = false := decide_eq_false (by omega)
+      rw [hbf, hdf]
+  have hge_iff : BitVec.ule 0x7FFFFFFFFFFFFFFE#64 ep = decide ((ep.toNat : Int) ≥ 9223372036854775806) := by
+    simp [BitVec.ule, hmax_nat]
+    omega
+  rw [h0_iff, hge_iff]
+  by_cases hwrap : (ep.toNat : Int) < 1 ∨ (ep.toNat : Int) ≥ 9223372036854775806
+  · have hb : (decide ((ep.toNat : Int) < 1) || decide ((ep.toNat : Int) ≥ 9223372036854775806)) = true := by
+      rcases hwrap with h1 | h2
+      · simp [h1]
+      · simp [h2]
+    rw [hb]
+    simp only [↓reduceIte, hwrap]
+    have h1n : (1#64 : BitVec 64).toNat = 1 := by decide
+    refine ⟨by simp [h1n], by omega, by omega, ?_⟩
+    intro heq
+    have hn := congrArg BitVec.toNat heq
+    rw [h1n] at hn
+    omega
+  · have hb : (decide ((ep.toNat : Int) < 1) || decide ((ep.toNat : Int) ≥ 9223372036854775806)) = false := by
+      have h1 : ¬ ((ep.toNat : Int) < 1) := fun h => hwrap (Or.inl h)
+      have h2 : ¬ ((ep.toNat : Int) ≥ 9223372036854775806) := fun h => hwrap (Or.inr h)
+      simp [h1, h2]
+    rw [hb]
+    simp only [Bool.false_eq_true, ↓reduceIte, hwrap]
+    have h1n : (1#64 : BitVec 64).toNat = 1 := by decide
+    have hadd : (ep + 1#64).toNat = ep.toNat + 1 := by
+      rw [BitVec.toNat_add, h1n]
+      have hlt : ep.toNat < 9223372036854775806 := by omega
+      exact Nat.mod_eq_of_lt (by omega)
+    refine ⟨by omega, by omega, by omega, ?_⟩
+    intro heq
+    have hn := congrArg BitVec.toNat heq
+    omega
+
+-- End-to-End Dual-Arch Machine-Code Leaf -> IPC Capability & Reply State-Transition Refinement:
+-- For ANY compiled RV64 LP64 or AArch64 AAPCS64 machine-code leaf functions
+-- `(f_atten, f_has, f_owner, f_init, f_reply)` verified by Z3 `QF_BV` in
+-- `tools/build_kernel/leaf_mc_audit.taut` against the 5 IPC/Capability `BitVec 64` contracts:
+--   (1) Derived capability rights `f_atten parent req` are bounded (`≤ 63`), strictly monotonic
+--       (`(derived &&& ~~~parent) = 0`), and ALWAYS held by `parent` (`f_has parent derived = 1#64`);
+--   (2) Capability authorization (`f_owner = 1#64 ∧ f_has = 1#64`) holds IFF live exported
+--       `cap_owner_matches = true ∧ cap_has_rights = true` (forcing `owner < 16 ∧ owner = caller`);
+--   (3) IPC Reply state-transition gate (`f_init = 1#64 ∧ f_reply = 1#64`) holds IFF live exported
+--       `ipc_decide_reply` returns `IpcReplyDecision.DeliverAndWake` (guaranteeing caller is
+--       Ready/Running with `NO_EP`, target is `BlockedSend (3)` waiting on `ep_id`, and endpoint
+--       is `EP_SEND_WAIT (2)` with `ep_sender_tid = target_tid`)!
+theorem keel_mc_leaf_ipc_cap_reply_refinement
+    (f_atten f_has f_owner f_init : BitVec 64 → BitVec 64 → BitVec 64)
+    (f_reply : BitVec 64 → BitVec 64 → BitVec 64 → BitVec 64 → BitVec 64 → BitVec 64 → BitVec 64)
+    (hf_atten : ∀ p r, f_atten p r = mcLeafCapAttenuateSpec p r)
+    (hf_has : ∀ h n, f_has h n = mcLeafCapHasRightsSpec h n)
+    (hf_owner : ∀ o c, f_owner o c = mcLeafCapOwnerMatchesSpec o c)
+    (hf_init : ∀ s p, f_init s p = mcLeafIpcTaskCanInitiateSpec s p)
+    (hf_reply : ∀ a b c d e f, f_reply a b c d e f = mcLeafIpcReplyMatchesSpec a b c d e f)
+    (parent req held needed slot_owner caller_tid : BitVec 64)
+    (hneeded : needed.toNat < 2 ^ 63)
+    (caller_st caller_pend target_st target_pend ep_id ep_st ep_sender target_tid : BitVec 64) :
+    ((f_atten parent req).toNat ≤ 63 ∧
+      (f_atten parent req &&& ~~~parent) = 0#64 ∧
+      f_has parent (f_atten parent req) = 1#64) ∧
+    ((f_owner slot_owner caller_tid = 1#64 ∧ f_has held needed = 1#64) ↔
+      (cap_owner_matches (slot_owner.toNat : Int) (caller_tid.toNat : Int) = true ∧
+       cap_has_rights (held.toNat : Int) (needed.toNat : Int) = true)) ∧
+    ((f_init caller_st caller_pend = 1#64 ∧
+      f_reply target_st target_pend ep_st ep_sender ep_id target_tid = 1#64) ↔
+      ipc_decide_reply
+        (caller_st.toNat : Int) (caller_pend.toNat : Int)
+        (target_st.toNat : Int) (target_pend.toNat : Int)
+        (ep_id.toNat : Int) (ep_st.toNat : Int)
+        (ep_sender.toNat : Int) (target_tid.toNat : Int) = IpcReplyDecision.DeliverAndWake) ∧
+    (f_init caller_st caller_pend = 1#64 ∧
+      f_reply target_st target_pend ep_st ep_sender ep_id target_tid = 1#64 →
+      (caller_st = 1#64 ∨ caller_st = 2#64) ∧
+      caller_pend = 0xFFFFFFFF#64 ∧
+      target_st = 3#64 ∧
+      target_pend = ep_id ∧
+      ep_st = 2#64 ∧
+      ep_sender = target_tid) := by
+  have hatten := keel_mc_leaf_cap_attenuate_refines parent req
+  have hhas := keel_mc_leaf_cap_has_rights_refines held needed hneeded
+  have hown := keel_mc_leaf_cap_owner_matches_refines slot_owner caller_tid
+  have hinit := keel_mc_leaf_ipc_task_can_initiate_refines caller_st caller_pend
+  have hrep := keel_mc_leaf_ipc_reply_matches_refines target_st target_pend ep_st ep_sender ep_id target_tid
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [hf_atten, hf_has]
+    refine ⟨hatten.2.1, hatten.2.2.1, ?_⟩
+    dsimp only [mcLeafCapHasRightsSpec]
+    rw [hatten.2.2.2.2]
+    simp
+  · rw [hf_owner, hf_has]
+    exact ⟨fun ⟨h1, h2⟩ => ⟨hown.2.mp h1, hhas.2.mp h2⟩,
+           fun ⟨h1, h2⟩ => ⟨hown.2.mpr h1, hhas.2.mpr h2⟩⟩
+  · rw [hf_init, hf_reply]
+    dsimp only [ipc_decide_reply]
+    constructor
+    · intro ⟨h1, h2⟩
+      have hi1 := hinit.2.mp h1
+      have hi2 := hrep.2.mp h2
+      simp [hi1, hi2]
+    · intro hdec
+      by_cases hcond :
+          ipc_task_can_initiate (caller_st.toNat : Int) (caller_pend.toNat : Int) = true ∧
+          ipc_reply_endpoint_matches (target_st.toNat : Int) (target_pend.toNat : Int)
+            (ep_st.toNat : Int) (ep_sender.toNat : Int) (ep_id.toNat : Int) (target_tid.toNat : Int) = true
+      · exact ⟨hinit.2.mpr hcond.1, hrep.2.mpr hcond.2⟩
+      · rw [ite_eq_right hcond] at hdec
+        cases hdec
+  · rw [hf_init, hf_reply]
+    intro ⟨h1, h2⟩
+    dsimp only [mcLeafIpcTaskCanInitiateSpec] at h1
+    dsimp only [mcLeafIpcReplyMatchesSpec] at h2
+    have h1c : ((caller_st == 1#64 || caller_st == 2#64) && caller_pend == 0xFFFFFFFF#64) = true := by
+      cases hc : ((caller_st == 1#64 || caller_st == 2#64) && caller_pend == 0xFFFFFFFF#64)
+      · rw [hc] at h1; simp at h1
+      · rfl
+    have h2c : (target_st == 3#64 && target_pend == ep_id && ep_st == 2#64 && ep_sender == target_tid) = true := by
+      cases hc : (target_st == 3#64 && target_pend == ep_id && ep_st == 2#64 && ep_sender == target_tid)
+      · rw [hc] at h2; simp at h2
+      · rfl
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h1c h2c
+    exact ⟨h1c.1, h1c.2, h2c.1.1.1, h2c.1.1.2, h2c.1.2, h2c.2⟩
+
+-- Mechanized Negative Control (`D-81`):
+-- Mirrors all 4 live mutated-binary inverted-mask/condition/branch checks in `leaf_mc_audit.taut`,
+-- proving concrete counterexample witnesses when ANY mask or branch is corrupted:
+--   (1) Inverted mask `and -> or` in `cap_attenuate_rights` escalates `0#64` parent to `1#64`;
+--   (2) Inverted condition in `cap_has_rights` authorizes missing right (`held=0, needed=1`);
+--   (3) Dropped `tpend == epid` check in `ipc_reply_endpoint_matches` wakes wrong-endpoint sender;
+--   (4) Inverted branch in `ring_next_epoch` collides `1#64 -> 1#64` (breaking epoch distinctness).
+theorem keel_mc_leaf_inverted_mask_or_branch_counterexample :
+    (((0#64 ||| 1#64) &&& 63#64) ≠ mcLeafCapAttenuateSpec 0#64 1#64) ∧
+    ((if (0#64 &&& 1#64) != 1#64 then 1#64 else 0#64) ≠ mcLeafCapHasRightsSpec 0#64 1#64) ∧
+    ((if 3#64 == 3#64 && 2#64 == 2#64 && 5#64 == 5#64 then 1#64 else 0#64) ≠
+      mcLeafIpcReplyMatchesSpec 3#64 2#64 2#64 5#64 1#64 5#64) ∧
+    ((if 1#64 == 0#64 || BitVec.ule 0x7FFFFFFFFFFFFFFE#64 1#64 then 1#64 + 1#64 else 1#64) ≠
+      mcLeafRingNextEpochSpec 1#64) := by
+  decide
+
 

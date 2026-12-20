@@ -346,19 +346,21 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
     }
     rings.init_sq_cq()
     var mc0_pos UInt64 = RING_CLAIM_NONE
-    let ticket0 = rings.mpsc_claim_ticket(RING_SQ_OFF, mc0_pos)
+    var mc0_ep UInt64 = RING_EPOCH_NONE
+    let ticket0 = rings.mpsc_claim_ticket(RING_SQ_OFF, mc0_pos, mc0_ep)
     if mc0_pos >= RING_CURSOR_MAX {
         ticket0.release_empty()
         return 69u64
     }
     let tk0 = RingTicket.from(mc0_pos)
+    let ep0 = RingEpoch.from(mc0_ep)
     var pub0_err = KernelErr.WouldBlock
-    let w0 = ticket0.write_and_publish(rings, RING_SQ_OFF, tk0, 0x10u64, 0x20u64, 4, pub0_err)
+    let w0 = ticket0.write_and_publish(rings, RING_SQ_OFF, tk0, ep0, 0x10u64, 0x20u64, 4, pub0_err)
     if pub0_err != KernelErr.Ok {
         if ring_publish_err_is_terminal(pub0_err) {
             w0.finish_aborted()
         } else {
-            discard rings.cancel_and_reset_written(RING_SQ_OFF, w0)
+            discard rings.cancel_and_reset_written(RING_SQ_OFF, w0, ep0)
         }
         return 69u64
     }
