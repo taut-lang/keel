@@ -34,7 +34,7 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@5aa97b80ccbbc931171ee71cf3cf9244e173972d
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@be63f91c7ba97a1e140188fe0cdc05b1d894d38e
         with:
           install-lean: 'true'
 
@@ -174,7 +174,7 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@5aa97b80ccbbc931171ee71cf3cf9244e173972d
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@be63f91c7ba97a1e140188fe0cdc05b1d894d38e
 
       - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
@@ -288,7 +288,7 @@ jobs:
             taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@5aa97b80ccbbc931171ee71cf3cf9244e173972d
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@be63f91c7ba97a1e140188fe0cdc05b1d894d38e
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |
