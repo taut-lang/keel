@@ -16,7 +16,7 @@ import std.os.io
 import std.text
 import tools.common
 
-const CONVERGED_TAUT_KIT_SHA Text = "be63f91c7ba97a1e140188fe0cdc05b1d894d38e"
+const CONVERGED_TAUT_KIT_SHA Text = "9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
 const MIN_ARCH_TAUT_PCT Int = 65
 
 record HygieneReport {

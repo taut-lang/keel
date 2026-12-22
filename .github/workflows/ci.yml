@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   linux-x86_64:
     name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 1206 Thms / 0 Stripped, Pins 140/140, ModelCheck 48/48, Live QEMU 10/10, Bench + Budgets, Coverage)
@@ -24,19 +28,21 @@ jobs:
           fi
           echo "PASS: 0 .py/.sh/.c files in keel (100% Pure-Taut tooling!)"
 
+      - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
+        id: toolchain
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271
+        with:
+          install-lean: 'true'
+
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@be63f91c7ba97a1e140188fe0cdc05b1d894d38e
-        with:
-          install-lean: 'true'
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
@@ -83,7 +89,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="be63f91c7ba97a1e140188fe0cdc05b1d894d38e"
+          TAUT_KIT_SHA="9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
@@ -170,17 +176,19 @@ jobs:
         run: |
           test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
 
+      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
+        id: toolchain
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271
+
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@be63f91c7ba97a1e140188fe0cdc05b1d894d38e
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
         run: |
@@ -239,7 +247,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="be63f91c7ba97a1e140188fe0cdc05b1d894d38e"
+          TAUT_KIT_SHA="9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
@@ -290,17 +298,19 @@ jobs:
         run: |
           test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
 
+      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
+        id: toolchain
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271
+
       - name: Restore Taut incremental verification & build cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v3-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@be63f91c7ba97a1e140188fe0cdc05b1d894d38e
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
+            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |
@@ -346,7 +356,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="be63f91c7ba97a1e140188fe0cdc05b1d894d38e"
+          TAUT_KIT_SHA="9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
