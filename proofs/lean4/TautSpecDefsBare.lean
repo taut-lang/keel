@@ -506,6 +506,8 @@ def ARCH_CANONICAL_ADDR_MAX : Int := 281474976710655
 def ARCH_PPN_MAX : Int := 4503599627370495
 def ARCH_ADDR_OFFSET_MIN : Int := (-281474976710655)
 def ARCH_ADDR_OFFSET_MAX : Int := 281474976710655
+def NO_TID_RAW : Int := 4294967295
+def NO_EP_RAW : Int := 4294967295
 def RIGHT_NONE : Int := 0
 def RIGHT_READ : Int := 1
 def RIGHT_WRITE : Int := 2
@@ -615,6 +617,8 @@ def CapSlot := { value : Int // ((value ≥ 0) ∧ (value < 64)) }
 def FrameIdx := { value : Int // ((value ≥ 0) ∧ (value < 256)) }
 def TaskId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
 def EndpointId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
+def OptTaskId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 16) ∨ (value = 4294967295))) }
+def OptEndpointId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 16) ∨ (value = 4294967295))) }
 def Asid := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 65535)) }
 def SchedCtxId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
 def RingIdx := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 9223372036854775776)) }
@@ -682,6 +686,14 @@ inductive TaskState where
   | Dead
   deriving Inhabited, DecidableEq
 open TaskState
+
+inductive EndpointState where
+  | Idle
+  | RecvWait
+  | SendWait
+  | Buffered
+  deriving Inhabited, DecidableEq
+open EndpointState
 
 inductive KernelErr where
   | Ok
@@ -784,6 +796,19 @@ def TaskState_from_tag (v : Int) : (Option TaskState) :=
 
 def TaskState_name (self : TaskState) : String :=
   (match self with | TaskState.Free => "Free" | TaskState.Ready => "Ready" | TaskState.Running => "Running" | TaskState.BlockedSend => "BlockedSend" | TaskState.BlockedRecv => "BlockedRecv" | TaskState.Dead => "Dead")
+
+def EndpointState_tag (self : EndpointState) : Int :=
+  (match self with | EndpointState.Idle => 0 | EndpointState.RecvWait => 1 | EndpointState.SendWait => 2 | EndpointState.Buffered => 3)
+
+-- Taut Obligation: EndpointState_tag::ensures_0 [ensures] sha256=3f86661c25c9e753
+theorem taut_obl_EndpointState_tag_ensures_0 (self : EndpointState) : (let result := (EndpointState_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [EndpointState_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def EndpointState_from_tag (v : Int) : (Option EndpointState) :=
+  (match v with | 0 => (Option.some EndpointState.Idle) | 1 => (Option.some EndpointState.RecvWait) | 2 => (Option.some EndpointState.SendWait) | 3 => (Option.some EndpointState.Buffered) | _ => Option.none)
+
+def EndpointState_name (self : EndpointState) : String :=
+  (match self with | EndpointState.Idle => "Idle" | EndpointState.RecvWait => "RecvWait" | EndpointState.SendWait => "SendWait" | EndpointState.Buffered => "Buffered")
 
 def KernelErr_tag (self : KernelErr) : Int :=
   (match self with | KernelErr.Ok => 0 | KernelErr.OutOfMemory => 1 | KernelErr.InvalidCap => 2 | KernelErr.PermDenied => 3 | KernelErr.InvalidSlot => 4 | KernelErr.DoubleFree => 5 | KernelErr.WxViolation => 6 | KernelErr.Unaligned => 7 | KernelErr.WouldBlock => 8 | KernelErr.InvalidTask => 9 | KernelErr.InvalidSyscall => 10 | KernelErr.BadUserPtr => 11 | KernelErr.InvalidPath => 12 | KernelErr.NotFound => 13 | KernelErr.LineTooLong => 14 | KernelErr.BudgetExhausted => 15 | KernelErr.RingFull => 16 | KernelErr.RingEmpty => 17 | KernelErr.RingEnqueuedCqFull => 18)
@@ -1376,6 +1401,107 @@ def SchedCtxTable_from_arena (arena : Int) : Int :=
 def SchedCtxTable_arena (self : Int) : Int :=
   self
 
+def TaskId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: TaskId_index::ensures_0 [ensures] sha256=8ae3ebdf55bff546
+theorem taut_obl_TaskId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (TaskId_index self); ((result ≥ 0) ∧ (result < 16))) := by
+  dsimp only [TaskId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def TaskId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: TaskId_to_opt::ret_refinement [ret_refinement] sha256=65411ff9000116d2
+theorem taut_obl_TaskId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (TaskId_to_opt self); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [TaskId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def EndpointId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: EndpointId_index::ensures_0 [ensures] sha256=050d896524473277
+theorem taut_obl_EndpointId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (EndpointId_index self); ((result ≥ 0) ∧ (result < 16))) := by
+  dsimp only [EndpointId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def EndpointId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: EndpointId_to_opt::ret_refinement [ret_refinement] sha256=003937cd12a9e4f6
+theorem taut_obl_EndpointId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (EndpointId_to_opt self); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [EndpointId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptTaskId_none  : Int :=
+  NO_TID_RAW
+
+-- Taut Obligation: OptTaskId_none::ret_refinement [ret_refinement] sha256=813ee4efc3cc3a8d
+theorem taut_obl_OptTaskId_none_ret_refinement  : (let result := OptTaskId_none; ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptTaskId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_TID_RAW] at * | intro _h | trivial)
+
+def OptTaskId_some (tid : Int) : Int :=
+  tid
+
+-- Taut Obligation: OptTaskId_some::ret_refinement [ret_refinement] sha256=c53b77b8291ccd7b
+theorem taut_obl_OptTaskId_some_ret_refinement (tid : Int) (h_alias_tid : (((0 ≤ tid) ∧ (tid ≤ 18446744073709551615)) ∧ (tid < 16))) : (let result := (OptTaskId_some tid); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptTaskId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptTaskId_from_raw (raw : Int) : Int :=
+  (if (raw < 16) then raw else NO_TID_RAW)
+
+-- Taut Obligation: OptTaskId_from_raw::ret_refinement [ret_refinement] sha256=d496059b9b2a8030
+theorem taut_obl_OptTaskId_from_raw_ret_refinement (raw : Int) : (let result := (OptTaskId_from_raw raw); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptTaskId_from_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_TID_RAW] at * | intro _h | trivial)
+
+def OptTaskId_is_none (self : Int) : Bool :=
+  (self == NO_TID_RAW)
+
+def OptTaskId_is_some (self : Int) : Bool :=
+  (decide (self < 16))
+
+def OptEndpointId_none  : Int :=
+  NO_EP_RAW
+
+-- Taut Obligation: OptEndpointId_none::ret_refinement [ret_refinement] sha256=820f5fbe2d3af0c1
+theorem taut_obl_OptEndpointId_none_ret_refinement  : (let result := OptEndpointId_none; ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptEndpointId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_EP_RAW] at * | intro _h | trivial)
+
+def OptEndpointId_some (ep : Int) : Int :=
+  ep
+
+-- Taut Obligation: OptEndpointId_some::ret_refinement [ret_refinement] sha256=128a37a6f7af295d
+theorem taut_obl_OptEndpointId_some_ret_refinement (ep : Int) (h_alias_ep : (((0 ≤ ep) ∧ (ep ≤ 18446744073709551615)) ∧ (ep < 16))) : (let result := (OptEndpointId_some ep); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptEndpointId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptEndpointId_from_raw (raw : Int) : Int :=
+  (if (raw < 16) then raw else NO_EP_RAW)
+
+-- Taut Obligation: OptEndpointId_from_raw::ret_refinement [ret_refinement] sha256=59ffaf83673e0863
+theorem taut_obl_OptEndpointId_from_raw_ret_refinement (raw : Int) : (let result := (OptEndpointId_from_raw raw); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptEndpointId_from_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_EP_RAW] at * | intro _h | trivial)
+
+def OptEndpointId_is_none (self : Int) : Bool :=
+  (self == NO_EP_RAW)
+
+def OptEndpointId_is_some (self : Int) : Bool :=
+  (decide (self < 16))
+
+def TaskState_from_raw (raw : Int) : TaskState :=
+  (if (raw = 1) then TaskState.Ready else (if (raw = 2) then TaskState.Running else (if (raw = 3) then TaskState.BlockedSend else (if (raw = 4) then TaskState.BlockedRecv else (if (raw = 5) then TaskState.Dead else TaskState.Free)))))
+
+def TaskState_is_runnable (self : TaskState) : Bool :=
+  ((self == TaskState.Ready) || (self == TaskState.Running))
+
+def EndpointState_from_raw (raw : Int) : EndpointState :=
+  (if (raw = 1) then EndpointState.RecvWait else (if (raw = 2) then EndpointState.SendWait else (if (raw = 3) then EndpointState.Buffered else EndpointState.Idle)))
+
 def PhysAddr_is_page_aligned (self : Int) : Bool :=
   ((tautBand self PAGE_MASK) == 0)
 
@@ -1612,6 +1738,12 @@ def TaskId_try_from (v : Int) : (Option Int) :=
 
 def EndpointId_try_from (v : Int) : (Option Int) :=
   (if (v < 16) then (Option.some v) else Option.none)
+
+def OptTaskId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 16) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
+
+def OptEndpointId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 16) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
 
 def Asid_try_from (v : Int) : (Option Int) :=
   (if (v ≤ 65535) then (Option.some v) else Option.none)

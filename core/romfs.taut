@@ -15,6 +15,7 @@ import std.verify
 @embed("assets/mcu32_romfs.bin")
 pub const ROMFS_BLOB Span[UInt8]
 
+// @allow(prefer_ffi_repr_enum: ROMFS table dimensions and djb2 checksum seed constants)
 pub const ROMFS_ASSET_COUNT Int = 4
 pub const ROMFS_ASSET_COUNT_U32 UInt32 = 4u32
 pub const ROMFS_BLOB_LEN UInt32 = 72u32

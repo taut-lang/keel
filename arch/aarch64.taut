@@ -117,6 +117,7 @@ pub const A64_SCTLR_M_BIT UInt64 = 1u64
 pub const A64_SCTLR_C_BIT UInt64 = 1u64 << 2u64
 pub const A64_SCTLR_I_BIT UInt64 = 1u64 << 12u64
 pub const A64_SCTLR_WXN_BIT UInt64 = 1u64 << 19u64
+// @allow(prefer_ffi_repr_enum: AArch64 hardware sysreg, PSCI, and ESR architectural constants)
 pub const A64_SCTLR_MMU_WXN_MASK UInt64 = 0x00081005u64
 pub const A64_SPSR_EL0T_DAIF UInt64 = 0x000003C0u64
 pub const A64_SPSR_MODE_MASK UInt64 = 0x0000001Fu64

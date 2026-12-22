@@ -410,22 +410,30 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
     cs.init()
     ipc.init()
 
-    assert ipc.task_create(0, 4, kernel.Asid.from(1u64)).tag() == 0u8
-    assert ipc.task_create(1, 9, kernel.Asid.from(2u64)).tag() == 0u8
-    assert ipc.task_create(2, 9, kernel.Asid.from(3u64)).tag() == 0u8
-    assert ipc.pick_next(0) == 1
-    assert ipc.pick_next(1) == 2
-    assert ipc.pick_next(2) == 1
+    // Empty scheduler returns typed `OptTaskId.none()` (zero `-1` sentinel); nominal `try_from` bounds checked.
+    assert ipc.pick_next(0).is_none()
+    assert kernel.TaskId.try_from(16u64).is_none()
+    assert kernel.EndpointId.try_from(16u64).is_none()
+    assert kernel.OptTaskId.try_from(16u64).is_none()
+    assert kernel.OptEndpointId.try_from(16u64).is_none()
+
+    assert ipc.task_create(0, 4, kernel.Asid.from(1u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(1, 9, kernel.Asid.from(2u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(2, 9, kernel.Asid.from(3u64)) == kernel.KernelErr.Ok
+    assert ipc.pick_next(0) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
+    assert ipc.pick_next(1) == kernel.OptTaskId.some(kernel.TaskId.from(2u64))
+    assert ipc.pick_next(2) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
 
     discard cs.mint_root(0, 5, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_SEND, 0x777u64)
     discard cs.mint_root(1, 6, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_RECV, 0u64)
     discard cs.mint_root(0, 7, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_READ, 0u64)
     discard cs.mint_root(1, 8, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_SEND, 0x888u64)
-    assert ipc.send_with_cap(7, 0, 1u64, 2u64, 3u64, 4u64, true).tag() == 3u8
-    // KEEL-05: non-blocking recv on idle EP returns WouldBlock (8) without parking task 1!
-    assert ipc.recv_with_cap(6, 1, false).tag() == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Ready.tag()
+    assert ipc.send_with_cap(7, 0, 1u64, 2u64, 3u64, 4u64, true) == kernel.KernelErr.PermDenied
+    // KEEL-05: non-blocking recv on idle EP returns WouldBlock without parking task 1!
+    assert ipc.recv_with_cap(6, 1, false) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
     // P1-01: blocking send on idle EP parks task 0 in BlockedSend and returns WouldBlock (never Ok)!
+    let ep2 = kernel.EndpointId.from(2u64)
     assert ipc.send_with_cap(
         5,
         0,
@@ -434,33 +442,31 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         0x30u64,
         0x40u64,
         true,
-    ).tag() == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend.tag()
-    assert ipc.task_get_pending_ep(0) == 2u64
-    assert ipc.recv_with_cap(6, 1, false).tag() == 0u8
-    assert ipc.task_get_state(0) == kernel.TaskState.Ready.tag()
-    assert ipc.task_get_pending_ep(0) == kernel.NO_EP
+    ) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend
+    assert ipc.task_get_pending_ep(0) == ep2.to_opt()
+    assert ipc.ep_get_state(ep2) == kernel.EndpointState.SendWait
+    assert ipc.ep_get_sender(ep2) == kernel.OptTaskId.some(kernel.TaskId.from(0u64))
+    assert ipc.recv_with_cap(6, 1, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(0) == kernel.TaskState.Ready
+    assert ipc.task_get_pending_ep(0) == kernel.OptEndpointId.none()
+    assert ipc.ep_get_state(ep2) == kernel.EndpointState.Idle
     assert ipc.task_get_badge(1) == 0x777u64
     assert ipc.task_get_msg(1, 3) == 0x40u64
     // KEEL-05: ipc.reply rejects Ready target (task 0 is Ready after rendezvous) and foreign cap!
-    assert ipc.reply(1, 8, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64).tag()
-    == kernel.KernelErr.InvalidTask.tag()
-    assert ipc.reply(1, 5, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64).tag()
-    == kernel.KernelErr.PermDenied.tag()
+    assert ipc.reply(1, 8, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.InvalidTask
+    assert ipc.reply(1, 5, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.PermDenied
     // Park task 0 in BlockedSend on EP 2, reject unrelated EP 3 reply (KEEL-05), then authorized EP 2 reply succeeds!
     discard cs.mint_root(1, 9, kernel.CapKind.Endpoint, 3u64, kernel.RIGHT_SEND, 0x999u64)
-    assert ipc.send_with_cap(5, 0, 1u64, 2u64, 3u64, 4u64, true).tag()
-    == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend.tag()
+    assert ipc.send_with_cap(5, 0, 1u64, 2u64, 3u64, 4u64, true) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend
     // KEEL-05: replying with a valid RIGHT_SEND cap to UNRELATED EP 3 MUST fail closed!
-    assert ipc.reply(1, 9, 0, 0x77u64, 0x11u64, 0x22u64, 0x33u64, 0x44u64).tag()
-    == kernel.KernelErr.InvalidTask.tag()
-    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend.tag()
+    assert ipc.reply(1, 9, 0, 0x77u64, 0x11u64, 0x22u64, 0x33u64, 0x44u64) == kernel.KernelErr.InvalidTask
+    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend
     assert ipc.task_get_msg(0, 3) == 4u64
-    assert ipc.reply(1, 8, 0, 0x99u64, 0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64).tag()
-    == 0u8
-    assert ipc.task_get_state(0) == kernel.TaskState.Ready.tag()
-    assert ipc.task_get_pending_ep(0) == kernel.NO_EP
+    assert ipc.reply(1, 8, 0, 0x99u64, 0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(0) == kernel.TaskState.Ready
+    assert ipc.task_get_pending_ep(0) == kernel.OptEndpointId.none()
     assert ipc.task_get_msg(0, 3) == 0xDDu64
 
     free_buf(base)
@@ -567,7 +573,7 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     tf.store(kernel.TF_A1, ubuf64)
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.WouldBlock.tag().as(UInt64)
-    assert ipc.task_get_state(3) == kernel.TaskState.Ready.tag()
+    assert ipc.task_get_state(3) == kernel.TaskState.Ready
 
     // 6. Unaligned user write buffer -> BadUserPtr (11); unknown syscall -> InvalidSyscall (10)
     tf.store(kernel.TF_A0, 22u64)
@@ -586,7 +592,7 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     let exit_ret = kernel.keel_trap_dispatch(tf_raw, info_raw)
     assert exit_ret == kernel.TRAP_RET_EXIT_TAG
     assert !kernel.trap_ret_is_machine_halt(exit_ret)
-    assert ipc.task_get_state(3) == kernel.TaskState.Dead.tag()
+    assert ipc.task_get_state(3) == kernel.TaskState.Dead
 
     tf.store(kernel.TF_CAUSE, 13u64)
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == (kernel.TRAP_RET_FAULT_TAG | 13u64)
@@ -903,16 +909,16 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
 
 @test
 fn test_p0_02_exit_probe_classifier_never_powers_off() {
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, 5u8) == 0u64
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 13u64, 1u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, kernel.TaskState.Dead) == 0u64
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 13u64, kernel.TaskState.Ready)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 0x54000000u64, 5u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 0x54000000u64, kernel.TaskState.Dead)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 99u64, 5u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 99u64, kernel.TaskState.Dead)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, 1u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, kernel.TaskState.Ready)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_HALT_TAG, 5u8) == kernel.KEEL_RET_PARK
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_HALT_TAG, kernel.TaskState.Dead) == kernel.KEEL_RET_PARK
 }
 
 @test
@@ -939,32 +945,28 @@ fn test_p1_01_02_03_ipc_semantics_isolation_and_termination() {
     discard cs.mint_root(2, 12, kernel.CapKind.Endpoint, 0u64, kernel.RIGHT_RECV, 0u64)
     discard cs.mint_root(2, 13, kernel.CapKind.Endpoint, 1u64, kernel.RIGHT_RECV, 0u64)
 
-    assert ipc.send_with_cap(10, 1, 0xAA01u64, 0u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.Ok.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Ready.tag()
-    assert ipc.task_get_pending_ep(1) == kernel.NO_EP
-    assert ipc.send_with_cap(11, 1, 0xBB02u64, 0u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.Ok.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Ready.tag()
-    assert ipc.send_with_cap(10, 1, 0xDEADu64, 0u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.recv_with_cap(12, 2, false).tag() == kernel.KernelErr.Ok.tag()
+    let ep0 = kernel.EndpointId.from(0u64)
+    assert ipc.send_with_cap(10, 1, 0xAA01u64, 0u64, 0u64, 0u64, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
+    assert ipc.task_get_pending_ep(1) == kernel.OptEndpointId.none()
+    assert ipc.ep_get_state(ep0) == kernel.EndpointState.Buffered
+    assert ipc.send_with_cap(11, 1, 0xBB02u64, 0u64, 0u64, 0u64, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
+    assert ipc.send_with_cap(10, 1, 0xDEADu64, 0u64, 0u64, 0u64, false) == kernel.KernelErr.WouldBlock
+    assert ipc.recv_with_cap(12, 2, false) == kernel.KernelErr.Ok
     assert ipc.task_get_msg(2, 0) == 0xAA01u64
     assert ipc.task_get_badge(2) == 0xA0u64
-    assert ipc.recv_with_cap(13, 2, false).tag() == kernel.KernelErr.Ok.tag()
+    assert ipc.recv_with_cap(13, 2, false) == kernel.KernelErr.Ok
     assert ipc.task_get_msg(2, 0) == 0xBB02u64
     assert ipc.task_get_badge(2) == 0xB1u64
 
-    assert ipc.send_with_cap(10, 1, 0x1111u64, 0x2222u64, 0u64, 0u64, true).tag()
-    == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend.tag()
-    assert ipc.task_get_pending_ep(1) == 0u64
-    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, true).tag()
-    == kernel.KernelErr.InvalidTask.tag()
-    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.InvalidTask.tag()
+    assert ipc.send_with_cap(10, 1, 0x1111u64, 0x2222u64, 0u64, 0u64, true) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend
+    assert ipc.task_get_pending_ep(1) == ep0.to_opt()
+    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, true) == kernel.KernelErr.InvalidTask
+    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, false) == kernel.KernelErr.InvalidTask
     assert ipc.task_get_msg(1, 0) == 0x1111u64
-    assert ipc.task_get_pending_ep(1) == 0u64
+    assert ipc.task_get_pending_ep(1) == ep0.to_opt()
 
     populate_synth_boot_info(
         info_raw,
@@ -984,11 +986,12 @@ fn test_p1_01_02_03_ipc_semantics_isolation_and_termination() {
     tf.store(kernel.TF_A0, 7u64)
     let ex = kernel.keel_trap_dispatch(tf_raw, info_raw)
     assert ex == (kernel.TRAP_RET_EXIT_TAG | 7u64)
-    assert ipc.task_get_state(1) == kernel.TaskState.Dead.tag()
-    assert ipc.task_get_pending_ep(1) == kernel.NO_EP
+    assert ipc.task_get_state(1) == kernel.TaskState.Dead
+    assert ipc.task_get_pending_ep(1) == kernel.OptEndpointId.none()
+    assert ipc.ep_get_state(ep0) == kernel.EndpointState.Idle
     assert ipc.task_get_msg(1, 0) == 0u64
-    assert ipc.recv_with_cap(12, 2, false).tag() == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Dead.tag()
+    assert ipc.recv_with_cap(12, 2, false) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.Dead
 
     free_buf(ubuf_alloc)
     free_buf(tf_raw)

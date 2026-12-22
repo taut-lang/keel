@@ -30,7 +30,7 @@ const KSH_MIN_OBLS Int = 2
 const KSH_MIN_AUTO Int = 2
 const METATHEORY_MIN_THMS Int = 356
 const MULTI_ENTRY_MIN_THMS Int = 132
-const TOTAL_AUDITED_MIN_THMS Int = 781
+const TOTAL_AUDITED_MIN_THMS Int = 818
 
 record ManifestObl {
     obligation_id Text

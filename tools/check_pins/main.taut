@@ -408,7 +408,7 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
 
 impl ModelCheckInventory {
     pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text] {
-        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m4.taut"] {
+        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut"] {
             let req_path = f"{verify_dir}/{rf}"
             if !fs.is_file(req_path) {
                 return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
@@ -486,7 +486,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
     let exp_fault = expected_fault_models()
     let exp_total = len(exp_safety) + len(exp_fault)
     let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
-    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m4.taut"] {
+    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut"] {
         let out = common.run_spawn_checked(taut, ["modelcheck", f"{cwd}/{rel}"], f"taut modelcheck {rel}", false)?
         if !out.contains(expected_pass_line) {
             return Err(f"FAIL-CLOSED: `{rel}` did not report `{expected_pass_line}`")
@@ -520,7 +520,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
     }
     io.println(
-        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m4}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4}}.taut)"
     )
     Ok(exp_total)
 }

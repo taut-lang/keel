@@ -5,6 +5,7 @@
 import std.os.fs
 import std.text
 
+// @allow(prefer_ffi_repr_enum: ELF segment constants and per-tier byte budget ceilings)
 const BENCH_PT_LOAD Int = 1
 const BENCH_SHF_ALLOC Int = 2
 const BENCH_MCU32_MAX_FLASH Int = 6144

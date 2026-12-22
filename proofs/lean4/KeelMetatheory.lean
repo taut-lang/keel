@@ -1782,7 +1782,7 @@ theorem keel_user_fault_always_parks (cause : Int) :
   simpa using h
 
 -- Pinned to `kernel/boot.taut::classify_exit_probe_action` (P0-02: 1st probe NEVER powers off!)
-theorem keel_exit_probe_action_never_powers_off (ret task_state : Int) :
+theorem keel_exit_probe_action_never_powers_off (ret : Int) (task_state : TaskState) :
     (classify_exit_probe_action ret task_state = 0 ∨
      classify_exit_probe_action ret task_state = KEEL_RET_PARK) ∧
     (tautBand ret TRAP_RET_FAULT_TAG = 0 ∨
@@ -1804,7 +1804,7 @@ theorem keel_exit_probe_action_never_powers_off (ret task_state : Int) :
           exact absurd hcond.1.1.2 hf
         · rfl
 
-theorem keel_exit_probe_fault_always_parks (cause task_state : Int) :
+theorem keel_exit_probe_fault_always_parks (cause : Int) (task_state : TaskState) :
     classify_exit_probe_action (tautBor TRAP_RET_FAULT_TAG (tautBand cause 4294967295)) task_state =
     KEEL_RET_PARK := by
   have hne : tautBand (tautBor TRAP_RET_FAULT_TAG (tautBand cause 4294967295)) TRAP_RET_FAULT_TAG ≠ 0 := by
@@ -1832,27 +1832,32 @@ theorem keel_sys_exit_always_parks (code : Int) :
 -- ============================================================================
 
 -- Pinned to `kernel/ipc.taut::ipc_task_can_initiate`
-theorem keel_ipc_task_can_initiate_sound (task_state pending_ep : Int) :
+theorem keel_ipc_task_can_initiate_sound (task_state : TaskState) (pending_ep : Int) :
     ipc_task_can_initiate task_state pending_ep = true ↔
-    ((task_state = 1 ∨ task_state = 2) ∧ pending_ep = NO_EP) := by
+    ((task_state = TaskState.Ready ∨ task_state = TaskState.Running) ∧ pending_ep = NO_EP_RAW) := by
   dsimp only [ipc_task_can_initiate]
   simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
 
-theorem keel_ipc_blocked_or_dead_cannot_initiate (task_state pending_ep : Int)
-    (hnot : task_state = 0 ∨ task_state = 3 ∨ task_state = 4 ∨ task_state = 5) :
+theorem keel_ipc_blocked_or_dead_cannot_initiate (task_state : TaskState) (pending_ep : Int)
+    (hnot : task_state = TaskState.Free ∨ task_state = TaskState.BlockedSend ∨
+            task_state = TaskState.BlockedRecv ∨ task_state = TaskState.Dead) :
     ipc_task_can_initiate task_state pending_ep = false := by
   rcases hnot with rfl | rfl | rfl | rfl <;> dsimp only [ipc_task_can_initiate] <;> simp
 
 -- Pinned to `kernel/ipc.taut::ipc_reply_endpoint_matches` (KEEL-05 + P1-02 + P1-06)
-theorem keel_ipc_reply_ep_match_sound (target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid : Int) :
+theorem keel_ipc_reply_ep_match_sound
+    (target_state : TaskState) (target_pend_ep : Int)
+    (ep_state : EndpointState) (ep_sender_tid ep_id target_tid : Int) :
     ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid = true ↔
-    (target_state = 3 ∧ target_pend_ep = ep_id ∧ ep_state = EP_SEND_WAIT ∧ ep_sender_tid = target_tid) := by
+    (target_state = TaskState.BlockedSend ∧ target_pend_ep = ep_id ∧
+     ep_state = EndpointState.SendWait ∧ ep_sender_tid = target_tid) := by
   dsimp only [ipc_reply_endpoint_matches]
   simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
 
 theorem keel_ipc_reply_rejects_unrelated_ep
-    (target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid : Int)
-    (hne : target_pend_ep ≠ ep_id ∨ ep_state ≠ EP_SEND_WAIT ∨ ep_sender_tid ≠ target_tid) :
+    (target_state : TaskState) (target_pend_ep : Int)
+    (ep_state : EndpointState) (ep_sender_tid ep_id target_tid : Int)
+    (hne : target_pend_ep ≠ ep_id ∨ ep_state ≠ EndpointState.SendWait ∨ ep_sender_tid ≠ target_tid) :
     ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid = false := by
   cases h : ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid with
   | false => rfl
@@ -1865,158 +1870,124 @@ theorem keel_ipc_reply_rejects_unrelated_ep
     · exact absurd htid h2
 
 -- Pinned to `kernel/ipc.taut::ipc_endpoint_matches_terminated_task` (P1-03)
-theorem keel_ipc_ep_matches_terminated_sound (ep_state ep_waiter_tid ep_sender_tid dead_tid : Int) :
+theorem keel_ipc_ep_matches_terminated_sound
+    (ep_state : EndpointState) (ep_waiter_tid ep_sender_tid dead_tid : Int) :
     ipc_endpoint_matches_terminated_task ep_state ep_waiter_tid ep_sender_tid dead_tid = true ↔
-    ((ep_state = EP_RECV_WAIT ∧ ep_waiter_tid = dead_tid) ∨
-     (ep_state = EP_SEND_WAIT ∧ ep_sender_tid = dead_tid)) := by
+    ((ep_state = EndpointState.RecvWait ∧ ep_waiter_tid = dead_tid) ∨
+     (ep_state = EndpointState.SendWait ∧ ep_sender_tid = dead_tid)) := by
   dsimp only [ipc_endpoint_matches_terminated_task]
   simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
 
 -- Pinned to `kernel/ipc.taut::ipc_decide_send` (P1-01/02/03/06)
 theorem keel_ipc_decide_send_sound
-    (sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep : Int)
+    (sender_state : TaskState) (sender_pend_ep ep_id : Int)
+    (ep_state : EndpointState) (ep_waiter_tid : Int)
+    (waiter_state : TaskState) (waiter_pend_ep : Int)
     (block_on_idle : Bool) :
     (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle =
        IpcSendDecision.DirectRendezvous →
-     ipc_task_can_initiate sender_state sender_pend_ep = true ∧ ep_state = EP_RECV_WAIT ∧
-     ep_waiter_tid < 16 ∧ waiter_state = 4 ∧ waiter_pend_ep = ep_id) ∧
+     ipc_task_can_initiate sender_state sender_pend_ep = true ∧ ep_state = EndpointState.RecvWait ∧
+     ep_waiter_tid < 16 ∧ waiter_state = TaskState.BlockedRecv ∧ waiter_pend_ep = ep_id) ∧
     (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle =
        IpcSendDecision.ParkBlockedSend →
-     ipc_task_can_initiate sender_state sender_pend_ep = true ∧ ep_state = EP_IDLE ∧ block_on_idle = true) ∧
+     ipc_task_can_initiate sender_state sender_pend_ep = true ∧ ep_state = EndpointState.Idle ∧ block_on_idle = true) ∧
     (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle =
        IpcSendDecision.BufferInEndpoint →
-     ipc_task_can_initiate sender_state sender_pend_ep = true ∧ ep_state = EP_IDLE ∧ block_on_idle = false) := by
+     ipc_task_can_initiate sender_state sender_pend_ep = true ∧ ep_state = EndpointState.Idle ∧ block_on_idle = false) := by
   dsimp only [ipc_decide_send]
   refine ⟨?_, ?_, ?_⟩
   · intro h
-    split at h
-    · cases h
-    · next hinit =>
-      split at h
-      · next hep =>
-        split at h
-        · next hcond =>
-          exact ⟨by cases hc : ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all,
-                 hep, hcond.1.1, hcond.1.2, hcond.2⟩
-        · cases h
-      · split at h
-        · split at h <;> cases h
-        · cases h
+    by_cases hinit : ipc_task_can_initiate sender_state sender_pend_ep = true
+    · cases ep_state <;> simp [hinit] at h
+      · cases block_on_idle <;> simp at h
+      · exact ⟨hinit, rfl, by simp_all, by simp_all, by simp_all⟩
+    · simp [hinit] at h
   · intro h
-    split at h
-    · cases h
-    · next hinit =>
-      split at h
+    by_cases hinit : ipc_task_can_initiate sender_state sender_pend_ep = true
+    · cases ep_state <;> simp [hinit] at h
+      · cases block_on_idle <;> simp_all
       · split at h <;> cases h
-      · split at h
-        · next hep =>
-          split at h
-          · next hblk =>
-            exact ⟨by cases hc : ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all, hep, hblk⟩
-          · cases h
-        · cases h
+    · simp [hinit] at h
   · intro h
-    split at h
-    · cases h
-    · next hinit =>
-      split at h
+    by_cases hinit : ipc_task_can_initiate sender_state sender_pend_ep = true
+    · cases ep_state <;> simp [hinit] at h
+      · cases block_on_idle <;> simp_all
       · split at h <;> cases h
-      · split at h
-        · next hep =>
-          split at h
-          · cases h
-          · next hnb =>
-            exact ⟨by cases hc : ipc_task_can_initiate sender_state sender_pend_ep <;> simp_all,
-                   hep, by cases block_on_idle <;> simp_all⟩
-        · cases h
+    · simp [hinit] at h
 
 -- Pinned to `kernel/ipc.taut::ipc_decide_recv` (P1-01/02/03/06)
 theorem keel_ipc_decide_recv_sound
-    (recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep : Int)
+    (recv_state : TaskState) (recv_pend_ep ep_id : Int)
+    (ep_state : EndpointState) (ep_sender_tid : Int)
+    (sender_state : TaskState) (sender_pend_ep : Int)
     (block_on_idle : Bool) :
     (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle =
        IpcRecvDecision.DirectRendezvous →
-     ipc_task_can_initiate recv_state recv_pend_ep = true ∧ ep_state = EP_SEND_WAIT ∧
-     ep_sender_tid < 16 ∧ sender_state = 3 ∧ sender_pend_ep = ep_id) ∧
+     ipc_task_can_initiate recv_state recv_pend_ep = true ∧ ep_state = EndpointState.SendWait ∧
+     ep_sender_tid < 16 ∧ sender_state = TaskState.BlockedSend ∧ sender_pend_ep = ep_id) ∧
     (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle =
        IpcRecvDecision.ConsumeBuffered →
-     ipc_task_can_initiate recv_state recv_pend_ep = true ∧ ep_state = EP_BUFFERED) ∧
+     ipc_task_can_initiate recv_state recv_pend_ep = true ∧ ep_state = EndpointState.Buffered) ∧
     (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle =
        IpcRecvDecision.ParkBlockedRecv →
-     ipc_task_can_initiate recv_state recv_pend_ep = true ∧ ep_state = EP_IDLE ∧ block_on_idle = true) := by
+     ipc_task_can_initiate recv_state recv_pend_ep = true ∧ ep_state = EndpointState.Idle ∧ block_on_idle = true) := by
   dsimp only [ipc_decide_recv]
   refine ⟨?_, ?_, ?_⟩
   · intro h
-    split at h
-    · cases h
-    · next hinit =>
-      split at h
-      · cases h
-      · split at h
-        · next hep =>
-          split at h
-          · next hcond =>
-            exact ⟨by cases hc : ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all,
-                   hep, hcond.1.1, hcond.1.2, hcond.2⟩
-          · cases h
-        · split at h <;> cases h
+    by_cases hinit : ipc_task_can_initiate recv_state recv_pend_ep = true
+    · cases ep_state <;> simp [hinit] at h
+      · cases block_on_idle <;> simp at h
+      · exact ⟨hinit, rfl, by simp_all, by simp_all, by simp_all⟩
+    · simp [hinit] at h
   · intro h
-    split at h
-    · cases h
-    · next hinit =>
-      split at h
-      · next hep =>
-        exact ⟨by cases hc : ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all, hep⟩
-      · split at h
-        · split at h <;> cases h
-        · split at h <;> cases h
+    by_cases hinit : ipc_task_can_initiate recv_state recv_pend_ep = true
+    · cases ep_state <;> simp [hinit] at h
+      · cases block_on_idle <;> simp at h
+      · split at h <;> cases h
+      · exact ⟨hinit, rfl⟩
+    · simp [hinit] at h
   · intro h
-    split at h
-    · cases h
-    · next hinit =>
-      split at h
-      · cases h
-      · split at h
-        · split at h <;> cases h
-        · split at h
-          · next hcond =>
-            exact ⟨by cases hc : ipc_task_can_initiate recv_state recv_pend_ep <;> simp_all,
-                   hcond.1, hcond.2⟩
-          · cases h
+    by_cases hinit : ipc_task_can_initiate recv_state recv_pend_ep = true
+    · cases ep_state <;> simp [hinit] at h
+      · cases block_on_idle <;> simp_all
+      · split at h <;> cases h
+    · simp [hinit] at h
 
 -- Pinned to `kernel/ipc.taut::ipc_decide_reply` (P1-06)
 theorem keel_ipc_decide_reply_sound
-    (caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid : Int) :
+    (caller_state : TaskState) (caller_pend_ep : Int)
+    (target_state : TaskState) (target_pend_ep ep_id : Int)
+    (ep_state : EndpointState) (ep_sender_tid target_tid : Int) :
     ipc_decide_reply caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid =
       IpcReplyDecision.DeliverAndWake →
     ipc_task_can_initiate caller_state caller_pend_ep = true ∧
     ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid = true := by
   intro h
   dsimp only [ipc_decide_reply] at h
-  split at h
-  · next hcond => exact hcond
-  · cases h
+  cases ep_state <;> simp at h
+  exact h
 
--- P1-03 Compositional Corollary: A Dead task (`state = 5`) is NEVER woken by Send, Recv, or Reply!
+-- P1-03 Compositional Corollary: A Dead task (`TaskState.Dead`) is NEVER woken by Send, Recv, or Reply!
 theorem keel_ipc_dead_never_revived
-    (caller_state caller_pend_ep ep_id ep_state peer_tid peer_pend_ep : Int) (block_on_idle : Bool) :
-    ipc_decide_send caller_state caller_pend_ep ep_id ep_state peer_tid 5 peer_pend_ep block_on_idle ≠
+    (caller_state : TaskState) (caller_pend_ep ep_id : Int)
+    (ep_state : EndpointState) (peer_tid peer_pend_ep : Int) (block_on_idle : Bool) :
+    ipc_decide_send caller_state caller_pend_ep ep_id ep_state peer_tid TaskState.Dead peer_pend_ep block_on_idle ≠
       IpcSendDecision.DirectRendezvous ∧
-    ipc_decide_recv caller_state caller_pend_ep ep_id ep_state peer_tid 5 peer_pend_ep block_on_idle ≠
+    ipc_decide_recv caller_state caller_pend_ep ep_id ep_state peer_tid TaskState.Dead peer_pend_ep block_on_idle ≠
       IpcRecvDecision.DirectRendezvous ∧
-    ipc_decide_reply caller_state caller_pend_ep 5 peer_pend_ep ep_id ep_state peer_tid peer_tid ≠
+    ipc_decide_reply caller_state caller_pend_ep TaskState.Dead peer_pend_ep ep_id ep_state peer_tid peer_tid ≠
       IpcReplyDecision.DeliverAndWake := by
   refine ⟨?_, ?_, ?_⟩
   · intro h
-    have h4 := ((keel_ipc_decide_send_sound caller_state caller_pend_ep ep_id ep_state peer_tid 5 peer_pend_ep block_on_idle).1 h).2.2.2.1
-    omega
+    have h4 := ((keel_ipc_decide_send_sound caller_state caller_pend_ep ep_id ep_state peer_tid TaskState.Dead peer_pend_ep block_on_idle).1 h).2.2.2.1
+    cases h4
   · intro h
-    have h3 := ((keel_ipc_decide_recv_sound caller_state caller_pend_ep ep_id ep_state peer_tid 5 peer_pend_ep block_on_idle).1 h).2.2.2.1
-    omega
+    have h3 := ((keel_ipc_decide_recv_sound caller_state caller_pend_ep ep_id ep_state peer_tid TaskState.Dead peer_pend_ep block_on_idle).1 h).2.2.2.1
+    cases h3
   · intro h
-    have hm := (keel_ipc_decide_reply_sound caller_state caller_pend_ep 5 peer_pend_ep ep_id ep_state peer_tid peer_tid h).2
+    have hm := (keel_ipc_decide_reply_sound caller_state caller_pend_ep TaskState.Dead peer_pend_ep ep_id ep_state peer_tid peer_tid h).2
     rw [keel_ipc_reply_ep_match_sound] at hm
-    omega
+    cases hm.1
 
 -- ============================================================================
 -- 7. Dual-Target RV64 & AArch64 Architectural Contracts (P1-04 + P2-06)
@@ -2112,7 +2083,7 @@ theorem keel_discharge_frame_pool_in_ram_ensures_0 :
 
 theorem keel_discharge_ipc_decide_send_ensures_0 :
     taut_obl_prop_ipc_decide_send_ensures_0 := by
-  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
+  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle _h1 _h2 _h3 _h4
   dsimp only
   by_cases h : ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle =
       IpcSendDecision.DirectRendezvous
@@ -2123,7 +2094,7 @@ theorem keel_discharge_ipc_decide_send_ensures_0 :
 
 theorem keel_discharge_ipc_decide_send_ensures_1 :
     taut_obl_prop_ipc_decide_send_ensures_1 := by
-  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
+  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle _h1 _h2 _h3 _h4
   dsimp only
   by_cases h : ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle =
       IpcSendDecision.ParkBlockedSend
@@ -2134,7 +2105,7 @@ theorem keel_discharge_ipc_decide_send_ensures_1 :
 
 theorem keel_discharge_ipc_decide_send_ensures_2 :
     taut_obl_prop_ipc_decide_send_ensures_2 := by
-  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle
+  intro sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle _h1 _h2 _h3 _h4
   dsimp only
   by_cases h : ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle =
       IpcSendDecision.BufferInEndpoint
@@ -2145,7 +2116,7 @@ theorem keel_discharge_ipc_decide_send_ensures_2 :
 
 theorem keel_discharge_ipc_decide_recv_ensures_0 :
     taut_obl_prop_ipc_decide_recv_ensures_0 := by
-  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
+  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle _h1 _h2 _h3 _h4
   dsimp only
   by_cases h : ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle =
       IpcRecvDecision.DirectRendezvous
@@ -2156,7 +2127,7 @@ theorem keel_discharge_ipc_decide_recv_ensures_0 :
 
 theorem keel_discharge_ipc_decide_recv_ensures_1 :
     taut_obl_prop_ipc_decide_recv_ensures_1 := by
-  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
+  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle _h1 _h2 _h3 _h4
   dsimp only
   by_cases h : ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle =
       IpcRecvDecision.ConsumeBuffered
@@ -2166,7 +2137,7 @@ theorem keel_discharge_ipc_decide_recv_ensures_1 :
 
 theorem keel_discharge_ipc_decide_recv_ensures_2 :
     taut_obl_prop_ipc_decide_recv_ensures_2 := by
-  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle
+  intro recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle _h1 _h2 _h3 _h4
   dsimp only
   by_cases h : ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle =
       IpcRecvDecision.ParkBlockedRecv
@@ -2177,7 +2148,7 @@ theorem keel_discharge_ipc_decide_recv_ensures_2 :
 
 theorem keel_discharge_ipc_decide_reply_ensures_0 :
     taut_obl_prop_ipc_decide_reply_ensures_0 := by
-  intro caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid _hreq
+  intro caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid _h1 _h2 _h3 _h4 _h5
   dsimp only
   by_cases h : ipc_decide_reply caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid =
       IpcReplyDecision.DeliverAndWake
@@ -10486,11 +10457,67 @@ theorem keel_mc_leaf_cap_owner_matches_refines (owner caller : BitVec 64) :
   rw [hult, hbeq]
   cases hc : (decide ((owner.toNat : Int) < 16) && ((owner.toNat : Int) == (caller.toNat : Int))) <;> simp
 
+private theorem task_state_from_raw_eq_ready_iff (x : Int) :
+    (TaskState_from_raw x == TaskState.Ready) = (x == 1) := by
+  dsimp only [TaskState_from_raw]
+  by_cases h1 : x = 1
+  · subst h1; decide
+  · simp only [h1, ↓reduceIte, beq_false_of_ne h1]
+    by_cases h2 : x = 2 <;> simp only [h2, ↓reduceIte]
+    · decide
+    · by_cases h3 : x = 3 <;> simp only [h3, ↓reduceIte]
+      · decide
+      · by_cases h4 : x = 4 <;> simp only [h4, ↓reduceIte]
+        · decide
+        · by_cases h5 : x = 5 <;> simp only [h5, ↓reduceIte] <;> decide
+
+private theorem task_state_from_raw_eq_running_iff (x : Int) :
+    (TaskState_from_raw x == TaskState.Running) = (x == 2) := by
+  dsimp only [TaskState_from_raw]
+  by_cases h2 : x = 2
+  · subst h2; decide
+  · simp only [beq_false_of_ne h2]
+    by_cases h1 : x = 1 <;> simp only [h1, ↓reduceIte]
+    · decide
+    · simp only [h2, ↓reduceIte]
+      by_cases h3 : x = 3 <;> simp only [h3, ↓reduceIte]
+      · decide
+      · by_cases h4 : x = 4 <;> simp only [h4, ↓reduceIte]
+        · decide
+        · by_cases h5 : x = 5 <;> simp only [h5, ↓reduceIte] <;> decide
+
+private theorem task_state_from_raw_eq_blocked_send_iff (x : Int) :
+    (TaskState_from_raw x == TaskState.BlockedSend) = (x == 3) := by
+  dsimp only [TaskState_from_raw]
+  by_cases h3 : x = 3
+  · subst h3; decide
+  · simp only [beq_false_of_ne h3]
+    by_cases h1 : x = 1 <;> simp only [h1, ↓reduceIte]
+    · decide
+    · by_cases h2 : x = 2 <;> simp only [h2, ↓reduceIte]
+      · decide
+      · simp only [h3, ↓reduceIte]
+        by_cases h4 : x = 4 <;> simp only [h4, ↓reduceIte]
+        · decide
+        · by_cases h5 : x = 5 <;> simp only [h5, ↓reduceIte] <;> decide
+
+private theorem endpoint_state_from_raw_eq_send_wait_iff (x : Int) :
+    (EndpointState_from_raw x == EndpointState.SendWait) = (x == 2) := by
+  dsimp only [EndpointState_from_raw]
+  by_cases h2 : x = 2
+  · subst h2; decide
+  · simp only [beq_false_of_ne h2]
+    by_cases h1 : x = 1 <;> simp only [h1, ↓reduceIte]
+    · decide
+    · simp only [h2, ↓reduceIte]
+      by_cases h3 : x = 3 <;> simp only [h3, ↓reduceIte] <;> decide
+
 theorem keel_mc_leaf_ipc_task_can_initiate_refines (st pend : BitVec 64) :
     let res := mcLeafIpcTaskCanInitiateSpec st pend
     (res = 1#64 ∨ res = 0#64) ∧
-    (res = 1#64 ↔ ipc_task_can_initiate (st.toNat : Int) (pend.toNat : Int) = true) := by
-  dsimp only [mcLeafIpcTaskCanInitiateSpec, ipc_task_can_initiate, NO_EP]
+    (res = 1#64 ↔ ipc_task_can_initiate (TaskState_from_raw (st.toNat : Int)) (pend.toNat : Int) = true) := by
+  dsimp only [mcLeafIpcTaskCanInitiateSpec, ipc_task_can_initiate, NO_EP_RAW]
+  rw [task_state_from_raw_eq_ready_iff, task_state_from_raw_eq_running_iff]
   have h1 : (st == 1#64) = ((st.toNat : Int) == 1) := by
     by_cases h : st = 1#64
     · subst h; decide
@@ -10516,9 +10543,10 @@ theorem keel_mc_leaf_ipc_reply_matches_refines
     let res := mcLeafIpcReplyMatchesSpec tst tpend epst epsend epid ttid
     (res = 1#64 ∨ res = 0#64) ∧
     (res = 1#64 ↔
-      ipc_reply_endpoint_matches (tst.toNat : Int) (tpend.toNat : Int)
-        (epst.toNat : Int) (epsend.toNat : Int) (epid.toNat : Int) (ttid.toNat : Int) = true) := by
-  dsimp only [mcLeafIpcReplyMatchesSpec, ipc_reply_endpoint_matches, EP_SEND_WAIT]
+      ipc_reply_endpoint_matches (TaskState_from_raw (tst.toNat : Int)) (tpend.toNat : Int)
+        (EndpointState_from_raw (epst.toNat : Int)) (epsend.toNat : Int) (epid.toNat : Int) (ttid.toNat : Int) = true) := by
+  dsimp only [mcLeafIpcReplyMatchesSpec, ipc_reply_endpoint_matches]
+  rw [task_state_from_raw_eq_blocked_send_iff, endpoint_state_from_raw_eq_send_wait_iff]
   have h3 : (tst == 3#64) = ((tst.toNat : Int) == 3) := by
     by_cases h : tst = 3#64
     · subst h; decide
@@ -10623,9 +10651,9 @@ theorem keel_mc_leaf_ipc_cap_reply_refinement
     ((f_init caller_st caller_pend = 1#64 ∧
       f_reply target_st target_pend ep_st ep_sender ep_id target_tid = 1#64) ↔
       ipc_decide_reply
-        (caller_st.toNat : Int) (caller_pend.toNat : Int)
-        (target_st.toNat : Int) (target_pend.toNat : Int)
-        (ep_id.toNat : Int) (ep_st.toNat : Int)
+        (TaskState_from_raw (caller_st.toNat : Int)) (caller_pend.toNat : Int)
+        (TaskState_from_raw (target_st.toNat : Int)) (target_pend.toNat : Int)
+        (ep_id.toNat : Int) (EndpointState_from_raw (ep_st.toNat : Int))
         (ep_sender.toNat : Int) (target_tid.toNat : Int) = IpcReplyDecision.DeliverAndWake) ∧
     (f_init caller_st caller_pend = 1#64 ∧
       f_reply target_st target_pend ep_st ep_sender ep_id target_tid = 1#64 →
@@ -10650,20 +10678,18 @@ theorem keel_mc_leaf_ipc_cap_reply_refinement
     exact ⟨fun ⟨h1, h2⟩ => ⟨hown.2.mp h1, hhas.2.mp h2⟩,
            fun ⟨h1, h2⟩ => ⟨hown.2.mpr h1, hhas.2.mpr h2⟩⟩
   · rw [hf_init, hf_reply]
-    dsimp only [ipc_decide_reply]
     constructor
     · intro ⟨h1, h2⟩
       have hi1 := hinit.2.mp h1
       have hi2 := hrep.2.mp h2
-      simp [hi1, hi2]
+      have hep : EndpointState_from_raw (ep_st.toNat : Int) = EndpointState.SendWait :=
+        ((keel_ipc_reply_ep_match_sound _ _ _ _ _ _).mp hi2).2.2.1
+      rw [hep] at hi2
+      dsimp only [ipc_decide_reply]
+      simp [hep, hi1, hi2]
     · intro hdec
-      by_cases hcond :
-          ipc_task_can_initiate (caller_st.toNat : Int) (caller_pend.toNat : Int) = true ∧
-          ipc_reply_endpoint_matches (target_st.toNat : Int) (target_pend.toNat : Int)
-            (ep_st.toNat : Int) (ep_sender.toNat : Int) (ep_id.toNat : Int) (target_tid.toNat : Int) = true
-      · exact ⟨hinit.2.mpr hcond.1, hrep.2.mpr hcond.2⟩
-      · rw [ite_eq_right hcond] at hdec
-        cases hdec
+      have hcond := keel_ipc_decide_reply_sound _ _ _ _ _ _ _ _ hdec
+      exact ⟨hinit.2.mpr hcond.1, hrep.2.mpr hcond.2⟩
   · rw [hf_init, hf_reply]
     intro ⟨h1, h2⟩
     dsimp only [mcLeafIpcTaskCanInitiateSpec] at h1

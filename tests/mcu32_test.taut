@@ -238,28 +238,28 @@ fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
     assert mcu32.keel_mcu32_magic() == 0x4B4D3332u32
 
     assert mcu32.keel_mcu32_main(
-        mcu32.MCU32_ARCH_HOST,
+        mcu32.Mcu32Arch.Host.tag(),
         0usize,
         0x20000000usize,
         512usize,
         0usize,
     ) == 2u32
     assert mcu32.keel_mcu32_main(
-        mcu32.MCU32_ARCH_HOST,
+        mcu32.Mcu32Arch.Host.tag(),
         0usize,
         0x20000000usize,
         512usize,
         4097usize,
     ) == 2u32
     assert mcu32.keel_mcu32_main(
-        mcu32.MCU32_ARCH_HOST,
+        mcu32.Mcu32Arch.Host.tag(),
         0usize,
         0usize,
         512usize,
         2560usize,
     ) == 1u32
     assert mcu32.keel_mcu32_main(
-        mcu32.MCU32_ARCH_HOST,
+        mcu32.Mcu32Arch.Host.tag(),
         0usize,
         0x20000000usize,
         256usize,
@@ -269,7 +269,7 @@ fn test_m4_keel_mcu32_profile_compact_arena_e2e() {
     let arena_raw = alloc_u32_words(128u64)
     let arena = mcu32.Mcu32Arena.from_addr(arena_raw)
     assert mcu32.keel_mcu32_run_arena(
-        mcu32.MCU32_ARCH_HOST,
+        mcu32.Mcu32Arch.Host.tag(),
         0usize,
         arena,
         mcu32.MCU32_ARENA_BYTES,

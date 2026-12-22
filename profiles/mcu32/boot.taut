@@ -42,10 +42,13 @@ import core.{
 import std.ffi
 import std.mem
 
-// Architecture tags passed by `arch/{riscv32,armv7em}/hal_mcu32.S` (0 = hosted unit test).
-pub const MCU32_ARCH_HOST UInt32 = 0u32
-pub const MCU32_ARCH_RISCV32 UInt32 = 1u32
-pub const MCU32_ARCH_ARMV7EM UInt32 = 2u32
+// Architecture tags passed by `arch/{riscv32,armv7em}/hal_mcu32.S` (0 = hosted unit test, `D-60`).
+@ffi.repr(UInt32)
+pub enum Mcu32Arch {
+    Host = 0,
+    Riscv32 = 1,
+    Armv7em = 2,
+}
 
 // Compact 512-byte (128 x UInt32) static SRAM state layout (ZERO RamFS scratch, ZERO page tables!):
 //   [0..16)    4 compact CSpace slots x 4 UInt32 words (meta, obj_id, badge, link)
@@ -704,7 +707,7 @@ pub fn keel_mcu32_run_arena(
     arena Mcu32Arena,
     arena_bytes USize,
 ) UInt32 {
-    let uart = if arch_id == MCU32_ARCH_HOST { 0usize } else { uart_base }
+    let uart = if arch_id == Mcu32Arch.Host.tag() { 0usize } else { uart_base }
     if arena.is_null() || arena_bytes < MCU32_ARENA_BYTES {
         mcu_fail(uart, c"arena")
         return 1u32
@@ -752,7 +755,7 @@ pub fn keel_mcu32_main_body(
     arena_bytes USize,
     sram_bytes USize,
 ) UInt32 {
-    let uart = if arch_id == MCU32_ARCH_HOST { 0usize } else { uart_base }
+    let uart = if arch_id == Mcu32Arch.Host.tag() { 0usize } else { uart_base }
     mcu_tag(uart, c"BOOT profile=mcu32 arch=")
     mcu_puts(uart, mcu_arch_name())
     mcu_puts(uart, c" sram=")

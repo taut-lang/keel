@@ -507,6 +507,8 @@ def ARCH_CANONICAL_ADDR_MAX : Int := 281474976710655
 def ARCH_PPN_MAX : Int := 4503599627370495
 def ARCH_ADDR_OFFSET_MIN : Int := (-281474976710655)
 def ARCH_ADDR_OFFSET_MAX : Int := 281474976710655
+def NO_TID_RAW : Int := 4294967295
+def NO_EP_RAW : Int := 4294967295
 def RIGHT_NONE : Int := 0
 def RIGHT_READ : Int := 1
 def RIGHT_WRITE : Int := 2
@@ -680,12 +682,6 @@ def RV64_SIFIVE_FINISHER_FAIL : Int := 13107
 def SV39_PPN_MAX : Int := 17592186044415
 def SV39_PA_MAX : Int := 72057594037927935
 def FRAME_MAX_PHYS_END : Int := 281474976710655
-def EP_IDLE : Int := 0
-def EP_RECV_WAIT : Int := 1
-def EP_SEND_WAIT : Int := 2
-def EP_BUFFERED : Int := 3
-def NO_TID : Int := 4294967295
-def NO_EP : Int := 4294967295
 abbrev CSpace := Int
 abbrev SharedRingArena := Int
 def RomAssetId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
@@ -706,6 +702,8 @@ def CapSlot := { value : Int // ((value ≥ 0) ∧ (value < 64)) }
 def FrameIdx := { value : Int // ((value ≥ 0) ∧ (value < 256)) }
 def TaskId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
 def EndpointId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
+def OptTaskId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 16) ∨ (value = 4294967295))) }
+def OptEndpointId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 16) ∨ (value = 4294967295))) }
 def Asid := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 65535)) }
 def SchedCtxId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 16)) }
 def RingIdx := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 9223372036854775776)) }
@@ -775,6 +773,14 @@ inductive TaskState where
   | Dead
   deriving Inhabited, DecidableEq
 open TaskState
+
+inductive EndpointState where
+  | Idle
+  | RecvWait
+  | SendWait
+  | Buffered
+  deriving Inhabited, DecidableEq
+open EndpointState
 
 inductive KernelErr where
   | Ok
@@ -1369,6 +1375,19 @@ def TaskState_from_tag (v : Int) : (Option TaskState) :=
 
 def TaskState_name (self : TaskState) : String :=
   (match self with | TaskState.Free => "Free" | TaskState.Ready => "Ready" | TaskState.Running => "Running" | TaskState.BlockedSend => "BlockedSend" | TaskState.BlockedRecv => "BlockedRecv" | TaskState.Dead => "Dead")
+
+def EndpointState_tag (self : EndpointState) : Int :=
+  (match self with | EndpointState.Idle => 0 | EndpointState.RecvWait => 1 | EndpointState.SendWait => 2 | EndpointState.Buffered => 3)
+
+-- Taut Obligation: EndpointState_tag::ensures_0 [ensures] sha256=3f86661c25c9e753
+theorem taut_obl_EndpointState_tag_ensures_0 (self : EndpointState) : (let result := (EndpointState_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [EndpointState_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def EndpointState_from_tag (v : Int) : (Option EndpointState) :=
+  (match v with | 0 => (Option.some EndpointState.Idle) | 1 => (Option.some EndpointState.RecvWait) | 2 => (Option.some EndpointState.SendWait) | 3 => (Option.some EndpointState.Buffered) | _ => Option.none)
+
+def EndpointState_name (self : EndpointState) : String :=
+  (match self with | EndpointState.Idle => "Idle" | EndpointState.RecvWait => "RecvWait" | EndpointState.SendWait => "SendWait" | EndpointState.Buffered => "Buffered")
 
 def KernelErr_tag (self : KernelErr) : Int :=
   (match self with | KernelErr.Ok => 0 | KernelErr.OutOfMemory => 1 | KernelErr.InvalidCap => 2 | KernelErr.PermDenied => 3 | KernelErr.InvalidSlot => 4 | KernelErr.DoubleFree => 5 | KernelErr.WxViolation => 6 | KernelErr.Unaligned => 7 | KernelErr.WouldBlock => 8 | KernelErr.InvalidTask => 9 | KernelErr.InvalidSyscall => 10 | KernelErr.BadUserPtr => 11 | KernelErr.InvalidPath => 12 | KernelErr.NotFound => 13 | KernelErr.LineTooLong => 14 | KernelErr.BudgetExhausted => 15 | KernelErr.RingFull => 16 | KernelErr.RingEmpty => 17 | KernelErr.RingEnqueuedCqFull => 18)
@@ -2025,6 +2044,107 @@ def SchedCtxTable_from_arena (arena : Int) : Int :=
 
 def SchedCtxTable_arena (self : Int) : Int :=
   self
+
+def TaskId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: TaskId_index::ensures_0 [ensures] sha256=8ae3ebdf55bff546
+theorem taut_obl_TaskId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (TaskId_index self); ((result ≥ 0) ∧ (result < 16))) := by
+  dsimp only [TaskId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def TaskId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: TaskId_to_opt::ret_refinement [ret_refinement] sha256=65411ff9000116d2
+theorem taut_obl_TaskId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (TaskId_to_opt self); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [TaskId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def EndpointId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: EndpointId_index::ensures_0 [ensures] sha256=050d896524473277
+theorem taut_obl_EndpointId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (EndpointId_index self); ((result ≥ 0) ∧ (result < 16))) := by
+  dsimp only [EndpointId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def EndpointId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: EndpointId_to_opt::ret_refinement [ret_refinement] sha256=003937cd12a9e4f6
+theorem taut_obl_EndpointId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 16))) : (let result := (EndpointId_to_opt self); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [EndpointId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptTaskId_none  : Int :=
+  NO_TID_RAW
+
+-- Taut Obligation: OptTaskId_none::ret_refinement [ret_refinement] sha256=813ee4efc3cc3a8d
+theorem taut_obl_OptTaskId_none_ret_refinement  : (let result := OptTaskId_none; ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptTaskId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_TID_RAW] at * | intro _h | trivial)
+
+def OptTaskId_some (tid : Int) : Int :=
+  tid
+
+-- Taut Obligation: OptTaskId_some::ret_refinement [ret_refinement] sha256=c53b77b8291ccd7b
+theorem taut_obl_OptTaskId_some_ret_refinement (tid : Int) (h_alias_tid : (((0 ≤ tid) ∧ (tid ≤ 18446744073709551615)) ∧ (tid < 16))) : (let result := (OptTaskId_some tid); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptTaskId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptTaskId_from_raw (raw : Int) : Int :=
+  (if (raw < 16) then raw else NO_TID_RAW)
+
+-- Taut Obligation: OptTaskId_from_raw::ret_refinement [ret_refinement] sha256=d496059b9b2a8030
+theorem taut_obl_OptTaskId_from_raw_ret_refinement (raw : Int) : (let result := (OptTaskId_from_raw raw); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptTaskId_from_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_TID_RAW] at * | intro _h | trivial)
+
+def OptTaskId_is_none (self : Int) : Bool :=
+  (self == NO_TID_RAW)
+
+def OptTaskId_is_some (self : Int) : Bool :=
+  (decide (self < 16))
+
+def OptEndpointId_none  : Int :=
+  NO_EP_RAW
+
+-- Taut Obligation: OptEndpointId_none::ret_refinement [ret_refinement] sha256=820f5fbe2d3af0c1
+theorem taut_obl_OptEndpointId_none_ret_refinement  : (let result := OptEndpointId_none; ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptEndpointId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_EP_RAW] at * | intro _h | trivial)
+
+def OptEndpointId_some (ep : Int) : Int :=
+  ep
+
+-- Taut Obligation: OptEndpointId_some::ret_refinement [ret_refinement] sha256=128a37a6f7af295d
+theorem taut_obl_OptEndpointId_some_ret_refinement (ep : Int) (h_alias_ep : (((0 ≤ ep) ∧ (ep ≤ 18446744073709551615)) ∧ (ep < 16))) : (let result := (OptEndpointId_some ep); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptEndpointId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptEndpointId_from_raw (raw : Int) : Int :=
+  (if (raw < 16) then raw else NO_EP_RAW)
+
+-- Taut Obligation: OptEndpointId_from_raw::ret_refinement [ret_refinement] sha256=59ffaf83673e0863
+theorem taut_obl_OptEndpointId_from_raw_ret_refinement (raw : Int) : (let result := (OptEndpointId_from_raw raw); ((result < 16) ∨ (result = 4294967295))) := by
+  dsimp only [OptEndpointId_from_raw] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_EP_RAW] at * | intro _h | trivial)
+
+def OptEndpointId_is_none (self : Int) : Bool :=
+  (self == NO_EP_RAW)
+
+def OptEndpointId_is_some (self : Int) : Bool :=
+  (decide (self < 16))
+
+def TaskState_from_raw (raw : Int) : TaskState :=
+  (if (raw = 1) then TaskState.Ready else (if (raw = 2) then TaskState.Running else (if (raw = 3) then TaskState.BlockedSend else (if (raw = 4) then TaskState.BlockedRecv else (if (raw = 5) then TaskState.Dead else TaskState.Free)))))
+
+def TaskState_is_runnable (self : TaskState) : Bool :=
+  ((self == TaskState.Ready) || (self == TaskState.Running))
+
+def EndpointState_from_raw (raw : Int) : EndpointState :=
+  (if (raw = 1) then EndpointState.RecvWait else (if (raw = 2) then EndpointState.SendWait else (if (raw = 3) then EndpointState.Buffered else EndpointState.Idle)))
 
 def PhysAddr_is_page_aligned (self : Int) : Bool :=
   ((tautBand self PAGE_MASK) == 0)
@@ -2841,16 +2961,16 @@ def classify_user_exit_action (ret : Int) : Int :=
 def taut_obl_prop_classify_user_exit_action_ensures_0 : Prop :=
   ∀ (ret : Int), (let result := (classify_user_exit_action ret); ((trap_ret_is_machine_halt ret) ∨ (result = KEEL_RET_PARK)))
 
-def classify_exit_probe_action (ret : Int) (task_state : Int) : Int :=
-  (let disp := (classify_user_exit_action ret); (if (disp ≠ KEEL_RET_PARK) then KEEL_RET_PARK else (if (((((tautBand ret TRAP_RET_EXIT_TAG) ≠ 0) ∧ ((tautBand ret TRAP_RET_FAULT_TAG) = 0)) ∧ ((tautBand ret 65535) = 42)) ∧ (task_state = 5)) then 0 else KEEL_RET_PARK)))
+def classify_exit_probe_action (ret : Int) (task_state : TaskState) : Int :=
+  (let disp := (classify_user_exit_action ret); (if (disp ≠ KEEL_RET_PARK) then KEEL_RET_PARK else (if (((((tautBand ret TRAP_RET_EXIT_TAG) ≠ 0) ∧ ((tautBand ret TRAP_RET_FAULT_TAG) = 0)) ∧ ((tautBand ret 65535) = 42)) ∧ (task_state = TaskState.Dead)) then 0 else KEEL_RET_PARK)))
 
--- Taut Obligation: classify_exit_probe_action::ensures_0 [ensures] sha256=6bfb4a17e4eccdae
+-- Taut Obligation: classify_exit_probe_action::ensures_0 [ensures] sha256=b8f0ed1c64599e10
 def taut_obl_prop_classify_exit_probe_action_ensures_0 : Prop :=
-  ∀ (ret : Int) (task_state : Int), (let result := (classify_exit_probe_action ret task_state); ((result = 0) ∨ (result = KEEL_RET_PARK)))
+  ∀ (ret : Int) (task_state : TaskState), (let result := (classify_exit_probe_action ret task_state); ((result = 0) ∨ (result = KEEL_RET_PARK)))
 
--- Taut Obligation: classify_exit_probe_action::ensures_1 [ensures] sha256=dfd12cbc685304ae
+-- Taut Obligation: classify_exit_probe_action::ensures_1 [ensures] sha256=fdd72ab4d5d85e4f
 def taut_obl_prop_classify_exit_probe_action_ensures_1 : Prop :=
-  ∀ (ret : Int) (task_state : Int), (let result := (classify_exit_probe_action ret task_state); (((tautBand ret TRAP_RET_FAULT_TAG) = 0) ∨ (result = KEEL_RET_PARK)))
+  ∀ (ret : Int) (task_state : TaskState), (let result := (classify_exit_probe_action ret task_state); (((tautBand ret TRAP_RET_FAULT_TAG) = 0) ∨ (result = KEEL_RET_PARK)))
 
 def keel_boot_magic_value  : Int :=
   5423817518957461506
@@ -2999,86 +3119,85 @@ theorem taut_obl_sched_advance_rr_ensures_0 (cur : Int) (count : Int) (h_req_0 :
 def ipc_msg_checksum (m0 : Int) (m1 : Int) (m2 : Int) (m3 : Int) : Int :=
   (let s01 := (tautWrapAdd m0 (tautWrapMul m1 (31 % 18446744073709551616))); let s23 := (tautWrapAdd (tautWrapMul m2 (131 % 18446744073709551616)) (tautWrapMul m3 (1009 % 18446744073709551616))); (tautBxor s01 s23))
 
-def ipc_task_can_initiate (task_state : Int) (pending_ep : Int) : Bool :=
-  (((task_state == 1) || (task_state == 2)) && (pending_ep == NO_EP))
+def ipc_task_can_initiate (task_state : TaskState) (pending_ep : Int) : Bool :=
+  (((task_state == TaskState.Ready) || (task_state == TaskState.Running)) && (pending_ep == NO_EP_RAW))
 
--- Taut Obligation: ipc_task_can_initiate::ensures_0 [ensures] sha256=b779ebe8ce341f2b
-theorem taut_obl_ipc_task_can_initiate_ensures_0 (task_state : Int) (pending_ep : Int) : (let result := (ipc_task_can_initiate task_state pending_ep); (result = (((task_state == 1) || (task_state == 2)) && (pending_ep == NO_EP)))) := by
-  first | rfl | (dsimp only [ipc_task_can_initiate]; rfl)
+-- Taut Obligation: ipc_task_can_initiate::ensures_0 [ensures] sha256=2a7e7ce2479825ff
+theorem taut_obl_ipc_task_can_initiate_ensures_0 (task_state : TaskState) (pending_ep : Int) (h_alias_pending_ep : (((0 ≤ pending_ep) ∧ (pending_ep ≤ 18446744073709551615)) ∧ ((pending_ep < 16) ∨ (pending_ep = 4294967295)))) : (let result := (ipc_task_can_initiate task_state pending_ep); (result = (((task_state == TaskState.Ready) || (task_state == TaskState.Running)) && (pending_ep == NO_EP_RAW)))) := by
+  cases task_state <;> dsimp only [ipc_task_can_initiate] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [NO_EP_RAW] at * | intro _h | trivial)
 
-def ipc_reply_endpoint_matches (target_state : Int) (target_pend_ep : Int) (ep_state : Int) (ep_sender_tid : Int) (ep_id : Int) (target_tid : Int) : Bool :=
-  ((((target_state == 3) && (target_pend_ep == ep_id)) && (ep_state == EP_SEND_WAIT)) && (ep_sender_tid == target_tid))
+def ipc_reply_endpoint_matches (target_state : TaskState) (target_pend_ep : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (ep_id : Int) (target_tid : Int) : Bool :=
+  ((((target_state == TaskState.BlockedSend) && (target_pend_ep == ep_id)) && (ep_state == EndpointState.SendWait)) && (ep_sender_tid == target_tid))
 
--- Taut Obligation: ipc_reply_endpoint_matches::ensures_0 [ensures] sha256=4ff5985685a15c35
-theorem taut_obl_ipc_reply_endpoint_matches_ensures_0 (target_state : Int) (target_pend_ep : Int) (ep_state : Int) (ep_sender_tid : Int) (ep_id : Int) (target_tid : Int) (h_req_0 : ((target_tid ≥ 0) ∧ (target_tid < 16))) : (let result := (ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid); ((¬ result) ∨ ((((target_state = 3) ∧ (target_pend_ep = ep_id)) ∧ (ep_state = EP_SEND_WAIT)) ∧ (ep_sender_tid = target_tid)))) := by
-  dsimp only [ipc_reply_endpoint_matches] at *
-  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [EP_SEND_WAIT] at * | intro _h | trivial)
+-- Taut Obligation: ipc_reply_endpoint_matches::ensures_0 [ensures] sha256=f1c8d7b84fed79d6
+theorem taut_obl_ipc_reply_endpoint_matches_ensures_0 (target_state : TaskState) (target_pend_ep : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (ep_id : Int) (target_tid : Int) (h_alias_target_pend_ep : (((0 ≤ target_pend_ep) ∧ (target_pend_ep ≤ 18446744073709551615)) ∧ ((target_pend_ep < 16) ∨ (target_pend_ep = 4294967295)))) (h_alias_ep_sender_tid : (((0 ≤ ep_sender_tid) ∧ (ep_sender_tid ≤ 18446744073709551615)) ∧ ((ep_sender_tid < 16) ∨ (ep_sender_tid = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_target_tid : (((0 ≤ target_tid) ∧ (target_tid ≤ 18446744073709551615)) ∧ (target_tid < 16))) : (let result := (ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid); (result = ((((target_state == TaskState.BlockedSend) && (target_pend_ep == ep_id)) && (ep_state == EndpointState.SendWait)) && (ep_sender_tid == target_tid)))) := by
+  cases target_state <;> cases ep_state <;> dsimp only [ipc_reply_endpoint_matches] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
-def ipc_endpoint_matches_terminated_task (ep_state : Int) (ep_waiter_tid : Int) (ep_sender_tid : Int) (dead_tid : Int) : Bool :=
-  (((ep_state == EP_RECV_WAIT) && (ep_waiter_tid == dead_tid)) || ((ep_state == EP_SEND_WAIT) && (ep_sender_tid == dead_tid)))
+def ipc_endpoint_matches_terminated_task (ep_state : EndpointState) (ep_waiter_tid : Int) (ep_sender_tid : Int) (dead_tid : Int) : Bool :=
+  (((ep_state == EndpointState.RecvWait) && (ep_waiter_tid == dead_tid)) || ((ep_state == EndpointState.SendWait) && (ep_sender_tid == dead_tid)))
 
--- Taut Obligation: ipc_endpoint_matches_terminated_task::ensures_0 [ensures] sha256=87c13327a9e093fe
-theorem taut_obl_ipc_endpoint_matches_terminated_task_ensures_0 (ep_state : Int) (ep_waiter_tid : Int) (ep_sender_tid : Int) (dead_tid : Int) : (let result := (ipc_endpoint_matches_terminated_task ep_state ep_waiter_tid ep_sender_tid dead_tid); (result = (((ep_state == EP_RECV_WAIT) && (ep_waiter_tid == dead_tid)) || ((ep_state == EP_SEND_WAIT) && (ep_sender_tid == dead_tid))))) := by
-  first | rfl | (dsimp only [ipc_endpoint_matches_terminated_task]; rfl)
+-- Taut Obligation: ipc_endpoint_matches_terminated_task::ensures_0 [ensures] sha256=224e168da7ef1b6e
+theorem taut_obl_ipc_endpoint_matches_terminated_task_ensures_0 (ep_state : EndpointState) (ep_waiter_tid : Int) (ep_sender_tid : Int) (dead_tid : Int) (h_alias_ep_waiter_tid : (((0 ≤ ep_waiter_tid) ∧ (ep_waiter_tid ≤ 18446744073709551615)) ∧ ((ep_waiter_tid < 16) ∨ (ep_waiter_tid = 4294967295)))) (h_alias_ep_sender_tid : (((0 ≤ ep_sender_tid) ∧ (ep_sender_tid ≤ 18446744073709551615)) ∧ ((ep_sender_tid < 16) ∨ (ep_sender_tid = 4294967295)))) (h_alias_dead_tid : (((0 ≤ dead_tid) ∧ (dead_tid ≤ 18446744073709551615)) ∧ (dead_tid < 16))) : (let result := (ipc_endpoint_matches_terminated_task ep_state ep_waiter_tid ep_sender_tid dead_tid); (result = (((ep_state == EndpointState.RecvWait) && (ep_waiter_tid == dead_tid)) || ((ep_state == EndpointState.SendWait) && (ep_sender_tid == dead_tid))))) := by
+  cases ep_state <;> dsimp only [ipc_endpoint_matches_terminated_task] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
-def ipc_decide_send (sender_state : Int) (sender_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_waiter_tid : Int) (waiter_state : Int) (waiter_pend_ep : Int) (block_on_idle : Bool) : IpcSendDecision :=
-  (if (¬ (ipc_task_can_initiate sender_state sender_pend_ep)) then IpcSendDecision.RejectInvalidTask else (if (ep_state = EP_RECV_WAIT) then (if (((ep_waiter_tid < 16) ∧ (waiter_state = 4)) ∧ (waiter_pend_ep = ep_id)) then IpcSendDecision.DirectRendezvous else IpcSendDecision.RejectStaleWaiter) else (if (ep_state = EP_IDLE) then (if block_on_idle then IpcSendDecision.ParkBlockedSend else IpcSendDecision.BufferInEndpoint) else IpcSendDecision.RejectWouldBlock)))
+def ipc_decide_send (sender_state : TaskState) (sender_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_waiter_tid : Int) (waiter_state : TaskState) (waiter_pend_ep : Int) (block_on_idle : Bool) : IpcSendDecision :=
+  (if (¬ (ipc_task_can_initiate sender_state sender_pend_ep)) then IpcSendDecision.RejectInvalidTask else (if (ep_state = EndpointState.RecvWait) then (if (((ep_waiter_tid < 16) ∧ (waiter_state = TaskState.BlockedRecv)) ∧ (waiter_pend_ep = ep_id)) then IpcSendDecision.DirectRendezvous else IpcSendDecision.RejectStaleWaiter) else (if (ep_state = EndpointState.Idle) then (if block_on_idle then IpcSendDecision.ParkBlockedSend else IpcSendDecision.BufferInEndpoint) else (if ((ep_state = EndpointState.SendWait) ∨ (ep_state = EndpointState.Buffered)) then IpcSendDecision.RejectWouldBlock else default))))
 
--- Taut Obligation: ipc_decide_send::ensures_0 [ensures] sha256=42a50bc9ef439b87
+-- Taut Obligation: ipc_decide_send::ensures_0 [ensures] sha256=035cc15922a4d6a6
 def taut_obl_prop_ipc_decide_send_ensures_0 : Prop :=
-  ∀ (sender_state : Int) (sender_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_waiter_tid : Int) (waiter_state : Int) (waiter_pend_ep : Int) (block_on_idle : Bool), (let result := (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle); ((result ≠ IpcSendDecision.DirectRendezvous) ∨ (((((ipc_task_can_initiate sender_state sender_pend_ep) ∧ (ep_state = EP_RECV_WAIT)) ∧ (ep_waiter_tid < 16)) ∧ (waiter_state = 4)) ∧ (waiter_pend_ep = ep_id))))
+  ∀ (sender_state : TaskState) (sender_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_waiter_tid : Int) (waiter_state : TaskState) (waiter_pend_ep : Int) (block_on_idle : Bool) (h_alias_sender_pend_ep : (((0 ≤ sender_pend_ep) ∧ (sender_pend_ep ≤ 18446744073709551615)) ∧ ((sender_pend_ep < 16) ∨ (sender_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_waiter_tid : (((0 ≤ ep_waiter_tid) ∧ (ep_waiter_tid ≤ 18446744073709551615)) ∧ ((ep_waiter_tid < 16) ∨ (ep_waiter_tid = 4294967295)))) (h_alias_waiter_pend_ep : (((0 ≤ waiter_pend_ep) ∧ (waiter_pend_ep ≤ 18446744073709551615)) ∧ ((waiter_pend_ep < 16) ∨ (waiter_pend_ep = 4294967295)))), (let result := (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle); ((result ≠ IpcSendDecision.DirectRendezvous) ∨ (((((ipc_task_can_initiate sender_state sender_pend_ep) ∧ (ep_state = EndpointState.RecvWait)) ∧ (ep_waiter_tid < 16)) ∧ (waiter_state = TaskState.BlockedRecv)) ∧ (waiter_pend_ep = ep_id))))
 
--- Taut Obligation: ipc_decide_send::ensures_1 [ensures] sha256=610537ecf314b087
+-- Taut Obligation: ipc_decide_send::ensures_1 [ensures] sha256=628b03c79c83782e
 def taut_obl_prop_ipc_decide_send_ensures_1 : Prop :=
-  ∀ (sender_state : Int) (sender_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_waiter_tid : Int) (waiter_state : Int) (waiter_pend_ep : Int) (block_on_idle : Bool), (let result := (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle); ((result ≠ IpcSendDecision.ParkBlockedSend) ∨ (((ipc_task_can_initiate sender_state sender_pend_ep) ∧ (ep_state = EP_IDLE)) ∧ block_on_idle)))
+  ∀ (sender_state : TaskState) (sender_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_waiter_tid : Int) (waiter_state : TaskState) (waiter_pend_ep : Int) (block_on_idle : Bool) (h_alias_sender_pend_ep : (((0 ≤ sender_pend_ep) ∧ (sender_pend_ep ≤ 18446744073709551615)) ∧ ((sender_pend_ep < 16) ∨ (sender_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_waiter_tid : (((0 ≤ ep_waiter_tid) ∧ (ep_waiter_tid ≤ 18446744073709551615)) ∧ ((ep_waiter_tid < 16) ∨ (ep_waiter_tid = 4294967295)))) (h_alias_waiter_pend_ep : (((0 ≤ waiter_pend_ep) ∧ (waiter_pend_ep ≤ 18446744073709551615)) ∧ ((waiter_pend_ep < 16) ∨ (waiter_pend_ep = 4294967295)))), (let result := (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle); ((result ≠ IpcSendDecision.ParkBlockedSend) ∨ (((ipc_task_can_initiate sender_state sender_pend_ep) ∧ (ep_state = EndpointState.Idle)) ∧ block_on_idle)))
 
--- Taut Obligation: ipc_decide_send::ensures_2 [ensures] sha256=e58f92d27a2f7320
+-- Taut Obligation: ipc_decide_send::ensures_2 [ensures] sha256=814bd232192ff26c
 def taut_obl_prop_ipc_decide_send_ensures_2 : Prop :=
-  ∀ (sender_state : Int) (sender_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_waiter_tid : Int) (waiter_state : Int) (waiter_pend_ep : Int) (block_on_idle : Bool), (let result := (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle); ((result ≠ IpcSendDecision.BufferInEndpoint) ∨ (((ipc_task_can_initiate sender_state sender_pend_ep) ∧ (ep_state = EP_IDLE)) ∧ (¬ block_on_idle))))
+  ∀ (sender_state : TaskState) (sender_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_waiter_tid : Int) (waiter_state : TaskState) (waiter_pend_ep : Int) (block_on_idle : Bool) (h_alias_sender_pend_ep : (((0 ≤ sender_pend_ep) ∧ (sender_pend_ep ≤ 18446744073709551615)) ∧ ((sender_pend_ep < 16) ∨ (sender_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_waiter_tid : (((0 ≤ ep_waiter_tid) ∧ (ep_waiter_tid ≤ 18446744073709551615)) ∧ ((ep_waiter_tid < 16) ∨ (ep_waiter_tid = 4294967295)))) (h_alias_waiter_pend_ep : (((0 ≤ waiter_pend_ep) ∧ (waiter_pend_ep ≤ 18446744073709551615)) ∧ ((waiter_pend_ep < 16) ∨ (waiter_pend_ep = 4294967295)))), (let result := (ipc_decide_send sender_state sender_pend_ep ep_id ep_state ep_waiter_tid waiter_state waiter_pend_ep block_on_idle); ((result ≠ IpcSendDecision.BufferInEndpoint) ∨ (((ipc_task_can_initiate sender_state sender_pend_ep) ∧ (ep_state = EndpointState.Idle)) ∧ (¬ block_on_idle))))
 
-def ipc_decide_recv (recv_state : Int) (recv_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_sender_tid : Int) (sender_state : Int) (sender_pend_ep : Int) (block_on_idle : Bool) : IpcRecvDecision :=
-  (if (¬ (ipc_task_can_initiate recv_state recv_pend_ep)) then IpcRecvDecision.RejectInvalidTask else (if (ep_state = EP_BUFFERED) then IpcRecvDecision.ConsumeBuffered else (if (ep_state = EP_SEND_WAIT) then (if (((ep_sender_tid < 16) ∧ (sender_state = 3)) ∧ (sender_pend_ep = ep_id)) then IpcRecvDecision.DirectRendezvous else IpcRecvDecision.RejectStaleSender) else (if ((ep_state = EP_IDLE) ∧ block_on_idle) then IpcRecvDecision.ParkBlockedRecv else IpcRecvDecision.RejectWouldBlock))))
+def ipc_decide_recv (recv_state : TaskState) (recv_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (sender_state : TaskState) (sender_pend_ep : Int) (block_on_idle : Bool) : IpcRecvDecision :=
+  (if (¬ (ipc_task_can_initiate recv_state recv_pend_ep)) then IpcRecvDecision.RejectInvalidTask else (match ep_state with | EndpointState.Buffered => IpcRecvDecision.ConsumeBuffered | EndpointState.SendWait => (if (((ep_sender_tid < 16) ∧ (sender_state = TaskState.BlockedSend)) ∧ (sender_pend_ep = ep_id)) then IpcRecvDecision.DirectRendezvous else IpcRecvDecision.RejectStaleSender) | EndpointState.Idle => (if block_on_idle then IpcRecvDecision.ParkBlockedRecv else IpcRecvDecision.RejectWouldBlock) | EndpointState.RecvWait => IpcRecvDecision.RejectWouldBlock))
 
--- Taut Obligation: ipc_decide_recv::ensures_0 [ensures] sha256=adf4ffcc8ca95da0
+-- Taut Obligation: ipc_decide_recv::ensures_0 [ensures] sha256=5737ee4b26685586
 def taut_obl_prop_ipc_decide_recv_ensures_0 : Prop :=
-  ∀ (recv_state : Int) (recv_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_sender_tid : Int) (sender_state : Int) (sender_pend_ep : Int) (block_on_idle : Bool), (let result := (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle); ((result ≠ IpcRecvDecision.DirectRendezvous) ∨ (((((ipc_task_can_initiate recv_state recv_pend_ep) ∧ (ep_state = EP_SEND_WAIT)) ∧ (ep_sender_tid < 16)) ∧ (sender_state = 3)) ∧ (sender_pend_ep = ep_id))))
+  ∀ (recv_state : TaskState) (recv_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (sender_state : TaskState) (sender_pend_ep : Int) (block_on_idle : Bool) (h_alias_recv_pend_ep : (((0 ≤ recv_pend_ep) ∧ (recv_pend_ep ≤ 18446744073709551615)) ∧ ((recv_pend_ep < 16) ∨ (recv_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_sender_tid : (((0 ≤ ep_sender_tid) ∧ (ep_sender_tid ≤ 18446744073709551615)) ∧ ((ep_sender_tid < 16) ∨ (ep_sender_tid = 4294967295)))) (h_alias_sender_pend_ep : (((0 ≤ sender_pend_ep) ∧ (sender_pend_ep ≤ 18446744073709551615)) ∧ ((sender_pend_ep < 16) ∨ (sender_pend_ep = 4294967295)))), (let result := (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle); ((result ≠ IpcRecvDecision.DirectRendezvous) ∨ (((((ipc_task_can_initiate recv_state recv_pend_ep) ∧ (ep_state = EndpointState.SendWait)) ∧ (ep_sender_tid < 16)) ∧ (sender_state = TaskState.BlockedSend)) ∧ (sender_pend_ep = ep_id))))
 
--- Taut Obligation: ipc_decide_recv::ensures_1 [ensures] sha256=6261a426f004be52
+-- Taut Obligation: ipc_decide_recv::ensures_1 [ensures] sha256=c547f5d048919470
 def taut_obl_prop_ipc_decide_recv_ensures_1 : Prop :=
-  ∀ (recv_state : Int) (recv_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_sender_tid : Int) (sender_state : Int) (sender_pend_ep : Int) (block_on_idle : Bool), (let result := (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle); ((result ≠ IpcRecvDecision.ConsumeBuffered) ∨ ((ipc_task_can_initiate recv_state recv_pend_ep) ∧ (ep_state = EP_BUFFERED))))
+  ∀ (recv_state : TaskState) (recv_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (sender_state : TaskState) (sender_pend_ep : Int) (block_on_idle : Bool) (h_alias_recv_pend_ep : (((0 ≤ recv_pend_ep) ∧ (recv_pend_ep ≤ 18446744073709551615)) ∧ ((recv_pend_ep < 16) ∨ (recv_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_sender_tid : (((0 ≤ ep_sender_tid) ∧ (ep_sender_tid ≤ 18446744073709551615)) ∧ ((ep_sender_tid < 16) ∨ (ep_sender_tid = 4294967295)))) (h_alias_sender_pend_ep : (((0 ≤ sender_pend_ep) ∧ (sender_pend_ep ≤ 18446744073709551615)) ∧ ((sender_pend_ep < 16) ∨ (sender_pend_ep = 4294967295)))), (let result := (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle); ((result ≠ IpcRecvDecision.ConsumeBuffered) ∨ ((ipc_task_can_initiate recv_state recv_pend_ep) ∧ (ep_state = EndpointState.Buffered))))
 
--- Taut Obligation: ipc_decide_recv::ensures_2 [ensures] sha256=cca740b376e69479
+-- Taut Obligation: ipc_decide_recv::ensures_2 [ensures] sha256=4bbec381a5a630fb
 def taut_obl_prop_ipc_decide_recv_ensures_2 : Prop :=
-  ∀ (recv_state : Int) (recv_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_sender_tid : Int) (sender_state : Int) (sender_pend_ep : Int) (block_on_idle : Bool), (let result := (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle); ((result ≠ IpcRecvDecision.ParkBlockedRecv) ∨ (((ipc_task_can_initiate recv_state recv_pend_ep) ∧ (ep_state = EP_IDLE)) ∧ block_on_idle)))
+  ∀ (recv_state : TaskState) (recv_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (sender_state : TaskState) (sender_pend_ep : Int) (block_on_idle : Bool) (h_alias_recv_pend_ep : (((0 ≤ recv_pend_ep) ∧ (recv_pend_ep ≤ 18446744073709551615)) ∧ ((recv_pend_ep < 16) ∨ (recv_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_sender_tid : (((0 ≤ ep_sender_tid) ∧ (ep_sender_tid ≤ 18446744073709551615)) ∧ ((ep_sender_tid < 16) ∨ (ep_sender_tid = 4294967295)))) (h_alias_sender_pend_ep : (((0 ≤ sender_pend_ep) ∧ (sender_pend_ep ≤ 18446744073709551615)) ∧ ((sender_pend_ep < 16) ∨ (sender_pend_ep = 4294967295)))), (let result := (ipc_decide_recv recv_state recv_pend_ep ep_id ep_state ep_sender_tid sender_state sender_pend_ep block_on_idle); ((result ≠ IpcRecvDecision.ParkBlockedRecv) ∨ (((ipc_task_can_initiate recv_state recv_pend_ep) ∧ (ep_state = EndpointState.Idle)) ∧ block_on_idle)))
 
-def ipc_decide_reply (caller_state : Int) (caller_pend_ep : Int) (target_state : Int) (target_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_sender_tid : Int) (target_tid : Int) : IpcReplyDecision :=
-  (if ((ipc_task_can_initiate caller_state caller_pend_ep) ∧ (ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid)) then IpcReplyDecision.DeliverAndWake else IpcReplyDecision.RejectInvalidTask)
+def ipc_decide_reply (caller_state : TaskState) (caller_pend_ep : Int) (target_state : TaskState) (target_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (target_tid : Int) : IpcReplyDecision :=
+  (if (ep_state = EndpointState.SendWait) then (if ((ipc_task_can_initiate caller_state caller_pend_ep) ∧ (ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid)) then IpcReplyDecision.DeliverAndWake else IpcReplyDecision.RejectInvalidTask) else (if ((ep_state = EndpointState.Idle) ∨ (ep_state = EndpointState.RecvWait) ∨ (ep_state = EndpointState.Buffered)) then IpcReplyDecision.RejectInvalidTask else default))
 
--- Taut Obligation: ipc_decide_reply::ensures_0 [ensures] sha256=4c2e9bc0b7ffa080
+-- Taut Obligation: ipc_decide_reply::ensures_0 [ensures] sha256=f7c37b1662b5ccd2
 def taut_obl_prop_ipc_decide_reply_ensures_0 : Prop :=
-  ∀ (caller_state : Int) (caller_pend_ep : Int) (target_state : Int) (target_pend_ep : Int) (ep_id : Int) (ep_state : Int) (ep_sender_tid : Int) (target_tid : Int) (h_req_0 : ((target_tid ≥ 0) ∧ (target_tid < 16))), (let result := (ipc_decide_reply caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid); ((result ≠ IpcReplyDecision.DeliverAndWake) ∨ ((ipc_task_can_initiate caller_state caller_pend_ep) ∧ (ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid))))
+  ∀ (caller_state : TaskState) (caller_pend_ep : Int) (target_state : TaskState) (target_pend_ep : Int) (ep_id : Int) (ep_state : EndpointState) (ep_sender_tid : Int) (target_tid : Int) (h_alias_caller_pend_ep : (((0 ≤ caller_pend_ep) ∧ (caller_pend_ep ≤ 18446744073709551615)) ∧ ((caller_pend_ep < 16) ∨ (caller_pend_ep = 4294967295)))) (h_alias_target_pend_ep : (((0 ≤ target_pend_ep) ∧ (target_pend_ep ≤ 18446744073709551615)) ∧ ((target_pend_ep < 16) ∨ (target_pend_ep = 4294967295)))) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_alias_ep_sender_tid : (((0 ≤ ep_sender_tid) ∧ (ep_sender_tid ≤ 18446744073709551615)) ∧ ((ep_sender_tid < 16) ∨ (ep_sender_tid = 4294967295)))) (h_alias_target_tid : (((0 ≤ target_tid) ∧ (target_tid ≤ 18446744073709551615)) ∧ (target_tid < 16))), (let result := (ipc_decide_reply caller_state caller_pend_ep target_state target_pend_ep ep_id ep_state ep_sender_tid target_tid); ((result ≠ IpcReplyDecision.DeliverAndWake) ∨ ((ipc_task_can_initiate caller_state caller_pend_ep) ∧ (ipc_reply_endpoint_matches target_state target_pend_ep ep_state ep_sender_tid ep_id target_tid))))
 
 def task_word (tid : Int) (field : Int) : Int :=
   ((TASK_TABLE_OFF + (tid * TASK_STRIDE)) + field)
 
--- Taut Obligation: task_word::ensures_0 [ensures] sha256=c99c6c9d113ef73d
-theorem taut_obl_task_word_ensures_0 (tid : Int) (field : Int) (h_req_0 : ((((tid ≥ 0) ∧ (tid < 16)) ∧ (field ≥ 0)) ∧ (field < 8))) : (let result := (task_word tid field); ((result ≥ 264) ∧ (result < 392))) := by
+-- Taut Obligation: task_word::ensures_0 [ensures] sha256=09668e9127054f70
+theorem taut_obl_task_word_ensures_0 (tid : Int) (field : Int) (h_alias_tid : (((0 ≤ tid) ∧ (tid ≤ 18446744073709551615)) ∧ (tid < 16))) (h_req_0 : ((field ≥ 0) ∧ (field < 8))) : (let result := (task_word tid field); ((result ≥ 264) ∧ (result < 392))) := by
   dsimp only [task_word, TASK_STRIDE, TASK_TABLE_OFF] at *
-  repeat (first | omega | (have _hmul : 0 ≤ tid * TASK_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+  repeat (first | omega | (have _hmul : 0 ≤ (tid.raw) * TASK_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
 
 def ep_word (ep_id : Int) (field : Int) : Int :=
   ((EP_TABLE_OFF + (ep_id * EP_STRIDE)) + field)
 
--- Taut Obligation: ep_word::ensures_0 [ensures] sha256=21694a320fbf9929
-theorem taut_obl_ep_word_ensures_0 (ep_id : Int) (field : Int) (h_req_0 : ((((ep_id ≥ 0) ∧ (ep_id < 16)) ∧ (field ≥ 0)) ∧ (field < 8))) : (let result := (ep_word ep_id field); ((result ≥ 392) ∧ (result < 520))) := by
+-- Taut Obligation: ep_word::ensures_0 [ensures] sha256=466d162f8522d95f
+theorem taut_obl_ep_word_ensures_0 (ep_id : Int) (field : Int) (h_alias_ep_id : (((0 ≤ ep_id) ∧ (ep_id ≤ 18446744073709551615)) ∧ (ep_id < 16))) (h_req_0 : ((field ≥ 0) ∧ (field < 8))) : (let result := (ep_word ep_id field); ((result ≥ 392) ∧ (result < 520))) := by
   dsimp only [ep_word, EP_STRIDE, EP_TABLE_OFF] at *
-  repeat (first | omega | (have _hmul : 0 ≤ ep_id * EP_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+  repeat (first | omega | (have _hmul : 0 ≤ (ep_id.raw) * EP_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
 
 def task_pending_ep_word (tid : Int) : Int :=
   (TASK_PENDING_EP_OFF + tid)
 
--- Taut Obligation: task_pending_ep_word::ensures_0 [ensures] sha256=ae9628f9f33b94e8
-theorem taut_obl_task_pending_ep_word_ensures_0 (tid : Int) (h_req_0 : ((tid ≥ 0) ∧ (tid < 16))) : (let result := (task_pending_ep_word tid); ((result ≥ 520) ∧ (result < 536))) := by
+-- Taut Obligation: task_pending_ep_word::ensures_0 [ensures] sha256=da844fe083ac2016
+theorem taut_obl_task_pending_ep_word_ensures_0 (tid : Int) (h_alias_tid : (((0 ≤ tid) ∧ (tid ≤ 18446744073709551615)) ∧ (tid < 16))) : (let result := (task_pending_ep_word tid); ((result ≥ 520) ∧ (result < 536))) := by
   dsimp only [task_pending_ep_word] at *
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TASK_PENDING_EP_OFF] at * | intro _h | trivial)
 
@@ -3195,6 +3314,12 @@ def TaskId_try_from (v : Int) : (Option Int) :=
 
 def EndpointId_try_from (v : Int) : (Option Int) :=
   (if (v < 16) then (Option.some v) else Option.none)
+
+def OptTaskId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 16) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
+
+def OptEndpointId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 16) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
 
 def Asid_try_from (v : Int) : (Option Int) :=
   (if (v ≤ 65535) then (Option.some v) else Option.none)

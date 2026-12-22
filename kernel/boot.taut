@@ -211,7 +211,7 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     if s1.tag() != KernelErr.Ok.tag() || s2.tag() != KernelErr.Ok.tag() {
         return 41u64
     }
-    if ipc.pick_next(0) != 2 {
+    if ipc.pick_next(0) != OptTaskId.some(TaskId.from(2u64)) {
         return 42u64
     }
     let mc1 = cs.mint_root(1, 10, CapKind.Endpoint, 0u64, RIGHT_SEND, 0x42u64)
@@ -221,10 +221,10 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
         return 43u64
     }
     let r_wait = ipc.recv_with_cap(11, 2, true)
-    if r_wait.tag() != KernelErr.WouldBlock.tag() || ipc.task_get_state(2) != TaskState.BlockedRecv.tag() {
+    if r_wait != KernelErr.WouldBlock || ipc.task_get_state(2) != TaskState.BlockedRecv {
         return 44u64
     }
-    if ipc.pick_next(2) != 1 {
+    if ipc.pick_next(2) != OptTaskId.some(TaskId.from(1u64)) {
         return 45u64
     }
     let m0 = 0x1111222233334444u64
@@ -232,7 +232,7 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     let m2 = 0x9999AAAABBBBCCCCu64
     let m3 = 0xDDDDEEEEFFFF0001u64
     let s_ok = ipc.send_with_cap(10, 1, m0, m1, m2, m3, true)
-    if s_ok.tag() != KernelErr.Ok.tag() || ipc.task_get_state(2) != TaskState.Ready.tag() {
+    if s_ok != KernelErr.Ok || ipc.task_get_state(2) != TaskState.Ready {
         return 46u64
     }
     if ipc.task_get_badge(2) != 0x42u64
@@ -245,22 +245,24 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     }
     let csum = ipc_msg_checksum(m0, m1, m2, m3)
     let bad_rep = ipc.reply(2, 12, 1, 0x99u64, csum, 0u64, 0u64, 0u64)
-    if bad_rep.tag() != KernelErr.InvalidTask.tag() {
+    if bad_rep != KernelErr.InvalidTask {
         return 48u64
     }
     let s_park = ipc.send_with_cap(10, 1, csum, 0u64, 0u64, 0u64, true)
-    if s_park.tag() != KernelErr.WouldBlock.tag() || ipc.task_get_state(1) != TaskState.BlockedSend.tag() {
+    if s_park != KernelErr.WouldBlock || ipc.task_get_state(1) != TaskState.BlockedSend {
         return 48u64
     }
     let rep = ipc.reply(2, 12, 1, 0x99u64, csum, 0u64, 0u64, 0u64)
-    if rep.tag() != KernelErr.Ok.tag()
+    if rep != KernelErr.Ok
         || ipc.task_get_msg(1, 0) != csum
-        || ipc.task_get_state(1) != TaskState.Ready.tag()
+        || ipc.task_get_state(1) != TaskState.Ready
     {
         return 48u64
     }
     discard ipc.task_set_prio(2, 5)
-    if ipc.pick_next(1) != 2 || ipc.pick_next(2) != 1 {
+    if ipc.pick_next(1) != OptTaskId.some(TaskId.from(2u64))
+        || ipc.pick_next(2) != OptTaskId.some(TaskId.from(1u64))
+    {
         return 49u64
     }
     0u64
@@ -398,7 +400,7 @@ pub pure fn classify_user_exit_action(ret UInt64) UInt64
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_exit_probe_action_never_powers_off")
-pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
+pub pure fn classify_exit_probe_action(ret UInt64, task_state TaskState) UInt64
     ensures result == 0u64 || result == KEEL_RET_PARK
     ensures ((ret & TRAP_RET_FAULT_TAG) == 0u64) || result == KEEL_RET_PARK
 {
@@ -408,7 +410,7 @@ pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
     } else if (ret & TRAP_RET_EXIT_TAG) != 0u64
         && (ret & TRAP_RET_FAULT_TAG) == 0u64
         && (ret & 0xFFFFu64) == 42u64
-        && task_state == 5u8
+        && task_state == TaskState.Dead
     {
         0u64
     } else {

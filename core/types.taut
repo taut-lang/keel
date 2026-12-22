@@ -87,11 +87,24 @@ pub type CapSlot = Int where self >= 0 && self < 64
 @derive(Eq, Ord)
 pub type FrameIdx = Int where self >= 0 && self < 256
 
+pub const NO_TID_RAW UInt64 = 0xFFFFFFFFu64
+pub const NO_EP_RAW UInt64 = 0xFFFFFFFFu64
+
 @derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
 pub type TaskId = UInt64 where self < 16u64
 
 @derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
 pub type EndpointId = UInt64 where self < 16u64
+
+// Zero-cost typed-sentinel nominal task & endpoint IDs (`0..15` or exact sentinel `0xFFFFFFFF`,
+// Pass 4.4 erased to raw `u64`): prevents cross-domain mixing between TaskId, EndpointId, and bare `UInt64`.
+@derive(Eq, Ord)
+pub type OptTaskId = UInt64 where self < 16u64 || self == 0xFFFFFFFFu64
+
+@derive(Eq, Ord)
+pub type OptEndpointId = UInt64 where self < 16u64 || self == 0xFFFFFFFFu64
 
 @derive(Eq, Ord)
 pub type Asid = UInt64 where self <= 65535u64
@@ -249,6 +262,14 @@ pub enum TaskState {
 }
 
 @ffi.repr(UInt8)
+pub enum EndpointState {
+    Idle = 0,
+    RecvWait = 1,
+    SendWait = 2,
+    Buffered = 3,
+}
+
+@ffi.repr(UInt8)
 pub enum KernelErr {
     Ok = 0,
     OutOfMemory = 1,
@@ -272,6 +293,7 @@ pub enum KernelErr {
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).
+// @allow(prefer_ffi_repr_enum: combinable 6-bit capability rights bitmask)
 pub const RIGHT_NONE UInt64 = 0u64
 pub const RIGHT_READ UInt64 = 1u64
 pub const RIGHT_WRITE UInt64 = 2u64
@@ -310,6 +332,7 @@ pub const RING_MASK UInt64 = 15u64
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize
 
+// @allow(prefer_ffi_repr_enum: static .bss frame allocator word offset table)
 pub const FRAME_OFF_BASE_PHYS Int = 0
 pub const FRAME_OFF_TOTAL Int = 1
 pub const FRAME_OFF_FREE Int = 2
@@ -327,6 +350,7 @@ pub const EP_STRIDE Int = 8
 
 pub const TASK_PENDING_EP_OFF Int = 520
 
+// @allow(prefer_ffi_repr_enum: static .bss trap/console telemetry word offset table)
 pub const STAT_SYSCALL_COUNT Int = 536
 pub const STAT_CAP_DENY_COUNT Int = 537
 pub const STAT_BAD_PTR_COUNT Int = 538
@@ -348,6 +372,7 @@ pub const RING_CQ_OFF Int = 668
 pub const RING_STRIDE Int = 36
 
 // Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
+// @allow(prefer_ffi_repr_enum: BootInfo C-ABI word offset table matching hal.S)
 pub const BOOT_INFO_WORDS Int = 24
 pub const BOOT_KMEM_BASE Int = 0
 pub const BOOT_KMEM_BYTES Int = 1
@@ -376,6 +401,7 @@ pub const BOOT_USER_SCRATCH_END Int = 23
 
 // Unified cross-architecture TrapFrame prefix (first 10 words of stack trap frame).
 pub const TRAP_FRAME_WORDS Int = 10
+// @allow(prefer_ffi_repr_enum: TrapFrame C-ABI word offset table matching hal.S)
 pub const TF_OP Int = 0
 pub const TF_A0 Int = 1
 pub const TF_A1 Int = 2
@@ -406,6 +432,135 @@ pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000u64
 // ============================================================================
 // Canonical OOP Methods on Target-Width Address & Arena Handle Types
 // ============================================================================
+
+impl TaskId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 16
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptTaskId {
+        OptTaskId.from(self.raw())
+    }
+}
+
+impl EndpointId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 16
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptEndpointId {
+        OptEndpointId.from(self.raw())
+    }
+}
+
+impl OptTaskId {
+    @mem.no_heap
+    pub pure fn none() OptTaskId {
+        OptTaskId.from(NO_TID_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(tid TaskId) OptTaskId {
+        OptTaskId.from(tid.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) OptTaskId {
+        if raw < 16u64 {
+            OptTaskId.from(raw)
+        } else {
+            OptTaskId.from(NO_TID_RAW)
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == NO_TID_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 16u64
+    }
+}
+
+impl OptEndpointId {
+    @mem.no_heap
+    pub pure fn none() OptEndpointId {
+        OptEndpointId.from(NO_EP_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(ep EndpointId) OptEndpointId {
+        OptEndpointId.from(ep.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) OptEndpointId {
+        if raw < 16u64 {
+            OptEndpointId.from(raw)
+        } else {
+            OptEndpointId.from(NO_EP_RAW)
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == NO_EP_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 16u64
+    }
+}
+
+impl TaskState {
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) TaskState {
+        if raw == 1u64 {
+            TaskState.Ready
+        } else if raw == 2u64 {
+            TaskState.Running
+        } else if raw == 3u64 {
+            TaskState.BlockedSend
+        } else if raw == 4u64 {
+            TaskState.BlockedRecv
+        } else if raw == 5u64 {
+            TaskState.Dead
+        } else {
+            TaskState.Free
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn is_runnable(self) Bool {
+        self == TaskState.Ready || self == TaskState.Running
+    }
+}
+
+impl EndpointState {
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) EndpointState {
+        if raw == 1u64 {
+            EndpointState.RecvWait
+        } else if raw == 2u64 {
+            EndpointState.SendWait
+        } else if raw == 3u64 {
+            EndpointState.Buffered
+        } else {
+            EndpointState.Idle
+        }
+    }
+}
 
 impl PhysAddr {
     @mem.no_heap

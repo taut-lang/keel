@@ -479,44 +479,98 @@ theorem tautPack_shr_hi_lo (tag payload : Int) (s w : Nat)
     rw [hp_msb, ht_msb, Bool.or_false]
     exact (taut_bv_getLsbD_ofInt_zero tag w i (by omega) (by omega) (by omega)).symm
 
-def SYS_YIELD : Int := 0
-def SYS_CONSOLE_WRITE : Int := 1
-def SYS_IPC_SEND : Int := 2
-def SYS_IPC_RECV : Int := 3
-def SYS_GET_TASK_ID : Int := 5
-def SYS_EXIT : Int := 6
-def SYS_CONSOLE_READ : Int := 7
-def SYS_MEM_STATS : Int := 8
-def SYS_PS_INFO : Int := 9
-def SYS_CAP_INFO : Int := 10
-def SYS_RAMFS_LIST : Int := 11
-def SYS_RAMFS_READ : Int := 12
-def SYS_HALT : Int := 13
-def SYS_SCHED_INFO : Int := 16
-def SYS_RING_STATS : Int := 17
-def SYS_RING_SUBMIT : Int := 18
-def SYS_RING_COMPLETE : Int := 19
-def ERR_OK : Int := 0
-def ERR_PERM_DENIED : Int := 3
-def ERR_WOULD_BLOCK : Int := 8
-def ERR_BAD_USER_PTR : Int := 11
-def ERR_INVALID_PATH : Int := 12
-def ERR_NOT_FOUND : Int := 13
-def ERR_LINE_TOO_LONG : Int := 14
-def ERR_RING_FULL : Int := 16
-def ERR_RING_EMPTY : Int := 17
-def ERR_RING_ENQUEUED_CQ_FULL : Int := 18
 def SYSCALL_ERR_TAG : Int := 4294901760
-def CAP_CONSOLE : Int := 20
-def CAP_EP_SEND : Int := 21
-def CAP_EP_RECV : Int := 22
-def CAP_EP_READONLY : Int := 23
-def CAP_RAMFS : Int := 24
-def CAP_POWER : Int := 25
-def CAP_POWER_READONLY : Int := 26
-def CAP_INTROSPECT : Int := 27
-def CAP_SHARED_RING : Int := 29
-def CAP_FOREIGN_TID2 : Int := 40
+
+inductive KshSyscall where
+  | Yield
+  | ConsoleWrite
+  | IpcSend
+  | IpcRecv
+  | GetTaskId
+  | Exit
+  | ConsoleRead
+  | MemStats
+  | PsInfo
+  | CapInfo
+  | RamfsList
+  | RamfsRead
+  | Halt
+  | SchedInfo
+  | RingStats
+  | RingSubmit
+  | RingComplete
+  deriving Inhabited, DecidableEq
+open KshSyscall
+
+inductive KshErr where
+  | Ok
+  | PermDenied
+  | WouldBlock
+  | BadUserPtr
+  | InvalidPath
+  | NotFound
+  | LineTooLong
+  | RingFull
+  | RingEmpty
+  | RingEnqueuedCqFull
+  deriving Inhabited, DecidableEq
+open KshErr
+
+inductive KshCap where
+  | Console
+  | EpSend
+  | EpRecv
+  | EpReadOnly
+  | Ramfs
+  | Power
+  | PowerReadOnly
+  | Introspect
+  | SharedRing
+  | ForeignTid2
+  deriving Inhabited, DecidableEq
+open KshCap
+
+def KshSyscall_tag (self : KshSyscall) : Int :=
+  (match self with | KshSyscall.Yield => 0 | KshSyscall.ConsoleWrite => 1 | KshSyscall.IpcSend => 2 | KshSyscall.IpcRecv => 3 | KshSyscall.GetTaskId => 5 | KshSyscall.Exit => 6 | KshSyscall.ConsoleRead => 7 | KshSyscall.MemStats => 8 | KshSyscall.PsInfo => 9 | KshSyscall.CapInfo => 10 | KshSyscall.RamfsList => 11 | KshSyscall.RamfsRead => 12 | KshSyscall.Halt => 13 | KshSyscall.SchedInfo => 16 | KshSyscall.RingStats => 17 | KshSyscall.RingSubmit => 18 | KshSyscall.RingComplete => 19)
+
+-- Taut Obligation: KshSyscall_tag::ensures_0 [ensures] sha256=481c4ba02d2e373f
+theorem taut_obl_KshSyscall_tag_ensures_0 (self : KshSyscall) : (let result := (KshSyscall_tag self); ((result ≥ 0) ∧ (result ≤ 19))) := by
+  cases self <;> dsimp only [KshSyscall_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def KshSyscall_from_tag (v : Int) : (Option KshSyscall) :=
+  (match v with | 0 => (Option.some KshSyscall.Yield) | 1 => (Option.some KshSyscall.ConsoleWrite) | 2 => (Option.some KshSyscall.IpcSend) | 3 => (Option.some KshSyscall.IpcRecv) | 5 => (Option.some KshSyscall.GetTaskId) | 6 => (Option.some KshSyscall.Exit) | 7 => (Option.some KshSyscall.ConsoleRead) | 8 => (Option.some KshSyscall.MemStats) | 9 => (Option.some KshSyscall.PsInfo) | 10 => (Option.some KshSyscall.CapInfo) | 11 => (Option.some KshSyscall.RamfsList) | 12 => (Option.some KshSyscall.RamfsRead) | 13 => (Option.some KshSyscall.Halt) | 16 => (Option.some KshSyscall.SchedInfo) | 17 => (Option.some KshSyscall.RingStats) | 18 => (Option.some KshSyscall.RingSubmit) | 19 => (Option.some KshSyscall.RingComplete) | _ => Option.none)
+
+def KshSyscall_name (self : KshSyscall) : String :=
+  (match self with | KshSyscall.Yield => "Yield" | KshSyscall.ConsoleWrite => "ConsoleWrite" | KshSyscall.IpcSend => "IpcSend" | KshSyscall.IpcRecv => "IpcRecv" | KshSyscall.GetTaskId => "GetTaskId" | KshSyscall.Exit => "Exit" | KshSyscall.ConsoleRead => "ConsoleRead" | KshSyscall.MemStats => "MemStats" | KshSyscall.PsInfo => "PsInfo" | KshSyscall.CapInfo => "CapInfo" | KshSyscall.RamfsList => "RamfsList" | KshSyscall.RamfsRead => "RamfsRead" | KshSyscall.Halt => "Halt" | KshSyscall.SchedInfo => "SchedInfo" | KshSyscall.RingStats => "RingStats" | KshSyscall.RingSubmit => "RingSubmit" | KshSyscall.RingComplete => "RingComplete")
+
+def KshErr_tag (self : KshErr) : Int :=
+  (match self with | KshErr.Ok => 0 | KshErr.PermDenied => 3 | KshErr.WouldBlock => 8 | KshErr.BadUserPtr => 11 | KshErr.InvalidPath => 12 | KshErr.NotFound => 13 | KshErr.LineTooLong => 14 | KshErr.RingFull => 16 | KshErr.RingEmpty => 17 | KshErr.RingEnqueuedCqFull => 18)
+
+-- Taut Obligation: KshErr_tag::ensures_0 [ensures] sha256=65501bd50cc051de
+theorem taut_obl_KshErr_tag_ensures_0 (self : KshErr) : (let result := (KshErr_tag self); ((result ≥ 0) ∧ (result ≤ 18))) := by
+  cases self <;> dsimp only [KshErr_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def KshErr_from_tag (v : Int) : (Option KshErr) :=
+  (match v with | 0 => (Option.some KshErr.Ok) | 3 => (Option.some KshErr.PermDenied) | 8 => (Option.some KshErr.WouldBlock) | 11 => (Option.some KshErr.BadUserPtr) | 12 => (Option.some KshErr.InvalidPath) | 13 => (Option.some KshErr.NotFound) | 14 => (Option.some KshErr.LineTooLong) | 16 => (Option.some KshErr.RingFull) | 17 => (Option.some KshErr.RingEmpty) | 18 => (Option.some KshErr.RingEnqueuedCqFull) | _ => Option.none)
+
+def KshErr_name (self : KshErr) : String :=
+  (match self with | KshErr.Ok => "Ok" | KshErr.PermDenied => "PermDenied" | KshErr.WouldBlock => "WouldBlock" | KshErr.BadUserPtr => "BadUserPtr" | KshErr.InvalidPath => "InvalidPath" | KshErr.NotFound => "NotFound" | KshErr.LineTooLong => "LineTooLong" | KshErr.RingFull => "RingFull" | KshErr.RingEmpty => "RingEmpty" | KshErr.RingEnqueuedCqFull => "RingEnqueuedCqFull")
+
+def KshCap_tag (self : KshCap) : Int :=
+  (match self with | KshCap.Console => 20 | KshCap.EpSend => 21 | KshCap.EpRecv => 22 | KshCap.EpReadOnly => 23 | KshCap.Ramfs => 24 | KshCap.Power => 25 | KshCap.PowerReadOnly => 26 | KshCap.Introspect => 27 | KshCap.SharedRing => 29 | KshCap.ForeignTid2 => 40)
+
+-- Taut Obligation: KshCap_tag::ensures_0 [ensures] sha256=817229fb61154152
+theorem taut_obl_KshCap_tag_ensures_0 (self : KshCap) : (let result := (KshCap_tag self); ((result ≥ 20) ∧ (result ≤ 40))) := by
+  cases self <;> dsimp only [KshCap_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def KshCap_from_tag (v : Int) : (Option KshCap) :=
+  (match v with | 20 => (Option.some KshCap.Console) | 21 => (Option.some KshCap.EpSend) | 22 => (Option.some KshCap.EpRecv) | 23 => (Option.some KshCap.EpReadOnly) | 24 => (Option.some KshCap.Ramfs) | 25 => (Option.some KshCap.Power) | 26 => (Option.some KshCap.PowerReadOnly) | 27 => (Option.some KshCap.Introspect) | 29 => (Option.some KshCap.SharedRing) | 40 => (Option.some KshCap.ForeignTid2) | _ => Option.none)
+
+def KshCap_name (self : KshCap) : String :=
+  (match self with | KshCap.Console => "Console" | KshCap.EpSend => "EpSend" | KshCap.EpRecv => "EpRecv" | KshCap.EpReadOnly => "EpReadOnly" | KshCap.Ramfs => "Ramfs" | KshCap.Power => "Power" | KshCap.PowerReadOnly => "PowerReadOnly" | KshCap.Introspect => "Introspect" | KshCap.SharedRing => "SharedRing" | KshCap.ForeignTid2 => "ForeignTid2")
+
+def ksh_err_u64 (e : KshErr) : Int :=
+  (KshErr_tag e)
 
 def ksh_uname_cstr  : Int :=
   0

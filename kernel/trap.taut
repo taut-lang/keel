@@ -652,7 +652,7 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
         }
         let tid = a1.as(Int)
         let dst = a2.wrapping_as(USize)
-        arch_write_user_u64(dst, ipc.task_get_state(tid).as(UInt64))
+        arch_write_user_u64(dst, ipc.task_get_state(tid).tag().as(UInt64))
         arch_write_user_u64(wrapping { dst + 8usize }, ipc.task_get_prio(tid))
         arch_write_user_u64(wrapping { dst + 16usize }, ipc.task_get_asid(tid))
         tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
