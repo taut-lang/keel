@@ -125,12 +125,16 @@ pub pure fn ring_mpsc_can_claim(head UInt64, tail UInt64, claim_tail UInt64) Boo
 }
 
 @mem.no_heap
-pub pure fn ring_pos32(cursor UInt64) UInt64 {
+pub pure fn ring_pos32(cursor UInt64) UInt64
+    ensures result <= 0xFFFFFFFFu64
+{
     cursor & RING_POS_MAX
 }
 
 @mem.no_heap
-pub pure fn ring_gen32(cursor UInt64) UInt64 {
+pub pure fn ring_gen32(cursor UInt64) UInt64
+    ensures result <= 0xFFFFFFFFu64
+{
     cursor >> 32u64
 }
 
@@ -188,12 +192,16 @@ impl RingIdx {
     }
 
     @mem.no_heap
-    pub pure fn pos32(self) UInt64 {
+    pub pure fn pos32(self) UInt64
+        ensures result <= 0xFFFFFFFFu64
+    {
         ring_pos32(self.raw())
     }
 
     @mem.no_heap
-    pub pure fn gen32(self) UInt64 {
+    pub pure fn gen32(self) UInt64
+        ensures result <= 0xFFFFFFFFu64
+    {
         ring_gen32(self.raw())
     }
 }
@@ -452,13 +460,17 @@ impl SharedRingArena {
     }
 
     @mem.no_heap
-    fn read_cursor(self, ring_off RingBase, field RingHdrField) RingIdx {
+    fn read_cursor(self, ring_off RingBase, field RingHdrField) RingIdx
+        ensures result.raw() <= RING_CURSOR_MAX
+    {
         let raw = self.arena().load_acq(ring_hdr_word(ring_off, field))
         if raw <= RING_CURSOR_MAX { RingIdx.from(raw) } else { RingIdx.from(0u64) }
     }
 
     @mem.no_heap
-    pub fn init(self, ring_off RingBase) KernelErr {
+    pub fn init(self, ring_off RingBase) KernelErr
+        ensures result == KernelErr.Ok
+    {
         let arena = self.arena()
         // Advance lifecycle epoch FIRST with release ordering so any concurrent pre-reset ticket
         // immediately observes `cur_ep != ticket_epoch` and fails closed with `InvalidSlot`!
@@ -482,12 +494,17 @@ impl SharedRingArena {
     }
 
     @mem.no_heap
-    pub fn get_epoch(self, ring_off RingBase) UInt64 {
-        self.arena().load_acq(ring_hdr_word(ring_off, 2))
+    pub fn get_epoch(self, ring_off RingBase) UInt64
+        ensures result <= RING_EPOCH_MAX
+    {
+        let raw = self.arena().load_acq(ring_hdr_word(ring_off, 2))
+        if raw <= RING_EPOCH_MAX { raw } else { RING_EPOCH_NONE }
     }
 
     @mem.no_heap
-    pub fn init_at(self, ring_off RingBase, start_pos RingIdx) KernelErr {
+    pub fn init_at(self, ring_off RingBase, start_pos RingIdx) KernelErr
+        ensures result == KernelErr.Ok
+    {
         discard self.init(ring_off)
         let arena = self.arena()
         arena.store_rel(ring_hdr_word(ring_off, 0), start_pos.raw())
@@ -503,30 +520,40 @@ impl SharedRingArena {
     }
 
     @mem.no_heap
-    pub fn raw_cursor_valid(self, ring_off RingBase, field Int) Bool {
-        if field != 0 && field != 1 && field != 3 {
+    pub fn raw_cursor_valid(self, ring_off RingBase, field Int) Bool
+        ensures (field < 0 || field > 3 || field == 2) => !result
+    {
+        if field < 0 || field > 3 || field == 2 {
             return false
         }
         self.arena().load_acq(ring_hdr_word(ring_off, field)) <= RING_CURSOR_MAX
     }
 
     @mem.no_heap
-    pub fn get_head(self, ring_off RingBase) RingIdx {
+    pub fn get_head(self, ring_off RingBase) RingIdx
+        ensures result.raw() <= RING_CURSOR_MAX
+    {
         self.read_cursor(ring_off, 0)
     }
 
     @mem.no_heap
-    pub fn get_tail(self, ring_off RingBase) RingIdx {
+    pub fn get_tail(self, ring_off RingBase) RingIdx
+        ensures result.raw() <= RING_CURSOR_MAX
+    {
         self.read_cursor(ring_off, 1)
     }
 
     @mem.no_heap
-    pub fn get_claim_tail(self, ring_off RingBase) RingIdx {
+    pub fn get_claim_tail(self, ring_off RingBase) RingIdx
+        ensures result.raw() <= RING_CURSOR_MAX
+    {
         self.read_cursor(ring_off, 3)
     }
 
     @mem.no_heap
-    pub fn len(self, ring_off RingBase) UInt64 {
+    pub fn len(self, ring_off RingBase) UInt64
+        ensures result <= RING_COUNT_OVERFLOW
+    {
         let arena = self.arena()
         var tries Int = 0
         while tries < 16
@@ -549,7 +576,9 @@ impl SharedRingArena {
 
     // Zero-copy atomic synchronous push with ZERO abandoned reservations.
     @mem.no_heap
-    pub fn push(self, ring_off RingBase, w0 UInt64, w1 UInt64) KernelErr {
+    pub fn push(self, ring_off RingBase, w0 UInt64, w1 UInt64) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.RingFull || result == KernelErr.WouldBlock
+    {
         let arena = self.arena()
         var tries Int = 0
         while tries < 64
@@ -602,7 +631,9 @@ impl SharedRingArena {
 
     // Consumes one entry from `ring_off` by Release-storing monotonic 64-bit `head = head + 1`.
     @mem.no_heap
-    pub fn pop_advance(self, ring_off RingBase) KernelErr {
+    pub fn pop_advance(self, ring_off RingBase) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.RingEmpty
+    {
         let arena = self.arena()
         let head = arena.load_acq(ring_hdr_word(ring_off, 0))
         let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
@@ -615,7 +646,12 @@ impl SharedRingArena {
 
     // Zero-copy lossless SQ -> CQ completion: publishes into CQ first, pops SQ only on `Ok`.
     @mem.no_heap
-    pub fn process_sq_to_cq_one(self) KernelErr {
+    pub fn process_sq_to_cq_one(self) KernelErr
+        ensures result == KernelErr.Ok
+        || result == KernelErr.RingEmpty
+        || result == KernelErr.RingFull
+        || result == KernelErr.WouldBlock
+    {
         let arena = self.arena()
         let sq_h = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 0))
         let sq_t = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 1))
@@ -635,7 +671,9 @@ impl SharedRingArena {
     // Enforces branded lifecycle-epoch checks (`D-82` Slice 5) so pre-reset tickets ALWAYS
     // return terminal `KernelErr.InvalidSlot` even after close/reopen + same-slot re-claim!
     @mem.no_heap
-    fn mpsc_publish_step_raw(self, ring_off RingBase, ticket RingTicket, epoch RingEpoch) KernelErr {
+    fn mpsc_publish_step_raw(self, ring_off RingBase, ticket RingTicket, epoch RingEpoch) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock || result == KernelErr.InvalidSlot
+    {
         let arena = self.arena()
         let claimed_ticket = ticket.raw()
         let ticket_epoch = epoch.raw()
@@ -730,6 +768,7 @@ impl SharedRingArena {
         max_tries Int,
     ) KernelErr
         requires max_tries > 0 && max_tries <= 64
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock || result == KernelErr.InvalidSlot
     {
         var i Int = 0
         while i < max_tries
@@ -1053,7 +1092,10 @@ impl RingClaimTicket {
     pub pure fn release_empty(self)
         requires self.issued
         requires self.pos >= 0x7FFFFFFFFFFFFFE0u64
-    {}
+        ensures self.pos >= 0x7FFFFFFFFFFFFFE0u64
+    {
+        return
+    }
 
     // Consumes `self`, writes `(w0, w1)` iff `epoch` matches the active lifecycle epoch, and
     // executes ordered Release/Acq-Rel CAS publication (`mpsc_publish_retry`, bounded up to

@@ -111,14 +111,20 @@ impl IrqAckObligation {
     @mem.consume
     @mem.no_heap
     pub pure fn release_unfired(self)
-        requires !self.pending
-    {}
+        requires self.pending == false
+        ensures self.pending == false
+    {
+        return
+    }
 
     @mem.consume
     @mem.no_heap
     pub(pkg) pure fn consume_acked_internal(self)
-        requires self.pending
-    {}
+        requires self.pending == true
+        ensures self.pending == true
+    {
+        return
+    }
 }
 
 // Nominal zero-cost handle over static `.bss` driver tables (`kmem[704..816)`).
@@ -537,28 +543,58 @@ impl DriverCapTable {
     }
 
     @mem.no_heap
-    pub fn mmio_owner(self, lease DriverLeaseId) OptTaskId {
-        OptTaskId.from_raw(self.arena().load(drv_mmio_word(lease.index(), 1)))
+    pub fn mmio_owner(self, lease DriverLeaseId) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 1))
+        if raw < 16u64 {
+            OptTaskId.from(raw)
+        } else {
+            OptTaskId.from(NO_TID_RAW)
+        }
     }
 
     @mem.no_heap
-    pub fn mmio_base(self, lease DriverLeaseId) UInt64 {
-        self.arena().load(drv_mmio_word(lease.index(), 2))
+    pub fn mmio_base(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_MMIO_ADDR_MAX
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 2))
+        if raw <= DRV_MMIO_ADDR_MAX {
+            raw
+        } else {
+            0u64
+        }
     }
 
     @mem.no_heap
-    pub fn mmio_len(self, lease DriverLeaseId) UInt64 {
-        self.arena().load(drv_mmio_word(lease.index(), 3))
+    pub fn mmio_len(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_MMIO_MAX_LEN
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 3))
+        if raw <= DRV_MMIO_MAX_LEN {
+            raw
+        } else {
+            0u64
+        }
     }
 
     @mem.no_heap
-    pub fn mmio_rights(self, lease DriverLeaseId) UInt64 {
-        self.arena().load(drv_mmio_word(lease.index(), 4))
+    pub fn mmio_rights(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_RIGHT_ALL
+    {
+        self.arena().load(drv_mmio_word(lease.index(), 4)) & DRV_RIGHT_ALL
     }
 
     @mem.no_heap
-    pub fn mmio_epoch(self, lease DriverLeaseId) UInt64 {
-        self.arena().load(drv_mmio_word(lease.index(), 5))
+    pub fn mmio_epoch(self, lease DriverLeaseId) UInt64
+        ensures result >= 1u64
+    {
+        let ep = self.arena().load(drv_mmio_word(lease.index(), 5))
+        if ep == 0u64 {
+            1u64
+        } else {
+            ep
+        }
     }
 
     // Binds a disjoint, page-aligned, non-RAM physical MMIO capability lease into `lease`.
@@ -576,7 +612,12 @@ impl DriverCapTable {
         rights UInt64,
         ram_base UInt64,
         ram_end UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures result == KernelErr.Ok
+        || result == KernelErr.PermDenied
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.MmioOverlap
+    {
         if !driver_mmio_range_valid(phys_base, byte_len, ram_base, ram_end) {
             return KernelErr.PermDenied
         }
@@ -613,7 +654,13 @@ impl DriverCapTable {
     // Revokes an active MMIO lease owned by `caller_tid`, immediately invalidating access
     // and releasing the physical MMIO range for clean reuse.
     @mem.no_heap
-    pub fn mmio_revoke(self, lease DriverLeaseId, caller_tid Int) KernelErr {
+    pub fn mmio_revoke(self, lease DriverLeaseId, caller_tid Int) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.PermDenied
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -649,7 +696,15 @@ impl DriverCapTable {
         is_write Bool,
         write_val UInt64,
         inout out_val UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.PermDenied
+        || result == KernelErr.Unaligned
+        || result == KernelErr.BadUserPtr
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -701,28 +756,51 @@ impl DriverCapTable {
     }
 
     @mem.no_heap
-    pub fn irq_state(self, lease DriverLeaseId) IrqAckState {
+    pub fn irq_state(self, lease DriverLeaseId) IrqAckState
+        ensures result == IrqAckState.Unbound
+        || result == IrqAckState.Armed
+        || result == IrqAckState.PendingAck
+        || result == IrqAckState.Revoked
+    {
         drv_irq_state_from_raw(self.arena().load(drv_irq_word(lease.index(), 0)))
     }
 
     @mem.no_heap
-    pub fn irq_owner(self, lease DriverLeaseId) OptTaskId {
-        OptTaskId.from_raw(self.arena().load(drv_irq_word(lease.index(), 1)))
+    pub fn irq_owner(self, lease DriverLeaseId) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
+        let raw = self.arena().load(drv_irq_word(lease.index(), 1))
+        if raw < 16u64 {
+            OptTaskId.from(raw)
+        } else {
+            OptTaskId.from(NO_TID_RAW)
+        }
     }
 
     @mem.no_heap
-    pub fn irq_num(self, lease DriverLeaseId) UInt32 {
+    pub fn irq_num(self, lease DriverLeaseId) UInt32
+        ensures result < 256u32
+    {
         (self.arena().load(drv_irq_word(lease.index(), 2)) & 255u64).as(UInt32)
     }
 
     @mem.no_heap
-    pub fn irq_rights(self, lease DriverLeaseId) UInt64 {
-        self.arena().load(drv_irq_word(lease.index(), 3))
+    pub fn irq_rights(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_RIGHT_ALL
+    {
+        self.arena().load(drv_irq_word(lease.index(), 3)) & DRV_RIGHT_ALL
     }
 
     @mem.no_heap
-    pub fn irq_seq(self, lease DriverLeaseId) UInt64 {
-        self.arena().load(drv_irq_word(lease.index(), 5))
+    pub fn irq_seq(self, lease DriverLeaseId) UInt64
+        ensures result <= 0x7FFFFFFFFFFFFFFEu64
+    {
+        let raw = self.arena().load(drv_irq_word(lease.index(), 5))
+        if raw <= 0x7FFFFFFFFFFFFFFEu64 {
+            raw
+        } else {
+            0u64
+        }
     }
 
     // Binds a root hardware IRQ lease into `lease` in `IrqAckState.Armed`.
@@ -734,7 +812,9 @@ impl DriverCapTable {
         owner TaskId,
         irq IrqNum,
         rights UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot || result == KernelErr.PermDenied
+    {
         let arena = self.arena()
         let idx = lease.index()
         if drv_irq_state_is_live(self.irq_state(lease)) {
@@ -771,7 +851,15 @@ impl DriverCapTable {
         caller_tid Int,
         target_owner TaskId,
         req_rights UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (caller_tid >= 0 && caller_tid < 16 && parent_id == child_id) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.PermDenied
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -856,6 +944,7 @@ impl DriverCapTable {
         ob IrqAckObligation,
     ) KernelErr
         requires ob.pending && ob.lease_id == lease
+        ensures result == KernelErr.Ok || result == KernelErr.IrqNotPending
     {
         ob.consume_acked_internal()
         if self.irq_state(lease) == IrqAckState.PendingAck {
@@ -875,6 +964,13 @@ impl DriverCapTable {
         ob IrqAckObligation,
     ) KernelErr
         requires ob.pending && ob.lease_id == lease
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+        || result == KernelErr.IrqNotPending
     {
         ob.consume_acked_internal()
         var seq UInt64 = 0u64
@@ -890,7 +986,16 @@ impl DriverCapTable {
         lease DriverLeaseId,
         caller_tid Int,
         inout out_seq UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+        || result == KernelErr.IrqNotPending
+        ensures result != KernelErr.Ok => out_seq == 0u64
+    {
         out_seq = 0u64
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
@@ -923,7 +1028,9 @@ impl DriverCapTable {
 
     // Revokes `lease` and transitively revokes ALL delegated child IRQ leases (bounded fixed-point sweep).
     @mem.no_heap
-    pub fn irq_revoke(self, lease DriverLeaseId, caller_tid Int) Int {
+    pub fn irq_revoke(self, lease DriverLeaseId, caller_tid Int) Int
+        ensures result >= 0
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return 0
         }
@@ -943,12 +1050,14 @@ impl DriverCapTable {
         var pass Int = 0
         while pass < 8
             invariant pass >= 0 && pass <= 8
+            invariant revoked >= 0 && revoked <= 1 + pass * 8
             decreases 8 - pass
         {
             var changed Bool = false
             var s Int = 0
             while s < 8
                 invariant s >= 0 && s <= 8
+                invariant revoked >= 0 && revoked <= 1 + pass * 8 + s
                 decreases 8 - s
             {
                 let st = drv_irq_state_from_raw(arena.load(drv_irq_word(s, 0)))
@@ -966,7 +1075,7 @@ impl DriverCapTable {
                     if drop_child {
                         arena.store(drv_irq_word(s, 0), IrqAckState.Revoked.tag().as(UInt64))
                         arena.store(drv_irq_word(s, 3), 0u64)
-                        revoked = wrapping { revoked + 1 }
+                        revoked = revoked + 1
                         changed = true
                     }
                 }

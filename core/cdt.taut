@@ -61,7 +61,9 @@ impl CdtNodeId {
 
 impl OptCdtNodeId {
     @mem.no_heap
-    pub pure fn none() OptCdtNodeId {
+    pub pure fn none() OptCdtNodeId
+        ensures result.raw() == CDT_NO_NODE_RAW
+    {
         OptCdtNodeId.from(CDT_NO_NODE_RAW)
     }
 
@@ -110,12 +112,16 @@ pure fn cdt_meta_state(meta UInt64) CdtNodeState {
 }
 
 @mem.no_heap
-pure fn cdt_meta_rights(meta UInt64) UInt64 {
+pure fn cdt_meta_rights(meta UInt64) UInt64
+    ensures result <= 63u64
+{
     (meta >> 2u64) & 63u64
 }
 
 @mem.no_heap
-pure fn cdt_meta_depth(meta UInt64) UInt64 {
+pure fn cdt_meta_depth(meta UInt64) UInt64
+    ensures result <= 7u64
+{
     (meta >> 8u64) & 7u64
 }
 
@@ -292,17 +298,23 @@ impl CdtTable {
     }
 
     @mem.no_heap
-    pub fn state(self, node CdtNodeId) CdtNodeState {
+    pub fn state(self, node CdtNodeId) CdtNodeState
+        ensures result == CdtNodeState.Free || result == CdtNodeState.Active || result == CdtNodeState.Revoked
+    {
         cdt_meta_state(self.arena().load(cdt_node_word(node.index(), 0)))
     }
 
     @mem.no_heap
-    pub fn depth(self, node CdtNodeId) UInt64 {
+    pub fn depth(self, node CdtNodeId) UInt64
+        ensures result <= CDT_MAX_DEPTH
+    {
         cdt_meta_depth(self.arena().load(cdt_node_word(node.index(), 0)))
     }
 
     @mem.no_heap
-    pub fn rights(self, node CdtNodeId) UInt64 {
+    pub fn rights(self, node CdtNodeId) UInt64
+        ensures result <= RIGHT_ALL
+    {
         let meta = self.arena().load(cdt_node_word(node.index(), 0))
         if cdt_meta_state(meta) != CdtNodeState.Active {
             0u64
@@ -312,7 +324,9 @@ impl CdtTable {
     }
 
     @mem.no_heap
-    pub fn parent(self, node CdtNodeId) OptCdtNodeId {
+    pub fn parent(self, node CdtNodeId) OptCdtNodeId
+        ensures result.raw() <= CDT_NO_NODE_RAW
+    {
         let raw = self.arena().load(cdt_node_word(node.index(), 1))
         if raw < 32u64 {
             OptCdtNodeId.from(raw)
@@ -327,8 +341,15 @@ impl CdtTable {
     }
 
     @mem.no_heap
-    pub fn owner(self, node CdtNodeId) UInt64 {
-        self.arena().load(cdt_node_word(node.index(), 3))
+    pub fn owner(self, node CdtNodeId) UInt64
+        ensures result < 16u64 || result == NO_TID_RAW
+    {
+        let raw = self.arena().load(cdt_node_word(node.index(), 3))
+        if raw < 16u64 {
+            raw
+        } else {
+            NO_TID_RAW
+        }
     }
 
     // Mints a depth-0 root capability node into a Free CDT slot.
@@ -339,7 +360,9 @@ impl CdtTable {
         owner TaskId,
         obj_id UInt64,
         rights UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
         let arena = self.arena()
         let idx = slot.index()
         let cur_st = cdt_meta_state(arena.load(cdt_node_word(idx, 0)))
@@ -362,7 +385,14 @@ impl CdtTable {
         caller_tid Int,
         target_owner TaskId,
         req_rights UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.PermDenied
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -375,7 +405,14 @@ impl CdtTable {
         let pdepth = cdt_meta_depth(pmeta)
         let powner = arena.load(cdt_node_word(pidx, 3))
         let cst = cdt_meta_state(arena.load(cdt_node_word(cidx, 0)))
-        if !cdt_derive_allowed(
+        if pst != CdtNodeState.Active {
+            return KernelErr.InvalidCap
+        }
+        if cst != CdtNodeState.Free || parent_slot == child_slot {
+            return KernelErr.InvalidSlot
+        }
+        if pdepth >= 7u64
+            || !cdt_derive_allowed(
             pst,
             powner,
             caller_tid.as(UInt64),
@@ -384,14 +421,9 @@ impl CdtTable {
             cst,
             parent_slot.raw(),
             child_slot.raw(),
-        ) {
-            return if pst != CdtNodeState.Active {
-                KernelErr.InvalidCap
-            } else if cst != CdtNodeState.Free || parent_slot == child_slot {
-                KernelErr.InvalidSlot
-            } else {
-                KernelErr.PermDenied
-            }
+        )
+        {
+            return KernelErr.PermDenied
         }
         let cdepth = cdt_derive_child_depth(pdepth)
         if !cdt_depth_edge_valid(pdepth, cdepth) {
@@ -411,7 +443,10 @@ impl CdtTable {
     // descendant at depth `1..=7` reachable from `root_slot` is revoked to `CdtNodeState.Revoked`.
     // When `revoke_root` is true, `root_slot` itself is also transitioned to `Revoked`.
     @mem.no_heap
-    pub fn revoke_subtree(self, root_slot CdtNodeId, caller_tid Int, revoke_root Bool) Int {
+    pub fn revoke_subtree(self, root_slot CdtNodeId, caller_tid Int, revoke_root Bool) Int
+        ensures result >= 0
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == 0
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return 0
         }
@@ -434,12 +469,14 @@ impl CdtTable {
         var pass Int = 0
         while pass < 8
             invariant pass >= 0 && pass <= 8
+            invariant revoked >= 0 && revoked <= 1 + pass * 32
             decreases 8 - pass
         {
             var changed Bool = false
             var s Int = 0
             while s < 32
                 invariant s >= 0 && s <= 32
+                invariant revoked >= 0 && revoked <= 1 + pass * 32 + s
                 decreases 32 - s
             {
                 let meta = arena.load(cdt_node_word(s, 0))
@@ -455,7 +492,7 @@ impl CdtTable {
                     if step != CdtRevokeStep.Keep {
                         arena.store(cdt_node_word(s, 0), cdt_pack_meta(CdtNodeState.Revoked, 0u64, 0u64))
                         arena.store(cdt_node_word(s, 1), CDT_NO_NODE_RAW)
-                        revoked = wrapping { revoked + 1 }
+                        revoked = revoked + 1
                         changed = true
                     }
                 }

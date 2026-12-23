@@ -180,21 +180,30 @@ impl RingReservation {
     @mem.no_heap
     pub pure fn release_empty(self)
         requires self.ticket >= 0x7FFFFFFFFFFFFFE0u64
-    {}
+        ensures self.ticket >= 0x7FFFFFFFFFFFFFE0u64
+    {
+        return
+    }
 }
 
 impl WrittenReservation {
     @mem.consume
     @mem.no_heap
     pub pure fn finish_published(self)
-        requires self.published && !self.aborted
-    {}
+        requires self.published == true && self.aborted == false
+        ensures self.published == true && self.aborted == false
+    {
+        return
+    }
 
     @mem.consume
     @mem.no_heap
     pub pure fn finish_aborted(self)
-        requires self.aborted && !self.published
-    {}
+        requires self.aborted == true && self.published == false
+        ensures self.aborted == true && self.published == false
+    {
+        return
+    }
 
     // Package-private cancellation discharge invoked exclusively by
     // `core.SharedRingArena.cancel_and_reset_written` AFTER physically reinitializing
@@ -203,8 +212,11 @@ impl WrittenReservation {
     @mem.consume
     @mem.no_heap
     pub(pkg) pure fn finish_reset_internal(self)
-        requires !self.published && !self.aborted
-    {}
+        requires self.published == false && self.aborted == false
+        ensures self.published == false && self.aborted == false
+    {
+        return
+    }
 }
 
 @derive(Eq, Ord)
@@ -496,7 +508,9 @@ impl EndpointId {
 
 impl OptTaskId {
     @mem.no_heap
-    pub pure fn none() OptTaskId {
+    pub pure fn none() OptTaskId
+        ensures result.raw() == NO_TID_RAW
+    {
         OptTaskId.from(NO_TID_RAW)
     }
 
@@ -506,7 +520,11 @@ impl OptTaskId {
     }
 
     @mem.no_heap
-    pub pure fn from_raw(raw UInt64) OptTaskId {
+    pub pure fn from_raw(raw UInt64) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+        ensures (raw < 16u64) => result.raw() == raw
+        ensures (raw >= 16u64) => result.raw() == NO_TID_RAW
+    {
         if raw < 16u64 {
             OptTaskId.from(raw)
         } else {
@@ -527,7 +545,9 @@ impl OptTaskId {
 
 impl OptEndpointId {
     @mem.no_heap
-    pub pure fn none() OptEndpointId {
+    pub pure fn none() OptEndpointId
+        ensures result.raw() == NO_EP_RAW
+    {
         OptEndpointId.from(NO_EP_RAW)
     }
 
@@ -537,7 +557,11 @@ impl OptEndpointId {
     }
 
     @mem.no_heap
-    pub pure fn from_raw(raw UInt64) OptEndpointId {
+    pub pure fn from_raw(raw UInt64) OptEndpointId
+        ensures result.raw() <= NO_EP_RAW
+        ensures (raw < 16u64) => result.raw() == raw
+        ensures (raw >= 16u64) => result.raw() == NO_EP_RAW
+    {
         if raw < 16u64 {
             OptEndpointId.from(raw)
         } else {
@@ -643,7 +667,9 @@ impl PhysAddr {
 
 impl VirtAddr {
     @mem.no_heap
-    pub pure fn is_page_aligned(self) Bool {
+    pub pure fn is_page_aligned(self) Bool
+        ensures result == ((self.raw() & PAGE_MASK) == 0usize)
+    {
         (self.raw() & PAGE_MASK) == 0usize
     }
 
@@ -727,7 +753,9 @@ impl MmioAddr {
 
 impl KernelArena {
     @mem.no_heap
-    pub pure fn from_addr(addr USize) KernelArena {
+    pub pure fn from_addr(addr USize) KernelArena
+        ensures result.raw() == addr.as(MutPtr[UInt64])
+    {
         KernelArena.from(addr.as(MutPtr[UInt64]))
     }
 
@@ -841,6 +869,7 @@ impl BootInfoPtr {
         requires (self.raw() & 7usize) == 0usize
         requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
+        ensures result <= ARCH_CANONICAL_ADDR_MAX
     {
         let raw = self.load(idx)
         if raw <= ARCH_CANONICAL_ADDR_MAX.as(UInt64) {

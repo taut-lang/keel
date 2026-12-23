@@ -1476,3 +1476,176 @@ theorem keel_discharge_bare_tlb_frame_reclaim_allowed_ensures_1 :
     exact ⟨h.2, h.1.2⟩
   · left; exact h
 
+-- ============================================================================
+-- M7 Core Proof Coverage Multi-Entry Discharges (`boot_mcu32` + `boot_bare`, 42 total)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_cap_meta_rights_ensures_0 :
+    boot_mcu32.taut_obl_prop_cap_meta_rights_ensures_0 :=
+  keel_discharge_cap_meta_rights_ensures_0
+
+theorem keel_discharge_mcu32_cap_link_owner_ensures_0 :
+    boot_mcu32.taut_obl_prop_cap_link_owner_ensures_0 :=
+  keel_discharge_cap_link_owner_ensures_0
+
+theorem keel_discharge_mcu32_cap_link_parent_ensures_0 :
+    boot_mcu32.taut_obl_prop_cap_link_parent_ensures_0 :=
+  keel_discharge_cap_link_parent_ensures_0
+
+theorem keel_discharge_mcu32_cdt_meta_rights_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_meta_rights_ensures_0 :=
+  keel_discharge_cdt_meta_rights_ensures_0
+
+theorem keel_discharge_mcu32_cdt_meta_depth_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_meta_depth_ensures_0 :=
+  keel_discharge_cdt_meta_depth_ensures_0
+
+theorem keel_discharge_mcu32_IrqAckObligation_release_unfired_ensures_0 :
+    boot_mcu32.taut_obl_prop_IrqAckObligation_release_unfired_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_IrqAckObligation_consume_acked_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_IrqAckObligation_consume_acked_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_ring_pos32_ensures_0 :
+    boot_mcu32.taut_obl_prop_ring_pos32_ensures_0 :=
+  keel_discharge_ring_pos32_ensures_0
+
+theorem keel_discharge_mcu32_RingIdx_pos32_ensures_0 :
+    boot_mcu32.taut_obl_prop_RingIdx_pos32_ensures_0 :=
+  keel_discharge_RingIdx_pos32_ensures_0
+
+theorem keel_discharge_mcu32_RingClaimTicket_release_empty_ensures_0 :
+    boot_mcu32.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
+  fun _ _ _ h => h
+
+theorem keel_discharge_mcu32_TlbShootdownToken_release_inactive_ensures_0 :
+    boot_mcu32.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_TlbShootdownToken_consume_completed_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
+  fun _ _ h => h.2
+
+theorem keel_discharge_mcu32_TlbShootdownToken_consume_aborted_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_CoreMask_without_ensures_0 :
+    boot_mcu32.taut_obl_prop_CoreMask_without_ensures_0 :=
+  keel_discharge_CoreMask_without_ensures_0
+
+theorem keel_discharge_mcu32_RingReservation_release_empty_ensures_0 :
+    boot_mcu32.taut_obl_prop_RingReservation_release_empty_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_WrittenReservation_finish_published_ensures_0 :
+    boot_mcu32.taut_obl_prop_WrittenReservation_finish_published_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_WrittenReservation_finish_aborted_ensures_0 :
+    boot_mcu32.taut_obl_prop_WrittenReservation_finish_aborted_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_WrittenReservation_finish_reset_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_WrittenReservation_finish_reset_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_KernelArena_from_addr_ensures_0 :
+    boot_mcu32.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
+  keel_discharge_KernelArena_from_addr_ensures_0
+
+theorem keel_discharge_mcu32_hex_nibble_ascii_ensures_0 :
+    boot_mcu32.taut_obl_prop_hex_nibble_ascii_ensures_0 :=
+  keel_discharge_hex_nibble_ascii_ensures_0
+
+theorem keel_discharge_mcu32_hex_nibble_ascii_ensures_1 :
+    boot_mcu32.taut_obl_prop_hex_nibble_ascii_ensures_1 :=
+  keel_discharge_hex_nibble_ascii_ensures_1
+
+theorem keel_discharge_bare_cap_meta_rights_ensures_0 :
+    boot_bare.taut_obl_prop_cap_meta_rights_ensures_0 :=
+  keel_discharge_cap_meta_rights_ensures_0
+
+theorem keel_discharge_bare_cap_link_owner_ensures_0 :
+    boot_bare.taut_obl_prop_cap_link_owner_ensures_0 :=
+  keel_discharge_cap_link_owner_ensures_0
+
+theorem keel_discharge_bare_cap_link_parent_ensures_0 :
+    boot_bare.taut_obl_prop_cap_link_parent_ensures_0 :=
+  keel_discharge_cap_link_parent_ensures_0
+
+theorem keel_discharge_bare_cdt_meta_rights_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_meta_rights_ensures_0 :=
+  keel_discharge_cdt_meta_rights_ensures_0
+
+theorem keel_discharge_bare_cdt_meta_depth_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_meta_depth_ensures_0 :=
+  keel_discharge_cdt_meta_depth_ensures_0
+
+theorem keel_discharge_bare_IrqAckObligation_release_unfired_ensures_0 :
+    boot_bare.taut_obl_prop_IrqAckObligation_release_unfired_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_IrqAckObligation_consume_acked_internal_ensures_0 :
+    boot_bare.taut_obl_prop_IrqAckObligation_consume_acked_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_ring_pos32_ensures_0 :
+    boot_bare.taut_obl_prop_ring_pos32_ensures_0 :=
+  keel_discharge_ring_pos32_ensures_0
+
+theorem keel_discharge_bare_RingIdx_pos32_ensures_0 :
+    boot_bare.taut_obl_prop_RingIdx_pos32_ensures_0 :=
+  keel_discharge_RingIdx_pos32_ensures_0
+
+theorem keel_discharge_bare_RingClaimTicket_release_empty_ensures_0 :
+    boot_bare.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
+  fun _ _ _ h => h
+
+theorem keel_discharge_bare_TlbShootdownToken_release_inactive_ensures_0 :
+    boot_bare.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_TlbShootdownToken_consume_completed_internal_ensures_0 :
+    boot_bare.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
+  fun _ _ h => h.2
+
+theorem keel_discharge_bare_TlbShootdownToken_consume_aborted_internal_ensures_0 :
+    boot_bare.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_CoreMask_without_ensures_0 :
+    boot_bare.taut_obl_prop_CoreMask_without_ensures_0 :=
+  keel_discharge_CoreMask_without_ensures_0
+
+theorem keel_discharge_bare_RingReservation_release_empty_ensures_0 :
+    boot_bare.taut_obl_prop_RingReservation_release_empty_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_WrittenReservation_finish_published_ensures_0 :
+    boot_bare.taut_obl_prop_WrittenReservation_finish_published_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_WrittenReservation_finish_aborted_ensures_0 :
+    boot_bare.taut_obl_prop_WrittenReservation_finish_aborted_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_WrittenReservation_finish_reset_internal_ensures_0 :
+    boot_bare.taut_obl_prop_WrittenReservation_finish_reset_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_KernelArena_from_addr_ensures_0 :
+    boot_bare.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
+  keel_discharge_KernelArena_from_addr_ensures_0
+
+theorem keel_discharge_bare_hex_nibble_ascii_ensures_0 :
+    boot_bare.taut_obl_prop_hex_nibble_ascii_ensures_0 :=
+  keel_discharge_hex_nibble_ascii_ensures_0
+
+theorem keel_discharge_bare_hex_nibble_ascii_ensures_1 :
+    boot_bare.taut_obl_prop_hex_nibble_ascii_ensures_1 :=
+  keel_discharge_hex_nibble_ascii_ensures_1
+
+

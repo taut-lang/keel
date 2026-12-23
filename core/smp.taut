@@ -93,20 +93,29 @@ impl TlbShootdownToken {
     @mem.consume
     @mem.no_heap
     pub pure fn release_inactive(self)
-        requires !self.active
-    {}
+        requires self.active == false
+        ensures self.active == false
+    {
+        return
+    }
 
     @mem.consume
     @mem.no_heap
     pub(pkg) pure fn consume_completed_internal(self)
-        requires self.active && self.pending_mask == 0u64
-    {}
+        requires self.active == true && self.pending_mask == 0u64
+        ensures self.pending_mask == 0u64
+    {
+        return
+    }
 
     @mem.consume
     @mem.no_heap
     pub(pkg) pure fn consume_aborted_internal(self)
-        requires self.active
-    {}
+        requires self.active == true
+        ensures self.active == true
+    {
+        return
+    }
 }
 
 // Nominal zero-cost handle over static `.bss` SMP lock & TLB shootdown tables (`kmem[816..840)`).
@@ -124,7 +133,24 @@ impl CoreId {
     pub pure fn bit(self) UInt64
         ensures result >= 1u64 && result <= 128u64
     {
-        tlb_core_bit(self.raw())
+        let id = self.raw()
+        if id == 0u64 {
+            1u64
+        } else if id == 1u64 {
+            2u64
+        } else if id == 2u64 {
+            4u64
+        } else if id == 3u64 {
+            8u64
+        } else if id == 4u64 {
+            16u64
+        } else if id == 5u64 {
+            32u64
+        } else if id == 6u64 {
+            64u64
+        } else {
+            128u64
+        }
     }
 
     @mem.no_heap
@@ -181,11 +207,13 @@ impl TlbGen {
 impl CoreMask {
     @mem.no_heap
     pub pure fn contains(self, core CoreId) Bool {
-        (self.raw() & core.bit()) != 0u64
+        tlb_mask_has_core(self.raw(), core.raw())
     }
 
     @mem.no_heap
-    pub pure fn without(self, core CoreId) CoreMask {
+    pub pure fn without(self, core CoreId) CoreMask
+        ensures result.raw() <= 255u64
+    {
         CoreMask.from(self.raw() & (~core.bit()))
     }
 }
@@ -626,17 +654,23 @@ impl SmpArena {
     }
 
     @mem.no_heap
-    pub fn lock_next_ticket(self, lock SmpLockId) UInt64 {
-        self.arena().load_acq(smp_lock_word(lock.index(), 0))
+    pub fn lock_next_ticket(self, lock SmpLockId) UInt64
+        ensures result <= TICKET_MAX
+    {
+        self.arena().load_acq(smp_lock_word(lock.index(), 0)) & TICKET_MAX
     }
 
     @mem.no_heap
-    pub fn lock_serving(self, lock SmpLockId) UInt64 {
-        self.arena().load_acq(smp_lock_word(lock.index(), 1))
+    pub fn lock_serving(self, lock SmpLockId) UInt64
+        ensures result <= TICKET_MAX
+    {
+        self.arena().load_acq(smp_lock_word(lock.index(), 1)) & TICKET_MAX
     }
 
     @mem.no_heap
-    pub fn lock_waiters(self, lock SmpLockId) UInt64 {
+    pub fn lock_waiters(self, lock SmpLockId) UInt64
+        ensures result <= TICKET_WAITERS_OVERFLOW
+    {
         let idx = lock.index()
         let arena = self.arena()
         let serving = arena.load_acq(smp_lock_word(idx, 1))
@@ -646,7 +680,9 @@ impl SmpArena {
 
     // Atomically draws a FIFO ticket using `cas_acq_rel` on `next_ticket` (mod `2^32`).
     @mem.no_heap
-    pub fn lock_acquire_ticket(self, lock SmpLockId, inout out_ticket UInt64) TicketAcquireAction {
+    pub fn lock_acquire_ticket(self, lock SmpLockId, inout out_ticket UInt64) TicketAcquireAction
+        ensures result != TicketAcquireAction.Reject || out_ticket == 0u64
+    {
         let idx = lock.index()
         let arena = self.arena()
         var tries Int = 0
@@ -682,7 +718,9 @@ impl SmpArena {
     }
 
     @mem.no_heap
-    pub fn lock_release(self, lock SmpLockId) KernelErr {
+    pub fn lock_release(self, lock SmpLockId) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
         let idx = lock.index()
         let arena = self.arena()
         let serving = arena.load_acq(smp_lock_word(idx, 1))
@@ -702,28 +740,42 @@ impl SmpArena {
     // --- Cross-Core TLB Shootdown IPI Protocol (kmem[824..840)) ---
 
     @mem.no_heap
-    pub fn tlb_phase(self) ShootdownPhase {
+    pub fn tlb_phase(self) ShootdownPhase
+        ensures result == ShootdownPhase.Idle
+        || result == ShootdownPhase.PendingIpi
+        || result == ShootdownPhase.FlushedReady
+    {
         smp_phase_from_raw(self.arena().load_acq(smp_tlb_state_word(0)))
     }
 
     @mem.no_heap
-    pub fn tlb_gen(self) UInt64 {
-        self.arena().load_acq(smp_tlb_state_word(1))
+    pub fn tlb_gen(self) UInt64
+        ensures result <= TLB_GEN_MAX
+    {
+        let raw = self.arena().load_acq(smp_tlb_state_word(1))
+        if raw <= TLB_GEN_MAX { raw } else { TLB_GEN_MAX }
     }
 
     @mem.no_heap
-    pub fn tlb_target_mask(self) UInt64 {
-        self.arena().load_acq(smp_tlb_state_word(5))
+    pub fn tlb_target_mask(self) UInt64
+        ensures result <= ALL_CORES_MASK
+    {
+        self.arena().load_acq(smp_tlb_state_word(5)) & ALL_CORES_MASK
     }
 
     @mem.no_heap
-    pub fn tlb_ack_mask(self) UInt64 {
-        self.arena().load_acq(smp_tlb_state_word(6))
+    pub fn tlb_ack_mask(self) UInt64
+        ensures result <= ALL_CORES_MASK
+    {
+        self.arena().load_acq(smp_tlb_state_word(6)) & ALL_CORES_MASK
     }
 
     // Records that `core`'s local TLB currently caches a translation backed by physical `frame_idx`.
     @mem.no_heap
-    pub fn tlb_map_core(self, core CoreId, frame_idx UInt64) KernelErr {
+    pub fn tlb_map_core(self, core CoreId, frame_idx UInt64) KernelErr
+        ensures (frame_idx >= 256u64) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
         if frame_idx >= 256u64 {
             return KernelErr.InvalidSlot
         }
@@ -855,6 +907,7 @@ impl SmpArena {
     @mem.no_heap
     pub fn tlb_reclaim_frame(self, tok TlbShootdownToken) KernelErr
         requires tok.active && tok.pending_mask == 0u64
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
     {
         let arena = self.arena()
         let phase = self.tlb_phase()

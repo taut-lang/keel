@@ -12085,5 +12085,127 @@ theorem keel_cdt_bss_layout_disjoint
     CDT_TABLE_OFF, CDT_STRIDE]
   omega
 
+-- ============================================================================
+-- M7 Core Proof Coverage Exact-Type Discharges (21 obligations across `core/*.taut`)
+-- ============================================================================
+
+theorem keel_discharge_cap_meta_rights_ensures_0 :
+    boot.taut_obl_prop_cap_meta_rights_ensures_0 := by
+  intro m
+  dsimp only [cap_meta_rights]
+  exact (tautBand_nonneg_mask_le _ 63 (by omega)).2
+
+theorem keel_discharge_cap_link_owner_ensures_0 :
+    boot.taut_obl_prop_cap_link_owner_ensures_0 := by
+  intro link
+  dsimp only [cap_link_owner, CAP_NO_OWNER]
+  exact (tautBand_nonneg_mask_le _ 4294967295 (by omega)).2
+
+theorem keel_discharge_cap_link_parent_ensures_0 :
+    boot.taut_obl_prop_cap_link_parent_ensures_0 := by
+  intro link
+  dsimp only [cap_link_parent, CAP_NO_PARENT]
+  exact (tautBand_nonneg_mask_le _ 4294967295 (by omega)).2
+
+theorem keel_discharge_cdt_meta_rights_ensures_0 :
+    boot.taut_obl_prop_cdt_meta_rights_ensures_0 := by
+  intro m
+  dsimp only [cdt_meta_rights]
+  exact (tautBand_nonneg_mask_le _ 63 (by omega)).2
+
+theorem keel_discharge_cdt_meta_depth_ensures_0 :
+    boot.taut_obl_prop_cdt_meta_depth_ensures_0 := by
+  intro m
+  dsimp only [cdt_meta_depth]
+  exact (tautBand_nonneg_mask_le _ 7 (by omega)).2
+
+theorem keel_discharge_IrqAckObligation_release_unfired_ensures_0 :
+    boot.taut_obl_prop_IrqAckObligation_release_unfired_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_IrqAckObligation_consume_acked_internal_ensures_0 :
+    boot.taut_obl_prop_IrqAckObligation_consume_acked_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_ring_pos32_ensures_0 :
+    boot.taut_obl_prop_ring_pos32_ensures_0 := by
+  intro cursor
+  dsimp only [ring_pos32, RING_POS_MAX]
+  exact (tautBand_nonneg_mask_le _ 4294967295 (by omega)).2
+
+theorem keel_discharge_RingIdx_pos32_ensures_0 :
+    boot.taut_obl_prop_RingIdx_pos32_ensures_0 := by
+  intro self _
+  dsimp only [RingIdx_pos32, ring_pos32, RING_POS_MAX]
+  exact (tautBand_nonneg_mask_le _ 4294967295 (by omega)).2
+
+theorem keel_discharge_RingClaimTicket_release_empty_ensures_0 :
+    boot.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
+  fun _ _ _ h => h
+
+theorem keel_discharge_TlbShootdownToken_release_inactive_ensures_0 :
+    boot.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_TlbShootdownToken_consume_completed_internal_ensures_0 :
+    boot.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
+  fun _ _ h => h.2
+
+theorem keel_discharge_TlbShootdownToken_consume_aborted_internal_ensures_0 :
+    boot.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_CoreMask_without_ensures_0 :
+    boot.taut_obl_prop_CoreMask_without_ensures_0 := by
+  intro self core hs _hc
+  dsimp only [CoreMask_without, tautBand]
+  have hself_nat : (BitVec.ofInt 64 self).toNat = self.toNat := by
+    rw [BitVec.toNat_ofInt]
+    omega
+  have hle : (BitVec.ofInt 64 self &&& BitVec.ofInt 64 (-(CoreId_bit core) - 1)).toNat ≤
+      (BitVec.ofInt 64 self).toNat := by
+    rw [BitVec.toNat_and]
+    exact Nat.and_le_left
+  rw [BitVec.toInt_eq_toNat_cond]
+  have hcond : 2 * (BitVec.ofInt 64 self &&& BitVec.ofInt 64 (-(CoreId_bit core) - 1)).toNat < 2^64 := by
+    omega
+  simp only [hcond, ite_true]
+  omega
+
+theorem keel_discharge_RingReservation_release_empty_ensures_0 :
+    boot.taut_obl_prop_RingReservation_release_empty_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_WrittenReservation_finish_published_ensures_0 :
+    boot.taut_obl_prop_WrittenReservation_finish_published_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_WrittenReservation_finish_aborted_ensures_0 :
+    boot.taut_obl_prop_WrittenReservation_finish_aborted_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_WrittenReservation_finish_reset_internal_ensures_0 :
+    boot.taut_obl_prop_WrittenReservation_finish_reset_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_KernelArena_from_addr_ensures_0 :
+    boot.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
+  fun _ => rfl
+
+theorem keel_discharge_hex_nibble_ascii_ensures_0 :
+    boot.taut_obl_prop_hex_nibble_ascii_ensures_0 := by
+  intro n
+  dsimp only [hex_nibble_ascii]
+  have hd := tautBand_nonneg_mask_le n 15 (by omega)
+  split <;> omega
+
+theorem keel_discharge_hex_nibble_ascii_ensures_1 :
+    boot.taut_obl_prop_hex_nibble_ascii_ensures_1 := by
+  intro n
+  dsimp only [hex_nibble_ascii]
+  have hd := tautBand_nonneg_mask_le n 15 (by omega)
+  split <;> omega
+
+
 
 

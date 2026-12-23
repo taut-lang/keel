@@ -212,18 +212,39 @@ impl SchedCtxTable {
     }
 
     @mem.no_heap
-    pub fn get_budget(self, ctx_id SchedCtxId) UInt64 {
-        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 1))
+    pub fn get_budget(self, ctx_id SchedCtxId) UInt64
+        ensures result <= SCHED_MAX_TICKS
+    {
+        let raw = self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 1))
+        if raw <= SCHED_MAX_TICKS {
+            raw
+        } else {
+            0u64
+        }
     }
 
     @mem.no_heap
-    pub fn get_period(self, ctx_id SchedCtxId) UInt64 {
-        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 2))
+    pub fn get_period(self, ctx_id SchedCtxId) UInt64
+        ensures result <= SCHED_MAX_TICKS
+    {
+        let raw = self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 2))
+        if raw <= SCHED_MAX_TICKS {
+            raw
+        } else {
+            0u64
+        }
     }
 
     @mem.no_heap
-    pub fn get_consumed(self, ctx_id SchedCtxId) UInt64 {
-        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 3))
+    pub fn get_consumed(self, ctx_id SchedCtxId) UInt64
+        ensures result <= SCHED_MAX_TICKS
+    {
+        let raw = self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 3))
+        if raw <= SCHED_MAX_TICKS {
+            raw
+        } else {
+            0u64
+        }
     }
 
     @mem.no_heap
@@ -232,7 +253,9 @@ impl SchedCtxTable {
     }
 
     @mem.no_heap
-    pub fn create(self, ctx_id SchedCtxId, budget UInt64, period UInt64) KernelErr {
+    pub fn create(self, ctx_id SchedCtxId, budget UInt64, period UInt64) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.PermDenied || result == KernelErr.InvalidSlot
+    {
         if !sched_ctx_params_valid(budget, period) {
             return KernelErr.PermDenied
         }
@@ -251,7 +274,12 @@ impl SchedCtxTable {
 
     // Consumes `delta` ticks from `ctx_id`; fails closed with `KernelErr.BudgetExhausted` on overrun!
     @mem.no_heap
-    pub fn charge(self, ctx_id SchedCtxId, delta UInt64) KernelErr {
+    pub fn charge(self, ctx_id SchedCtxId, delta UInt64) KernelErr
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.BudgetExhausted
+        || result == KernelErr.InvalidSlot
+    {
         let arena = self.arena()
         let idx = ctx_id.raw().as(Int)
         if arena.load(sched_ctx_word(idx, 0)) == 0u64 {
@@ -260,6 +288,9 @@ impl SchedCtxTable {
         let budget = arena.load(sched_ctx_word(idx, 1))
         let period = arena.load(sched_ctx_word(idx, 2))
         let consumed = arena.load(sched_ctx_word(idx, 3))
+        if !sched_ctx_state_valid(budget, period, consumed) || !(delta > 0u64) {
+            return KernelErr.InvalidSlot
+        }
         let dec = sched_ctx_decide_charge(budget, period, consumed, delta)
         if dec == SchedChargeDecision.Charged {
             let next = sched_ctx_next_consumed(budget, period, consumed, delta)
@@ -274,7 +305,9 @@ impl SchedCtxTable {
 
     // Period-gated budget replenishment: resets `consumed = 0` ONLY when `elapsed >= period`.
     @mem.no_heap
-    pub fn refill(self, ctx_id SchedCtxId, elapsed UInt64) KernelErr {
+    pub fn refill(self, ctx_id SchedCtxId, elapsed UInt64) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidCap || result == KernelErr.WouldBlock
+    {
         let arena = self.arena()
         let idx = ctx_id.raw().as(Int)
         if arena.load(sched_ctx_word(idx, 0)) == 0u64 {
@@ -299,7 +332,13 @@ impl SchedCtxTable {
         child_id SchedCtxId,
         req_budget UInt64,
         req_period UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (parent_id == child_id) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+    {
         if parent_id == child_id {
             return KernelErr.InvalidSlot
         }
