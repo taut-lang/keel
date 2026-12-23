@@ -6775,7 +6775,8 @@ theorem keel_ring_r4_trace_linearizable (st : RingMpscState) (ops : List RingMps
                     rw [hrec.2.2.2.2.2.2.2]
             | OutOfMemory | InvalidCap | PermDenied | InvalidSlot | DoubleFree | WxViolation
             | Unaligned | WouldBlock | InvalidTask | InvalidSyscall | BadUserPtr | InvalidPath
-            | NotFound | LineTooLong | BudgetExhausted | RingFull | RingEmpty | RingEnqueuedCqFull =>
+            | NotFound | LineTooLong | BudgetExhausted | RingFull | RingEmpty | RingEnqueuedCqFull
+            | MmioOverlap | IrqNotPending | LeaseRevoked =>
               dsimp only at hstep ⊢
               cases hr : ringMpscRun st1 rest with
               | mk stFinal lr =>
@@ -10720,5 +10721,312 @@ theorem keel_mc_leaf_inverted_mask_or_branch_counterexample :
     ((if 1#64 == 0#64 || BitVec.ule 0x7FFFFFFFFFFFFFFE#64 1#64 then 1#64 + 1#64 else 1#64) ≠
       mcLeafRingNextEpochSpec 1#64) := by
   decide
+
+-- ============================================================================
+-- M5 Tier-3 Driver-Isolation Metatheory & Exact Obligation Discharges
+--   (`core/driver_cap.taut` + `kernel/driver.taut`: Disjoint MMIO Ownership,
+--    Monotonic IRQ Delegation, One-Shot Linear Ack Storm-Freedom, Revocation,
+--    Static `.bss` Layout Disjointness, and Zero Ambient Driver Authority)
+-- ============================================================================
+
+-- 14/14 Exact-Type Discharges for Exported `core/driver_cap.taut` Obligations
+theorem keel_discharge_driver_irq_delegate_allowed_ensures_0 :
+    taut_obl_prop_driver_irq_delegate_allowed_ensures_0 := by
+  intro parent_state parent_owner caller_tid parent_rights child_rights
+  dsimp only [driver_irq_delegate_allowed]
+  cases parent_state with
+  | Unbound => left; simp
+  | Revoked => left; simp
+  | Armed =>
+    by_cases h : (((((true && cap_owner_matches parent_owner caller_tid) &&
+        cap_has_rights parent_rights 16) && cap_has_rights child_rights 4) &&
+        (tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inl rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+  | PendingAck =>
+    by_cases h : (((((true && cap_owner_matches parent_owner caller_tid) &&
+        cap_has_rights parent_rights 16) && cap_has_rights child_rights 4) &&
+        (tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inr rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+
+theorem keel_discharge_driver_mmio_range_valid_ensures_0 :
+    taut_obl_prop_driver_mmio_range_valid_ensures_0 := by
+  intro base byte_len ram_base ram_end
+  dsimp only [driver_mmio_range_valid]
+  split
+  · left; simp
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    by_cases hdisj : (decide (base + byte_len ≤ ram_base) || decide (ram_end ≤ base)) = true
+    · right
+      simp only [Bool.or_eq_true, decide_eq_true_eq] at hdisj
+      exact ⟨⟨⟨⟨⟨⟨⟨by omega, by omega⟩, hok.1.1.1.1.2⟩, by omega⟩, by omega⟩, hok.1.2⟩, by omega⟩, hdisj⟩
+    · left; exact hdisj
+
+theorem keel_discharge_driver_mmio_access_allowed_ensures_0 :
+    taut_obl_prop_driver_mmio_access_allowed_ensures_0 := by
+  intro active owner_tid caller_tid rights is_write byte_len offset width
+  dsimp only [driver_mmio_access_allowed]
+  generalize (if is_write then (2 : Int) else 1) = needed
+  split
+  · left; simp
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    by_cases hbounds : (decide (width ≤ byte_len - offset) && (tautBand offset (width - 1) == 0)) = true
+    · right
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hbounds
+      exact ⟨⟨⟨⟨⟨⟨⟨hok.1.1.1.1.1.1, hok.1.1.1.1.1.2⟩, by omega⟩, by omega⟩, by omega⟩, by omega⟩, hbounds.1⟩, hbounds.2⟩
+    · left; exact hbounds
+
+theorem keel_discharge_driver_rights_attenuate_ensures_0 :
+    taut_obl_prop_driver_rights_attenuate_ensures_0 := by
+  intro parent requested
+  exact keel_cap_attenuate_monotonic parent requested
+
+theorem keel_discharge_driver_rights_attenuate_ensures_1 :
+    taut_obl_prop_driver_rights_attenuate_ensures_1 := by
+  intro parent requested
+  exact keel_cap_attenuate_bounded parent requested
+
+theorem keel_discharge_driver_irq_step_ensures_0 :
+    taut_obl_prop_driver_irq_step_ensures_0 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [driver_irq_step]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_driver_irq_step_ensures_1 :
+    taut_obl_prop_driver_irq_step_ensures_1 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_driver_irq_step_ensures_2 :
+    taut_obl_prop_driver_irq_step_ensures_2 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_driver_irq_step_ensures_3 :
+    taut_obl_prop_driver_irq_step_ensures_3 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_driver_irq_step_ensures_4 :
+    taut_obl_prop_driver_irq_step_ensures_4 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_driver_irq_step_ensures_5 :
+    taut_obl_prop_driver_irq_step_ensures_5 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_driver_irq_next_state_ensures_0 :
+    taut_obl_prop_driver_irq_next_state_ensures_0 := by
+  intro state action
+  dsimp only [driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_driver_irq_next_state_ensures_1 :
+    taut_obl_prop_driver_irq_next_state_ensures_1 := by
+  intro state action
+  dsimp only [driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_driver_irq_next_state_ensures_2 :
+    taut_obl_prop_driver_irq_next_state_ensures_2 := by
+  intro state action
+  dsimp only [driver_irq_next_state]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+-- Pinned to `core/driver_cap.taut::driver_mmio_range_valid`
+theorem keel_driver_mmio_range_valid_sound (base byte_len ram_base ram_end : Int) :
+    driver_mmio_range_valid base byte_len ram_base ram_end = true →
+    base ≥ 4096 ∧ base ≤ DRV_MMIO_ADDR_MAX ∧ tautBand base 4095 = 0 ∧
+    byte_len ≥ 4096 ∧ byte_len ≤ DRV_MMIO_MAX_LEN ∧ tautBand byte_len 4095 = 0 ∧
+    ram_base ≤ ram_end ∧ (base + byte_len ≤ ram_base ∨ ram_end ≤ base) := by
+  intro h
+  have hd := keel_discharge_driver_mmio_range_valid_ensures_0 base byte_len ram_base ram_end
+  dsimp only at hd
+  rcases hd with hfalse | hgood
+  · rw [h] at hfalse; exact False.elim (hfalse rfl)
+  · exact ⟨hgood.1.1.1.1.1.1.1, hgood.1.1.1.1.1.1.2, hgood.1.1.1.1.1.2,
+      hgood.1.1.1.1.2, hgood.1.1.1.2, hgood.1.1.2, hgood.1.2, hgood.2⟩
+
+theorem keel_driver_mmio_disjoint_from_kernel_ram (base byte_len ram_base ram_end addr : Int)
+    (hvalid : driver_mmio_range_valid base byte_len ram_base ram_end = true)
+    (hin_mmio : base ≤ addr ∧ addr < base + byte_len) :
+    ¬ (ram_base ≤ addr ∧ addr < ram_end) := by
+  have hs := keel_driver_mmio_range_valid_sound base byte_len ram_base ram_end hvalid
+  intro hin_ram
+  rcases hs.2.2.2.2.2.2.2 with hlo | hhi <;> omega
+
+-- Pinned to `core/driver_cap.taut::driver_mmio_ranges_disjoint`
+theorem keel_driver_mmio_disjoint_no_shared_byte (a_base a_len b_base b_len addr : Int)
+    (hdisj : driver_mmio_ranges_disjoint a_base a_len b_base b_len = true) :
+    ¬ (a_base ≤ addr ∧ addr < a_base + a_len ∧ b_base ≤ addr ∧ addr < b_base + b_len) := by
+  dsimp only [driver_mmio_ranges_disjoint] at hdisj
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hdisj
+  intro ⟨ha0, ha1, hb0, hb1⟩
+  rcases hdisj.2 with hle | hge <;> omega
+
+theorem keel_driver_mmio_disjoint_symm (a_base a_len b_base b_len : Int) :
+    driver_mmio_ranges_disjoint a_base a_len b_base b_len =
+    driver_mmio_ranges_disjoint b_base b_len a_base a_len := by
+  dsimp only [driver_mmio_ranges_disjoint]
+  apply Bool.eq_iff_iff.mpr
+  simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩
+    exact ⟨⟨⟨⟨⟨⟨h4, h5⟩, h6⟩, h1⟩, h2⟩, h3⟩, Or.symm h7⟩
+  · rintro ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩
+    exact ⟨⟨⟨⟨⟨⟨h4, h5⟩, h6⟩, h1⟩, h2⟩, h3⟩, Or.symm h7⟩
+
+-- Pinned to `core/driver_cap.taut::driver_mmio_access_allowed`
+theorem keel_driver_mmio_access_revoked_denied
+    (owner_tid caller_tid rights byte_len offset width : Int) (is_write : Bool) :
+    driver_mmio_access_allowed false owner_tid caller_tid rights is_write byte_len offset width = false ∧
+    (∀ active, driver_mmio_access_allowed active owner_tid caller_tid rights is_write byte_len offset width = true →
+      active = true ∧ cap_owner_matches owner_tid caller_tid = true ∧
+      (width = 4 ∨ width = 8) ∧ offset + width ≤ byte_len) := by
+  constructor
+  · dsimp only [driver_mmio_access_allowed]; simp
+  · intro active h
+    have hd := keel_discharge_driver_mmio_access_allowed_ensures_0
+      active owner_tid caller_tid rights is_write byte_len offset width
+    dsimp only at hd
+    rcases hd with hfalse | hgood
+    · rw [h] at hfalse; exact False.elim (hfalse rfl)
+    · exact ⟨hgood.1.1.1.1.1.1.1, hgood.1.1.1.1.1.1.2, hgood.1.1.1.1.1.2, by omega⟩
+
+-- Pinned to `core/driver_cap.taut::driver_rights_attenuate`
+theorem keel_driver_rights_attenuate_monotonic (parent requested : Int) :
+    tautBand (driver_rights_attenuate parent requested) (-parent - 1) = 0 ∧
+    tautBand (driver_rights_attenuate parent requested) (-63 - 1) = 0 :=
+  ⟨keel_cap_attenuate_monotonic parent requested, keel_cap_attenuate_bounded parent requested⟩
+
+theorem keel_driver_rights_attenuate_transitive (root req1 req2 : Int) :
+    let r1 := driver_rights_attenuate root req1
+    let r2 := driver_rights_attenuate r1 req2
+    tautBand r2 (-root - 1) = 0 := by
+  dsimp only [driver_rights_attenuate]
+  rw [tautBand_zero_iff, taut_bv_ofInt_band, taut_bv_ofInt_band,
+      taut_bv_ofInt_band, taut_bv_ofInt_band, bv_ofInt_not]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true,
+             Bool.true_and]
+  cases (BitVec.ofInt 64 root).getLsbD i <;>
+    cases (BitVec.ofInt 64 req1).getLsbD i <;>
+    cases (BitVec.ofInt 64 req2).getLsbD i <;>
+    cases (BitVec.ofInt 64 63).getLsbD i <;> rfl
+
+-- Pinned to `core/driver_cap.taut::driver_irq_delegate_allowed`
+theorem keel_driver_irq_delegate_monotonic_sound
+    (parent_state : IrqAckState) (parent_owner caller_tid parent_rights child_rights : Int) :
+    driver_irq_delegate_allowed parent_state parent_owner caller_tid parent_rights child_rights = true →
+    (parent_state = IrqAckState.Armed ∨ parent_state = IrqAckState.PendingAck) ∧
+    cap_owner_matches parent_owner caller_tid = true ∧
+    cap_has_rights parent_rights 16 = true ∧
+    cap_has_rights child_rights 4 = true ∧
+    tautBand child_rights (-parent_rights - 1) = 0 := by
+  intro h
+  have hd := keel_discharge_driver_irq_delegate_allowed_ensures_0
+    parent_state parent_owner caller_tid parent_rights child_rights
+  dsimp only at hd
+  rcases hd with hfalse | hgood
+  · rw [h] at hfalse; exact False.elim (hfalse rfl)
+  · exact ⟨hgood.1.1.1.1.1, hgood.1.1.1.1.2, hgood.1.1.1.2, hgood.1.1.2, hgood.1.2⟩
+
+-- Pinned to `core/driver_cap.taut::driver_irq_step`
+theorem keel_driver_irq_step_storm_and_ack_sound
+    (state : IrqAckState) (event_is_raise has_ack_right : Bool) :
+    ((state = IrqAckState.Unbound ∨ state = IrqAckState.Revoked) →
+      driver_irq_step state event_is_raise has_ack_right = IrqLineAction.Reject) ∧
+    (driver_irq_step IrqAckState.PendingAck true has_ack_right = IrqLineAction.StormBlocked) ∧
+    (driver_irq_step state event_is_raise has_ack_right = IrqLineAction.AckAndUnmask ↔
+      state = IrqAckState.PendingAck ∧ event_is_raise = false ∧ has_ack_right = true) := by
+  refine ⟨?_, rfl, ?_⟩
+  · intro h; rcases h with rfl | rfl <;> rfl
+  · cases state <;> cases event_is_raise <;> cases has_ack_right <;> simp [driver_irq_step]
+
+-- Pinned to `core/driver_cap.taut::driver_irq_next_state`
+theorem keel_driver_irq_transition_preserves_revoked
+    (event_is_raise has_ack_right : Bool) :
+    driver_irq_next_state IrqAckState.Revoked
+      (driver_irq_step IrqAckState.Revoked event_is_raise has_ack_right) = IrqAckState.Revoked := by
+  cases event_is_raise <;> cases has_ack_right <;> rfl
+
+theorem keel_driver_irq_revoked_absorbing (events : List (Bool × Bool)) :
+    events.foldl
+      (fun st ev => driver_irq_next_state st (driver_irq_step st ev.1 ev.2))
+      IrqAckState.Revoked = IrqAckState.Revoked := by
+  induction events with
+  | nil => rfl
+  | cons hd tl ih =>
+    simp only [List.foldl]
+    rw [keel_driver_irq_transition_preserves_revoked hd.1 hd.2]
+    exact ih
+
+theorem keel_driver_irq_cycle_sound :
+    let s1 := driver_irq_next_state IrqAckState.Armed (driver_irq_step IrqAckState.Armed true false)
+    let s2 := driver_irq_next_state s1 (driver_irq_step s1 true false)
+    let s3 := driver_irq_next_state s2 (driver_irq_step s2 false false)
+    let s4 := driver_irq_next_state s3 (driver_irq_step s3 false true)
+    s1 = IrqAckState.PendingAck ∧ s2 = IrqAckState.PendingAck ∧
+    s3 = IrqAckState.PendingAck ∧ s4 = IrqAckState.Armed := by
+  decide
+
+-- Pinned to `core/driver_cap.taut::driver_ring_xform`
+theorem keel_driver_ring_xform_deterministic (req_word dev_ctrl : Int) :
+    driver_ring_xform req_word dev_ctrl = tautBxor (tautBxor req_word 42405) (tautBand dev_ctrl 255) :=
+  rfl
+
+-- Static `.bss` arena slice disjointness: M5 driver tables `[704..752)`, `[752..800)`, `[800..816)`
+-- are pairwise disjoint, disjoint from all M1–M3 tables `[0..704)`, and strictly inside `kmem[0..1024)`.
+theorem keel_driver_bss_layout_disjoint
+    (ms mf is_ if_ dr : Int)
+    (hms : 0 ≤ ms ∧ ms < 8 ∧ 0 ≤ mf ∧ mf < 6)
+    (his : 0 ≤ is_ ∧ is_ < 8 ∧ 0 ≤ if_ ∧ if_ < 6)
+    (hdr : 0 ≤ dr ∧ dr < 16) :
+    704 ≤ drv_mmio_word ms mf ∧ drv_mmio_word ms mf < 752 ∧
+    752 ≤ drv_irq_word is_ if_ ∧ drv_irq_word is_ if_ < 800 ∧
+    800 ≤ drv_dev_word dr ∧ drv_dev_word dr < 816 ∧
+    drv_mmio_word ms mf ≠ drv_irq_word is_ if_ ∧
+    drv_mmio_word ms mf ≠ drv_dev_word dr ∧
+    drv_irq_word is_ if_ ≠ drv_dev_word dr := by
+  dsimp only [drv_mmio_word, drv_irq_word, drv_dev_word,
+    DRV_MMIO_TABLE_OFF, DRV_MMIO_STRIDE, DRV_IRQ_TABLE_OFF, DRV_IRQ_STRIDE, DRV_DEV_STATE_OFF]
+  omega
+
+-- Zero Ambient Driver Authority: ALL 8 M5 Tier-3 driver syscalls (`20..27`) ALWAYS deny invalid caps!
+theorem keel_syscall_m5_driver_requires_valid_cap (op cap_rights : Int)
+    (hdrv : op = 20 ∨ op = 21 ∨ op = 22 ∨ op = 23 ∨ op = 24 ∨ op = 25 ∨ op = 26 ∨ op = 27) :
+    syscall_cap_allowed op false cap_rights = false := by
+  rcases hdrv with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    dsimp only [syscall_cap_allowed, syscall_needed_right] <;> simp
 
 

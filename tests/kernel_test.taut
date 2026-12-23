@@ -95,22 +95,34 @@ fn test_types_nominal_target_width_and_native_enum_tags() {
     assert kernel.SyscallOp.IpcRecv.tag() == 3u8
     assert kernel.SyscallOp.GetTaskId.tag() == 5u8
     assert kernel.SyscallOp.Exit.tag() == 6u8
-    assert kernel.CapKind.COUNT == 11
+    assert kernel.CapKind.COUNT == 12
     assert kernel.CapKind.Introspect.tag() == 8u8
     assert kernel.CapKind.SchedContext.tag() == 9u8
     assert kernel.CapKind.SharedRing.tag() == 10u8
-    assert kernel.SyscallOp.COUNT == 20
+    assert kernel.CapKind.Mmio.tag() == 11u8
+    assert kernel.SyscallOp.COUNT == 28
     assert kernel.SyscallOp.SchedInfo.tag() == 16u8
     assert kernel.SyscallOp.RingStats.tag() == 17u8
     assert kernel.SyscallOp.RingSubmit.tag() == 18u8
     assert kernel.SyscallOp.RingComplete.tag() == 19u8
+    assert kernel.SyscallOp.DriverMmioMap.tag() == 20u8
+    assert kernel.SyscallOp.DriverMmioOp.tag() == 21u8
+    assert kernel.SyscallOp.DriverIrqDelegate.tag() == 22u8
+    assert kernel.SyscallOp.DriverIrqAck.tag() == 23u8
+    assert kernel.SyscallOp.DriverRevoke.tag() == 24u8
+    assert kernel.SyscallOp.RingDriverEnqueue.tag() == 25u8
+    assert kernel.SyscallOp.RingDriverDequeue.tag() == 26u8
+    assert kernel.SyscallOp.RingDriverPostCq.tag() == 27u8
     assert kernel.TaskState.COUNT == 6
-    assert kernel.KernelErr.COUNT == 19
+    assert kernel.KernelErr.COUNT == 22
     assert kernel.KernelErr.LineTooLong.tag() == 14u8
     assert kernel.KernelErr.BudgetExhausted.tag() == 15u8
     assert kernel.KernelErr.RingFull.tag() == 16u8
     assert kernel.KernelErr.RingEmpty.tag() == 17u8
     assert kernel.KernelErr.RingEnqueuedCqFull.tag() == 18u8
+    assert kernel.KernelErr.MmioOverlap.tag() == 19u8
+    assert kernel.KernelErr.IrqNotPending.tag() == 20u8
+    assert kernel.KernelErr.LeaseRevoked.tag() == 21u8
     assert kernel.CapKind.Ramfs.tag() == 6u8
     assert kernel.CapKind.Power.tag() == 7u8
     assert kernel.SyscallOp.ConsoleRead.tag() == 7u8
@@ -1484,4 +1496,238 @@ fn test_phase3d2_frame_concrete_arena_refinement_and_noninterference() {
     assert arena.load(632) == canary_ring
 
     free_buf(kmem_raw)
+}
+
+@test
+fn test_m5_driver_cap_disjoint_mmio_irq_linear_ack_and_shared_ring_syscalls() {
+    let info_raw = alloc_words(32usize)
+    let kmem_raw = alloc_words(1024usize)
+    let tf_raw = alloc_words(40usize)
+    let udata_raw = alloc_words(128usize)
+    let pt_raw = alloc_words(16usize)
+
+    populate_synth_boot_info(
+        info_raw,
+        kmem_raw,
+        8192u64,
+        pt_raw,
+        0x80000000u64,
+        udata_raw.as(UInt64),
+        wrapping { udata_raw.as(UInt64) + 512u64 },
+        udata_raw.as(UInt64),
+        wrapping { udata_raw.as(UInt64) + 1024u64 },
+    )
+    let info = kernel.BootInfoPtr.from(info_raw)
+    info.store(kernel.BOOT_ACTIVE_TID, 1u64)
+
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let cs = kernel.CSpace.from_arena(arena)
+    let rings = kernel.SharedRingArena.from_arena(arena)
+    let drv = kernel.DriverCapTable.from_arena(arena)
+    cs.init()
+    rings.init_sq_cq()
+    drv.init()
+
+    // Verify bounded nominal types & pure disjointness / IRQ policy helpers
+    assert kernel.DriverLeaseId.try_from(0u64).is_some()
+    assert kernel.DriverLeaseId.try_from(7u64).is_some()
+    assert kernel.DriverLeaseId.try_from(8u64).is_none()
+    assert kernel.MmioPageBase.try_from(0u64).is_none()
+    assert kernel.MmioPageBase.try_from(4097u64).is_none()
+    assert kernel.MmioPageBase.try_from(0x10002000u64).is_some()
+    assert kernel.MmioRegionLen.try_from(4096u64).is_some()
+    assert kernel.MmioRegionLen.try_from(4095u64).is_none()
+    assert kernel.driver_mmio_ranges_disjoint(0x10002000u64, 4096u64, 0x10003000u64, 4096u64)
+    assert !kernel.driver_mmio_ranges_disjoint(0x10002000u64, 8192u64, 0x10003000u64, 4096u64)
+    assert kernel.driver_irq_step(kernel.IrqAckState.Armed, true, false) == kernel.IrqLineAction.MaskAndNotify
+    assert kernel.driver_irq_step(kernel.IrqAckState.PendingAck, true, false) == kernel.IrqLineAction.StormBlocked
+    assert kernel.driver_irq_step(kernel.IrqAckState.PendingAck, false, true) == kernel.IrqLineAction.AckAndUnmask
+    assert kernel.driver_irq_step(kernel.IrqAckState.Revoked, true, true) == kernel.IrqLineAction.Reject
+
+    // Mint least-privilege caps for tid=1 and bind tid=2's disjoint MMIO lease 4 @ 0x1000_4000
+    assert cs.mint_root(
+        1,
+        29,
+        kernel.CapKind.SharedRing,
+        0u64,
+        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+        0u64
+    ) == kernel.KernelErr.Ok
+    assert cs.mint_root(1, 30, kernel.CapKind.Mmio, 0u64, kernel.RIGHT_READ | kernel.RIGHT_WRITE |
+        kernel.RIGHT_GRANT, 0u64) == kernel.KernelErr.Ok
+    assert cs.mint_root(
+        1,
+        31,
+        kernel.CapKind.Irq,
+        0u64,
+        kernel.RIGHT_RECV | kernel.RIGHT_GRANT,
+        0u64
+    ) == kernel.KernelErr.Ok
+    assert cs.mint_root(1, 32, kernel.CapKind.Mmio, 1u64, kernel.RIGHT_READ, 0u64) == kernel.KernelErr.Ok
+    let irq_root_r = kernel.DriverCapRights.IrqRecv.bit() | kernel.DriverCapRights.IrqAck.bit() | kernel.DriverCapRights.Delegate.bit()
+    assert drv.irq_bind_root(
+        kernel.DriverLeaseId.from(0u64),
+        kernel.TaskId.from(1u64),
+        kernel.IrqNum.from(10u32),
+        irq_root_r
+    ) == kernel.KernelErr.Ok
+    assert drv.mmio_bind(
+        kernel.DriverLeaseId.from(4u64),
+        kernel.TaskId.from(2u64),
+        0x10004000u64,
+        4096u64,
+        kernel.DriverCapRights.MmioRead.bit() | kernel.DriverCapRights.MmioWrite.bit(),
+        kernel.arch_ram_base().as(UInt64),
+        kernel.arch_ram_end().as(UInt64),
+    ) == kernel.KernelErr.Ok
+
+    let tf = kernel.TrapFramePtr.from(tf_raw)
+    tf.store(kernel.TF_CAUSE, 8u64)
+    tf.store(kernel.TF_EPC, 0x80005000u64)
+
+    // 1. SYS_DRIVER_MMIO_MAP: reject kernel RAM & overlapping tid=2 MMIO, accept disjoint 0x1000_2000
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverMmioMap.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, kernel.arch_ram_base().as(UInt64))
+    tf.store(kernel.TF_A3, 4096u64)
+    tf.store(kernel.TF_A4, 3u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.PermDenied.tag().as(UInt64)
+
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, 0x10004000u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.MmioOverlap.tag().as(UInt64)
+
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, 0x10002000u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+
+    // 2. SYS_DRIVER_IRQ_DELEGATE: monotonic child delegation 0 -> 1
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverIrqDelegate.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 31u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, 1u64)
+    tf.store(kernel.TF_A3, 1u64)
+    tf.store(kernel.TF_A4, 63u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert drv.irq_rights(kernel.DriverLeaseId.from(1u64)) == irq_root_r
+
+    // 3. Zero-copy SharedRing userspace driver round-trip (Enqueue -> Dequeue -> MMIO Op -> IRQ Ack -> PostCq -> Complete)
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingDriverEnqueue.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, 0xD001u64)
+    tf.store(kernel.TF_A2, 0x1357u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert rings.len(kernel.RING_SQ_OFF) == 1u64
+    assert rings.len(kernel.RING_CQ_OFF) == 0u64
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingDriverDequeue.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, udata_raw.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    let sq_tag = unsafe { udata_raw.as(Ptr[UInt64]).read_volatile() }
+    let sq_arg = unsafe { wrapping { udata_raw + 8usize }.as(Ptr[UInt64]).read_volatile() }
+    assert sq_tag == 0xD001u64 && sq_arg == 0x1357u64
+
+    // RO MMIO cap slot 32 cannot write (`PermDenied`), RW slot 30 writes CTRL + DATA_IN + CMD=1
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverMmioOp.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 32u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_CTRL_OFF)
+    tf.store(kernel.TF_A3, 0x42u64)
+    tf.store(kernel.TF_A4, 0u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.PermDenied.tag().as(UInt64)
+
+    tf.store(kernel.TF_A0, 30u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_DATA_IN_OFF)
+    tf.store(kernel.TF_A3, sq_arg)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_CMD_OFF)
+    tf.store(kernel.TF_A3, 1u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert drv.irq_state(kernel.DriverLeaseId.from(0u64)) == kernel.IrqAckState.PendingAck
+
+    // Read device output + ack masked IRQ (double ack -> IrqNotPending!)
+    let out_ptr = wrapping { udata_raw + 32usize }
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_DATA_OUT_OFF)
+    tf.store(kernel.TF_A3, 0u64)
+    tf.store(kernel.TF_A4, out_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    let dev_res = unsafe { out_ptr.as(Ptr[UInt64]).read_volatile() }
+    assert dev_res == kernel.driver_ring_xform(0x1357u64, 0x42u64)
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverIrqAck.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 31u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, out_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert unsafe { out_ptr.as(Ptr[UInt64]).read_volatile() } == 1u64
+    assert drv.irq_state(kernel.DriverLeaseId.from(0u64)) == kernel.IrqAckState.Armed
+    tf.store(kernel.TF_A0, 31u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.IrqNotPending.tag().as(UInt64)
+
+    // Post completion to CQ + client reap via RingComplete
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingDriverPostCq.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, sq_tag)
+    tf.store(kernel.TF_A2, dev_res)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+
+    let cq_ptr = wrapping { udata_raw + 64usize }
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingComplete.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, cq_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert unsafe { cq_ptr.as(Ptr[UInt64]).read_volatile() } == 0xD001u64
+    assert unsafe { wrapping { cq_ptr + 8usize }.as(Ptr[UInt64]).read_volatile() } == dev_res
+
+    // 4. SYS_DRIVER_REVOKE immediately invalidates MMIO & transitively revokes child IRQ lease 1
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverRevoke.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, kernel.CapKind.Mmio.tag().as(UInt64))
+    tf.store(kernel.TF_A2, 0u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverMmioOp.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_DATA_OUT_OFF)
+    tf.store(kernel.TF_A3, 0u64)
+    tf.store(kernel.TF_A4, out_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.LeaseRevoked.tag().as(UInt64)
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverRevoke.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 31u64)
+    tf.store(kernel.TF_A1, kernel.CapKind.Irq.tag().as(UInt64))
+    tf.store(kernel.TF_A2, 0u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert drv.irq_state(kernel.DriverLeaseId.from(1u64)) == kernel.IrqAckState.Revoked
+
+    free_buf(pt_raw)
+    free_buf(udata_raw)
+    free_buf(tf_raw)
+    free_buf(kmem_raw)
+    free_buf(info_raw)
 }

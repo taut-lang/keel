@@ -795,3 +795,228 @@ theorem keel_ksh_shell_bounds_sound (raw_len start slice_len line_len : Int) :
   rcases h with hfalse | hbounds
   · rw [hok] at hfalse; exact False.elim (hfalse rfl)
   · exact ⟨hbounds.1.1.1, hbounds.1.1.2, hbounds.1.2, hbounds.2⟩
+
+-- ============================================================================
+-- 4. M5 `core/driver_cap.taut` Multi-Entry Exact Discharges (`boot_mcu32` & `boot_bare`)
+--    14/14 MCU32 + 14/14 Bare = 28 Exact-Type Discharges (0 sorry, 0 stripped)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_driver_irq_delegate_allowed_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_irq_delegate_allowed_ensures_0 := by
+  intro parent_state parent_owner caller_tid parent_rights child_rights
+  dsimp only [boot_mcu32.driver_irq_delegate_allowed]
+  cases parent_state with
+  | Unbound => left; simp
+  | Revoked => left; simp
+  | Armed =>
+    by_cases h : (((((true && boot_mcu32.cap_owner_matches parent_owner caller_tid) &&
+        boot_mcu32.cap_has_rights parent_rights 16) && boot_mcu32.cap_has_rights child_rights 4) &&
+        (boot_mcu32.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_mcu32.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inl rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+  | PendingAck =>
+    by_cases h : (((((true && boot_mcu32.cap_owner_matches parent_owner caller_tid) &&
+        boot_mcu32.cap_has_rights parent_rights 16) && boot_mcu32.cap_has_rights child_rights 4) &&
+        (boot_mcu32.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_mcu32.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inr rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+
+theorem keel_discharge_mcu32_driver_mmio_range_valid_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_mmio_range_valid_ensures_0 :=
+  keel_discharge_driver_mmio_range_valid_ensures_0
+
+theorem keel_discharge_mcu32_driver_mmio_access_allowed_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_mmio_access_allowed_ensures_0 :=
+  keel_discharge_driver_mmio_access_allowed_ensures_0
+
+theorem keel_discharge_mcu32_driver_rights_attenuate_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_rights_attenuate_ensures_0 :=
+  keel_discharge_driver_rights_attenuate_ensures_0
+
+theorem keel_discharge_mcu32_driver_rights_attenuate_ensures_1 :
+    boot_mcu32.taut_obl_prop_driver_rights_attenuate_ensures_1 :=
+  keel_discharge_driver_rights_attenuate_ensures_1
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_0 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_1 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_1 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_2 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_2 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_3 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_3 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_4 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_4 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_5 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_5 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_mcu32_driver_irq_next_state_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_irq_next_state_ensures_0 := by
+  intro state action
+  dsimp only [boot_mcu32.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_mcu32_driver_irq_next_state_ensures_1 :
+    boot_mcu32.taut_obl_prop_driver_irq_next_state_ensures_1 := by
+  intro state action
+  dsimp only [boot_mcu32.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_mcu32_driver_irq_next_state_ensures_2 :
+    boot_mcu32.taut_obl_prop_driver_irq_next_state_ensures_2 := by
+  intro state action
+  dsimp only [boot_mcu32.driver_irq_next_state]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_bare_driver_irq_delegate_allowed_ensures_0 :
+    boot_bare.taut_obl_prop_driver_irq_delegate_allowed_ensures_0 := by
+  intro parent_state parent_owner caller_tid parent_rights child_rights
+  dsimp only [boot_bare.driver_irq_delegate_allowed]
+  cases parent_state with
+  | Unbound => left; simp
+  | Revoked => left; simp
+  | Armed =>
+    by_cases h : (((((true && boot_bare.cap_owner_matches parent_owner caller_tid) &&
+        boot_bare.cap_has_rights parent_rights 16) && boot_bare.cap_has_rights child_rights 4) &&
+        (boot_bare.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_bare.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inl rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+  | PendingAck =>
+    by_cases h : (((((true && boot_bare.cap_owner_matches parent_owner caller_tid) &&
+        boot_bare.cap_has_rights parent_rights 16) && boot_bare.cap_has_rights child_rights 4) &&
+        (boot_bare.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_bare.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inr rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+
+theorem keel_discharge_bare_driver_mmio_range_valid_ensures_0 :
+    boot_bare.taut_obl_prop_driver_mmio_range_valid_ensures_0 :=
+  keel_discharge_driver_mmio_range_valid_ensures_0
+
+theorem keel_discharge_bare_driver_mmio_access_allowed_ensures_0 :
+    boot_bare.taut_obl_prop_driver_mmio_access_allowed_ensures_0 :=
+  keel_discharge_driver_mmio_access_allowed_ensures_0
+
+theorem keel_discharge_bare_driver_rights_attenuate_ensures_0 :
+    boot_bare.taut_obl_prop_driver_rights_attenuate_ensures_0 :=
+  keel_discharge_driver_rights_attenuate_ensures_0
+
+theorem keel_discharge_bare_driver_rights_attenuate_ensures_1 :
+    boot_bare.taut_obl_prop_driver_rights_attenuate_ensures_1 :=
+  keel_discharge_driver_rights_attenuate_ensures_1
+
+theorem keel_discharge_bare_driver_irq_step_ensures_0 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_0 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_bare_driver_irq_step_ensures_1 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_1 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_2 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_2 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_3 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_3 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_4 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_4 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_5 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_5 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_bare_driver_irq_next_state_ensures_0 :
+    boot_bare.taut_obl_prop_driver_irq_next_state_ensures_0 := by
+  intro state action
+  dsimp only [boot_bare.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_bare_driver_irq_next_state_ensures_1 :
+    boot_bare.taut_obl_prop_driver_irq_next_state_ensures_1 := by
+  intro state action
+  dsimp only [boot_bare.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_bare_driver_irq_next_state_ensures_2 :
+    boot_bare.taut_obl_prop_driver_irq_next_state_ensures_2 := by
+  intro state action
+  dsimp only [boot_bare.driver_irq_next_state]
+  intro h
+  rcases h with rfl | rfl <;> rfl

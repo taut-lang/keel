@@ -1,0 +1,371 @@
+// Keel Microkernel (M5) — Tier-3 Userspace Driver Isolation Syscall Handlers
+// Handles capability-gated MMIO mapping/register I/O, monotonic IRQ delegation & one-shot ack,
+// lease revocation, and split zero-copy `SharedRing` SQ/CQ userspace-driver syscalls (`@mem.no_heap`).
+
+import arch.*
+import core.*
+import std.mem
+
+@mem.no_heap
+fn handle_driver_mmio_map(
+    arena KernelArena,
+    active_tid Int,
+    tf TrapFramePtr,
+    cap_slot UInt64,
+    lease_raw UInt64,
+    phys_base UInt64,
+    byte_len UInt64,
+    req_rights UInt64,
+) UInt64
+    requires active_tid >= 0 && active_tid < 16
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+{
+    let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverMmioMap.tag().as(UInt64), cap_slot, CapKind.Mmio)
+    if chk.tag() != KernelErr.Ok.tag() || cap_slot >= 64u64 {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+        tf.store(TF_A0, chk.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    let lease = match DriverLeaseId.try_from(lease_raw) {
+        Some(id) => id
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    let owner = TaskId.from(active_tid.as(UInt64))
+    let cs = CSpace.from_arena(arena)
+    let cap_rights = cs.get_rights(cap_slot.as(Int))
+    let eff_rights = driver_rights_attenuate(cap_rights, req_rights)
+    let drv = DriverCapTable.from_arena(arena)
+    let err = drv.mmio_bind(
+        lease,
+        owner,
+        phys_base,
+        byte_len,
+        eff_rights,
+        arch_ram_base().as(UInt64),
+        arch_ram_end().as(UInt64),
+    )
+    if err == KernelErr.PermDenied || err == KernelErr.MmioOverlap {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+    }
+    tf.store(TF_A0, err.tag().as(UInt64))
+    trap_resume(tf)
+}
+
+@mem.no_heap
+fn handle_driver_mmio_op(
+    arena KernelArena,
+    active_tid Int,
+    tf TrapFramePtr,
+    info BootInfoPtr,
+    cap_slot UInt64,
+    lease_raw UInt64,
+    offset UInt64,
+    write_val UInt64,
+    out_ptr UInt64,
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
+    let is_write = out_ptr == 0u64
+    let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverMmioOp.tag().as(UInt64), cap_slot, CapKind.Mmio)
+    if chk.tag() != KernelErr.Ok.tag() || cap_slot >= 64u64 {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+        tf.store(TF_A0, chk.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    let cs = CSpace.from_arena(arena)
+    if is_write && !cap_has_rights(cs.get_rights(cap_slot.as(Int)), RIGHT_WRITE) {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+        tf.store(TF_A0, KernelErr.PermDenied.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    let lease = match DriverLeaseId.try_from(lease_raw) {
+        Some(id) => id
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    if !is_write {
+        if (out_ptr & 7u64) != 0u64 || !user_writable_buf_ok(info, out_ptr, 8u64, 8u64) {
+            stat_inc(arena, STAT_BAD_PTR_COUNT)
+            tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    let drv = DriverCapTable.from_arena(arena)
+    var val UInt64 = 0u64
+    let err = drv.mmio_reg_op(lease, active_tid, offset, is_write, write_val, val)
+    if err != KernelErr.Ok {
+        if err == KernelErr.PermDenied || err == KernelErr.LeaseRevoked {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+        }
+        tf.store(TF_A0, err.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    if is_write && offset == DRV_REG_CMD_OFF && write_val == 1u64 {
+        // Virtual device completion raises & masks the bound IRQ lease (`Armed -> PendingAck`),
+        // handing the `@linear IrqAckObligation` across the privilege boundary until `DriverIrqAck`!
+        let irq_lease = DriverLeaseId.from(0u64)
+        var seq UInt64 = 0u64
+        let ob = drv.irq_raise(irq_lease, seq)
+        if seq > 0u64 {
+            discard drv.irq_handoff_masked(irq_lease, ob)
+        } else {
+            ob.release_unfired()
+        }
+    } else if !is_write {
+        arch_write_user_u64(out_ptr.wrapping_as(USize), val)
+    }
+    tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
+    trap_resume(tf)
+}
+
+@mem.no_heap
+fn handle_driver_irq_delegate(
+    arena KernelArena,
+    active_tid Int,
+    tf TrapFramePtr,
+    cap_slot UInt64,
+    parent_raw UInt64,
+    child_raw UInt64,
+    target_tid_raw UInt64,
+    req_rights UInt64,
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+{
+    let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverIrqDelegate.tag().as(UInt64), cap_slot, CapKind.Irq)
+    if chk.tag() != KernelErr.Ok.tag() {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+        tf.store(TF_A0, chk.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    let parent = match DriverLeaseId.try_from(parent_raw) {
+        Some(id) => id
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    let child = match DriverLeaseId.try_from(child_raw) {
+        Some(id) => id
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    let target = match TaskId.try_from(target_tid_raw) {
+        Some(t) => t
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidTask.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    let drv = DriverCapTable.from_arena(arena)
+    let err = drv.irq_delegate(parent, child, active_tid, target, req_rights)
+    if err == KernelErr.PermDenied || err == KernelErr.LeaseRevoked {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+    }
+    tf.store(TF_A0, err.tag().as(UInt64))
+    trap_resume(tf)
+}
+
+@mem.no_heap
+fn handle_driver_irq_ack(
+    arena KernelArena,
+    active_tid Int,
+    tf TrapFramePtr,
+    info BootInfoPtr,
+    cap_slot UInt64,
+    lease_raw UInt64,
+    out_seq_ptr UInt64,
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
+    let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverIrqAck.tag().as(UInt64), cap_slot, CapKind.Irq)
+    if chk.tag() != KernelErr.Ok.tag() {
+        stat_inc(arena, STAT_CAP_DENY_COUNT)
+        tf.store(TF_A0, chk.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    let lease = match DriverLeaseId.try_from(lease_raw) {
+        Some(id) => id
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    if (out_seq_ptr & 7u64) != 0u64 || !user_writable_buf_ok(info, out_seq_ptr, 8u64, 8u64) {
+        stat_inc(arena, STAT_BAD_PTR_COUNT)
+        tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    let drv = DriverCapTable.from_arena(arena)
+    var seq UInt64 = 0u64
+    let err = drv.irq_ack_syscall(lease, active_tid, seq)
+    if err != KernelErr.Ok {
+        if err == KernelErr.PermDenied || err == KernelErr.LeaseRevoked {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+        }
+        tf.store(TF_A0, err.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    arch_write_user_u64(out_seq_ptr.wrapping_as(USize), seq)
+    tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
+    trap_resume(tf)
+}
+
+@mem.no_heap
+fn handle_driver_revoke(
+    arena KernelArena,
+    active_tid Int,
+    tf TrapFramePtr,
+    cap_slot UInt64,
+    kind_raw UInt64,
+    lease_raw UInt64,
+) UInt64
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+{
+    let lease = match DriverLeaseId.try_from(lease_raw) {
+        Some(id) => id
+        None => {
+            tf.store(TF_A0, KernelErr.InvalidSlot.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+    }
+    let drv = DriverCapTable.from_arena(arena)
+    if kind_raw == CapKind.Mmio.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverRevoke.tag().as(UInt64), cap_slot, CapKind.Mmio)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let err = drv.mmio_revoke(lease, active_tid)
+        tf.store(TF_A0, err.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    if kind_raw == CapKind.Irq.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverRevoke.tag().as(UInt64), cap_slot, CapKind.Irq)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let n = drv.irq_revoke(lease, active_tid)
+        tf.store(TF_A0, if n > 0 { KernelErr.Ok.tag().as(UInt64) } else { KernelErr.LeaseRevoked.tag().as(UInt64) })
+        return trap_resume(tf)
+    }
+    tf.store(TF_A0, KernelErr.InvalidCap.tag().as(UInt64))
+    trap_resume(tf)
+}
+
+@mem.no_heap
+pub fn handle_driver_syscall(
+    arena KernelArena,
+    active_tid Int,
+    tf TrapFramePtr,
+    info BootInfoPtr,
+    op UInt64,
+    a0 UInt64,
+    a1 UInt64,
+    a2 UInt64,
+    a3 UInt64,
+    a4 UInt64,
+) UInt64
+    requires active_tid >= 0 && active_tid < 16
+    requires tf.raw() != 0usize
+    requires (tf.raw() & 7usize) == 0usize
+    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    requires info.raw() != 0usize
+    requires (info.raw() & 7usize) == 0usize
+    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+{
+    let rings = SharedRingArena.from_arena(arena)
+    if op == SyscallOp.DriverMmioMap.tag().as(UInt64) {
+        return handle_driver_mmio_map(arena, active_tid, tf, a0, a1, a2, a3, a4)
+    }
+    if op == SyscallOp.DriverMmioOp.tag().as(UInt64) {
+        return handle_driver_mmio_op(arena, active_tid, tf, info, a0, a1, a2, a3, a4)
+    }
+    if op == SyscallOp.DriverIrqDelegate.tag().as(UInt64) {
+        return handle_driver_irq_delegate(arena, active_tid, tf, a0, a1, a2, a3, a4)
+    }
+    if op == SyscallOp.DriverIrqAck.tag().as(UInt64) {
+        return handle_driver_irq_ack(arena, active_tid, tf, info, a0, a1, a2)
+    }
+    if op == SyscallOp.DriverRevoke.tag().as(UInt64) {
+        return handle_driver_revoke(arena, active_tid, tf, a0, a1, a2)
+    }
+    if op == SyscallOp.RingDriverEnqueue.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let err = rings.push(RING_SQ_OFF, a1, a2)
+        tf.store(TF_A0, err.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    if op == SyscallOp.RingDriverDequeue.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        if (a1 & 7u64) != 0u64 || !user_writable_buf_ok(info, a1, 16u64, 16u64) {
+            stat_inc(arena, STAT_BAD_PTR_COUNT)
+            tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        if rings.len(RING_SQ_OFF) == 0u64 {
+            tf.store(TF_A0, KernelErr.RingEmpty.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let tag = rings.peek(RING_SQ_OFF, 0)
+        let arg = rings.peek(RING_SQ_OFF, 1)
+        let pop_err = rings.pop_advance(RING_SQ_OFF)
+        if pop_err.tag() != KernelErr.Ok.tag() {
+            tf.store(TF_A0, pop_err.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let dst = a1.wrapping_as(USize)
+        arch_write_user_u64(dst, tag)
+        arch_write_user_u64(wrapping { dst + 8usize }, arg)
+        tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    if op == SyscallOp.RingDriverPostCq.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let err = rings.push(RING_CQ_OFF, a1, a2)
+        tf.store(TF_A0, err.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+    tf.store(TF_A0, KernelErr.InvalidSyscall.tag().as(UInt64))
+    trap_resume(tf)
+}

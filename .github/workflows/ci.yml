@@ -101,21 +101,25 @@ jobs:
           fi
           "$LINT_BIN" --deny-warnings .
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (36/36 Models + Fault Injection across split verify/ suites)
+      - name: Tier-2 Exhaustive State-Space Model Checking (42/42 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
           taut check --warn-redundant-checks verify/model_check_m3.taut
+          taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
           taut check --warn-redundant-checks verify/model_check_m4.taut
+          taut check --warn-redundant-checks verify/model_check_m5.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
+          taut modelcheck verify/model_check_m3_atomic.taut
           taut modelcheck verify/model_check_m4.taut
+          taut modelcheck verify/model_check_m5.taut
 
-      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 781/781 Clean Axioms, 0 sorry) & Native Pins (115/115 + Strict-Wired + Tamper & Linear Self-Tests)
+      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 917/917 Clean Axioms, 0 sorry) & Native Pins (123/123 + Strict-Wired + Tamper & Linear Self-Tests)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 115 --self-test
+          ./build/tools/check_pins --min-pins 123 --self-test
 
       - name: Build Freestanding ELF64 Bare + Micro (Kova + KIR Translation Validation + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |
@@ -199,7 +203,7 @@ jobs:
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 36/36 ModelCheck)
+      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 42/42 ModelCheck)
         run: |
           ./build/tools/lint_hygiene
           taut fmt --check .
@@ -214,11 +218,15 @@ jobs:
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
           taut check --warn-redundant-checks verify/model_check_m3.taut
+          taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
           taut check --warn-redundant-checks verify/model_check_m4.taut
+          taut check --warn-redundant-checks verify/model_check_m5.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
+          taut modelcheck verify/model_check_m3_atomic.taut
           taut modelcheck verify/model_check_m4.taut
+          taut modelcheck verify/model_check_m5.taut
 
       - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
         shell: bash
@@ -300,7 +308,7 @@ jobs:
           ./build/tools/boot_qemu --self-test
           ./build/tools/bench --self-test
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 36/36 ModelCheck)
+      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 42/42 ModelCheck)
         run: |
           ./build/tools/lint_hygiene
           taut fmt --check .
@@ -315,11 +323,15 @@ jobs:
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
           taut check --warn-redundant-checks verify/model_check_m3.taut
+          taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
           taut check --warn-redundant-checks verify/model_check_m4.taut
+          taut check --warn-redundant-checks verify/model_check_m5.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
+          taut modelcheck verify/model_check_m3_atomic.taut
           taut modelcheck verify/model_check_m4.taut
+          taut modelcheck verify/model_check_m5.taut
 
       - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
         shell: bash

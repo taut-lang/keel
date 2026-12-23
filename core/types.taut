@@ -225,6 +225,7 @@ pub enum CapKind {
     Introspect = 8,
     SchedContext = 9,
     SharedRing = 10,
+    Mmio = 11,
 }
 
 @ffi.repr(UInt8)
@@ -249,6 +250,14 @@ pub enum SyscallOp {
     RingStats = 17,
     RingSubmit = 18,
     RingComplete = 19,
+    DriverMmioMap = 20,
+    DriverMmioOp = 21,
+    DriverIrqDelegate = 22,
+    DriverIrqAck = 23,
+    DriverRevoke = 24,
+    RingDriverEnqueue = 25,
+    RingDriverDequeue = 26,
+    RingDriverPostCq = 27,
 }
 
 @ffi.repr(UInt8)
@@ -290,6 +299,9 @@ pub enum KernelErr {
     RingFull = 16,
     RingEmpty = 17,
     RingEnqueuedCqFull = 18,
+    MmioOverlap = 19,
+    IrqNotPending = 20,
+    LeaseRevoked = 21,
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).
@@ -328,7 +340,10 @@ pub const RING_MASK UInt64 = 15u64
 //   [552..632)  M3 MCS SchedContext table: 16 contexts x 5 words (valid, budget, period, consumed, refills)
 //   [632..668)  M3 Zero-copy SharedRing SQ: 4 header words (head, tail, epoch, claim_tail) + 16x2 entry words
 //   [668..704)  M3 Zero-copy SharedRing CQ: 4 header words (head, tail, epoch, claim_tail) + 16x2 entry words
-//   [704..1024) Reserved for Tier-3 keel-server extensions
+//   [704..752)  M5 Tier-3 Driver MMIO Capability Lease table: 8 leases x 6 words
+//   [752..800)  M5 Tier-3 Driver IRQ Delegation & Ack table:  8 leases x 6 words
+//   [800..816)  M5 Tier-3 Isolated Virtual Device MMIO backing registers (16 words)
+//   [816..1024) Reserved for future Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize
 
@@ -370,6 +385,13 @@ pub const SCHED_CTX_STRIDE Int = 5
 pub const RING_SQ_OFF Int = 632
 pub const RING_CQ_OFF Int = 668
 pub const RING_STRIDE Int = 36
+
+// M5 Tier-3 Userspace Driver Isolation tables in `.bss` (words [704..816)).
+pub const DRV_MMIO_TABLE_OFF Int = 704
+pub const DRV_MMIO_STRIDE Int = 6
+pub const DRV_IRQ_TABLE_OFF Int = 752
+pub const DRV_IRQ_STRIDE Int = 6
+pub const DRV_DEV_STATE_OFF Int = 800
 
 // Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
 // @allow(prefer_ffi_repr_enum: BootInfo C-ABI word offset table matching hal.S)

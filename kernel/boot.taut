@@ -376,6 +376,92 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
     0u64
 }
 
+@mem.no_heap
+fn run_test_driver_cap(arena KernelArena) UInt64 {
+    let drv = DriverCapTable.from_arena(arena)
+    drv.init()
+    let ram_lo = arch_ram_base().as(UInt64)
+    let ram_hi = arch_ram_end().as(UInt64)
+    let t1 = TaskId.from(1u64)
+    let t2 = TaskId.from(2u64)
+    let l0 = DriverLeaseId.from(0u64)
+    let l1 = DriverLeaseId.from(1u64)
+    let l2 = DriverLeaseId.from(2u64)
+    let rw_rights = DriverCapRights.MmioRead.bit() | DriverCapRights.MmioWrite.bit() | DriverCapRights.Delegate.bit()
+
+    // 1. Reject kernel RAM MMIO mapping (`PermDenied`)
+    if drv.mmio_bind(l0, t1, ram_lo, 4096u64, rw_rights, ram_lo, ram_hi) != KernelErr.PermDenied {
+        return 74u64
+    }
+    // 2. Bind two disjoint page-aligned MMIO regions & reject overlapping region (`MmioOverlap`)
+    if drv.mmio_bind(l0, t1, 0x10002000u64, 4096u64, rw_rights, ram_lo, ram_hi) != KernelErr.Ok {
+        return 75u64
+    }
+    if drv.mmio_bind(l1, t2, 0x10003000u64, 4096u64, rw_rights, ram_lo, ram_hi) != KernelErr.Ok {
+        return 75u64
+    }
+    if drv.mmio_bind(l2, t2, 0x10002000u64, 8192u64, rw_rights, ram_lo, ram_hi) != KernelErr.MmioOverlap {
+        return 76u64
+    }
+    // 3. Capability-gated virtual MMIO register write/read + cross-owner denial
+    var out_v UInt64 = 0u64
+    if drv.mmio_reg_op(l0, 2, DRV_REG_DATA_IN_OFF, true, 0x1234u64, out_v) != KernelErr.PermDenied {
+        return 77u64
+    }
+    if drv.mmio_reg_op(l0, 1, DRV_REG_CTRL_OFF, true, 0x42u64, out_v) != KernelErr.Ok
+        || drv.mmio_reg_op(l0, 1, DRV_REG_DATA_IN_OFF, true, 0x1357u64, out_v) != KernelErr.Ok
+        || drv.mmio_reg_op(l0, 1, DRV_REG_CMD_OFF, true, 1u64, out_v) != KernelErr.Ok
+        || out_v != driver_ring_xform(0x1357u64, 0x42u64)
+    {
+        return 77u64
+    }
+    // 4. Monotonic IRQ delegation + `@linear IrqAckObligation` storm-blocking & one-shot ack
+    let irq_rights = DriverCapRights.IrqRecv.bit() | DriverCapRights.IrqAck.bit() | DriverCapRights.Delegate.bit()
+    if drv.irq_bind_root(l0, t1, IrqNum.from(10u32), irq_rights) != KernelErr.Ok {
+        return 78u64
+    }
+    if drv.irq_delegate(l0, l1, 1, t2, DriverCapRights.IrqRecv.bit() | DriverCapRights.IrqAck.bit() |
+        DriverCapRights.MmioWrite.bit()) != KernelErr.Ok {
+        return 78u64
+    }
+    if (drv.irq_rights(l1) & DriverCapRights.MmioWrite.bit()) != 0u64 {
+        return 78u64
+    }
+    var seq1 UInt64 = 0u64
+    let ob1 = drv.irq_raise(l0, seq1)
+    if seq1 == 0u64 {
+        ob1.release_unfired()
+        return 79u64
+    }
+    if seq1 != 1u64 {
+        discard drv.irq_ack_with_obligation(l0, 1, ob1)
+        return 79u64
+    }
+    // Storm-freedom: 2nd raise while `PendingAck` MUST be blocked (`seq2 == 0`)!
+    var seq2 UInt64 = 0u64
+    let ob2 = drv.irq_raise(l0, seq2)
+    if seq2 != 0u64 {
+        discard drv.irq_ack_with_obligation(l0, 1, ob1)
+        discard drv.irq_ack_with_obligation(l0, 1, ob2)
+        return 79u64
+    }
+    ob2.release_unfired()
+    if drv.irq_ack_with_obligation(l0, 1, ob1) != KernelErr.Ok
+        || drv.irq_state(l0) != IrqAckState.Armed
+    {
+        return 79u64
+    }
+    // 5. Revocation invalidates MMIO + transitively revokes child IRQ lease
+    if drv.mmio_revoke(l0, 1) != KernelErr.Ok
+        || drv.mmio_reg_op(l0, 1, DRV_REG_DATA_OUT_OFF, false, 0u64, out_v) != KernelErr.LeaseRevoked
+        || drv.irq_revoke(l0, 1) != 2
+        || drv.irq_state(l1) != IrqAckState.Revoked
+    {
+        return 79u64
+    }
+    0u64
+}
+
 // KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
 @mem.no_heap
 @verify.checkfree
@@ -473,6 +559,8 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
     ipc.init()
     sched.init_all()
     rings.init_sq_cq()
+    let drv = DriverCapTable.from_arena(arena)
+    drv.init()
     arena.store(STAT_SYSCALL_COUNT, 0u64)
     arena.store(STAT_CAP_DENY_COUNT, 0u64)
     arena.store(STAT_BAD_PTR_COUNT, 0u64)
@@ -509,7 +597,25 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
     let c27 = cs.mint_root(1, 27, CapKind.Introspect, 0u64, RIGHT_READ, 0u64)
     let c28 = cs.mint_root(1, 28, CapKind.SchedContext, 1u64, RIGHT_READ | RIGHT_GRANT, 0u64)
     let c29 = cs.mint_root(1, 29, CapKind.SharedRing, 0u64, RIGHT_READ | RIGHT_WRITE, 0u64)
+    let c30 = cs.mint_root(1, 30, CapKind.Mmio, 0u64, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT, 0u64)
+    let c31 = cs.mint_root(1, 31, CapKind.Irq, 0u64, RIGHT_RECV | RIGHT_GRANT, 0u64)
+    let c32 = cs.mint_root(1, 32, CapKind.Mmio, 1u64, RIGHT_READ, 0u64)
     let c40 = cs.mint_root(2, 40, CapKind.Endpoint, 2u64, RIGHT_SEND | RIGHT_RECV, 0x2222u64)
+    let d_irq0 = drv.irq_bind_root(
+        DriverLeaseId.from(0u64),
+        TaskId.from(1u64),
+        IrqNum.from(10u32),
+        DriverCapRights.IrqRecv.bit() | DriverCapRights.IrqAck.bit() | DriverCapRights.Delegate.bit(),
+    )
+    let d_mmio_t2 = drv.mmio_bind(
+        DriverLeaseId.from(4u64),
+        TaskId.from(2u64),
+        0x10004000u64,
+        4096u64,
+        DriverCapRights.MmioRead.bit() | DriverCapRights.MmioWrite.bit(),
+        arch_ram_base().as(UInt64),
+        arch_ram_end().as(UInt64),
+    )
     if c20.tag() != KernelErr.Ok.tag()
         || c21.tag() != KernelErr.Ok.tag()
         || c22.tag() != KernelErr.Ok.tag()
@@ -520,7 +626,12 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
         || c27.tag() != KernelErr.Ok.tag()
         || c28.tag() != KernelErr.Ok.tag()
         || c29.tag() != KernelErr.Ok.tag()
+        || c30.tag() != KernelErr.Ok.tag()
+        || c31.tag() != KernelErr.Ok.tag()
+        || c32.tag() != KernelErr.Ok.tag()
         || c40.tag() != KernelErr.Ok.tag()
+        || d_irq0 != KernelErr.Ok
+        || d_mmio_t2 != KernelErr.Ok
     {
         return 72u64
     }
@@ -716,6 +827,16 @@ pub fn keel_main_body(
     console_puts(con, c"[KEEL] PASS shared_ring (zero-copy SharedRing wrap-safe SPSC/MPSC + SQ->CQ)")
     console_put_nl(con)
 
+    let r_drv = run_test_driver_cap(arena)
+    if r_drv != 0u64 {
+        console_puts(con, c"[KEEL] FAIL driver_cap code=")
+        console_put_hex(con, r_drv)
+        console_put_nl(con)
+        return r_drv
+    }
+    console_puts(con, c"[KEEL] PASS driver_cap (disjoint MMIO + monotonic IRQ delegate + linear ack + revoke)")
+    console_put_nl(con)
+
     // M1 Test: Build 3-level 4 KiB W^X + U/K-isolated page tables & enable hardware MMU!
     let mmu_ctrl = arch_build_and_enable_mmu(info)
     if mmu_ctrl == 0u64 {
@@ -750,7 +871,7 @@ pub fn keel_main_body(
     console_put_hex(con, arena.load(STAT_BAD_PATH_COUNT))
     console_put_nl(con)
 
-    console_puts(con, c"[KEEL] ALL_PASS tests=11/11 arch_id=")
+    console_puts(con, c"[KEEL] ALL_PASS tests=12/12 arch_id=")
     console_put_hex(con, arch_id_code())
     console_put_nl(con)
     0u64

@@ -481,6 +481,18 @@ theorem tautPack_shr_hi_lo (tag payload : Int) (s w : Nat)
 
 def CAP_NO_PARENT : Int := 4294967295
 def CAP_NO_OWNER : Int := 4294967295
+def DRV_MAX_MMIO_LEASES : Int := 8
+def DRV_MAX_IRQ_LEASES : Int := 8
+def DRV_NO_LEASE_RAW : Int := 4294967295
+def DRV_MMIO_MIN_LEN : Int := 4096
+def DRV_MMIO_MAX_LEN : Int := 16777216
+def DRV_MMIO_ADDR_MAX : Int := 281474976645120
+def DRV_RIGHT_ALL : Int := 63
+def DRV_REG_CMD_OFF : Int := 0
+def DRV_REG_DATA_IN_OFF : Int := 8
+def DRV_REG_DATA_OUT_OFF : Int := 16
+def DRV_REG_STATUS_OFF : Int := 24
+def DRV_REG_CTRL_OFF : Int := 32
 def RAMFS_FILE_COUNT : Int := 4
 def RAMFS_MAX_PATH_LEN : Int := 64
 def RAMFS_MAX_READ_LEN : Int := 512
@@ -555,6 +567,11 @@ def SCHED_CTX_STRIDE : Int := 5
 def RING_SQ_OFF : Int := 632
 def RING_CQ_OFF : Int := 668
 def RING_STRIDE : Int := 36
+def DRV_MMIO_TABLE_OFF : Int := 704
+def DRV_MMIO_STRIDE : Int := 6
+def DRV_IRQ_TABLE_OFF : Int := 752
+def DRV_IRQ_STRIDE : Int := 6
+def DRV_DEV_STATE_OFF : Int := 800
 def BOOT_INFO_WORDS : Int := 24
 def BOOT_KMEM_BASE : Int := 0
 def BOOT_KMEM_BYTES : Int := 1
@@ -688,6 +705,11 @@ def MCU32_SCHED_OFF : Int := 16
 def MCU32_SQ_OFF : Int := 36
 def MCU32_CQ_OFF : Int := 72
 abbrev CSpace := Int
+def DriverLeaseId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 8)) }
+def OptDriverLeaseId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 8) ∨ (value = 4294967295))) }
+def MmioPageBase := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (((value ≥ 4096) ∧ (value ≤ 281474976645120)) ∧ ((tautBand value 4095) = 0))) }
+def MmioRegionLen := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (((value ≥ 4096) ∧ (value ≤ 16777216)) ∧ ((tautBand value 4095) = 0))) }
+abbrev DriverCapTable := Int
 abbrev SharedRingArena := Int
 def RomAssetId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
 abbrev SchedCtxTable := Int
@@ -725,6 +747,33 @@ def McuCapSlot := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) �
 def McuSchedId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
 def McuRingBase := { value : Int // ((value = 36) ∨ (value = 72)) }
 
+inductive DriverCapRights where
+  | NoRights
+  | MmioRead
+  | MmioWrite
+  | IrqRecv
+  | IrqAck
+  | Delegate
+  | RingIo
+  deriving Inhabited, DecidableEq
+open DriverCapRights
+
+inductive IrqAckState where
+  | Unbound
+  | Armed
+  | PendingAck
+  | Revoked
+  deriving Inhabited, DecidableEq
+open IrqAckState
+
+inductive IrqLineAction where
+  | Reject
+  | MaskAndNotify
+  | AckAndUnmask
+  | StormBlocked
+  deriving Inhabited, DecidableEq
+open IrqLineAction
+
 inductive SchedChargeDecision where
   | Charged
   | BudgetExhausted
@@ -744,6 +793,7 @@ inductive CapKind where
   | Introspect
   | SchedContext
   | SharedRing
+  | Mmio
   deriving Inhabited, DecidableEq
 open CapKind
 
@@ -768,6 +818,14 @@ inductive SyscallOp where
   | RingStats
   | RingSubmit
   | RingComplete
+  | DriverMmioMap
+  | DriverMmioOp
+  | DriverIrqDelegate
+  | DriverIrqAck
+  | DriverRevoke
+  | RingDriverEnqueue
+  | RingDriverDequeue
+  | RingDriverPostCq
   deriving Inhabited, DecidableEq
 open SyscallOp
 
@@ -809,6 +867,9 @@ inductive KernelErr where
   | RingFull
   | RingEmpty
   | RingEnqueuedCqFull
+  | MmioOverlap
+  | IrqNotPending
+  | LeaseRevoked
   deriving Inhabited, DecidableEq
 open KernelErr
 
@@ -835,6 +896,31 @@ structure Span (T : Type) where
   len : Int
 def Span.inv (T : Type) (self : (Span T)) : Prop :=
   (self.len ≥ 0)
+
+structure MmioCapRegion where
+  lease : Int
+  owner : Int
+  base : Int
+  length : Int
+  rights : Int
+  epoch : Int
+  deriving Inhabited
+
+structure IrqCap where
+  lease : Int
+  owner : Int
+  irq : Int
+  rights : Int
+  ack_state : IrqAckState
+  seq : Int
+  deriving Inhabited
+
+structure IrqAckObligation where
+  lease_id : Int
+  irq_num : Int
+  seq : Int
+  pending : Bool
+  deriving Inhabited
 
 structure RingReservation where
   ring : Int
@@ -1301,6 +1387,45 @@ def Rv64PmpCfg.raw (self : Rv64PmpCfg) : Int :=
 def Rv64PmpCfg.from_raw (raw : Int) : Rv64PmpCfg :=
   { r := (tautBand raw 1), w := (tautBand ((BitVec.ofInt 64 raw) >>> 1).toInt 1), x := (tautBand ((BitVec.ofInt 64 raw) >>> 2).toInt 1), addr_mode := (tautBand ((BitVec.ofInt 64 raw) >>> 3).toInt 3), res0 := (tautBand ((BitVec.ofInt 64 raw) >>> 5).toInt 3), lock := (tautBand ((BitVec.ofInt 64 raw) >>> 7).toInt 1), hi_pad := (tautBand ((BitVec.ofInt 64 raw) >>> 8).toInt 72057594037927935) }
 
+def DriverCapRights_tag (self : DriverCapRights) : Int :=
+  (match self with | DriverCapRights.NoRights => 0 | DriverCapRights.MmioRead => 1 | DriverCapRights.MmioWrite => 2 | DriverCapRights.IrqRecv => 4 | DriverCapRights.IrqAck => 8 | DriverCapRights.Delegate => 16 | DriverCapRights.RingIo => 32)
+
+-- Taut Obligation: DriverCapRights_tag::ensures_0 [ensures] sha256=cfc2d9a796ddd438
+theorem taut_obl_DriverCapRights_tag_ensures_0 (self : DriverCapRights) : (let result := (DriverCapRights_tag self); ((result ≥ 0) ∧ (result ≤ 32))) := by
+  cases self <;> dsimp only [DriverCapRights_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def DriverCapRights_from_tag (v : Int) : (Option DriverCapRights) :=
+  (match v with | 0 => (Option.some DriverCapRights.NoRights) | 1 => (Option.some DriverCapRights.MmioRead) | 2 => (Option.some DriverCapRights.MmioWrite) | 4 => (Option.some DriverCapRights.IrqRecv) | 8 => (Option.some DriverCapRights.IrqAck) | 16 => (Option.some DriverCapRights.Delegate) | 32 => (Option.some DriverCapRights.RingIo) | _ => Option.none)
+
+def DriverCapRights_name (self : DriverCapRights) : String :=
+  (match self with | DriverCapRights.NoRights => "NoRights" | DriverCapRights.MmioRead => "MmioRead" | DriverCapRights.MmioWrite => "MmioWrite" | DriverCapRights.IrqRecv => "IrqRecv" | DriverCapRights.IrqAck => "IrqAck" | DriverCapRights.Delegate => "Delegate" | DriverCapRights.RingIo => "RingIo")
+
+def IrqAckState_tag (self : IrqAckState) : Int :=
+  (match self with | IrqAckState.Unbound => 0 | IrqAckState.Armed => 1 | IrqAckState.PendingAck => 2 | IrqAckState.Revoked => 3)
+
+-- Taut Obligation: IrqAckState_tag::ensures_0 [ensures] sha256=cc485a765bbef68b
+theorem taut_obl_IrqAckState_tag_ensures_0 (self : IrqAckState) : (let result := (IrqAckState_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [IrqAckState_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def IrqAckState_from_tag (v : Int) : (Option IrqAckState) :=
+  (match v with | 0 => (Option.some IrqAckState.Unbound) | 1 => (Option.some IrqAckState.Armed) | 2 => (Option.some IrqAckState.PendingAck) | 3 => (Option.some IrqAckState.Revoked) | _ => Option.none)
+
+def IrqAckState_name (self : IrqAckState) : String :=
+  (match self with | IrqAckState.Unbound => "Unbound" | IrqAckState.Armed => "Armed" | IrqAckState.PendingAck => "PendingAck" | IrqAckState.Revoked => "Revoked")
+
+def IrqLineAction_tag (self : IrqLineAction) : Int :=
+  (match self with | IrqLineAction.Reject => 0 | IrqLineAction.MaskAndNotify => 1 | IrqLineAction.AckAndUnmask => 2 | IrqLineAction.StormBlocked => 3)
+
+-- Taut Obligation: IrqLineAction_tag::ensures_0 [ensures] sha256=b6e09e8f5e65ef70
+theorem taut_obl_IrqLineAction_tag_ensures_0 (self : IrqLineAction) : (let result := (IrqLineAction_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [IrqLineAction_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def IrqLineAction_from_tag (v : Int) : (Option IrqLineAction) :=
+  (match v with | 0 => (Option.some IrqLineAction.Reject) | 1 => (Option.some IrqLineAction.MaskAndNotify) | 2 => (Option.some IrqLineAction.AckAndUnmask) | 3 => (Option.some IrqLineAction.StormBlocked) | _ => Option.none)
+
+def IrqLineAction_name (self : IrqLineAction) : String :=
+  (match self with | IrqLineAction.Reject => "Reject" | IrqLineAction.MaskAndNotify => "MaskAndNotify" | IrqLineAction.AckAndUnmask => "AckAndUnmask" | IrqLineAction.StormBlocked => "StormBlocked")
+
 def SchedChargeDecision_tag (self : SchedChargeDecision) : Int :=
   (match self with | SchedChargeDecision.Charged => 0 | SchedChargeDecision.BudgetExhausted => 1 | SchedChargeDecision.InvalidCtx => 2)
 
@@ -1315,30 +1440,30 @@ def SchedChargeDecision_name (self : SchedChargeDecision) : String :=
   (match self with | SchedChargeDecision.Charged => "Charged" | SchedChargeDecision.BudgetExhausted => "BudgetExhausted" | SchedChargeDecision.InvalidCtx => "InvalidCtx")
 
 def CapKind_tag (self : CapKind) : Int :=
-  (match self with | CapKind.Null => 0 | CapKind.Frame => 1 | CapKind.Endpoint => 2 | CapKind.Task => 3 | CapKind.Irq => 4 | CapKind.Console => 5 | CapKind.Ramfs => 6 | CapKind.Power => 7 | CapKind.Introspect => 8 | CapKind.SchedContext => 9 | CapKind.SharedRing => 10)
+  (match self with | CapKind.Null => 0 | CapKind.Frame => 1 | CapKind.Endpoint => 2 | CapKind.Task => 3 | CapKind.Irq => 4 | CapKind.Console => 5 | CapKind.Ramfs => 6 | CapKind.Power => 7 | CapKind.Introspect => 8 | CapKind.SchedContext => 9 | CapKind.SharedRing => 10 | CapKind.Mmio => 11)
 
--- Taut Obligation: CapKind_tag::ensures_0 [ensures] sha256=cabb8917ce442715
-theorem taut_obl_CapKind_tag_ensures_0 (self : CapKind) : (let result := (CapKind_tag self); ((result ≥ 0) ∧ (result ≤ 10))) := by
+-- Taut Obligation: CapKind_tag::ensures_0 [ensures] sha256=b3b311aa35580e7d
+theorem taut_obl_CapKind_tag_ensures_0 (self : CapKind) : (let result := (CapKind_tag self); ((result ≥ 0) ∧ (result ≤ 11))) := by
   cases self <;> dsimp only [CapKind_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def CapKind_from_tag (v : Int) : (Option CapKind) :=
-  (match v with | 0 => (Option.some CapKind.Null) | 1 => (Option.some CapKind.Frame) | 2 => (Option.some CapKind.Endpoint) | 3 => (Option.some CapKind.Task) | 4 => (Option.some CapKind.Irq) | 5 => (Option.some CapKind.Console) | 6 => (Option.some CapKind.Ramfs) | 7 => (Option.some CapKind.Power) | 8 => (Option.some CapKind.Introspect) | 9 => (Option.some CapKind.SchedContext) | 10 => (Option.some CapKind.SharedRing) | _ => Option.none)
+  (match v with | 0 => (Option.some CapKind.Null) | 1 => (Option.some CapKind.Frame) | 2 => (Option.some CapKind.Endpoint) | 3 => (Option.some CapKind.Task) | 4 => (Option.some CapKind.Irq) | 5 => (Option.some CapKind.Console) | 6 => (Option.some CapKind.Ramfs) | 7 => (Option.some CapKind.Power) | 8 => (Option.some CapKind.Introspect) | 9 => (Option.some CapKind.SchedContext) | 10 => (Option.some CapKind.SharedRing) | 11 => (Option.some CapKind.Mmio) | _ => Option.none)
 
 def CapKind_name (self : CapKind) : String :=
-  (match self with | CapKind.Null => "Null" | CapKind.Frame => "Frame" | CapKind.Endpoint => "Endpoint" | CapKind.Task => "Task" | CapKind.Irq => "Irq" | CapKind.Console => "Console" | CapKind.Ramfs => "Ramfs" | CapKind.Power => "Power" | CapKind.Introspect => "Introspect" | CapKind.SchedContext => "SchedContext" | CapKind.SharedRing => "SharedRing")
+  (match self with | CapKind.Null => "Null" | CapKind.Frame => "Frame" | CapKind.Endpoint => "Endpoint" | CapKind.Task => "Task" | CapKind.Irq => "Irq" | CapKind.Console => "Console" | CapKind.Ramfs => "Ramfs" | CapKind.Power => "Power" | CapKind.Introspect => "Introspect" | CapKind.SchedContext => "SchedContext" | CapKind.SharedRing => "SharedRing" | CapKind.Mmio => "Mmio")
 
 def SyscallOp_tag (self : SyscallOp) : Int :=
-  (match self with | SyscallOp.Yield => 0 | SyscallOp.ConsoleWrite => 1 | SyscallOp.IpcSend => 2 | SyscallOp.IpcRecv => 3 | SyscallOp.IpcReply => 4 | SyscallOp.GetTaskId => 5 | SyscallOp.Exit => 6 | SyscallOp.ConsoleRead => 7 | SyscallOp.MemStats => 8 | SyscallOp.PsInfo => 9 | SyscallOp.CapInfo => 10 | SyscallOp.RamfsList => 11 | SyscallOp.RamfsRead => 12 | SyscallOp.Halt => 13 | SyscallOp.CapDerive => 14 | SyscallOp.CapRevoke => 15 | SyscallOp.SchedInfo => 16 | SyscallOp.RingStats => 17 | SyscallOp.RingSubmit => 18 | SyscallOp.RingComplete => 19)
+  (match self with | SyscallOp.Yield => 0 | SyscallOp.ConsoleWrite => 1 | SyscallOp.IpcSend => 2 | SyscallOp.IpcRecv => 3 | SyscallOp.IpcReply => 4 | SyscallOp.GetTaskId => 5 | SyscallOp.Exit => 6 | SyscallOp.ConsoleRead => 7 | SyscallOp.MemStats => 8 | SyscallOp.PsInfo => 9 | SyscallOp.CapInfo => 10 | SyscallOp.RamfsList => 11 | SyscallOp.RamfsRead => 12 | SyscallOp.Halt => 13 | SyscallOp.CapDerive => 14 | SyscallOp.CapRevoke => 15 | SyscallOp.SchedInfo => 16 | SyscallOp.RingStats => 17 | SyscallOp.RingSubmit => 18 | SyscallOp.RingComplete => 19 | SyscallOp.DriverMmioMap => 20 | SyscallOp.DriverMmioOp => 21 | SyscallOp.DriverIrqDelegate => 22 | SyscallOp.DriverIrqAck => 23 | SyscallOp.DriverRevoke => 24 | SyscallOp.RingDriverEnqueue => 25 | SyscallOp.RingDriverDequeue => 26 | SyscallOp.RingDriverPostCq => 27)
 
--- Taut Obligation: SyscallOp_tag::ensures_0 [ensures] sha256=def9c060130ea39a
-theorem taut_obl_SyscallOp_tag_ensures_0 (self : SyscallOp) : (let result := (SyscallOp_tag self); ((result ≥ 0) ∧ (result ≤ 19))) := by
+-- Taut Obligation: SyscallOp_tag::ensures_0 [ensures] sha256=1b00fe996ac3fb7e
+theorem taut_obl_SyscallOp_tag_ensures_0 (self : SyscallOp) : (let result := (SyscallOp_tag self); ((result ≥ 0) ∧ (result ≤ 27))) := by
   cases self <;> dsimp only [SyscallOp_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def SyscallOp_from_tag (v : Int) : (Option SyscallOp) :=
-  (match v with | 0 => (Option.some SyscallOp.Yield) | 1 => (Option.some SyscallOp.ConsoleWrite) | 2 => (Option.some SyscallOp.IpcSend) | 3 => (Option.some SyscallOp.IpcRecv) | 4 => (Option.some SyscallOp.IpcReply) | 5 => (Option.some SyscallOp.GetTaskId) | 6 => (Option.some SyscallOp.Exit) | 7 => (Option.some SyscallOp.ConsoleRead) | 8 => (Option.some SyscallOp.MemStats) | 9 => (Option.some SyscallOp.PsInfo) | 10 => (Option.some SyscallOp.CapInfo) | 11 => (Option.some SyscallOp.RamfsList) | 12 => (Option.some SyscallOp.RamfsRead) | 13 => (Option.some SyscallOp.Halt) | 14 => (Option.some SyscallOp.CapDerive) | 15 => (Option.some SyscallOp.CapRevoke) | 16 => (Option.some SyscallOp.SchedInfo) | 17 => (Option.some SyscallOp.RingStats) | 18 => (Option.some SyscallOp.RingSubmit) | 19 => (Option.some SyscallOp.RingComplete) | _ => Option.none)
+  (match v with | 0 => (Option.some SyscallOp.Yield) | 1 => (Option.some SyscallOp.ConsoleWrite) | 2 => (Option.some SyscallOp.IpcSend) | 3 => (Option.some SyscallOp.IpcRecv) | 4 => (Option.some SyscallOp.IpcReply) | 5 => (Option.some SyscallOp.GetTaskId) | 6 => (Option.some SyscallOp.Exit) | 7 => (Option.some SyscallOp.ConsoleRead) | 8 => (Option.some SyscallOp.MemStats) | 9 => (Option.some SyscallOp.PsInfo) | 10 => (Option.some SyscallOp.CapInfo) | 11 => (Option.some SyscallOp.RamfsList) | 12 => (Option.some SyscallOp.RamfsRead) | 13 => (Option.some SyscallOp.Halt) | 14 => (Option.some SyscallOp.CapDerive) | 15 => (Option.some SyscallOp.CapRevoke) | 16 => (Option.some SyscallOp.SchedInfo) | 17 => (Option.some SyscallOp.RingStats) | 18 => (Option.some SyscallOp.RingSubmit) | 19 => (Option.some SyscallOp.RingComplete) | 20 => (Option.some SyscallOp.DriverMmioMap) | 21 => (Option.some SyscallOp.DriverMmioOp) | 22 => (Option.some SyscallOp.DriverIrqDelegate) | 23 => (Option.some SyscallOp.DriverIrqAck) | 24 => (Option.some SyscallOp.DriverRevoke) | 25 => (Option.some SyscallOp.RingDriverEnqueue) | 26 => (Option.some SyscallOp.RingDriverDequeue) | 27 => (Option.some SyscallOp.RingDriverPostCq) | _ => Option.none)
 
 def SyscallOp_name (self : SyscallOp) : String :=
-  (match self with | SyscallOp.Yield => "Yield" | SyscallOp.ConsoleWrite => "ConsoleWrite" | SyscallOp.IpcSend => "IpcSend" | SyscallOp.IpcRecv => "IpcRecv" | SyscallOp.IpcReply => "IpcReply" | SyscallOp.GetTaskId => "GetTaskId" | SyscallOp.Exit => "Exit" | SyscallOp.ConsoleRead => "ConsoleRead" | SyscallOp.MemStats => "MemStats" | SyscallOp.PsInfo => "PsInfo" | SyscallOp.CapInfo => "CapInfo" | SyscallOp.RamfsList => "RamfsList" | SyscallOp.RamfsRead => "RamfsRead" | SyscallOp.Halt => "Halt" | SyscallOp.CapDerive => "CapDerive" | SyscallOp.CapRevoke => "CapRevoke" | SyscallOp.SchedInfo => "SchedInfo" | SyscallOp.RingStats => "RingStats" | SyscallOp.RingSubmit => "RingSubmit" | SyscallOp.RingComplete => "RingComplete")
+  (match self with | SyscallOp.Yield => "Yield" | SyscallOp.ConsoleWrite => "ConsoleWrite" | SyscallOp.IpcSend => "IpcSend" | SyscallOp.IpcRecv => "IpcRecv" | SyscallOp.IpcReply => "IpcReply" | SyscallOp.GetTaskId => "GetTaskId" | SyscallOp.Exit => "Exit" | SyscallOp.ConsoleRead => "ConsoleRead" | SyscallOp.MemStats => "MemStats" | SyscallOp.PsInfo => "PsInfo" | SyscallOp.CapInfo => "CapInfo" | SyscallOp.RamfsList => "RamfsList" | SyscallOp.RamfsRead => "RamfsRead" | SyscallOp.Halt => "Halt" | SyscallOp.CapDerive => "CapDerive" | SyscallOp.CapRevoke => "CapRevoke" | SyscallOp.SchedInfo => "SchedInfo" | SyscallOp.RingStats => "RingStats" | SyscallOp.RingSubmit => "RingSubmit" | SyscallOp.RingComplete => "RingComplete" | SyscallOp.DriverMmioMap => "DriverMmioMap" | SyscallOp.DriverMmioOp => "DriverMmioOp" | SyscallOp.DriverIrqDelegate => "DriverIrqDelegate" | SyscallOp.DriverIrqAck => "DriverIrqAck" | SyscallOp.DriverRevoke => "DriverRevoke" | SyscallOp.RingDriverEnqueue => "RingDriverEnqueue" | SyscallOp.RingDriverDequeue => "RingDriverDequeue" | SyscallOp.RingDriverPostCq => "RingDriverPostCq")
 
 def TaskState_tag (self : TaskState) : Int :=
   (match self with | TaskState.Free => 0 | TaskState.Ready => 1 | TaskState.Running => 2 | TaskState.BlockedSend => 3 | TaskState.BlockedRecv => 4 | TaskState.Dead => 5)
@@ -1367,17 +1492,17 @@ def EndpointState_name (self : EndpointState) : String :=
   (match self with | EndpointState.Idle => "Idle" | EndpointState.RecvWait => "RecvWait" | EndpointState.SendWait => "SendWait" | EndpointState.Buffered => "Buffered")
 
 def KernelErr_tag (self : KernelErr) : Int :=
-  (match self with | KernelErr.Ok => 0 | KernelErr.OutOfMemory => 1 | KernelErr.InvalidCap => 2 | KernelErr.PermDenied => 3 | KernelErr.InvalidSlot => 4 | KernelErr.DoubleFree => 5 | KernelErr.WxViolation => 6 | KernelErr.Unaligned => 7 | KernelErr.WouldBlock => 8 | KernelErr.InvalidTask => 9 | KernelErr.InvalidSyscall => 10 | KernelErr.BadUserPtr => 11 | KernelErr.InvalidPath => 12 | KernelErr.NotFound => 13 | KernelErr.LineTooLong => 14 | KernelErr.BudgetExhausted => 15 | KernelErr.RingFull => 16 | KernelErr.RingEmpty => 17 | KernelErr.RingEnqueuedCqFull => 18)
+  (match self with | KernelErr.Ok => 0 | KernelErr.OutOfMemory => 1 | KernelErr.InvalidCap => 2 | KernelErr.PermDenied => 3 | KernelErr.InvalidSlot => 4 | KernelErr.DoubleFree => 5 | KernelErr.WxViolation => 6 | KernelErr.Unaligned => 7 | KernelErr.WouldBlock => 8 | KernelErr.InvalidTask => 9 | KernelErr.InvalidSyscall => 10 | KernelErr.BadUserPtr => 11 | KernelErr.InvalidPath => 12 | KernelErr.NotFound => 13 | KernelErr.LineTooLong => 14 | KernelErr.BudgetExhausted => 15 | KernelErr.RingFull => 16 | KernelErr.RingEmpty => 17 | KernelErr.RingEnqueuedCqFull => 18 | KernelErr.MmioOverlap => 19 | KernelErr.IrqNotPending => 20 | KernelErr.LeaseRevoked => 21)
 
--- Taut Obligation: KernelErr_tag::ensures_0 [ensures] sha256=31f96d913c3a8bf1
-theorem taut_obl_KernelErr_tag_ensures_0 (self : KernelErr) : (let result := (KernelErr_tag self); ((result ≥ 0) ∧ (result ≤ 18))) := by
+-- Taut Obligation: KernelErr_tag::ensures_0 [ensures] sha256=2374992f1668fef3
+theorem taut_obl_KernelErr_tag_ensures_0 (self : KernelErr) : (let result := (KernelErr_tag self); ((result ≥ 0) ∧ (result ≤ 21))) := by
   cases self <;> dsimp only [KernelErr_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def KernelErr_from_tag (v : Int) : (Option KernelErr) :=
-  (match v with | 0 => (Option.some KernelErr.Ok) | 1 => (Option.some KernelErr.OutOfMemory) | 2 => (Option.some KernelErr.InvalidCap) | 3 => (Option.some KernelErr.PermDenied) | 4 => (Option.some KernelErr.InvalidSlot) | 5 => (Option.some KernelErr.DoubleFree) | 6 => (Option.some KernelErr.WxViolation) | 7 => (Option.some KernelErr.Unaligned) | 8 => (Option.some KernelErr.WouldBlock) | 9 => (Option.some KernelErr.InvalidTask) | 10 => (Option.some KernelErr.InvalidSyscall) | 11 => (Option.some KernelErr.BadUserPtr) | 12 => (Option.some KernelErr.InvalidPath) | 13 => (Option.some KernelErr.NotFound) | 14 => (Option.some KernelErr.LineTooLong) | 15 => (Option.some KernelErr.BudgetExhausted) | 16 => (Option.some KernelErr.RingFull) | 17 => (Option.some KernelErr.RingEmpty) | 18 => (Option.some KernelErr.RingEnqueuedCqFull) | _ => Option.none)
+  (match v with | 0 => (Option.some KernelErr.Ok) | 1 => (Option.some KernelErr.OutOfMemory) | 2 => (Option.some KernelErr.InvalidCap) | 3 => (Option.some KernelErr.PermDenied) | 4 => (Option.some KernelErr.InvalidSlot) | 5 => (Option.some KernelErr.DoubleFree) | 6 => (Option.some KernelErr.WxViolation) | 7 => (Option.some KernelErr.Unaligned) | 8 => (Option.some KernelErr.WouldBlock) | 9 => (Option.some KernelErr.InvalidTask) | 10 => (Option.some KernelErr.InvalidSyscall) | 11 => (Option.some KernelErr.BadUserPtr) | 12 => (Option.some KernelErr.InvalidPath) | 13 => (Option.some KernelErr.NotFound) | 14 => (Option.some KernelErr.LineTooLong) | 15 => (Option.some KernelErr.BudgetExhausted) | 16 => (Option.some KernelErr.RingFull) | 17 => (Option.some KernelErr.RingEmpty) | 18 => (Option.some KernelErr.RingEnqueuedCqFull) | 19 => (Option.some KernelErr.MmioOverlap) | 20 => (Option.some KernelErr.IrqNotPending) | 21 => (Option.some KernelErr.LeaseRevoked) | _ => Option.none)
 
 def KernelErr_name (self : KernelErr) : String :=
-  (match self with | KernelErr.Ok => "Ok" | KernelErr.OutOfMemory => "OutOfMemory" | KernelErr.InvalidCap => "InvalidCap" | KernelErr.PermDenied => "PermDenied" | KernelErr.InvalidSlot => "InvalidSlot" | KernelErr.DoubleFree => "DoubleFree" | KernelErr.WxViolation => "WxViolation" | KernelErr.Unaligned => "Unaligned" | KernelErr.WouldBlock => "WouldBlock" | KernelErr.InvalidTask => "InvalidTask" | KernelErr.InvalidSyscall => "InvalidSyscall" | KernelErr.BadUserPtr => "BadUserPtr" | KernelErr.InvalidPath => "InvalidPath" | KernelErr.NotFound => "NotFound" | KernelErr.LineTooLong => "LineTooLong" | KernelErr.BudgetExhausted => "BudgetExhausted" | KernelErr.RingFull => "RingFull" | KernelErr.RingEmpty => "RingEmpty" | KernelErr.RingEnqueuedCqFull => "RingEnqueuedCqFull")
+  (match self with | KernelErr.Ok => "Ok" | KernelErr.OutOfMemory => "OutOfMemory" | KernelErr.InvalidCap => "InvalidCap" | KernelErr.PermDenied => "PermDenied" | KernelErr.InvalidSlot => "InvalidSlot" | KernelErr.DoubleFree => "DoubleFree" | KernelErr.WxViolation => "WxViolation" | KernelErr.Unaligned => "Unaligned" | KernelErr.WouldBlock => "WouldBlock" | KernelErr.InvalidTask => "InvalidTask" | KernelErr.InvalidSyscall => "InvalidSyscall" | KernelErr.BadUserPtr => "BadUserPtr" | KernelErr.InvalidPath => "InvalidPath" | KernelErr.NotFound => "NotFound" | KernelErr.LineTooLong => "LineTooLong" | KernelErr.BudgetExhausted => "BudgetExhausted" | KernelErr.RingFull => "RingFull" | KernelErr.RingEmpty => "RingEmpty" | KernelErr.RingEnqueuedCqFull => "RingEnqueuedCqFull" | KernelErr.MmioOverlap => "MmioOverlap" | KernelErr.IrqNotPending => "IrqNotPending" | KernelErr.LeaseRevoked => "LeaseRevoked")
 
 def ArchTrapKind_tag (self : ArchTrapKind) : Int :=
   (match self with | ArchTrapKind.Syscall => 0 | ArchTrapKind.PageFault => 1 | ArchTrapKind.AccessFault => 2 | ArchTrapKind.IllegalInst => 3 | ArchTrapKind.Interrupt => 4 | ArchTrapKind.HardFault => 5 | ArchTrapKind.Other => 6)
@@ -1464,6 +1589,193 @@ def CSpace_from_arena (arena : Int) : Int :=
 
 def CSpace_arena (self : Int) : Int :=
   self
+
+def DriverLeaseId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: DriverLeaseId_index::ensures_0 [ensures] sha256=4966e6c808f7d387
+theorem taut_obl_DriverLeaseId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 8))) : (let result := (DriverLeaseId_index self); ((result ≥ 0) ∧ (result < 8))) := by
+  dsimp only [DriverLeaseId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def DriverLeaseId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: DriverLeaseId_to_opt::ret_refinement [ret_refinement] sha256=a783e94b30d12ced
+theorem taut_obl_DriverLeaseId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 8))) : (let result := (DriverLeaseId_to_opt self); ((result < 8) ∨ (result = 4294967295))) := by
+  dsimp only [DriverLeaseId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptDriverLeaseId_none  : Int :=
+  DRV_NO_LEASE_RAW
+
+-- Taut Obligation: OptDriverLeaseId_none::ret_refinement [ret_refinement] sha256=d2498af4c72de222
+theorem taut_obl_OptDriverLeaseId_none_ret_refinement  : (let result := OptDriverLeaseId_none; ((result < 8) ∨ (result = 4294967295))) := by
+  dsimp only [OptDriverLeaseId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [DRV_NO_LEASE_RAW] at * | intro _h | trivial)
+
+def OptDriverLeaseId_some (id : Int) : Int :=
+  id
+
+-- Taut Obligation: OptDriverLeaseId_some::ret_refinement [ret_refinement] sha256=0ce52bea23bde635
+theorem taut_obl_OptDriverLeaseId_some_ret_refinement (id : Int) (h_alias_id : (((0 ≤ id) ∧ (id ≤ 18446744073709551615)) ∧ (id < 8))) : (let result := (OptDriverLeaseId_some id); ((result < 8) ∨ (result = 4294967295))) := by
+  dsimp only [OptDriverLeaseId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptDriverLeaseId_is_none (self : Int) : Bool :=
+  (self == DRV_NO_LEASE_RAW)
+
+def OptDriverLeaseId_is_some (self : Int) : Bool :=
+  (decide (self < 8))
+
+def DriverCapRights_bit (self : DriverCapRights) : Int :=
+  (DriverCapRights_tag self)
+
+-- Taut Obligation: DriverCapRights_bit::ensures_0 [ensures] sha256=d54d18aec0ff350b
+theorem taut_obl_DriverCapRights_bit_ensures_0 (self : DriverCapRights) : (let result := (DriverCapRights_bit self); (result ≤ 32)) := by
+  cases self <;> dsimp only [DriverCapRights_bit, DriverCapRights_tag] <;> repeat (first | decide | omega | split)
+
+def drv_irq_state_from_raw (raw : Int) : IrqAckState :=
+  (if (raw = 1) then IrqAckState.Armed else (if (raw = 2) then IrqAckState.PendingAck else (if (raw = 3) then IrqAckState.Revoked else IrqAckState.Unbound)))
+
+def drv_irq_state_is_live (st : IrqAckState) : Bool :=
+  (match st with | IrqAckState.Unbound => false | IrqAckState.Armed => true | IrqAckState.PendingAck => true | IrqAckState.Revoked => false)
+
+def MmioCapRegion_end_addr (self : MmioCapRegion) : Int :=
+  (self.base + self.length)
+
+-- Taut Obligation: MmioCapRegion_end_addr::ensures_0 [ensures] sha256=9be493355885f3d0
+theorem taut_obl_MmioCapRegion_end_addr_ensures_0 (self : MmioCapRegion) : (let result := (MmioCapRegion_end_addr self); (result = (self.base + self.length))) := by
+  first | rfl | (dsimp only [MmioCapRegion_end_addr]; rfl)
+
+def driver_mmio_ranges_disjoint (a_base : Int) (a_len : Int) (b_base : Int) (b_len : Int) : Bool :=
+  (((((((decide (a_base ≤ DRV_MMIO_ADDR_MAX)) && (decide (a_len ≥ 4096))) && (decide (a_len ≤ DRV_MMIO_MAX_LEN))) && (decide (b_base ≤ DRV_MMIO_ADDR_MAX))) && (decide (b_len ≥ 4096))) && (decide (b_len ≤ DRV_MMIO_MAX_LEN))) && ((decide ((a_base + a_len) ≤ b_base)) || (decide ((b_base + b_len) ≤ a_base))))
+
+-- Taut Obligation: driver_mmio_ranges_disjoint::ensures_0 [ensures] sha256=1faabb0906978259
+theorem taut_obl_driver_mmio_ranges_disjoint_ensures_0 (a_base : Int) (a_len : Int) (b_base : Int) (b_len : Int) : (let result := (driver_mmio_ranges_disjoint a_base a_len b_base b_len); (result = (((((((decide (a_base ≤ DRV_MMIO_ADDR_MAX)) && (decide (a_len ≥ 4096))) && (decide (a_len ≤ DRV_MMIO_MAX_LEN))) && (decide (b_base ≤ DRV_MMIO_ADDR_MAX))) && (decide (b_len ≥ 4096))) && (decide (b_len ≤ DRV_MMIO_MAX_LEN))) && ((decide ((a_base + a_len) ≤ b_base)) || (decide ((b_base + b_len) ≤ a_base)))))) := by
+  first | rfl | (dsimp only [driver_mmio_ranges_disjoint]; rfl)
+
+def MmioCapRegion_disjoint_from (self : MmioCapRegion) (other : MmioCapRegion) : Bool :=
+  (driver_mmio_ranges_disjoint self.base self.length other.base other.length)
+
+def IrqCap_is_pending (self : IrqCap) : Bool :=
+  (self.ack_state == IrqAckState.PendingAck)
+
+def driver_irq_delegate_allowed (parent_state : IrqAckState) (parent_owner : Int) (caller_tid : Int) (parent_rights : Int) (child_rights : Int) : Bool :=
+  (let live := (match parent_state with | IrqAckState.Unbound => false | IrqAckState.Armed => true | IrqAckState.PendingAck => true | IrqAckState.Revoked => false); (((((live && (cap_owner_matches parent_owner caller_tid)) && (cap_has_rights parent_rights 16)) && (cap_has_rights child_rights 4)) && ((tautBand child_rights (-parent_rights - 1)) == 0)) && ((tautBand child_rights (-63 - 1)) == 0)))
+
+-- Taut Obligation: driver_irq_delegate_allowed::ensures_0 [ensures] sha256=dd5722456a5cc9fe
+def taut_obl_prop_driver_irq_delegate_allowed_ensures_0 : Prop :=
+  ∀ (parent_state : IrqAckState) (parent_owner : Int) (caller_tid : Int) (parent_rights : Int) (child_rights : Int), (let result := (driver_irq_delegate_allowed parent_state parent_owner caller_tid parent_rights child_rights); ((¬ result) ∨ (((((((parent_state = IrqAckState.Armed) ∨ (parent_state = IrqAckState.PendingAck)) ∧ (cap_owner_matches parent_owner caller_tid)) ∧ (cap_has_rights parent_rights 16)) ∧ (cap_has_rights child_rights 4)) ∧ ((tautBand child_rights (-parent_rights - 1)) = 0)) ∧ ((tautBand child_rights (-63 - 1)) = 0))))
+
+def IrqCap_can_delegate (self : IrqCap) (caller_tid : Int) (child_rights : Int) : Bool :=
+  (driver_irq_delegate_allowed self.ack_state self.owner caller_tid self.rights child_rights)
+
+def driver_mmio_range_valid (base : Int) (byte_len : Int) (ram_base : Int) (ram_end : Int) : Bool :=
+  (if (((((((base < 4096) ∨ (base > DRV_MMIO_ADDR_MAX)) ∨ ((tautBand base 4095) ≠ 0)) ∨ (byte_len < 4096)) ∨ (byte_len > DRV_MMIO_MAX_LEN)) ∨ ((tautBand byte_len 4095) ≠ 0)) ∨ (ram_base > ram_end)) then false else (let «end» := (base + byte_len); ((decide («end» ≤ ram_base)) || (decide (ram_end ≤ base)))))
+
+-- Taut Obligation: driver_mmio_range_valid::ensures_0 [ensures] sha256=a0abca9a89685c3e
+def taut_obl_prop_driver_mmio_range_valid_ensures_0 : Prop :=
+  ∀ (base : Int) (byte_len : Int) (ram_base : Int) (ram_end : Int), (let result := (driver_mmio_range_valid base byte_len ram_base ram_end); ((¬ result) ∨ ((((((((base ≥ 4096) ∧ (base ≤ DRV_MMIO_ADDR_MAX)) ∧ ((tautBand base 4095) = 0)) ∧ (byte_len ≥ 4096)) ∧ (byte_len ≤ DRV_MMIO_MAX_LEN)) ∧ ((tautBand byte_len 4095) = 0)) ∧ (ram_base ≤ ram_end)) ∧ (((base + byte_len) ≤ ram_base) ∨ (ram_end ≤ base)))))
+
+def driver_mmio_access_allowed (active : Bool) (owner_tid : Int) (caller_tid : Int) (rights : Int) (is_write : Bool) (byte_len : Int) (offset : Int) (width : Int) : Bool :=
+  (let needed := (if is_write then 2 else 1); (if (((((((¬ active) ∨ (¬ (cap_owner_matches owner_tid caller_tid))) ∨ (¬ (cap_has_rights rights needed))) ∨ (¬ ((width = 4) ∨ (width = 8)))) ∨ (byte_len < 4096)) ∨ (byte_len > DRV_MMIO_MAX_LEN)) ∨ (offset > byte_len)) then false else ((decide (width ≤ (byte_len - offset))) && ((tautBand offset (width - 1)) == 0))))
+
+-- Taut Obligation: driver_mmio_access_allowed::ensures_0 [ensures] sha256=f7a9b48364bbb104
+def taut_obl_prop_driver_mmio_access_allowed_ensures_0 : Prop :=
+  ∀ (active : Bool) (owner_tid : Int) (caller_tid : Int) (rights : Int) (is_write : Bool) (byte_len : Int) (offset : Int) (width : Int), (let result := (driver_mmio_access_allowed active owner_tid caller_tid rights is_write byte_len offset width); ((¬ result) ∨ (((((((active ∧ (cap_owner_matches owner_tid caller_tid)) ∧ ((width = 4) ∨ (width = 8))) ∧ (byte_len ≥ 4096)) ∧ (byte_len ≤ DRV_MMIO_MAX_LEN)) ∧ (offset ≤ byte_len)) ∧ (width ≤ (byte_len - offset))) ∧ ((tautBand offset (width - 1)) = 0))))
+
+def driver_rights_attenuate (parent : Int) (requested : Int) : Int :=
+  (tautBand (tautBand parent requested) 63)
+
+-- Taut Obligation: driver_rights_attenuate::ensures_0 [ensures] sha256=62b1bcce4a368ad9
+def taut_obl_prop_driver_rights_attenuate_ensures_0 : Prop :=
+  ∀ (parent : Int) (requested : Int), (let result := (driver_rights_attenuate parent requested); ((tautBand result (-parent - 1)) = 0))
+
+-- Taut Obligation: driver_rights_attenuate::ensures_1 [ensures] sha256=37cc0f0c5a7d7aa6
+def taut_obl_prop_driver_rights_attenuate_ensures_1 : Prop :=
+  ∀ (parent : Int) (requested : Int), (let result := (driver_rights_attenuate parent requested); ((tautBand result (-63 - 1)) = 0))
+
+def driver_irq_step (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool) : IrqLineAction :=
+  (match state with | IrqAckState.Unbound => IrqLineAction.Reject | IrqAckState.Revoked => IrqLineAction.Reject | IrqAckState.Armed => (if event_is_raise then IrqLineAction.MaskAndNotify else IrqLineAction.Reject) | IrqAckState.PendingAck => (if event_is_raise then IrqLineAction.StormBlocked else (if has_ack_right then IrqLineAction.AckAndUnmask else IrqLineAction.Reject)))
+
+-- Taut Obligation: driver_irq_step::ensures_0 [ensures] sha256=c93e9190454f3b14
+def taut_obl_prop_driver_irq_step_ensures_0 : Prop :=
+  ∀ (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool), (let result := (driver_irq_step state event_is_raise has_ack_right); (((state = IrqAckState.Unbound) ∨ (state = IrqAckState.Revoked)) → (result = IrqLineAction.Reject)))
+
+-- Taut Obligation: driver_irq_step::ensures_1 [ensures] sha256=c7b049fddcdc20f0
+def taut_obl_prop_driver_irq_step_ensures_1 : Prop :=
+  ∀ (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool), (let result := (driver_irq_step state event_is_raise has_ack_right); (((state = IrqAckState.Armed) ∧ event_is_raise) → (result = IrqLineAction.MaskAndNotify)))
+
+-- Taut Obligation: driver_irq_step::ensures_2 [ensures] sha256=e90944e86e245aef
+def taut_obl_prop_driver_irq_step_ensures_2 : Prop :=
+  ∀ (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool), (let result := (driver_irq_step state event_is_raise has_ack_right); (((state = IrqAckState.Armed) ∧ (¬ event_is_raise)) → (result = IrqLineAction.Reject)))
+
+-- Taut Obligation: driver_irq_step::ensures_3 [ensures] sha256=fd03ef959429cd65
+def taut_obl_prop_driver_irq_step_ensures_3 : Prop :=
+  ∀ (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool), (let result := (driver_irq_step state event_is_raise has_ack_right); (((state = IrqAckState.PendingAck) ∧ event_is_raise) → (result = IrqLineAction.StormBlocked)))
+
+-- Taut Obligation: driver_irq_step::ensures_4 [ensures] sha256=7bf4898e687ab053
+def taut_obl_prop_driver_irq_step_ensures_4 : Prop :=
+  ∀ (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool), (let result := (driver_irq_step state event_is_raise has_ack_right); ((((state = IrqAckState.PendingAck) ∧ (¬ event_is_raise)) ∧ has_ack_right) → (result = IrqLineAction.AckAndUnmask)))
+
+-- Taut Obligation: driver_irq_step::ensures_5 [ensures] sha256=bda7f0b00f98e65a
+def taut_obl_prop_driver_irq_step_ensures_5 : Prop :=
+  ∀ (state : IrqAckState) (event_is_raise : Bool) (has_ack_right : Bool), (let result := (driver_irq_step state event_is_raise has_ack_right); ((((state = IrqAckState.PendingAck) ∧ (¬ event_is_raise)) ∧ (¬ has_ack_right)) → (result = IrqLineAction.Reject)))
+
+def driver_irq_next_state (state : IrqAckState) (action : IrqLineAction) : IrqAckState :=
+  (match action with | IrqLineAction.MaskAndNotify => IrqAckState.PendingAck | IrqLineAction.AckAndUnmask => IrqAckState.Armed | IrqLineAction.StormBlocked => state | IrqLineAction.Reject => state)
+
+-- Taut Obligation: driver_irq_next_state::ensures_0 [ensures] sha256=dd4881bde4d65673
+def taut_obl_prop_driver_irq_next_state_ensures_0 : Prop :=
+  ∀ (state : IrqAckState) (action : IrqLineAction), (let result := (driver_irq_next_state state action); ((action = IrqLineAction.MaskAndNotify) → (result = IrqAckState.PendingAck)))
+
+-- Taut Obligation: driver_irq_next_state::ensures_1 [ensures] sha256=2cb5ccd93d8d5496
+def taut_obl_prop_driver_irq_next_state_ensures_1 : Prop :=
+  ∀ (state : IrqAckState) (action : IrqLineAction), (let result := (driver_irq_next_state state action); ((action = IrqLineAction.AckAndUnmask) → (result = IrqAckState.Armed)))
+
+-- Taut Obligation: driver_irq_next_state::ensures_2 [ensures] sha256=62679a074cb84bdc
+def taut_obl_prop_driver_irq_next_state_ensures_2 : Prop :=
+  ∀ (state : IrqAckState) (action : IrqLineAction), (let result := (driver_irq_next_state state action); (((action = IrqLineAction.Reject) ∨ (action = IrqLineAction.StormBlocked)) → (result = state)))
+
+def driver_ring_xform (req_word : Int) (dev_ctrl : Int) : Int :=
+  (tautBxor (tautBxor req_word 42405) (tautBand dev_ctrl 255))
+
+-- Taut Obligation: driver_ring_xform::ensures_0 [ensures] sha256=c3c32460710ab444
+theorem taut_obl_driver_ring_xform_ensures_0 (req_word : Int) (dev_ctrl : Int) : (let result := (driver_ring_xform req_word dev_ctrl); (result = (tautBxor (tautBxor req_word 42405) (tautBand dev_ctrl 255)))) := by
+  first | rfl | (dsimp only [driver_ring_xform]; rfl)
+
+def drv_mmio_word (slot : Int) (field : Int) : Int :=
+  ((DRV_MMIO_TABLE_OFF + (slot * DRV_MMIO_STRIDE)) + field)
+
+-- Taut Obligation: drv_mmio_word::ensures_0 [ensures] sha256=f5b0b82e6b6bf212
+theorem taut_obl_drv_mmio_word_ensures_0 (slot : Int) (field : Int) (h_req_0 : ((((slot ≥ 0) ∧ (slot < 8)) ∧ (field ≥ 0)) ∧ (field < 6))) : (let result := (drv_mmio_word slot field); ((result ≥ 704) ∧ (result < 752))) := by
+  dsimp only [drv_mmio_word, DRV_MMIO_STRIDE, DRV_MMIO_TABLE_OFF] at *
+  repeat (first | omega | (have _hmul : 0 ≤ slot * DRV_MMIO_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+def drv_irq_word (slot : Int) (field : Int) : Int :=
+  ((DRV_IRQ_TABLE_OFF + (slot * DRV_IRQ_STRIDE)) + field)
+
+-- Taut Obligation: drv_irq_word::ensures_0 [ensures] sha256=2cce7644dfe5f049
+theorem taut_obl_drv_irq_word_ensures_0 (slot : Int) (field : Int) (h_req_0 : ((((slot ≥ 0) ∧ (slot < 8)) ∧ (field ≥ 0)) ∧ (field < 6))) : (let result := (drv_irq_word slot field); ((result ≥ 752) ∧ (result < 800))) := by
+  dsimp only [drv_irq_word, DRV_IRQ_STRIDE, DRV_IRQ_TABLE_OFF] at *
+  repeat (first | omega | (have _hmul : 0 ≤ slot * DRV_IRQ_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+def drv_dev_word (reg_idx : Int) : Int :=
+  (DRV_DEV_STATE_OFF + reg_idx)
+
+-- Taut Obligation: drv_dev_word::ensures_0 [ensures] sha256=b37992985365f8da
+theorem taut_obl_drv_dev_word_ensures_0 (reg_idx : Int) (h_req_0 : ((reg_idx ≥ 0) ∧ (reg_idx < 16))) : (let result := (drv_dev_word reg_idx); ((result ≥ 800) ∧ (result < 816))) := by
+  dsimp only [drv_dev_word] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [DRV_DEV_STATE_OFF] at * | intro _h | trivial)
+
+def DriverCapTable_from_arena (arena : Int) : Int :=
+  arena
+
+def DriverCapTable_arena (self : Int) : Int :=
+  self
+
+-- Single-inout Lean 4 projection refused fail-closed for `DriverCapTable_irq_raise`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
 def ramfs_path_len_ok (path_len : Int) : Bool :=
   ((decide (path_len ≥ 2)) && (decide (path_len ≤ 64)))
@@ -2985,6 +3297,18 @@ def keel_mcu32_magic_value  : Int :=
 
 def keel_mcu32_magic  : Int :=
   keel_mcu32_magic_value
+
+def DriverLeaseId_try_from (v : Int) : (Option Int) :=
+  (if (v < 8) then (Option.some v) else Option.none)
+
+def OptDriverLeaseId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 8) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
+
+def MmioPageBase_try_from (v : Int) : (Option Int) :=
+  (if (((v ≥ 4096) ∧ (v ≤ 281474976645120)) ∧ ((tautBand v 4095) = 0)) then (Option.some v) else Option.none)
+
+def MmioRegionLen_try_from (v : Int) : (Option Int) :=
+  (if (((v ≥ 4096) ∧ (v ≤ 16777216)) ∧ ((tautBand v 4095) = 0)) then (Option.some v) else Option.none)
 
 def RomAssetId_try_from (v : Int) : (Option Int) :=
   (if (v < 4) then (Option.some v) else Option.none)

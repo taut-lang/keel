@@ -23,12 +23,17 @@ pub fn main() Int {
         }
     }
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
-    let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
     let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
     let profile = parsed.get_opt_or("profile", default_profile)
     let default_opt = env.Env.get("KEEL_OPT").unwrap_or(if profile == "mcu32" { "Oz" } else { "O2" })
     let arch = parsed.get_opt_or("arch", default_arch)
-    let backend = parsed.get_opt_or("backend", default_backend)
+    let backend = match parsed.get_opt("backend") {
+        Some(b) => b
+        None => match env.Env.get("KEEL_BACKEND") {
+            Some(b) => b
+            None => if profile == "mcu32" { "llvm" } else { "kova" }
+        }
+    }
     let opt = parsed.get_opt_or("opt", default_opt)
     let obj_only = parsed.has_flag("obj-only") || env.Env.get("KEEL_OBJ_ONLY").unwrap_or("0") == "1"
     let validate_lowering = parsed.has_flag("validate-lowering")
@@ -43,6 +48,10 @@ pub fn main() Int {
     }
 
     if profile == "mcu32" {
+        if backend != "llvm" && backend != "kova" {
+            io.eprintln(f"ERROR: invalid --backend `{backend}` for --profile mcu32 (expected llvm|kova)")
+            return 1
+        }
         var mcu_arches List[Text] = []
         if arch == "all" {
             mcu_arches.push("riscv32")
@@ -57,7 +66,7 @@ pub fn main() Int {
         }
         var mi = 0
         while mi < len(mcu_arches) {
-            match build_arch_mcu32(mcu_arches[mi], opt, obj_only) {
+            match build_arch_mcu32(mcu_arches[mi], backend, opt, obj_only) {
                 Ok(_) => {}
                 Err(msg) => {
                     io.eprintln(f"ERROR: {msg}")

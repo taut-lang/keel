@@ -15,7 +15,7 @@ import std.time
 import tools.common
 
 pure fn qemu_shell_script() Text {
-    "help\nuname\necho Keel M2 Verified Shell\nps\nmem\ncaps\nls\ncat /etc/motd\ncat /proc/proofs\ncat /etc/../kernel\nipc\nsched\nring\naudit\nhalt\n"
+    "help\nuname\necho Keel M2 Verified Shell\nps\nmem\ncaps\nls\ncat /etc/motd\ncat /proc/proofs\ncat /etc/../kernel\nipc\nsched\nring\ndriver\naudit\nhalt\n"
 }
 
 pure fn bare_required_markers(arch Text) List[Text] {
@@ -55,6 +55,7 @@ pure fn required_markers(arch Text) List[Text] {
         "[KEEL] PASS zero_heap",
         "[KEEL] PASS sched_ctx",
         "[KEEL] PASS shared_ring",
+        "[KEEL] PASS driver_cap",
         "[KEEL] PASS m1_mmu_live",
         "[KEEL] PASS hal_callee_saved_abi (AAPCS64 d8-d15 / RV64 s2-s11 preserved across EL0/U-mode)",
         "[KEEL] PASS sys_exit_no_halt (tid=3 Dead via SYS_EXIT, machine UP)",
@@ -71,6 +72,9 @@ pure fn required_markers(arch Text) List[Text] {
         "cap=27 kind=Introspect rights=0x01",
         "cap=28 kind=SchedContext rights=0x09",
         "cap=29 kind=SharedRing rights=0x03",
+        "cap=30 kind=Mmio rights=0x0b",
+        "cap=31 kind=Irq rights=0x28",
+        "cap=32 kind=Mmio rights=0x01",
         "/etc/motd",
         "/proc/proofs",
         "/proc/cve_shield",
@@ -82,18 +86,21 @@ pure fn required_markers(arch Text) List[Text] {
         "sched ctx=2 ipc-echo budget=50 period=1000 consumed=0 refills=0",
         "sched ctx=3 exit-probe budget=25 period=1000 consumed=0 refills=0",
         "[RING] PASS zero-copy SQ->CQ roundtrip tag=0x4b33 res=0x486e sq=1/1 cq=1/1",
-        "[AUDIT] 1/8 PASS cap_escalation -> PermDenied",
-        "[AUDIT] 2/8 PASS kernel_ptr_forgery -> BadUserPtr",
-        "[AUDIT] 3/8 PASS path_traversal -> InvalidPath",
-        "[AUDIT] 4/8 PASS oob_buffer_slice -> BadUserPtr",
-        "[AUDIT] 5/8 PASS unauth_halt -> PermDenied",
-        "[AUDIT] 6/8 PASS unauth_introspect -> PermDenied",
-        "[AUDIT] 7/8 PASS cross_task_cspace -> PermDenied",
-        "[AUDIT] 8/8 PASS sys_exit_no_halt -> TaskDeadOnly",
-        "[AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants",
+        "[DRV] PASS tier3_driver_iso mmio=0x10002000 irq_seq=1 ring_tag=0xd001 res=0xb6b0 revoke=OK",
+        "[AUDIT] 1/10 PASS cap_escalation -> PermDenied",
+        "[AUDIT] 2/10 PASS kernel_ptr_forgery -> BadUserPtr",
+        "[AUDIT] 3/10 PASS path_traversal -> InvalidPath",
+        "[AUDIT] 4/10 PASS oob_buffer_slice -> BadUserPtr",
+        "[AUDIT] 5/10 PASS unauth_halt -> PermDenied",
+        "[AUDIT] 6/10 PASS unauth_introspect -> PermDenied",
+        "[AUDIT] 7/10 PASS cross_task_cspace -> PermDenied",
+        "[AUDIT] 8/10 PASS sys_exit_no_halt -> TaskDeadOnly",
+        "[AUDIT] 9/10 PASS driver_mmio_overlap_and_ro -> MmioOverlap/PermDenied",
+        "[AUDIT] 10/10 PASS driver_revoked_and_cross_owner -> LeaseRevoked/PermDenied",
+        "[AUDIT] 10/10 hostile probes blocked by formally verified kernel invariants",
         "[KSH] halting cleanly via CAP_POWER (SYS_HALT)",
         "[KEEL] PASS m2_umode_shell",
-        "[KEEL] ALL_PASS tests=11/11",
+        "[KEEL] ALL_PASS tests=12/12",
     ]
     if arch == "riscv64" {
         m.push("Keel OS M2 (riscv64 Sv39 U-mode)")
@@ -314,10 +321,18 @@ fn run_boot_qemu_self_test() Result[Int, Text] {
     Ok(0)
 }
 
-fn boot_arch_mcu32(arch Text, timeout_s Int, force_build Bool) Result[Int, Text] {
+fn boot_arch_mcu32(arch Text, backend Text, timeout_s Int, force_build Bool) Result[Int, Text] {
+    if backend == "kova" {
+        return Err(
+            f"FAIL-CLOSED: `--profile mcu32 --arch {arch} --backend kova` blocked by verified upstream Stage-0 `taut 0.6.1` + `kova 1.3.4` 32-bit freestanding/`.rodata`/`kova as` gaps (zero fake fallback to LLVM; see `docs/OS_TIERS.md` §3.1)"
+        )
+    }
+    if backend != "llvm" {
+        return Err(f"FAIL-CLOSED: unsupported backend `{backend}` for keel-mcu32 (expected llvm|kova)")
+    }
     let cwd = env.Env.cwd()
     let elf_path = f"{cwd}/build/keel-mcu32-{arch}.elf"
-    discard ensure_kernel_image(cwd, arch, "llvm", "mcu32", elf_path, force_build)?
+    discard ensure_kernel_image(cwd, arch, backend, "mcu32", elf_path, force_build)?
     let base_cmd = qemu_cmdline(arch, elf_path)?
 
     let cmd = f"sh -c \"{base_cmd} </dev/null 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
@@ -379,7 +394,7 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
         return Err(f"QEMU {arch} ({backend}) exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
     }
 
-    let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL", "cap=40"]
+    let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL", "[DRV] FAIL", "cap=40"]
     var fi = 0
     while fi < len(forbidden) {
         if res.output.contains(forbidden[fi]) {
@@ -397,7 +412,7 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
         mi = mi + 1
     }
 
-    io.println(f"[qemu] PASS {arch} ({backend}): full M2 kernel + interactive U-mode/EL0 shell + 8/8 audit passed in {elapsed_ms} ms!")
+    io.println(f"[qemu] PASS {arch} ({backend}): full M5 kernel + interactive U-mode/EL0 shell + Tier-3 driver isolation + 10/10 audit passed in {elapsed_ms} ms!")
     Ok(0)
 }
 
@@ -414,11 +429,16 @@ pub fn main() Int {
         }
     }
     let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
-    let default_backend = env.Env.get("KEEL_BACKEND").unwrap_or("kova")
     let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
     let arch = parsed.get_opt_or("arch", default_arch)
-    let backend = parsed.get_opt_or("backend", default_backend)
     let profile = parsed.get_opt_or("profile", default_profile)
+    let backend = match parsed.get_opt("backend") {
+        Some(b) => b
+        None => match env.Env.get("KEEL_BACKEND") {
+            Some(b) => b
+            None => if profile == "mcu32" { "llvm" } else { "kova" }
+        }
+    }
     let interactive = parsed.has_flag("interactive") || env.Env.get("KEEL_INTERACTIVE").unwrap_or("0") == "1"
     let force_build = parsed.has_flag("build") || env.Env.get("KEEL_BUILD").unwrap_or("0") == "1"
     let default_timeout = match env.Env.get("KEEL_TIMEOUT") {
@@ -457,7 +477,7 @@ pub fn main() Int {
         }
         var mi = 0
         while mi < len(mcu_arches) {
-            match boot_arch_mcu32(mcu_arches[mi], timeout_s, force_build) {
+            match boot_arch_mcu32(mcu_arches[mi], backend, timeout_s, force_build) {
                 Ok(_) => {}
                 Err(msg) => {
                     io.eprintln(f"ERROR: {msg}")

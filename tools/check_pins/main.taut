@@ -363,6 +363,8 @@ pure fn expected_safety_models() List[Text] {
         "keel_romfs_xip_safe",
         "keel_romfs_readonly_safe",
         "keel_arch_csr_mpu_safe",
+        "keel_driver_mmio_revoke_safe",
+        "keel_driver_irq_ack_storm_safe",
     ]
 }
 
@@ -387,6 +389,8 @@ pure fn expected_fault_models() List[Text] {
         "keel_romfs_xip_fault_oob",
         "keel_romfs_readonly_fault_sram_write",
         "keel_arch_csr_mpu_fault_escalate",
+        "keel_driver_mmio_fault_skip_revoke",
+        "keel_driver_irq_fault_unmask_before_ack",
     ]
 }
 
@@ -408,7 +412,7 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
 
 impl ModelCheckInventory {
     pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text] {
-        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut"] {
+        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut"] {
             let req_path = f"{verify_dir}/{rf}"
             if !fs.is_file(req_path) {
                 return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
@@ -486,7 +490,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
     let exp_fault = expected_fault_models()
     let exp_total = len(exp_safety) + len(exp_fault)
     let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
-    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut"] {
+    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut"] {
         let out = common.run_spawn_checked(taut, ["modelcheck", f"{cwd}/{rel}"], f"taut modelcheck {rel}", false)?
         if !out.contains(expected_pass_line) {
             return Err(f"FAIL-CLOSED: `{rel}` did not report `{expected_pass_line}`")
@@ -520,15 +524,53 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
     }
     io.println(
-        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5}}.taut)"
     )
     Ok(exp_total)
+}
+
+// M5 negative-control suite: proves `@linear IrqAckObligation` cannot be silently dropped (`E0821`),
+// externally forged (`E0235`), or illegally released via `release_unfired` while live (`E0440`/`V1003`)!
+fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+    let tmp = f"{cwd}/build/irq_ack_negctrl_tmp"
+    discard prepare_core_sandbox(cwd, tmp)?
+
+    let drop_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop_irq(drv core.DriverCapTable) UInt64 {\n    var seq UInt64 = 0u64\n    let ob = drv.irq_raise(core.DriverLeaseId.from(0u64), seq)\n    seq\n}\n"
+    let forge_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_forge_irq(drv core.DriverCapTable) core.KernelErr {\n    let fake = core.IrqAckObligation { lease_id = core.DriverLeaseId.from(0u64), irq_num = core.IrqNum.from(10u32), seq = 1u64, pending = true }\n    drv.irq_ack_with_obligation(core.DriverLeaseId.from(0u64), 1, fake)\n}\n"
+    let live_release_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_live_release_irq(drv core.DriverCapTable) UInt64 {\n    var seq UInt64 = 0u64\n    let ob = drv.irq_raise(core.DriverLeaseId.from(0u64), seq)\n    if seq > 0u64 {\n        ob.release_unfired()\n    } else {\n        ob.release_unfired()\n    }\n    seq\n}\n"
+
+    let cases = [
+        ("neg_drop_irq.taut", drop_src, "E0821", "E0821", "drop unacked IrqAckObligation -> E0821"),
+        ("neg_forge_irq.taut", forge_src, "E0235", "E0235", "forge IrqAckObligation externally -> E0235"),
+        ("neg_live_rel_irq.taut", live_release_src, "E0440", "V1003", "release_unfired on live IrqAckObligation -> E0440/V1003"),
+    ]
+    for _, tc in cases {
+        let file_path = f"{tmp}/{tc.0}"
+        discard write_text(file_path, tc.1)?
+        let proc = process.Process.spawn_capture(taut, ["check", file_path])
+        let combined = f"{proc.stdout}\n{proc.stderr}"
+        if proc.is_ok() {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: IrqAckObligation negative-control `{tc.4}` unexpectedly PASSED `taut check`!")
+        }
+        if combined.contains("parse error") || combined.contains("syntax error") {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: IrqAckObligation negative-control `{tc.4}` failed with parse error:\n{combined}")
+        }
+        if !combined.contains(tc.2) && !combined.contains(tc.3) {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: IrqAckObligation negative-control `{tc.4}` did not report `{tc.2}`/`{tc.3}`:\n{combined}")
+        }
+    }
+    discard fs.remove_dir_all(tmp)
+    io.println("[pins]  negative-control PASS: 3/3 @linear IrqAckObligation checks (drop E0821, external forge E0235, live release_unfired E0440/V1003) rejected fail-closed!")
+    Ok(0)
 }
 
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = parsed.get_int_opt("min-pins", 115).unwrap_or(115)
+    let min_pins = parsed.get_int_opt("min-pins", 123).unwrap_or(123)
 
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
@@ -594,6 +636,7 @@ fn run_main() Result[Int, Text] {
         discard run_self_test(taut, cwd)?
         discard run_unique_result_negative_controls(taut, cwd)?
         discard run_ring_claim_ticket_negative_controls(taut, cwd)?
+        discard run_irq_ack_obligation_negative_controls(taut, cwd)?
     }
     Ok(0)
 }
