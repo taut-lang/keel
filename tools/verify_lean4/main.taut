@@ -19,18 +19,18 @@ import taut_kit.verifykit as vk
 import tools.common
 
 // Independent expected obligation & theorem inventory floors across all 4 Keel entries.
-const KERNEL_MIN_OBLS Int = 283
-const KERNEL_MIN_RV64_AUTO Int = 139
-const KERNEL_MIN_A64_AUTO Int = 139
-const MCU32_MIN_OBLS Int = 248
-const MCU32_MIN_AUTO Int = 123
-const BARE_MIN_OBLS Int = 136
-const BARE_MIN_AUTO Int = 103
+const KERNEL_MIN_OBLS Int = 371
+const KERNEL_MIN_RV64_AUTO Int = 189
+const KERNEL_MIN_A64_AUTO Int = 189
+const MCU32_MIN_OBLS Int = 336
+const MCU32_MIN_AUTO Int = 173
+const BARE_MIN_OBLS Int = 224
+const BARE_MIN_AUTO Int = 153
 const KSH_MIN_OBLS Int = 5
 const KSH_MIN_AUTO Int = 5
-const METATHEORY_MIN_THMS Int = 385
-const MULTI_ENTRY_MIN_THMS Int = 160
-const TOTAL_AUDITED_MIN_THMS Int = 917
+const METATHEORY_MIN_THMS Int = 448
+const MULTI_ENTRY_MIN_THMS Int = 236
+const TOTAL_AUDITED_MIN_THMS Int = 1206
 
 record ManifestObl {
     obligation_id Text

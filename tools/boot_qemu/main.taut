@@ -56,6 +56,7 @@ pure fn required_markers(arch Text) List[Text] {
         "[KEEL] PASS sched_ctx",
         "[KEEL] PASS shared_ring",
         "[KEEL] PASS driver_cap",
+        "[KEEL] PASS smp_cdt",
         "[KEEL] PASS m1_mmu_live",
         "[KEEL] PASS hal_callee_saved_abi (AAPCS64 d8-d15 / RV64 s2-s11 preserved across EL0/U-mode)",
         "[KEEL] PASS sys_exit_no_halt (tid=3 Dead via SYS_EXIT, machine UP)",
@@ -100,7 +101,7 @@ pure fn required_markers(arch Text) List[Text] {
         "[AUDIT] 10/10 hostile probes blocked by formally verified kernel invariants",
         "[KSH] halting cleanly via CAP_POWER (SYS_HALT)",
         "[KEEL] PASS m2_umode_shell",
-        "[KEEL] ALL_PASS tests=12/12",
+        "[KEEL] ALL_PASS tests=13/13",
     ]
     if arch == "riscv64" {
         m.push("Keel OS M2 (riscv64 Sv39 U-mode)")

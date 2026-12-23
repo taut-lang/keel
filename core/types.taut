@@ -343,7 +343,10 @@ pub const RING_MASK UInt64 = 15u64
 //   [704..752)  M5 Tier-3 Driver MMIO Capability Lease table: 8 leases x 6 words
 //   [752..800)  M5 Tier-3 Driver IRQ Delegation & Ack table:  8 leases x 6 words
 //   [800..816)  M5 Tier-3 Isolated Virtual Device MMIO backing registers (16 words)
-//   [816..1024) Reserved for future Tier-3 keel-server extensions
+//   [816..824)  M6 SMP FIFO Ticket Spinlock table: 4 locks x 2 words (next_ticket, now_serving)
+//   [824..840)  M6 Cross-Core TLB Shootdown IPI state (8 words) + per-core TLB shadow (8 words)
+//   [840..968)  M6 Hierarchical CDT (Capability Derivation Tree): 32 nodes x 4 words
+//   [968..1024) Reserved for future Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize
 
@@ -392,6 +395,14 @@ pub const DRV_MMIO_STRIDE Int = 6
 pub const DRV_IRQ_TABLE_OFF Int = 752
 pub const DRV_IRQ_STRIDE Int = 6
 pub const DRV_DEV_STATE_OFF Int = 800
+
+// M6 Formal SMP Ticket Spinlocks, Cross-Core TLB Shootdown & Hierarchical CDT tables in `.bss` ([816..968)).
+pub const SMP_LOCK_TABLE_OFF Int = 816
+pub const SMP_LOCK_STRIDE Int = 2
+pub const SMP_TLB_STATE_OFF Int = 824
+pub const SMP_TLB_CORES_OFF Int = 832
+pub const CDT_TABLE_OFF Int = 840
+pub const CDT_STRIDE Int = 4
 
 // Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
 // @allow(prefer_ffi_repr_enum: BootInfo C-ABI word offset table matching hal.S)

@@ -1731,3 +1731,270 @@ fn test_m5_driver_cap_disjoint_mmio_irq_linear_ack_and_shared_ring_syscalls() {
     free_buf(kmem_raw)
     free_buf(info_raw)
 }
+
+@test
+fn test_m6_smp_ticket_spinlock_wrap_and_fifo() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let smp = kernel.SmpArena.from_arena(arena)
+
+    // Canary words immediately before (`815`) and after (`968`) the M6 `.bss` slice `[816..968)`
+    let pre_canary = 0x5A5A111122223333u64
+    let post_canary = 0xA5A5444455556666u64
+    arena.store(815, pre_canary)
+    arena.store(968, post_canary)
+
+    smp.init()
+    assert kernel.CoreId.try_from(0u64).is_some()
+    assert kernel.CoreId.try_from(7u64).is_some()
+    assert kernel.CoreId.try_from(8u64).is_none()
+    assert kernel.SmpLockId.try_from(3u64).is_some()
+    assert kernel.SmpLockId.try_from(4u64).is_none()
+    assert kernel.TicketNum.try_from(0xFFFFFFFFu64).is_some()
+    assert kernel.TicketNum.try_from(0x100000000u64).is_none()
+    assert kernel.TlbGen.try_from(kernel.TLB_GEN_MAX).is_some()
+    assert kernel.CoreMask.try_from(255u64).is_some()
+    assert kernel.CoreMask.try_from(256u64).is_none()
+
+    // Exact 32-bit wraparound `0xFFFFFFFD -> 0xFFFFFFFE -> 0xFFFFFFFF -> 0 -> 1 -> 2` with 8 cores!
+    let lock0 = kernel.SmpLockId.from(0u64)
+    smp.lock_init_at(lock0, kernel.TicketNum.from(0xFFFFFFFDu64))
+    assert smp.lock_waiters(lock0) == 0u64
+
+    var i Int = 0
+    while i < 8
+        invariant i >= 0 && i <= 8
+        decreases 8 - i
+    {
+        var tk UInt64 = 0u64
+        let act = smp.lock_acquire_ticket(lock0, tk)
+        if i == 0 {
+            assert act == kernel.TicketAcquireAction.EnterNow
+        } else {
+            assert act == kernel.TicketAcquireAction.SpinWait
+        }
+        assert tk <= kernel.TICKET_MAX
+        arena.store(976 + i, tk)
+        i = i + 1
+    }
+    assert smp.lock_waiters(lock0) == 8u64
+    // 9th core MUST fail closed (`Reject`, bounded by `MAX_CORES = 8`)!
+    var overflow_tk UInt64 = 0u64
+    assert smp.lock_acquire_ticket(lock0, overflow_tk) == kernel.TicketAcquireAction.Reject
+
+    // Verify strict FIFO turn order across exact 32-bit rollover: ONLY holder `j` satisfies `lock_is_turn`!
+    var j Int = 0
+    while j < 8
+        invariant j >= 0 && j <= 8
+        decreases 8 - j
+    {
+        var k Int = 0
+        while k < 8
+            invariant k >= 0 && k <= 8
+            decreases 8 - k
+        {
+            let tk_k = arena.load(976 + k)
+            assert tk_k <= kernel.TICKET_MAX
+            let is_mine = smp.lock_is_turn(lock0, kernel.TicketNum.from(tk_k))
+            assert is_mine == (k == j)
+            k = k + 1
+        }
+        assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+        j = j + 1
+    }
+    assert smp.lock_waiters(lock0) == 0u64
+    assert smp.lock_serving(lock0) == 5u64
+    assert smp.lock_release(lock0) == kernel.KernelErr.InvalidSlot
+    assert arena.load(815) == pre_canary
+    assert arena.load(968) == post_canary
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m6_smp_tlb_shootdown_ipi_and_linear_token() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let smp = kernel.SmpArena.from_arena(arena)
+    smp.init()
+
+    let c0 = kernel.CoreId.from(0u64)
+    let c1 = kernel.CoreId.from(1u64)
+    let c2 = kernel.CoreId.from(2u64)
+    let c4 = kernel.CoreId.from(4u64)
+
+    // 1. Multi-core shootdown: Cores 0, 1, 2 map frame 12 -> Core 0 initiates shootdown
+    assert smp.tlb_map_core(c0, 12u64) == kernel.KernelErr.Ok
+    assert smp.tlb_map_core(c1, 12u64) == kernel.KernelErr.Ok
+    assert smp.tlb_map_core(c2, 12u64) == kernel.KernelErr.Ok
+    assert smp.tlb_stale_mask_for_frame(12u64) == 7u64
+
+    var gen1 UInt64 = 0u64
+    var tok = smp.tlb_begin_shootdown(
+        c0,
+        kernel.CoreMask.from(7u64),
+        kernel.Asid.from(2u64),
+        0x10000u64,
+        12u64,
+        gen1,
+    )
+    assert gen1 == 1u64
+    assert smp.tlb_phase() == kernel.ShootdownPhase.PendingIpi
+    assert smp.tlb_target_mask() == 6u64
+    assert smp.tlb_ack_mask() == 0u64
+    // Core 0 flushed locally; Cores 1 & 2 still hold stale TLB entries!
+    assert smp.tlb_stale_mask_for_frame(12u64) == 6u64
+    assert !kernel.tlb_frame_reclaim_allowed(smp.tlb_phase(), 6u64, 0u64, 6u64)
+
+    // Concurrent second shootdown while active MUST fail closed (`gen2 == 0`)!
+    var gen_bad UInt64 = 0u64
+    let bad_tok = smp.tlb_begin_shootdown(
+        c0,
+        kernel.CoreMask.from(7u64),
+        kernel.Asid.from(2u64),
+        0x20000u64,
+        13u64,
+        gen_bad,
+    )
+    assert gen_bad == 0u64
+    bad_tok.release_inactive()
+
+    // Non-target Core 4 rejected; Core 1 acks (`FlushAndAck`); duplicate Core 1 -> `AlreadyAcked`; Core 2 -> `CompleteShootdown`
+    assert smp.tlb_ack_core(c4, tok) == kernel.IpiAckAction.Reject
+    assert smp.tlb_ack_core(c1, tok) == kernel.IpiAckAction.FlushAndAck
+    assert smp.tlb_stale_mask_for_frame(12u64) == 4u64
+    assert !kernel.tlb_frame_reclaim_allowed(smp.tlb_phase(), 6u64, 2u64, 4u64)
+    assert smp.tlb_ack_core(c1, tok) == kernel.IpiAckAction.AlreadyAcked
+    let fin = smp.tlb_ack_core(c2, tok)
+    assert fin == kernel.IpiAckAction.CompleteShootdown
+    assert smp.tlb_phase() == kernel.ShootdownPhase.FlushedReady
+    assert smp.tlb_stale_mask_for_frame(12u64) == 0u64
+    assert kernel.tlb_shootdown_complete(smp.tlb_phase(), 6u64, 6u64)
+    assert kernel.tlb_frame_reclaim_allowed(smp.tlb_phase(), 6u64, 6u64, 0u64)
+    if fin == kernel.IpiAckAction.CompleteShootdown {
+        assert smp.tlb_reclaim_frame(tok) == kernel.KernelErr.Ok
+    } else {
+        smp.tlb_abort_no_reclaim(tok)
+    }
+    assert smp.tlb_phase() == kernel.ShootdownPhase.Idle
+
+    // 2. Single-core fast path (`online_mask == 1u64`, only Core 0 online): immediately `FlushedReady`
+    assert smp.tlb_map_core(c0, 20u64) == kernel.KernelErr.Ok
+    var gen2 UInt64 = 0u64
+    let tok2 = smp.tlb_begin_shootdown(
+        c0,
+        kernel.CoreMask.from(1u64),
+        kernel.Asid.from(3u64),
+        0x30000u64,
+        20u64,
+        gen2,
+    )
+    assert gen2 == 2u64
+    assert smp.tlb_phase() == kernel.ShootdownPhase.FlushedReady
+    assert smp.tlb_stale_mask_for_frame(20u64) == 0u64
+    if gen2 > 0u64 {
+        // Single-core fast path has `target_mask == 0`, so `pending_mask == 0` immediately!
+        smp.tlb_abort_no_reclaim(tok2)
+    } else {
+        tok2.release_inactive()
+    }
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m6_cdt_hierarchical_derivation_and_transitive_revoke() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let cdt = kernel.CdtTable.from_arena(arena)
+    let pre_canary = 0x123456789ABCDEF0u64
+    let post_canary = 0x0FEDCBA987654321u64
+    arena.store(839, pre_canary)
+    arena.store(968, post_canary)
+
+    cdt.init()
+    assert kernel.CdtNodeId.try_from(0u64).is_some()
+    assert kernel.CdtNodeId.try_from(31u64).is_some()
+    assert kernel.CdtNodeId.try_from(32u64).is_none()
+    assert kernel.CdtDepth.try_from(7u64).is_some()
+    assert kernel.CdtDepth.try_from(8u64).is_none()
+
+    let t1 = kernel.TaskId.from(1u64)
+    let t2 = kernel.TaskId.from(2u64)
+    let root_r = kernel.RIGHT_READ | kernel.RIGHT_WRITE | kernel.RIGHT_GRANT
+    assert cdt.mint_root(kernel.CdtNodeId.from(0u64), t1, 0xCAFEu64, root_r) == kernel.KernelErr.Ok
+
+    // Build maximum-depth chain: depth 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (8 nodes!)
+    var d UInt64 = 0u64
+    while d < 7u64
+        invariant d <= 7u64
+        decreases 7 - d.as(Int)
+    {
+        let p = kernel.CdtNodeId.from(d)
+        let c = kernel.CdtNodeId.from(d + 1u64)
+        assert cdt.derive_child(p, c, 1, t1, root_r | kernel.RIGHT_EXEC) == kernel.KernelErr.Ok
+        assert cdt.depth(c) == d + 1u64
+        assert cdt.rights(c) == root_r
+        assert cdt.parent(c) == kernel.OptCdtNodeId.some(p)
+        d = d + 1u64
+    }
+    // Depth 8 derivation MUST fail closed (`PermDenied` since `parent_depth == 7 == CDT_MAX_DEPTH`)!
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(7u64),
+        kernel.CdtNodeId.from(8u64),
+        1,
+        t1,
+        kernel.RIGHT_READ,
+    ) == kernel.KernelErr.PermDenied
+
+    // Cross-owner derivation MUST fail closed!
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(0u64),
+        kernel.CdtNodeId.from(9u64),
+        2,
+        t2,
+        kernel.RIGHT_READ,
+    ) == kernel.KernelErr.PermDenied
+
+    // Mint an independent sibling subtree off root (`0 -> 10 -> 11`)
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(0u64),
+        kernel.CdtNodeId.from(10u64),
+        1,
+        t1,
+        kernel.RIGHT_READ | kernel.RIGHT_GRANT,
+    ) == kernel.KernelErr.Ok
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(10u64),
+        kernel.CdtNodeId.from(11u64),
+        1,
+        t2,
+        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+    ) == kernel.KernelErr.Ok
+    // Attenuated: node 10 lacked RIGHT_WRITE, so node 11 gets ONLY RIGHT_READ!
+    assert cdt.rights(kernel.CdtNodeId.from(11u64)) == kernel.RIGHT_READ
+
+    // Revoking node 1 MUST transitively revoke all 7 nodes `1..=7`, while keeping root `0` & sibling branch `10, 11` Active!
+    assert cdt.revoke_subtree(kernel.CdtNodeId.from(1u64), 1, true) == 7
+    var k UInt64 = 1u64
+    while k <= 7u64
+        invariant k >= 1u64 && k <= 8u64
+        decreases 8 - k.as(Int)
+    {
+        assert cdt.state(kernel.CdtNodeId.from(k)) == kernel.CdtNodeState.Revoked
+        k = k + 1u64
+    }
+    assert cdt.state(kernel.CdtNodeId.from(0u64)) == kernel.CdtNodeState.Active
+    assert cdt.state(kernel.CdtNodeId.from(10u64)) == kernel.CdtNodeState.Active
+    assert cdt.state(kernel.CdtNodeId.from(11u64)) == kernel.CdtNodeState.Active
+
+    // Revoking root `0` MUST transitively revoke `0, 10, 11` (3 nodes), leaving ZERO active nodes!
+    assert cdt.revoke_subtree(kernel.CdtNodeId.from(0u64), 1, true) == 3
+    assert cdt.state(kernel.CdtNodeId.from(0u64)) == kernel.CdtNodeState.Revoked
+    assert cdt.state(kernel.CdtNodeId.from(10u64)) == kernel.CdtNodeState.Revoked
+    assert cdt.state(kernel.CdtNodeId.from(11u64)) == kernel.CdtNodeState.Revoked
+    assert arena.load(839) == pre_canary
+    assert arena.load(968) == post_canary
+
+    free_buf(kmem_raw)
+}

@@ -1,0 +1,900 @@
+// Keel Microkernel (M6) — Tier 2 Exhaustive State-Space Model Checking (Models 22–24: SMP, TLB Shootdown & CDT)
+//
+// Models 3 formally verified SMP/CDT protocols + 3 fault-injected negative controls
+// (6/6 new; 48/48 total across `verify/model_check*.taut`):
+//   22. 3-Core FIFO Ticket Spinlock across 32-Bit Rollover (`keel_smp_ticket_lock_safe` with
+//       `deadlock_free = true` + `keel_smp_ticket_lock_fault_skip_turn`):
+//       Verifies mutual exclusion (`at_most_one_holder`), FIFO turn ordering (`holder_ticket == serving`),
+//       waiter-count conservation across exact `0xFFFFFFFE -> 0xFFFFFFFF -> 0x00000000 -> 0x00000001`
+//       wraparound, and deadlock/starvation freedom; pairs with a turn-check bypass fault caught by
+//       `inv_ticket_at_most_one_holder`.
+//   23. Cross-Core TLB Shootdown IPI & Frame-Reclaim Safety (`keel_smp_tlb_shootdown_safe` with
+//       `deadlock_free = true` + `keel_smp_tlb_shootdown_fault_early_reclaim`):
+//       Verifies multi-core unmap -> IPI broadcast -> per-core TLB flush & ack -> frame reclaim with
+//       zero stale-TLB use-after-unmap (`inv_no_stale_tlb_reclaim`) and cyclic liveness; pairs with an
+//       early-reclaim fault before all target cores ack, caught directly by `inv_no_stale_tlb_reclaim`.
+//   24. 3-Level Hierarchical CDT Derivation & Transitive Revocation (`keel_cdt_transitive_revoke_safe` +
+//       `keel_cdt_fault_shallow_revoke`):
+//       Verifies `Root -> Child -> Grandchild` (+ `Sibling`) strict depth acyclicity, monotonic rights
+//       attenuation, selective subtree revocation preserving siblings, and complete transitive root
+//       revocation; pairs with a shallow-revoke fault (revoking direct children only, leaving Grandchild
+//       active!) caught directly by `inv_no_orphan_active_descendant`.
+
+import std.ffi
+import std.verify
+import kernel
+
+// ============================================================================
+// Model 22 (M6): 3-Core FIFO Ticket Spinlock across 32-Bit Rollover
+//                (`deadlock_free = true`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum CoreLockPhase {
+    Idle = 0,
+    Waiting = 1,
+    Holding = 2,
+}
+
+pub enum TicketSpinlockEvent {
+    C0Acquire,
+    C0Enter,
+    C0Release,
+    C1Acquire,
+    C1Enter,
+    C1Release,
+    C2Acquire,
+    C2Enter,
+    C2Release,
+    FaultC1SkipTurnCheck,
+}
+
+pub record TicketSpinlockState {
+    serving         UInt64
+    next_ticket     UInt64
+    c0_phase        CoreLockPhase
+    c0_ticket       UInt64
+    c1_phase        CoreLockPhase
+    c1_ticket       UInt64
+    c2_phase        CoreLockPhase
+    c2_ticket       UInt64
+    saw_3core_queue Bool
+    saw_wrap_zero   Bool
+}
+
+pub pure fn init_ticket_spinlock() TicketSpinlockState {
+    TicketSpinlockState {
+        serving = 0xFFFFFFFEu64,
+        next_ticket = 0xFFFFFFFEu64,
+        c0_phase = CoreLockPhase.Idle,
+        c0_ticket = 0u64,
+        c1_phase = CoreLockPhase.Idle,
+        c1_ticket = 0u64,
+        c2_phase = CoreLockPhase.Idle,
+        c2_ticket = 0u64,
+        saw_3core_queue = false,
+        saw_wrap_zero = false,
+    }
+}
+
+pub pure fn ticket_spinlock_safe_events(s TicketSpinlockState) List[TicketSpinlockEvent] {
+    discard s
+    [
+        TicketSpinlockEvent.C0Acquire,
+        TicketSpinlockEvent.C0Enter,
+        TicketSpinlockEvent.C0Release,
+        TicketSpinlockEvent.C1Acquire,
+        TicketSpinlockEvent.C1Enter,
+        TicketSpinlockEvent.C1Release,
+        TicketSpinlockEvent.C2Acquire,
+        TicketSpinlockEvent.C2Enter,
+        TicketSpinlockEvent.C2Release,
+    ]
+}
+
+pub pure fn ticket_spinlock_fault_events(s TicketSpinlockState) List[TicketSpinlockEvent] {
+    discard s
+    [
+        TicketSpinlockEvent.C0Acquire,
+        TicketSpinlockEvent.C1Acquire,
+        TicketSpinlockEvent.C0Release,
+        TicketSpinlockEvent.FaultC1SkipTurnCheck,
+    ]
+}
+
+pub pure fn ticket_holder_count(s TicketSpinlockState) Int {
+    let h0 = if s.c0_phase == CoreLockPhase.Holding { 1 } else { 0 }
+    let h1 = if s.c1_phase == CoreLockPhase.Holding { 1 } else { 0 }
+    let h2 = if s.c2_phase == CoreLockPhase.Holding { 1 } else { 0 }
+    h0 + h1 + h2
+}
+
+pub pure fn ticket_active_count(s TicketSpinlockState) Int {
+    let a0 = if s.c0_phase != CoreLockPhase.Idle { 1 } else { 0 }
+    let a1 = if s.c1_phase != CoreLockPhase.Idle { 1 } else { 0 }
+    let a2 = if s.c2_phase != CoreLockPhase.Idle { 1 } else { 0 }
+    a0 + a1 + a2
+}
+
+pub pure fn inv_ticket_at_most_one_holder(s TicketSpinlockState) Bool {
+    ticket_holder_count(s) <= 1
+}
+
+pub pure fn inv_ticket_fifo_order(s TicketSpinlockState) Bool {
+    let h0_ok = s.c0_phase != CoreLockPhase.Holding || s.c0_ticket == s.serving
+    let h1_ok = s.c1_phase != CoreLockPhase.Holding || s.c1_ticket == s.serving
+    let h2_ok = s.c2_phase != CoreLockPhase.Holding || s.c2_ticket == s.serving
+    let d01 = s.c0_phase == CoreLockPhase.Idle || s.c1_phase == CoreLockPhase.Idle || s.c0_ticket != s.c1_ticket
+    let d02 = s.c0_phase == CoreLockPhase.Idle || s.c2_phase == CoreLockPhase.Idle || s.c0_ticket != s.c2_ticket
+    let d12 = s.c1_phase == CoreLockPhase.Idle || s.c2_phase == CoreLockPhase.Idle || s.c1_ticket != s.c2_ticket
+    h0_ok && h1_ok && h2_ok && d01 && d02 && d12
+}
+
+pub pure fn inv_ticket_waiter_conservation(s TicketSpinlockState) Bool {
+    s.serving <= kernel.TICKET_MAX
+        && s.next_ticket <= kernel.TICKET_MAX
+        && kernel.ticket_waiters_count(s.serving, s.next_ticket) == ticket_active_count(s).as(UInt64)
+}
+
+pub pure fn witness_ticket_3core_wrap(s TicketSpinlockState) Bool {
+    s.saw_3core_queue && s.saw_wrap_zero
+}
+
+pure fn ticket_post_release_rebase(
+    next_serving UInt64,
+    cur_next UInt64,
+    all_idle Bool,
+) (UInt64, UInt64) {
+    if all_idle && next_serving == 2u64 && cur_next == 2u64 {
+        (0xFFFFFFFEu64, 0xFFFFFFFEu64)
+    } else {
+        (next_serving, cur_next)
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_ticket_lock_safe",
+    init = init_ticket_spinlock,
+    events = ticket_spinlock_safe_events,
+    invariants = [inv_ticket_at_most_one_holder, inv_ticket_fifo_order, inv_ticket_waiter_conservation],
+    witnesses = [witness_ticket_3core_wrap],
+    deadlock_free = true,
+    max_states = 4096
+)
+@verify.model_check(
+    name = "keel_smp_ticket_lock_fault_skip_turn",
+    baseline = keel_smp_ticket_lock_safe,
+    fault_action = FaultC1SkipTurnCheck,
+    init = init_ticket_spinlock,
+    events = ticket_spinlock_fault_events,
+    invariants = [inv_ticket_at_most_one_holder, inv_ticket_fifo_order, inv_ticket_waiter_conservation],
+    expect_violation = "inv_ticket_at_most_one_holder",
+    max_states = 1024
+)
+impl StateMachine for TicketSpinlockState {
+    type Event = TicketSpinlockEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev TicketSpinlockEvent) Result[TicketSpinlockState, ModelReject] {
+        match ev {
+            TicketSpinlockEvent.C0Acquire => {
+                if self.c0_phase != CoreLockPhase.Idle || self.next_ticket == 2u64
+                    || self.next_ticket > kernel.TICKET_MAX {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.ticket_lock_acquire_step(self.serving, self.next_ticket)
+                    match act {
+                        kernel.TicketAcquireAction.Reject => Err(ModelReject.Disabled),
+                        kernel.TicketAcquireAction.EnterNow => {
+                            let my_t = self.next_ticket
+                            let nxt = kernel.ticket_next(my_t)
+                            let wrap = self.saw_wrap_zero || nxt == 0u64
+                            let q3 = self.saw_3core_queue
+                                || (self.c1_phase != CoreLockPhase.Idle && self.c2_phase != CoreLockPhase.Idle)
+                            Ok(TicketSpinlockState {
+                                    ..self,
+                                    next_ticket = nxt,
+                                    c0_phase = CoreLockPhase.Holding,
+                                    c0_ticket = my_t,
+                                    saw_3core_queue = q3,
+                                    saw_wrap_zero = wrap,
+                            })
+                        },
+                        kernel.TicketAcquireAction.SpinWait => {
+                            let my_t = self.next_ticket
+                            let nxt = kernel.ticket_next(my_t)
+                            let wrap = self.saw_wrap_zero || nxt == 0u64
+                            let q3 = self.saw_3core_queue
+                                || (self.c1_phase != CoreLockPhase.Idle && self.c2_phase != CoreLockPhase.Idle)
+                            Ok(TicketSpinlockState {
+                                    ..self,
+                                    next_ticket = nxt,
+                                    c0_phase = CoreLockPhase.Waiting,
+                                    c0_ticket = my_t,
+                                    saw_3core_queue = q3,
+                                    saw_wrap_zero = wrap,
+                            })
+                        },
+                    }
+                }
+            },
+            TicketSpinlockEvent.C0Enter => {
+                if self.c0_phase != CoreLockPhase.Waiting
+                    || !kernel.ticket_lock_can_enter(self.c0_ticket, self.serving, self.next_ticket)
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(TicketSpinlockState { ..self, c0_phase = CoreLockPhase.Holding })
+                }
+            },
+            TicketSpinlockEvent.C0Release => {
+                if self.c0_phase != CoreLockPhase.Holding
+                    || self.serving > kernel.TICKET_MAX
+                    || self.next_ticket > kernel.TICKET_MAX
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let ns = kernel.ticket_lock_release(self.serving, self.next_ticket)
+                    let all_idle = self.c1_phase == CoreLockPhase.Idle && self.c2_phase == CoreLockPhase.Idle
+                    let (f_srv, f_nxt) = ticket_post_release_rebase(ns, self.next_ticket, all_idle)
+                    Ok(TicketSpinlockState {
+                            ..self,
+                            serving = f_srv,
+                            next_ticket = f_nxt,
+                            c0_phase = CoreLockPhase.Idle,
+                            c0_ticket = 0u64,
+                    })
+                }
+            },
+            TicketSpinlockEvent.C1Acquire => {
+                if self.c1_phase != CoreLockPhase.Idle || self.next_ticket == 2u64
+                    || self.next_ticket > kernel.TICKET_MAX {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.ticket_lock_acquire_step(self.serving, self.next_ticket)
+                    match act {
+                        kernel.TicketAcquireAction.Reject => Err(ModelReject.Disabled),
+                        kernel.TicketAcquireAction.EnterNow => {
+                            let my_t = self.next_ticket
+                            let nxt = kernel.ticket_next(my_t)
+                            let wrap = self.saw_wrap_zero || nxt == 0u64
+                            let q3 = self.saw_3core_queue
+                                || (self.c0_phase != CoreLockPhase.Idle && self.c2_phase != CoreLockPhase.Idle)
+                            Ok(TicketSpinlockState {
+                                    ..self,
+                                    next_ticket = nxt,
+                                    c1_phase = CoreLockPhase.Holding,
+                                    c1_ticket = my_t,
+                                    saw_3core_queue = q3,
+                                    saw_wrap_zero = wrap,
+                            })
+                        },
+                        kernel.TicketAcquireAction.SpinWait => {
+                            let my_t = self.next_ticket
+                            let nxt = kernel.ticket_next(my_t)
+                            let wrap = self.saw_wrap_zero || nxt == 0u64
+                            let q3 = self.saw_3core_queue
+                                || (self.c0_phase != CoreLockPhase.Idle && self.c2_phase != CoreLockPhase.Idle)
+                            Ok(TicketSpinlockState {
+                                    ..self,
+                                    next_ticket = nxt,
+                                    c1_phase = CoreLockPhase.Waiting,
+                                    c1_ticket = my_t,
+                                    saw_3core_queue = q3,
+                                    saw_wrap_zero = wrap,
+                            })
+                        },
+                    }
+                }
+            },
+            TicketSpinlockEvent.C1Enter => {
+                if self.c1_phase != CoreLockPhase.Waiting
+                    || !kernel.ticket_lock_can_enter(self.c1_ticket, self.serving, self.next_ticket)
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(TicketSpinlockState { ..self, c1_phase = CoreLockPhase.Holding })
+                }
+            },
+            TicketSpinlockEvent.C1Release => {
+                if self.c1_phase != CoreLockPhase.Holding
+                    || self.serving > kernel.TICKET_MAX
+                    || self.next_ticket > kernel.TICKET_MAX
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let ns = kernel.ticket_lock_release(self.serving, self.next_ticket)
+                    let all_idle = self.c0_phase == CoreLockPhase.Idle && self.c2_phase == CoreLockPhase.Idle
+                    let (f_srv, f_nxt) = ticket_post_release_rebase(ns, self.next_ticket, all_idle)
+                    Ok(TicketSpinlockState {
+                            ..self,
+                            serving = f_srv,
+                            next_ticket = f_nxt,
+                            c1_phase = CoreLockPhase.Idle,
+                            c1_ticket = 0u64,
+                    })
+                }
+            },
+            TicketSpinlockEvent.C2Acquire => {
+                if self.c2_phase != CoreLockPhase.Idle || self.next_ticket == 2u64
+                    || self.next_ticket > kernel.TICKET_MAX {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.ticket_lock_acquire_step(self.serving, self.next_ticket)
+                    match act {
+                        kernel.TicketAcquireAction.Reject => Err(ModelReject.Disabled),
+                        kernel.TicketAcquireAction.EnterNow => {
+                            let my_t = self.next_ticket
+                            let nxt = kernel.ticket_next(my_t)
+                            let wrap = self.saw_wrap_zero || nxt == 0u64
+                            let q3 = self.saw_3core_queue
+                                || (self.c0_phase != CoreLockPhase.Idle && self.c1_phase != CoreLockPhase.Idle)
+                            Ok(TicketSpinlockState {
+                                    ..self,
+                                    next_ticket = nxt,
+                                    c2_phase = CoreLockPhase.Holding,
+                                    c2_ticket = my_t,
+                                    saw_3core_queue = q3,
+                                    saw_wrap_zero = wrap,
+                            })
+                        },
+                        kernel.TicketAcquireAction.SpinWait => {
+                            let my_t = self.next_ticket
+                            let nxt = kernel.ticket_next(my_t)
+                            let wrap = self.saw_wrap_zero || nxt == 0u64
+                            let q3 = self.saw_3core_queue
+                                || (self.c0_phase != CoreLockPhase.Idle && self.c1_phase != CoreLockPhase.Idle)
+                            Ok(TicketSpinlockState {
+                                    ..self,
+                                    next_ticket = nxt,
+                                    c2_phase = CoreLockPhase.Waiting,
+                                    c2_ticket = my_t,
+                                    saw_3core_queue = q3,
+                                    saw_wrap_zero = wrap,
+                            })
+                        },
+                    }
+                }
+            },
+            TicketSpinlockEvent.C2Enter => {
+                if self.c2_phase != CoreLockPhase.Waiting
+                    || !kernel.ticket_lock_can_enter(self.c2_ticket, self.serving, self.next_ticket)
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(TicketSpinlockState { ..self, c2_phase = CoreLockPhase.Holding })
+                }
+            },
+            TicketSpinlockEvent.C2Release => {
+                if self.c2_phase != CoreLockPhase.Holding
+                    || self.serving > kernel.TICKET_MAX
+                    || self.next_ticket > kernel.TICKET_MAX
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let ns = kernel.ticket_lock_release(self.serving, self.next_ticket)
+                    let all_idle = self.c0_phase == CoreLockPhase.Idle && self.c1_phase == CoreLockPhase.Idle
+                    let (f_srv, f_nxt) = ticket_post_release_rebase(ns, self.next_ticket, all_idle)
+                    Ok(TicketSpinlockState {
+                            ..self,
+                            serving = f_srv,
+                            next_ticket = f_nxt,
+                            c2_phase = CoreLockPhase.Idle,
+                            c2_ticket = 0u64,
+                    })
+                }
+            },
+            TicketSpinlockEvent.FaultC1SkipTurnCheck => {
+                if self.c1_phase != CoreLockPhase.Waiting || self.c0_phase != CoreLockPhase.Holding {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Fault injection: Core 1 enters critical section without waiting for `c1_ticket == serving`!
+                    Ok(TicketSpinlockState { ..self, c1_phase = CoreLockPhase.Holding })
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 23 (M6): Cross-Core TLB Shootdown IPI & Zero-Stale Frame Reclaim
+//                (`deadlock_free = true`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum FrameReclaimPhase {
+    Mapped = 0,
+    Unmapping = 1,
+    ReclaimedFree = 2,
+}
+
+pub enum TlbShootdownEvent {
+    BeginShootdown,
+    Core1Ack,
+    Core2Ack,
+    ReclaimFrameSafe,
+    RemapFrameAllCores,
+    FaultReclaimBeforeAllAcks,
+}
+
+pub record TlbShootdownIpiState {
+    phase            kernel.ShootdownPhase
+    frame_state      FrameReclaimPhase
+    gen              UInt64
+    target_mask      UInt64
+    ack_mask         UInt64
+    stale_mask       UInt64
+    completed_cycles Int
+}
+
+pub pure fn init_tlb_shootdown_model() TlbShootdownIpiState {
+    TlbShootdownIpiState {
+        phase = kernel.ShootdownPhase.Idle,
+        frame_state = FrameReclaimPhase.Mapped,
+        gen = 0u64,
+        target_mask = 0u64,
+        ack_mask = 0u64,
+        stale_mask = 7u64, // Cores 0, 1, 2 initially cache the mapping in their local TLBs
+        completed_cycles = 0,
+    }
+}
+
+pub pure fn tlb_shootdown_safe_events(s TlbShootdownIpiState) List[TlbShootdownEvent] {
+    discard s
+    [
+        TlbShootdownEvent.BeginShootdown,
+        TlbShootdownEvent.Core1Ack,
+        TlbShootdownEvent.Core2Ack,
+        TlbShootdownEvent.ReclaimFrameSafe,
+        TlbShootdownEvent.RemapFrameAllCores,
+    ]
+}
+
+pub pure fn tlb_shootdown_fault_events(s TlbShootdownIpiState) List[TlbShootdownEvent] {
+    discard s
+    [
+        TlbShootdownEvent.BeginShootdown,
+        TlbShootdownEvent.Core1Ack,
+        TlbShootdownEvent.FaultReclaimBeforeAllAcks,
+    ]
+}
+
+pub pure fn inv_no_stale_tlb_reclaim(s TlbShootdownIpiState) Bool {
+    s.frame_state != FrameReclaimPhase.ReclaimedFree || (s.stale_mask == 0u64 && s.ack_mask == s.target_mask)
+}
+
+pub pure fn inv_tlb_ack_subset_target(s TlbShootdownIpiState) Bool {
+    (s.ack_mask & (~s.target_mask)) == 0u64
+}
+
+pub pure fn inv_tlb_flushed_zero_stale(s TlbShootdownIpiState) Bool {
+    s.phase != kernel.ShootdownPhase.FlushedReady || (s.stale_mask == 0u64 && s.ack_mask == s.target_mask)
+}
+
+pub pure fn witness_tlb_two_full_cycles(s TlbShootdownIpiState) Bool {
+    s.completed_cycles >= 2 && s.frame_state == FrameReclaimPhase.ReclaimedFree && s.stale_mask == 0u64
+}
+
+@verify.model_check(
+    name = "keel_smp_tlb_shootdown_safe",
+    init = init_tlb_shootdown_model,
+    events = tlb_shootdown_safe_events,
+    invariants = [inv_no_stale_tlb_reclaim, inv_tlb_ack_subset_target, inv_tlb_flushed_zero_stale],
+    witnesses = [witness_tlb_two_full_cycles],
+    deadlock_free = true,
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_smp_tlb_shootdown_fault_early_reclaim",
+    baseline = keel_smp_tlb_shootdown_safe,
+    fault_action = FaultReclaimBeforeAllAcks,
+    init = init_tlb_shootdown_model,
+    events = tlb_shootdown_fault_events,
+    invariants = [inv_no_stale_tlb_reclaim, inv_tlb_ack_subset_target, inv_tlb_flushed_zero_stale],
+    expect_violation = "inv_no_stale_tlb_reclaim",
+    max_states = 512
+)
+impl StateMachine for TlbShootdownIpiState {
+    type Event = TlbShootdownEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev TlbShootdownEvent) Result[TlbShootdownIpiState, ModelReject] {
+        match ev {
+            TlbShootdownEvent.BeginShootdown => {
+                if self.frame_state != FrameReclaimPhase.Mapped || self.phase != kernel.ShootdownPhase.Idle {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let online = 7u64 // Cores 0, 1, 2
+                    let next_ph = kernel.tlb_shootdown_begin(self.phase, self.gen, 0u64, online, 5u64)
+                    if next_ph == kernel.ShootdownPhase.PendingIpi {
+                        let next_gen = if self.gen < 2u64 { self.gen + 1u64 } else { 1u64 }
+                        Ok(TlbShootdownIpiState {
+                                ..self,
+                                phase = next_ph,
+                                frame_state = FrameReclaimPhase.Unmapping,
+                                gen = next_gen,
+                                target_mask = 6u64, // Remote cores 1 & 2
+                                ack_mask = 0u64,
+                                stale_mask = self.stale_mask & (~1u64), // Initiator Core 0 flushes locally
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            TlbShootdownEvent.Core1Ack => {
+                let act = kernel.tlb_shootdown_core_ack(self.phase, self.target_mask, self.ack_mask, 1u64)
+                match act {
+                    kernel.IpiAckAction.FlushAndAck => Ok(TlbShootdownIpiState {
+                            ..self,
+                            ack_mask = self.ack_mask | 2u64,
+                            stale_mask = self.stale_mask & (~2u64),
+                    }),
+                    kernel.IpiAckAction.CompleteShootdown => Ok(TlbShootdownIpiState {
+                            ..self,
+                            phase = kernel.ShootdownPhase.FlushedReady,
+                            ack_mask = self.ack_mask | 2u64,
+                            stale_mask = self.stale_mask & (~2u64),
+                    }),
+                    kernel.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                    kernel.IpiAckAction.Reject => Err(ModelReject.Disabled),
+                }
+            },
+            TlbShootdownEvent.Core2Ack => {
+                let act = kernel.tlb_shootdown_core_ack(self.phase, self.target_mask, self.ack_mask, 2u64)
+                match act {
+                    kernel.IpiAckAction.FlushAndAck => Ok(TlbShootdownIpiState {
+                            ..self,
+                            ack_mask = self.ack_mask | 4u64,
+                            stale_mask = self.stale_mask & (~4u64),
+                    }),
+                    kernel.IpiAckAction.CompleteShootdown => Ok(TlbShootdownIpiState {
+                            ..self,
+                            phase = kernel.ShootdownPhase.FlushedReady,
+                            ack_mask = self.ack_mask | 4u64,
+                            stale_mask = self.stale_mask & (~4u64),
+                    }),
+                    kernel.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                    kernel.IpiAckAction.Reject => Err(ModelReject.Disabled),
+                }
+            },
+            TlbShootdownEvent.ReclaimFrameSafe => {
+                if self.frame_state != FrameReclaimPhase.Unmapping
+                    || !kernel.tlb_frame_reclaim_allowed(self.phase, self.target_mask, self.ack_mask, self.stale_mask)
+                {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let nxt_cyc = if self.completed_cycles < 2 { self.completed_cycles + 1 } else { 2 }
+                    Ok(TlbShootdownIpiState {
+                            ..self,
+                            phase = kernel.ShootdownPhase.Idle,
+                            frame_state = FrameReclaimPhase.ReclaimedFree,
+                            completed_cycles = nxt_cyc,
+                    })
+                }
+            },
+            TlbShootdownEvent.RemapFrameAllCores => {
+                if self.frame_state != FrameReclaimPhase.ReclaimedFree {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(TlbShootdownIpiState {
+                            ..self,
+                            phase = kernel.ShootdownPhase.Idle,
+                            frame_state = FrameReclaimPhase.Mapped,
+                            target_mask = 0u64,
+                            ack_mask = 0u64,
+                            stale_mask = 7u64,
+                    })
+                }
+            },
+            TlbShootdownEvent.FaultReclaimBeforeAllAcks => {
+                if self.frame_state != FrameReclaimPhase.Unmapping || self.phase != kernel.ShootdownPhase.PendingIpi {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Fault injection: reclaims physical frame to Free BEFORE all target cores ack IPI!
+                    Ok(TlbShootdownIpiState {
+                            ..self,
+                            phase = kernel.ShootdownPhase.Idle,
+                            frame_state = FrameReclaimPhase.ReclaimedFree,
+                    })
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 24 (M6): 3-Level Hierarchical CDT Derivation & Transitive Revocation
+// ============================================================================
+
+pub enum CdtRevokeEvent {
+    DeriveChild,
+    DeriveGrandchild,
+    DeriveSibling,
+    RevokeChildSubtree,
+    RevokeRootSubtree,
+    FaultShallowRevokeRoot,
+}
+
+pub record CdtTransitiveRevokeState {
+    root_state                 kernel.CdtNodeState
+    root_rights                UInt64
+    root_depth                 UInt64
+    child_state                kernel.CdtNodeState
+    child_rights               UInt64
+    child_depth                UInt64
+    grand_state                kernel.CdtNodeState
+    grand_rights               UInt64
+    grand_depth                UInt64
+    sib_state                  kernel.CdtNodeState
+    sib_rights                 UInt64
+    sib_depth                  UInt64
+    saw_grandchild             Bool
+    saw_child_revoke_kept_sib  Bool
+    saw_root_revoke_all_clear  Bool
+}
+
+pub pure fn init_cdt_model() CdtTransitiveRevokeState {
+    CdtTransitiveRevokeState {
+        root_state = kernel.CdtNodeState.Active,
+        root_rights = kernel.RIGHT_READ | kernel.RIGHT_WRITE | kernel.RIGHT_GRANT,
+        root_depth = 0u64,
+        child_state = kernel.CdtNodeState.Free,
+        child_rights = 0u64,
+        child_depth = 0u64,
+        grand_state = kernel.CdtNodeState.Free,
+        grand_rights = 0u64,
+        grand_depth = 0u64,
+        sib_state = kernel.CdtNodeState.Free,
+        sib_rights = 0u64,
+        sib_depth = 0u64,
+        saw_grandchild = false,
+        saw_child_revoke_kept_sib = false,
+        saw_root_revoke_all_clear = false,
+    }
+}
+
+pub pure fn cdt_safe_events(s CdtTransitiveRevokeState) List[CdtRevokeEvent] {
+    discard s
+    [
+        CdtRevokeEvent.DeriveChild,
+        CdtRevokeEvent.DeriveGrandchild,
+        CdtRevokeEvent.DeriveSibling,
+        CdtRevokeEvent.RevokeChildSubtree,
+        CdtRevokeEvent.RevokeRootSubtree,
+    ]
+}
+
+pub pure fn cdt_fault_events(s CdtTransitiveRevokeState) List[CdtRevokeEvent] {
+    discard s
+    [
+        CdtRevokeEvent.DeriveChild,
+        CdtRevokeEvent.DeriveGrandchild,
+        CdtRevokeEvent.DeriveSibling,
+        CdtRevokeEvent.FaultShallowRevokeRoot,
+    ]
+}
+
+pub pure fn inv_no_orphan_active_descendant(s CdtTransitiveRevokeState) Bool {
+    let c_ok = s.child_state != kernel.CdtNodeState.Active || s.root_state == kernel.CdtNodeState.Active
+    let g_ok = s.grand_state != kernel.CdtNodeState.Active
+        || (s.child_state == kernel.CdtNodeState.Active && s.root_state == kernel.CdtNodeState.Active)
+    let b_ok = s.sib_state != kernel.CdtNodeState.Active || s.root_state == kernel.CdtNodeState.Active
+    c_ok && g_ok && b_ok
+}
+
+pub pure fn inv_cdt_rights_attenuated(s CdtTransitiveRevokeState) Bool {
+    let c_ok = s.child_state != kernel.CdtNodeState.Active
+        || (s.child_rights & (~s.root_rights)) == 0u64
+    let g_ok = s.grand_state != kernel.CdtNodeState.Active
+        || ((s.grand_rights & (~s.child_rights)) == 0u64 && (s.grand_rights & (~s.root_rights)) == 0u64)
+    let b_ok = s.sib_state != kernel.CdtNodeState.Active
+        || (s.sib_rights & (~s.root_rights)) == 0u64
+    c_ok && g_ok && b_ok
+}
+
+pub pure fn inv_cdt_depths_strictly_acyclic(s CdtTransitiveRevokeState) Bool {
+    let c_ok = s.child_state != kernel.CdtNodeState.Active
+        || kernel.cdt_depth_edge_valid(s.root_depth, s.child_depth)
+    let g_ok = s.grand_state != kernel.CdtNodeState.Active
+        || kernel.cdt_depth_edge_valid(s.child_depth, s.grand_depth)
+    let b_ok = s.sib_state != kernel.CdtNodeState.Active
+        || kernel.cdt_depth_edge_valid(s.root_depth, s.sib_depth)
+    c_ok && g_ok && b_ok
+}
+
+pub pure fn witness_cdt_full_lifecycle(s CdtTransitiveRevokeState) Bool {
+    s.saw_grandchild && s.saw_child_revoke_kept_sib && s.saw_root_revoke_all_clear
+}
+
+@verify.model_check(
+    name = "keel_cdt_transitive_revoke_safe",
+    init = init_cdt_model,
+    events = cdt_safe_events,
+    invariants = [inv_no_orphan_active_descendant, inv_cdt_rights_attenuated, inv_cdt_depths_strictly_acyclic],
+    witnesses = [witness_cdt_full_lifecycle],
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_cdt_fault_shallow_revoke",
+    baseline = keel_cdt_transitive_revoke_safe,
+    fault_action = FaultShallowRevokeRoot,
+    init = init_cdt_model,
+    events = cdt_fault_events,
+    invariants = [inv_no_orphan_active_descendant, inv_cdt_rights_attenuated, inv_cdt_depths_strictly_acyclic],
+    expect_violation = "inv_no_orphan_active_descendant",
+    max_states = 512
+)
+impl StateMachine for CdtTransitiveRevokeState {
+    type Event = CdtRevokeEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev CdtRevokeEvent) Result[CdtTransitiveRevokeState, ModelReject] {
+        match ev {
+            CdtRevokeEvent.DeriveChild => {
+                if !kernel.cdt_derive_allowed(
+                    self.root_state,
+                    1u64,
+                    1u64,
+                    self.root_rights,
+                    self.root_depth,
+                    self.child_state,
+                    0u64,
+                    1u64,
+                ) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let cr = kernel.cdt_derive_child_rights(
+                        self.root_rights,
+                        kernel.RIGHT_READ | kernel.RIGHT_GRANT | kernel.RIGHT_EXEC,
+                    )
+                    let cd = kernel.cdt_derive_child_depth(self.root_depth)
+                    Ok(CdtTransitiveRevokeState {
+                            ..self,
+                            child_state = kernel.CdtNodeState.Active,
+                            child_rights = cr,
+                            child_depth = cd,
+                    })
+                }
+            },
+            CdtRevokeEvent.DeriveGrandchild => {
+                if !kernel.cdt_derive_allowed(
+                    self.child_state,
+                    1u64,
+                    1u64,
+                    self.child_rights,
+                    self.child_depth,
+                    self.grand_state,
+                    1u64,
+                    2u64,
+                ) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let gr = kernel.cdt_derive_child_rights(
+                        self.child_rights,
+                        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+                    )
+                    let gd = kernel.cdt_derive_child_depth(self.child_depth)
+                    Ok(CdtTransitiveRevokeState {
+                            ..self,
+                            grand_state = kernel.CdtNodeState.Active,
+                            grand_rights = gr,
+                            grand_depth = gd,
+                            saw_grandchild = true,
+                    })
+                }
+            },
+            CdtRevokeEvent.DeriveSibling => {
+                if !kernel.cdt_derive_allowed(
+                    self.root_state,
+                    1u64,
+                    1u64,
+                    self.root_rights,
+                    self.root_depth,
+                    self.sib_state,
+                    0u64,
+                    3u64,
+                ) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let sr = kernel.cdt_derive_child_rights(self.root_rights, kernel.RIGHT_READ)
+                    let sd = kernel.cdt_derive_child_depth(self.root_depth)
+                    Ok(CdtTransitiveRevokeState {
+                            ..self,
+                            sib_state = kernel.CdtNodeState.Active,
+                            sib_rights = sr,
+                            sib_depth = sd,
+                    })
+                }
+            },
+            CdtRevokeEvent.RevokeChildSubtree => {
+                if self.child_state != kernel.CdtNodeState.Active {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Revoke Child (idx 1) and apply `cdt_revoke_classify` to Grandchild (parent 1) and Sibling (parent 0).
+                    let g_step = kernel.cdt_revoke_classify(self.grand_state, 1u64, 1u64, false)
+                    let s_step = kernel.cdt_revoke_classify(
+                        self.sib_state,
+                        0u64,
+                        1u64,
+                        self.root_state == kernel.CdtNodeState.Active
+                    )
+                    let next_g_st = if g_step != kernel.CdtRevokeStep.Keep { kernel.CdtNodeState.Revoked } else { self.grand_state }
+                    let next_g_r = if g_step != kernel.CdtRevokeStep.Keep { 0u64 } else { self.grand_rights }
+                    let next_s_st = if s_step != kernel.CdtRevokeStep.Keep { kernel.CdtNodeState.Revoked } else { self.sib_state }
+                    let next_s_r = if s_step != kernel.CdtRevokeStep.Keep { 0u64 } else { self.sib_rights }
+                    let kept_sib = self.saw_child_revoke_kept_sib
+                        || (next_s_st == kernel.CdtNodeState.Active && next_g_st != kernel.CdtNodeState.Active)
+                    Ok(CdtTransitiveRevokeState {
+                            ..self,
+                            child_state = kernel.CdtNodeState.Revoked,
+                            child_rights = 0u64,
+                            grand_state = next_g_st,
+                            grand_rights = next_g_r,
+                            sib_state = next_s_st,
+                            sib_rights = next_s_r,
+                            saw_child_revoke_kept_sib = kept_sib,
+                    })
+                }
+            },
+            CdtRevokeEvent.RevokeRootSubtree => {
+                if self.root_state != kernel.CdtNodeState.Active {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Bounded 2-pass transitive fixed-point sweep using `cdt_revoke_classify`!
+                    // Pass 1: direct children of Root (idx 0) -> Child (1) & Sibling (3)
+                    let c_step = kernel.cdt_revoke_classify(self.child_state, 0u64, 0u64, false)
+                    let s_step = kernel.cdt_revoke_classify(self.sib_state, 0u64, 0u64, false)
+                    let next_c_st = if c_step != kernel.CdtRevokeStep.Keep { kernel.CdtNodeState.Revoked } else { self.child_state }
+                    let next_c_r = if c_step != kernel.CdtRevokeStep.Keep { 0u64 } else { self.child_rights }
+                    let next_s_st = if s_step != kernel.CdtRevokeStep.Keep { kernel.CdtNodeState.Revoked } else { self.sib_state }
+                    let next_s_r = if s_step != kernel.CdtRevokeStep.Keep { 0u64 } else { self.sib_rights }
+                    // Pass 2: transitive descendants whose parent (Child) is now inactive -> Grandchild (2)
+                    let g_step = kernel.cdt_revoke_classify(
+                        self.grand_state,
+                        1u64,
+                        0u64,
+                        next_c_st == kernel.CdtNodeState.Active,
+                    )
+                    let next_g_st = if g_step != kernel.CdtRevokeStep.Keep { kernel.CdtNodeState.Revoked } else { self.grand_state }
+                    let next_g_r = if g_step != kernel.CdtRevokeStep.Keep { 0u64 } else { self.grand_rights }
+                    let all_clear = next_c_st != kernel.CdtNodeState.Active
+                        && next_g_st != kernel.CdtNodeState.Active
+                        && next_s_st != kernel.CdtNodeState.Active
+                    Ok(CdtTransitiveRevokeState {
+                            ..self,
+                            root_state = kernel.CdtNodeState.Revoked,
+                            root_rights = 0u64,
+                            child_state = next_c_st,
+                            child_rights = next_c_r,
+                            grand_state = next_g_st,
+                            grand_rights = next_g_r,
+                            sib_state = next_s_st,
+                            sib_rights = next_s_r,
+                            saw_root_revoke_all_clear = self.saw_root_revoke_all_clear || all_clear,
+                    })
+                }
+            },
+            CdtRevokeEvent.FaultShallowRevokeRoot => {
+                if self.root_state != kernel.CdtNodeState.Active || self.grand_state != kernel.CdtNodeState.Active {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Fault injection: revokes Root & direct children ONLY, missing transitive Grandchild!
+                    Ok(CdtTransitiveRevokeState {
+                            ..self,
+                            root_state = kernel.CdtNodeState.Revoked,
+                            root_rights = 0u64,
+                            child_state = kernel.CdtNodeState.Revoked,
+                            child_rights = 0u64,
+                            sib_state = if self.sib_state == kernel.CdtNodeState.Active {
+                                kernel.CdtNodeState.Revoked
+                            } else {
+                                self.sib_state
+                            },
+                            sib_rights = 0u64,
+                    })
+                }
+            },
+        }
+    }
+}

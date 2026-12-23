@@ -462,6 +462,139 @@ fn run_test_driver_cap(arena KernelArena) UInt64 {
     0u64
 }
 
+@mem.no_heap
+fn run_test_smp_cdt(arena KernelArena) UInt64 {
+    let smp = SmpArena.from_arena(arena)
+    smp.init()
+    let lock0 = SmpLockId.from(0u64)
+
+    // 1. FIFO Ticket Spinlock across exact 32-bit rollover (0xFFFFFFFE -> 0xFFFFFFFF -> 0 -> 1)
+    smp.lock_init_at(lock0, TicketNum.from(0xFFFFFFFEu64))
+    var t0 UInt64 = 0u64
+    var t1 UInt64 = 0u64
+    var t2 UInt64 = 0u64
+    if smp.lock_acquire_ticket(lock0, t0) != TicketAcquireAction.EnterNow || t0 != 0xFFFFFFFEu64 {
+        return 81u64
+    }
+    if smp.lock_acquire_ticket(lock0, t1) != TicketAcquireAction.SpinWait || t1 != 0xFFFFFFFFu64 {
+        return 82u64
+    }
+    if smp.lock_acquire_ticket(lock0, t2) != TicketAcquireAction.SpinWait || t2 != 0u64 {
+        return 83u64
+    }
+    if smp.lock_waiters(lock0) != 3u64
+        || !smp.lock_is_turn(lock0, TicketNum.from(t0))
+        || smp.lock_is_turn(lock0, TicketNum.from(t1))
+        || smp.lock_is_turn(lock0, TicketNum.from(t2))
+    {
+        return 84u64
+    }
+    if smp.lock_release(lock0) != KernelErr.Ok
+        || !smp.lock_is_turn(lock0, TicketNum.from(t1))
+        || smp.lock_is_turn(lock0, TicketNum.from(t2))
+        || smp.lock_release(lock0) != KernelErr.Ok
+        || !smp.lock_is_turn(lock0, TicketNum.from(t2))
+        || smp.lock_release(lock0) != KernelErr.Ok
+        || smp.lock_waiters(lock0) != 0u64
+        || smp.lock_serving(lock0) != 1u64
+        || smp.lock_release(lock0) != KernelErr.InvalidSlot
+    {
+        return 85u64
+    }
+
+    // 2. Cross-Core TLB Shootdown IPI + `@linear TlbShootdownToken` zero-stale frame reclaim
+    let c0 = CoreId.from(0u64)
+    let c1 = CoreId.from(1u64)
+    let c2 = CoreId.from(2u64)
+    let c3 = CoreId.from(3u64)
+    if smp.tlb_map_core(c0, 5u64) != KernelErr.Ok
+        || smp.tlb_map_core(c1, 5u64) != KernelErr.Ok
+        || smp.tlb_map_core(c2, 5u64) != KernelErr.Ok
+    {
+        return 86u64
+    }
+    var gen1 UInt64 = 0u64
+    var tok = smp.tlb_begin_shootdown(c0, CoreMask.from(7u64), Asid.from(1u64), 0x4000u64, 5u64, gen1)
+    if gen1 == 0u64 {
+        tok.release_inactive()
+        return 87u64
+    }
+    if smp.tlb_phase() != ShootdownPhase.PendingIpi
+        || smp.tlb_target_mask() != 6u64
+        || smp.tlb_stale_mask_for_frame(5u64) != 6u64
+    {
+        smp.tlb_abort_no_reclaim(tok)
+        return 87u64
+    }
+    let a1 = smp.tlb_ack_core(c1, tok)
+    let a1_dup = smp.tlb_ack_core(c1, tok)
+    let a3_bad = smp.tlb_ack_core(c3, tok)
+    let a2 = smp.tlb_ack_core(c2, tok)
+    if a1 != IpiAckAction.FlushAndAck
+        || a1_dup != IpiAckAction.AlreadyAcked
+        || a3_bad != IpiAckAction.Reject
+        || a2 != IpiAckAction.CompleteShootdown
+    {
+        smp.tlb_abort_no_reclaim(tok)
+        return 88u64
+    }
+    if smp.tlb_reclaim_frame(tok) != KernelErr.Ok
+        || smp.tlb_phase() != ShootdownPhase.Idle
+        || smp.tlb_stale_mask_for_frame(5u64) != 0u64
+    {
+        return 88u64
+    }
+
+    // 3. Hierarchical CDT derivation, depth acyclicity, attenuation & transitive subtree revocation
+    let cdt = CdtTable.from_arena(arena)
+    cdt.init()
+    let n0 = CdtNodeId.from(0u64)
+    let n1 = CdtNodeId.from(1u64)
+    let n2 = CdtNodeId.from(2u64)
+    let n3 = CdtNodeId.from(3u64)
+    let n4 = CdtNodeId.from(4u64)
+    let n5 = CdtNodeId.from(5u64)
+    let n6 = CdtNodeId.from(6u64)
+    let owner1 = TaskId.from(1u64)
+    let root_r = RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT
+    if cdt.mint_root(n0, owner1, 0xA001u64, root_r) != KernelErr.Ok
+        || cdt.derive_child(n0, n1, 2, owner1, RIGHT_READ) != KernelErr.PermDenied
+        || cdt.derive_child(n0, n1, 1, owner1, RIGHT_READ | RIGHT_GRANT | RIGHT_EXEC) != KernelErr.Ok
+        || cdt.rights(n1) != (RIGHT_READ | RIGHT_GRANT)
+        || cdt.depth(n1) != 1u64
+        || cdt.derive_child(n1, n2, 1, owner1, RIGHT_READ | RIGHT_WRITE) != KernelErr.Ok
+        || cdt.rights(n2) != RIGHT_READ
+        || cdt.depth(n2) != 2u64
+        || cdt.derive_child(n0, n3, 1, owner1, RIGHT_READ) != KernelErr.Ok
+    {
+        return 89u64
+    }
+    // Selective child subtree revoke: revokes n1 + n2, keeps root n0 & sibling n3 Active
+    if cdt.revoke_subtree(n1, 1, true) != 2
+        || cdt.state(n0) != CdtNodeState.Active
+        || cdt.state(n1) != CdtNodeState.Revoked
+        || cdt.state(n2) != CdtNodeState.Revoked
+        || cdt.state(n3) != CdtNodeState.Active
+    {
+        return 89u64
+    }
+    // 3-deep chain + complete transitive root revocation
+    if cdt.derive_child(n0, n4, 1, owner1, RIGHT_READ | RIGHT_GRANT) != KernelErr.Ok
+        || cdt.derive_child(n4, n5, 1, owner1, RIGHT_READ | RIGHT_GRANT) != KernelErr.Ok
+        || cdt.derive_child(n5, n6, 1, owner1, RIGHT_READ) != KernelErr.Ok
+        || cdt.depth(n6) != 3u64
+        || cdt.revoke_subtree(n0, 1, true) != 5
+        || cdt.state(n0) != CdtNodeState.Revoked
+        || cdt.state(n3) != CdtNodeState.Revoked
+        || cdt.state(n4) != CdtNodeState.Revoked
+        || cdt.state(n5) != CdtNodeState.Revoked
+        || cdt.state(n6) != CdtNodeState.Revoked
+    {
+        return 89u64
+    }
+    0u64
+}
+
 // KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
 @mem.no_heap
 @verify.checkfree
@@ -837,6 +970,16 @@ pub fn keel_main_body(
     console_puts(con, c"[KEEL] PASS driver_cap (disjoint MMIO + monotonic IRQ delegate + linear ack + revoke)")
     console_put_nl(con)
 
+    let r_smp = run_test_smp_cdt(arena)
+    if r_smp != 0u64 {
+        console_puts(con, c"[KEEL] FAIL smp_cdt code=")
+        console_put_hex(con, r_smp)
+        console_put_nl(con)
+        return r_smp
+    }
+    console_puts(con, c"[KEEL] PASS smp_cdt (FIFO ticket wrap + TLB shootdown IPI + linear token + CDT transitive revoke)")
+    console_put_nl(con)
+
     // M1 Test: Build 3-level 4 KiB W^X + U/K-isolated page tables & enable hardware MMU!
     let mmu_ctrl = arch_build_and_enable_mmu(info)
     if mmu_ctrl == 0u64 {
@@ -871,7 +1014,7 @@ pub fn keel_main_body(
     console_put_hex(con, arena.load(STAT_BAD_PATH_COUNT))
     console_put_nl(con)
 
-    console_puts(con, c"[KEEL] ALL_PASS tests=12/12 arch_id=")
+    console_puts(con, c"[KEEL] ALL_PASS tests=13/13 arch_id=")
     console_put_hex(con, arch_id_code())
     console_put_nl(con)
     0u64

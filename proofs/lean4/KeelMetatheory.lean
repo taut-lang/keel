@@ -11029,4 +11029,1061 @@ theorem keel_syscall_m5_driver_requires_valid_cap (op cap_rights : Int)
   rcases hdrv with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
     dsimp only [syscall_cap_allowed, syscall_needed_right] <;> simp
 
+-- ============================================================================
+-- M6 Formal SMP (FIFO Ticket Spinlock + Cross-Core TLB Shootdown IPI) &
+-- Hierarchical CDT Transitive Revocation Metatheory + Exact Discharges
+--   (`core/smp.taut` + `core/cdt.taut`: 38 Exact-Type Obligation Discharges +
+--    17 Pinned Kernel Theorems + Universal SMP/TLB/CDT Metatheory)
+-- ============================================================================
+
+-- 38/38 Exact-Type Discharges for Exported `core/cdt.taut` + `core/smp.taut` Obligations
+
+theorem keel_discharge_cdt_pack_meta_ensures_0 :
+    taut_obl_prop_cdt_pack_meta_ensures_0 := by
+  intro state depth rights _hreq
+  dsimp only [cdt_pack_meta]
+  exact (tautBand_nonneg_mask_le _ 2047 (by omega)).2
+
+theorem keel_discharge_cdt_derive_child_rights_ensures_0 :
+    taut_obl_prop_cdt_derive_child_rights_ensures_0 := by
+  intro parent_rights requested_rights
+  exact keel_cap_attenuate_monotonic parent_rights requested_rights
+
+theorem keel_discharge_cdt_derive_child_rights_ensures_1 :
+    taut_obl_prop_cdt_derive_child_rights_ensures_1 := by
+  intro parent_rights requested_rights
+  exact keel_cap_attenuate_bounded parent_rights requested_rights
+
+theorem keel_discharge_cdt_revoke_classify_ensures_0 :
+    taut_obl_prop_cdt_revoke_classify_ensures_0 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [cdt_revoke_classify]
+  intro hne
+  cases node_state with
+  | Free => rfl
+  | Revoked => rfl
+  | Active => exact False.elim (hne rfl)
+
+theorem keel_discharge_cdt_revoke_classify_ensures_1 :
+    taut_obl_prop_cdt_revoke_classify_ensures_1 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [cdt_revoke_classify]
+  rintro ⟨⟨rfl, htr⟩, hpeq⟩
+  simp [htr, hpeq]
+
+theorem keel_discharge_cdt_revoke_classify_ensures_2 :
+    taut_obl_prop_cdt_revoke_classify_ensures_2 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [cdt_revoke_classify]
+  rintro ⟨⟨⟨rfl, hplt⟩, hpne⟩, hpinact⟩
+  simp [hplt, hpne, hpinact]
+
+theorem keel_discharge_cdt_revoke_classify_ensures_3 :
+    taut_obl_prop_cdt_revoke_classify_ensures_3 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [cdt_revoke_classify]
+  rintro ⟨rfl, hcond⟩
+  rcases hcond with hge | ⟨hne, hact⟩
+  · have h1 : ¬ (target_root < 32 ∧ node_parent = target_root) := by omega
+    have h2 : ¬ (node_parent < 32 ∧ ¬ parent_is_active = true) := by omega
+    simp only [h1, h2, ↓reduceIte]
+  · have h1 : ¬ (target_root < 32 ∧ node_parent = target_root) := fun hc => hne hc.2
+    have h2 : ¬ (node_parent < 32 ∧ ¬ parent_is_active = true) := fun hc => hc.2 hact
+    simp only [h1, h2, ↓reduceIte]
+
+theorem keel_discharge_ticket_lock_acquire_step_ensures_0 :
+    taut_obl_prop_ticket_lock_acquire_step_ensures_0 := by
+  intro serving next_ticket
+  dsimp only [ticket_lock_acquire_step]
+  intro h
+  by_cases hbad : serving > TICKET_MAX ∨ next_ticket > TICKET_MAX
+  · simp [hbad]
+  · rcases h with h1 | hw
+    · exact False.elim (hbad h1)
+    · have hne0 : ¬ (ticket_waiters_count serving next_ticket = 0) := by omega
+      have hnotlt : ¬ (ticket_waiters_count serving next_ticket < 8) := by omega
+      simp [hbad, hne0, hnotlt]
+
+theorem keel_discharge_ticket_lock_acquire_step_ensures_1 :
+    taut_obl_prop_ticket_lock_acquire_step_ensures_1 := by
+  intro serving next_ticket
+  dsimp only [ticket_lock_acquire_step]
+  rintro ⟨⟨hs, hn⟩, hw0⟩
+  have hok : ¬ (serving > TICKET_MAX ∨ next_ticket > TICKET_MAX) := by omega
+  simp [hok, hw0]
+
+theorem keel_discharge_ticket_lock_acquire_step_ensures_2 :
+    taut_obl_prop_ticket_lock_acquire_step_ensures_2 := by
+  intro serving next_ticket
+  dsimp only [ticket_lock_acquire_step]
+  rintro ⟨⟨⟨hs, hn⟩, hwpos⟩, hwlt⟩
+  have hok : ¬ (serving > TICKET_MAX ∨ next_ticket > TICKET_MAX) := by omega
+  have hne0 : ¬ (ticket_waiters_count serving next_ticket = 0) := by omega
+  simp [hok, hne0, hwlt]
+
+theorem keel_discharge_tlb_mask_has_core_ensures_0 : taut_obl_prop_tlb_mask_has_core_ensures_0 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_1 : taut_obl_prop_tlb_mask_has_core_ensures_1 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_2 : taut_obl_prop_tlb_mask_has_core_ensures_2 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_3 : taut_obl_prop_tlb_mask_has_core_ensures_3 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_4 : taut_obl_prop_tlb_mask_has_core_ensures_4 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_5 : taut_obl_prop_tlb_mask_has_core_ensures_5 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_6 : taut_obl_prop_tlb_mask_has_core_ensures_6 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_7 : taut_obl_prop_tlb_mask_has_core_ensures_7 := by
+  intro mask core_id; dsimp only [tlb_mask_has_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_has_core_ensures_8 : taut_obl_prop_tlb_mask_has_core_ensures_8 := by
+  intro mask core_id
+  dsimp only [tlb_mask_has_core]
+  intro hge
+  have h0 : core_id ≠ 0 := by omega
+  have h1 : core_id ≠ 1 := by omega
+  have h2 : core_id ≠ 2 := by omega
+  have h3 : core_id ≠ 3 := by omega
+  have h4 : core_id ≠ 4 := by omega
+  have h5 : core_id ≠ 5 := by omega
+  have h6 : core_id ≠ 6 := by omega
+  have h7 : core_id ≠ 7 := by omega
+  simp [h0, h1, h2, h3, h4, h5, h6, h7]
+
+theorem keel_discharge_tlb_mask_with_core_ensures_0 : taut_obl_prop_tlb_mask_with_core_ensures_0 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_1 : taut_obl_prop_tlb_mask_with_core_ensures_1 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_2 : taut_obl_prop_tlb_mask_with_core_ensures_2 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_3 : taut_obl_prop_tlb_mask_with_core_ensures_3 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_4 : taut_obl_prop_tlb_mask_with_core_ensures_4 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_5 : taut_obl_prop_tlb_mask_with_core_ensures_5 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_6 : taut_obl_prop_tlb_mask_with_core_ensures_6 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_7 : taut_obl_prop_tlb_mask_with_core_ensures_7 := by
+  intro mask core_id; dsimp only [tlb_mask_with_core]; intro h; subst h; rfl
+
+theorem keel_discharge_tlb_mask_with_core_ensures_8 : taut_obl_prop_tlb_mask_with_core_ensures_8 := by
+  intro mask core_id
+  dsimp only [tlb_mask_with_core]
+  intro hge
+  have h0 : core_id ≠ 0 := by omega
+  have h1 : core_id ≠ 1 := by omega
+  have h2 : core_id ≠ 2 := by omega
+  have h3 : core_id ≠ 3 := by omega
+  have h4 : core_id ≠ 4 := by omega
+  have h5 : core_id ≠ 5 := by omega
+  have h6 : core_id ≠ 6 := by omega
+  have h7 : core_id ≠ 7 := by omega
+  simp [h0, h1, h2, h3, h4, h5, h6, h7]
+
+theorem keel_discharge_tlb_shootdown_begin_ensures_0 :
+    taut_obl_prop_tlb_shootdown_begin_ensures_0 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [tlb_shootdown_begin]
+  intro hne
+  simp [hne]
+
+theorem keel_discharge_tlb_shootdown_begin_ensures_1 :
+    taut_obl_prop_tlb_shootdown_begin_ensures_1 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [tlb_shootdown_begin]
+  rintro ⟨rfl, hbad⟩
+  simp [hbad]
+
+theorem keel_discharge_tlb_shootdown_begin_ensures_2 :
+    taut_obl_prop_tlb_shootdown_begin_ensures_2 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hno⟩
+  have hok : ¬ (((cur_gen ≥ TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  simp [hok, hno]
+
+theorem keel_discharge_tlb_shootdown_begin_ensures_3 :
+    taut_obl_prop_tlb_shootdown_begin_ensures_3 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hhas⟩, heq⟩
+  have hne : ¬ (ShootdownPhase.Idle ≠ ShootdownPhase.Idle) := fun hc => hc rfl
+  have hok : ¬ (((cur_gen ≥ TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  have hnhas : ¬ (¬ (tlb_mask_has_core online_mask initiator_core = true)) := fun hc => hc hhas
+  simp only [hne, hok, hnhas, ↓reduceIte]
+  simp only [heq, ↓reduceIte]
+
+theorem keel_discharge_tlb_shootdown_begin_ensures_4 :
+    taut_obl_prop_tlb_shootdown_begin_ensures_4 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hhas⟩, hne_eq⟩
+  have hne : ¬ (ShootdownPhase.Idle ≠ ShootdownPhase.Idle) := fun hc => hc rfl
+  have hok : ¬ (((cur_gen ≥ TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  have hnhas : ¬ (¬ (tlb_mask_has_core online_mask initiator_core = true)) := fun hc => hc hhas
+  simp only [hne, hok, hnhas, ↓reduceIte]
+  simp only [hne_eq, ↓reduceIte]
+
+theorem keel_discharge_tlb_shootdown_core_ack_ensures_0 :
+    taut_obl_prop_tlb_shootdown_core_ack_ensures_0 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [tlb_shootdown_core_ack]
+  intro h
+  simp only [h, ↓reduceIte]
+
+theorem keel_discharge_tlb_shootdown_core_ack_ensures_1 :
+    taut_obl_prop_tlb_shootdown_core_ack_ensures_1 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [tlb_shootdown_core_ack]
+  split
+  · left; decide
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    split
+    · left; decide
+    · next htg =>
+      split
+      · left; decide
+      · next hna =>
+        split
+        · next hcomp =>
+          right
+          exact ⟨⟨⟨⟨⟨⟨hok.1.1.1, by omega⟩, by omega⟩, hok.2⟩, by simpa using htg⟩, hna⟩, hcomp⟩
+        · left; decide
+
+theorem keel_discharge_tlb_shootdown_core_ack_ensures_2 :
+    taut_obl_prop_tlb_shootdown_core_ack_ensures_2 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [tlb_shootdown_core_ack]
+  split
+  · left; decide
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    split
+    · left; decide
+    · next htg =>
+      split
+      · left; decide
+      · next hna =>
+        split
+        · left; decide
+        · next hne =>
+          right
+          exact ⟨⟨⟨⟨⟨⟨hok.1.1.1, by omega⟩, by omega⟩, hok.2⟩, by simpa using htg⟩, hna⟩, hne⟩
+
+theorem keel_discharge_tlb_shootdown_complete_ensures_0 :
+    taut_obl_prop_tlb_shootdown_complete_ensures_0 := by
+  intro phase target_mask ack_mask
+  cases phase <;> simp [tlb_shootdown_complete]
+
+theorem keel_discharge_tlb_frame_reclaim_allowed_ensures_1 :
+    taut_obl_prop_tlb_frame_reclaim_allowed_ensures_1 := by
+  intro phase target_mask ack_mask stale_tlb_mask
+  dsimp only [tlb_frame_reclaim_allowed]
+  by_cases h : ((((phase == ShootdownPhase.FlushedReady) && ((tautBand target_mask (-255 - 1)) == 0)) &&
+      (ack_mask == target_mask)) && ((tautBand stale_tlb_mask 255) == 0)) = true
+  · right
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.2, h.1.2⟩
+  · left; exact h
+
+-- ============================================================================
+-- M6 Universal SMP, TLB Shootdown & CDT Metatheory (17 Pinned + Universal Theorems)
+-- ============================================================================
+
+-- Pinned to `core/smp.taut::ticket_next`
+theorem keel_ticket_next_wrap (t1 t2 : Int) :
+    (ticket_next TICKET_MAX = 0) ∧
+    (0 ≤ t1 ∧ t1 ≤ TICKET_MAX → ticket_next t1 = (t1 + 1) % TICKET_MOD ∧ 0 ≤ ticket_next t1 ∧ ticket_next t1 ≤ TICKET_MAX) ∧
+    (0 ≤ t1 ∧ t1 ≤ TICKET_MAX ∧ 0 ≤ t2 ∧ t2 ≤ TICKET_MAX ∧ ticket_next t1 = ticket_next t2 → t1 = t2) := by
+  dsimp only [ticket_next, TICKET_MAX, TICKET_MOD]
+  refine ⟨by decide, ?_, ?_⟩
+  · intro ⟨h0, h1⟩
+    by_cases hmax : t1 = 4294967295
+    · subst hmax; decide
+    · simp only [hmax, ↓reduceIte]
+      omega
+  · intro ⟨h10, h11, h20, h21, heq⟩
+    by_cases ha : t1 = 4294967295 <;> by_cases hb : t2 = 4294967295 <;> simp [ha, hb] at heq <;> omega
+
+-- Pinned to `core/smp.taut::ticket_waiters_count`
+theorem keel_ticket_waiters_wrap_sound (serving next_ticket : Int)
+    (hs : 0 ≤ serving ∧ serving ≤ TICKET_MAX)
+    (hn : 0 ≤ next_ticket ∧ next_ticket ≤ TICKET_MAX) :
+    (ticket_waiters_count serving next_ticket ≤ 8 →
+      ticket_waiters_count serving next_ticket = (TICKET_MOD - serving + next_ticket) % TICKET_MOD) ∧
+    (ticket_waiters_count serving next_ticket < 8 →
+      ticket_waiters_count serving (ticket_next next_ticket) = ticket_waiters_count serving next_ticket + 1) ∧
+    (0 < ticket_waiters_count serving next_ticket ∧ ticket_waiters_count serving next_ticket ≤ 8 →
+      ticket_waiters_count (ticket_next serving) next_ticket = ticket_waiters_count serving next_ticket - 1) := by
+  have htw : ∀ s n : Int, 0 ≤ s → s ≤ 4294967295 → 0 ≤ n → n ≤ 4294967295 →
+      ticket_waiters_count s n =
+        if (4294967296 - s + n) % 4294967296 ≤ 8 then (4294967296 - s + n) % 4294967296 else 9 := by
+    intro s n hs0 hs1 hn0 hn1
+    dsimp only [ticket_waiters_count, TICKET_MAX, TICKET_MOD]
+    have hs' : ¬ (s > 4294967295) := by omega
+    have hn' : ¬ (n > 4294967295) := by omega
+    simp only [hs', hn', ↓reduceIte]
+    by_cases hge : 4294967296 - s + n ≥ 4294967296
+    · simp only [hge, ↓reduceIte]
+      have hm : (4294967296 - s + n) % 4294967296 = 4294967296 - s + n - 4294967296 := by omega
+      rw [hm]
+    · simp only [hge, ↓reduceIte]
+      have hm : (4294967296 - s + n) % 4294967296 = 4294967296 - s + n := by omega
+      rw [hm]
+  dsimp only [TICKET_MAX, TICKET_MOD] at hs hn ⊢
+  refine ⟨?_, ?_, ?_⟩
+  · intro hle
+    rw [htw serving next_ticket hs.1 hs.2 hn.1 hn.2] at hle ⊢
+    by_cases h : (4294967296 - serving + next_ticket) % 4294967296 ≤ 8
+    · simp only [h, ↓reduceIte]
+    · simp only [h, ↓reduceIte] at hle; omega
+  · intro hlt
+    have hnext_bounds := (keel_ticket_next_wrap next_ticket next_ticket).2.1 hn
+    rw [htw serving next_ticket hs.1 hs.2 hn.1 hn.2] at hlt ⊢
+    rw [htw serving (ticket_next next_ticket) hs.1 hs.2 hnext_bounds.2.1 hnext_bounds.2.2]
+    dsimp only [ticket_next, TICKET_MAX] at *
+    by_cases h : (4294967296 - serving + next_ticket) % 4294967296 ≤ 8
+    · simp only [h, ↓reduceIte] at hlt ⊢
+      by_cases hwrap : next_ticket = 4294967295
+      · subst hwrap; simp only [↓reduceIte]; split <;> omega
+      · simp only [hwrap, ↓reduceIte]; split <;> omega
+    · simp only [h, ↓reduceIte] at hlt; omega
+  · intro ⟨hpos, hle⟩
+    have hnext_bounds := (keel_ticket_next_wrap serving serving).2.1 hs
+    rw [htw serving next_ticket hs.1 hs.2 hn.1 hn.2] at hpos hle ⊢
+    rw [htw (ticket_next serving) next_ticket hnext_bounds.2.1 hnext_bounds.2.2 hn.1 hn.2]
+    dsimp only [ticket_next, TICKET_MAX] at *
+    by_cases h : (4294967296 - serving + next_ticket) % 4294967296 ≤ 8
+    · simp only [h, ↓reduceIte] at hpos hle ⊢
+      by_cases hwrap : serving = 4294967295
+      · subst hwrap; simp only [↓reduceIte]; split <;> omega
+      · simp only [hwrap, ↓reduceIte]; split <;> omega
+    · simp only [h, ↓reduceIte] at hle; omega
+
+-- Pinned to `core/smp.taut::ticket_lock_acquire_step`
+theorem keel_ticket_acquire_step_sound (serving next_ticket : Int)
+    (hs0 : 0 ≤ serving) (hn0 : 0 ≤ next_ticket) :
+    (ticket_lock_acquire_step serving next_ticket = TicketAcquireAction.EnterNow ↔
+      serving ≤ TICKET_MAX ∧ next_ticket ≤ TICKET_MAX ∧ ticket_waiters_count serving next_ticket = 0) ∧
+    (ticket_lock_acquire_step serving next_ticket = TicketAcquireAction.SpinWait ↔
+      serving ≤ TICKET_MAX ∧ next_ticket ≤ TICKET_MAX ∧
+      0 < ticket_waiters_count serving next_ticket ∧ ticket_waiters_count serving next_ticket < 8) := by
+  have hnn : 0 ≤ ticket_waiters_count serving next_ticket := by
+    dsimp only [ticket_waiters_count, TICKET_MAX, TICKET_MOD]
+    by_cases ha : serving > 4294967295 <;> by_cases hb : next_ticket > 4294967295 <;> simp [ha, hb]
+    split <;> split <;> omega
+  constructor
+  · constructor
+    · intro h
+      dsimp only [ticket_lock_acquire_step] at h
+      by_cases hbad : serving > TICKET_MAX ∨ next_ticket > TICKET_MAX
+      · simp [hbad] at h
+      · simp only [hbad, ↓reduceIte] at h
+        by_cases hw0 : ticket_waiters_count serving next_ticket = 0
+        · exact ⟨by omega, by omega, hw0⟩
+        · simp only [hw0, ↓reduceIte] at h
+          split at h <;> cases h
+    · intro ⟨hs, hn, hw0⟩
+      exact keel_discharge_ticket_lock_acquire_step_ensures_1 serving next_ticket ⟨⟨hs, hn⟩, hw0⟩
+  · constructor
+    · intro h
+      dsimp only [ticket_lock_acquire_step] at h
+      by_cases hbad : serving > TICKET_MAX ∨ next_ticket > TICKET_MAX
+      · simp [hbad] at h
+      · simp only [hbad, ↓reduceIte] at h
+        by_cases hw0 : ticket_waiters_count serving next_ticket = 0
+        · simp [hw0] at h
+        · simp only [hw0, ↓reduceIte] at h
+          by_cases hwlt : ticket_waiters_count serving next_ticket < 8
+          · exact ⟨by omega, by omega, by omega, hwlt⟩
+          · simp [hwlt] at h
+    · intro ⟨hs, hn, hpos, hlt⟩
+      exact keel_discharge_ticket_lock_acquire_step_ensures_2 serving next_ticket ⟨⟨⟨hs, hn⟩, hpos⟩, hlt⟩
+
+-- Pinned to `core/smp.taut::ticket_lock_can_enter`
+-- Universal Mutual Exclusion Theorem: NO two distinct tickets `t1 ≠ t2` can simultaneously enter!
+theorem keel_ticket_can_enter_mutex (t1 t2 serving next_ticket : Int)
+    (hne : t1 ≠ t2) :
+    ¬ (ticket_lock_can_enter t1 serving next_ticket = true ∧
+       ticket_lock_can_enter t2 serving next_ticket = true) := by
+  intro ⟨h1, h2⟩
+  dsimp only [ticket_lock_can_enter] at h1 h2
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h1 h2
+  exact hne (h1.1.1.2.trans h2.1.1.2.symm)
+
+-- Pinned to `core/smp.taut::ticket_lock_release`
+-- Universal FIFO Advance Theorem: releasing hands turn exclusively to `ticket_next serving`!
+theorem keel_ticket_release_fifo_advance (serving next_ticket : Int)
+    (hs : 0 ≤ serving ∧ serving ≤ TICKET_MAX)
+    (hn : 0 ≤ next_ticket ∧ next_ticket ≤ TICKET_MAX)
+    (hw : 2 ≤ ticket_waiters_count serving next_ticket ∧ ticket_waiters_count serving next_ticket ≤ 8) :
+    let next_srv := ticket_lock_release serving next_ticket
+    next_srv = ticket_next serving ∧
+    ticket_lock_can_enter next_srv next_srv next_ticket = true ∧
+    ticket_lock_can_enter serving next_srv next_ticket = false := by
+  have hrel : ticket_lock_release serving next_ticket = ticket_next serving :=
+    taut_obl_ticket_lock_release_ensures_1 serving next_ticket ⟨hs.2, hn.2⟩ ⟨by omega, hw.2⟩
+  have hwrap := keel_ticket_waiters_wrap_sound serving next_ticket hs hn
+  have hw_dec : ticket_waiters_count (ticket_next serving) next_ticket =
+      ticket_waiters_count serving next_ticket - 1 := hwrap.2.2 ⟨by omega, hw.2⟩
+  have hnxt_bounds := (keel_ticket_next_wrap serving serving).2.1 hs
+  have hne : serving ≠ ticket_next serving := by
+    dsimp only [ticket_next, TICKET_MAX] at *
+    by_cases hmax : serving = 4294967295
+    · subst hmax; decide
+    · simp only [hmax, ↓reduceIte]; omega
+  have hcan_next : ticket_lock_can_enter (ticket_next serving) (ticket_next serving) next_ticket = true := by
+    dsimp only [ticket_lock_can_enter]
+    rw [hw_dec]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+    exact ⟨⟨⟨⟨⟨hnxt_bounds.2.2, hnxt_bounds.2.2⟩, hn.2⟩, trivial⟩, by omega⟩, by omega⟩
+  refine ⟨hrel, ?_, ?_⟩
+  · rw [hrel]; exact hcan_next
+  · rw [hrel]
+    cases hc : ticket_lock_can_enter serving (ticket_next serving) next_ticket with
+    | false => rfl
+    | true => exact False.elim (keel_ticket_can_enter_mutex serving (ticket_next serving) (ticket_next serving) next_ticket hne ⟨hc, hcan_next⟩)
+
+-- Universal Starvation-Freedom Theorem: iterating `ticket_lock_release` `k` times (`k < waiters ≤ 8`)
+-- advances `serving` to exact modular offset `(serving + k) % 2^32`, granting turn to the `k`-th FIFO waiter!
+def ticketReleaseIter : Nat → Int → Int → Int
+  | 0, serving, _ => serving
+  | k + 1, serving, next_ticket => ticketReleaseIter k (ticket_lock_release serving next_ticket) next_ticket
+
+theorem keel_ticket_fifo_starvation_free_k_steps (k : Nat) :
+    ∀ (serving next_ticket : Int),
+      0 ≤ serving ∧ serving ≤ TICKET_MAX →
+      0 ≤ next_ticket ∧ next_ticket ≤ TICKET_MAX →
+      (k : Int) < ticket_waiters_count serving next_ticket ∧ ticket_waiters_count serving next_ticket ≤ 8 →
+      let s_k := ticketReleaseIter k serving next_ticket
+      s_k = (serving + k) % TICKET_MOD ∧
+      ticket_lock_can_enter s_k s_k next_ticket = true := by
+  induction k with
+  | zero =>
+    intro serving next_ticket hs hn hw
+    dsimp only [ticketReleaseIter]
+    have hmod : serving = (serving + 0) % TICKET_MOD := by
+      dsimp only [TICKET_MAX, TICKET_MOD] at *; omega
+    refine ⟨hmod, ?_⟩
+    dsimp only [ticket_lock_can_enter]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+    exact ⟨⟨⟨⟨⟨hs.2, hs.2⟩, hn.2⟩, trivial⟩, by omega⟩, by omega⟩
+  | succ k ih =>
+    intro serving next_ticket hs hn hw
+    have hrel : ticket_lock_release serving next_ticket = ticket_next serving :=
+      taut_obl_ticket_lock_release_ensures_1 serving next_ticket ⟨hs.2, hn.2⟩ ⟨by omega, hw.2⟩
+    have hwrap := keel_ticket_waiters_wrap_sound serving next_ticket hs hn
+    have hw_dec : ticket_waiters_count (ticket_next serving) next_ticket =
+        ticket_waiters_count serving next_ticket - 1 := hwrap.2.2 ⟨by omega, hw.2⟩
+    have hnxt := (keel_ticket_next_wrap serving serving).2.1 hs
+    have hstep := ih (ticket_next serving) next_ticket ⟨hnxt.2.1, hnxt.2.2⟩ hn (by omega)
+    dsimp only [ticketReleaseIter]
+    rw [hrel]
+    refine ⟨?_, hstep.2⟩
+    rw [hstep.1, hnxt.1]
+    have hmod_add : ((serving + 1) % TICKET_MOD + (k : Int)) % TICKET_MOD =
+        (serving + ((k + 1 : Nat) : Int)) % TICKET_MOD := by
+      rw [Int.add_emod, Int.emod_emod, ← Int.add_emod]
+      congr 1
+      omega
+    exact hmod_add
+
+-- Pinned to `core/smp.taut::tlb_core_bit`
+theorem keel_tlb_core_bit_bounds (c : Int) :
+    (0 ≤ c ∧ c < 8 → 1 ≤ tlb_core_bit c ∧ tlb_core_bit c ≤ 128 ∧ tlb_core_bit c = (2 ^ c.toNat : Int)) ∧
+    (c ≥ 8 → tlb_core_bit c = 0) := by
+  refine ⟨?_, fun hge => taut_obl_tlb_core_bit_ensures_8 c hge⟩
+  intro ⟨h0, h8⟩
+  have hcases : c = 0 ∨ c = 1 ∨ c = 2 ∨ c = 3 ∨ c = 4 ∨ c = 5 ∨ c = 6 ∨ c = 7 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+
+theorem keel_tlb_core_bit_pairwise_disjoint (c1 c2 : Int)
+    (h1 : 0 ≤ c1 ∧ c1 < 8) (h2 : 0 ≤ c2 ∧ c2 < 8) (hne : c1 ≠ c2) :
+    tautBand (tlb_core_bit c1) (tlb_core_bit c2) = 0 := by
+  have hc1 : c1 = 0 ∨ c1 = 1 ∨ c1 = 2 ∨ c1 = 3 ∨ c1 = 4 ∨ c1 = 5 ∨ c1 = 6 ∨ c1 = 7 := by omega
+  have hc2 : c2 = 0 ∨ c2 = 1 ∨ c2 = 2 ∨ c2 = 3 ∨ c2 = 4 ∨ c2 = 5 ∨ c2 = 6 ∨ c2 = 7 := by omega
+  rcases hc1 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    rcases hc2 with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals first | exact False.elim (hne rfl) | decide
+
+private theorem bv_or_pow2_band_ne_zero (mask : Int) (k : Nat) (hk : k < 8) :
+    tautBand (tautBor mask ((2 ^ k : Nat) : Int)) ((2 ^ k : Nat) : Int) ≠ 0 := by
+  intro hzero
+  have hbv := (tautBand_zero_iff _ _).mp hzero
+  rw [taut_bv_ofInt_bor] at hbv
+  have hk_bit := congrArg (fun v => v.getLsbD k) hbv
+  have hpow := bv_ofInt_pow2_getLsbD k k (by omega)
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_zero, hpow,
+             decide_true, Bool.or_true, Bool.and_true] at hk_bit
+  cases hk_bit
+
+theorem keel_tlb_mask_set_then_has (mask c : Int) (hc : 0 ≤ c ∧ c < 8) :
+    tlb_mask_has_core (tlb_mask_with_core mask c) c = true := by
+  have hcases : c = 0 ∨ c = 1 ∨ c = 2 ∨ c = 3 ∨ c = 4 ∨ c = 5 ∨ c = 6 ∨ c = 7 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · change ((tautBand (tautBor mask 1) 1) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 0 (by omega)
+  · change ((tautBand (tautBor mask 2) 2) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 1 (by omega)
+  · change ((tautBand (tautBor mask 4) 4) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 2 (by omega)
+  · change ((tautBand (tautBor mask 8) 8) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 3 (by omega)
+  · change ((tautBand (tautBor mask 16) 16) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 4 (by omega)
+  · change ((tautBand (tautBor mask 32) 32) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 5 (by omega)
+  · change ((tautBand (tautBor mask 64) 64) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 6 (by omega)
+  · change ((tautBand (tautBor mask 128) 128) != 0) = true; simp only [bne_iff_ne, ne_eq]; exact bv_or_pow2_band_ne_zero mask 7 (by omega)
+
+private theorem bv_subset_or_pow2 (target ack : Int) (k : Nat) (hk : k < 8)
+    (hsub : BitVec.ofInt 64 ack &&& ~~~(BitVec.ofInt 64 target) = 0#64)
+    (htg : tautBand target ((2 ^ k : Nat) : Int) ≠ 0) :
+    BitVec.ofInt 64 (tautBor ack ((2 ^ k : Nat) : Int)) &&& ~~~(BitVec.ofInt 64 target) = 0#64 := by
+  rw [taut_bv_ofInt_bor]
+  have htk : (BitVec.ofInt 64 target).getLsbD k = true := by
+    cases hbit : (BitVec.ofInt 64 target).getLsbD k with
+    | true => rfl
+    | false =>
+      exfalso; apply htg
+      rw [tautBand_zero_iff]
+      apply BitVec.eq_of_getLsbD_eq; intro j hj
+      simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero, bv_ofInt_pow2_getLsbD k j (by omega)]
+      by_cases hjk : k = j
+      · subst hjk; simp [hbit]
+      · simp [hjk]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have hsub_i := congrArg (fun v => v.getLsbD i) hsub
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+             hi, decide_true, Bool.true_and, bv_ofInt_pow2_getLsbD k i (by omega)] at hsub_i ⊢
+  by_cases hik : k = i
+  · subst hik; simp [htk]
+  · simp [hik, hsub_i]
+
+theorem keel_tlb_ack_preserves_subset (target ack c : Int)
+    (hc : 0 ≤ c ∧ c < 8)
+    (hsub : tlb_mask_is_subset ack target = true)
+    (htg : tlb_mask_has_core target c = true) :
+    tlb_mask_is_subset (tlb_mask_with_core ack c) target = true := by
+  dsimp only [tlb_mask_is_subset] at hsub ⊢
+  simp only [beq_iff_eq] at hsub ⊢
+  rw [tautBand_zero_iff, bv_ofInt_not] at hsub ⊢
+  have hcases : c = 0 ∨ c = 1 ∨ c = 2 ∨ c = 3 ∨ c = 4 ∨ c = 5 ∨ c = 6 ∨ c = 7 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · change ((tautBand target 1) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 0 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 2) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 1 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 4) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 2 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 8) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 3 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 16) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 4 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 32) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 5 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 64) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 6 (by omega) hsub (by simpa using htg)
+  · change ((tautBand target 128) != 0) = true at htg
+    exact bv_subset_or_pow2 target ack 7 (by omega) hsub (by simpa using htg)
+
+-- Pinned to `core/smp.taut::tlb_shootdown_begin`
+theorem keel_tlb_shootdown_begin_sound
+    (phase : ShootdownPhase) (cur_gen initiator_core online_mask frame_idx : Int) :
+    (phase ≠ ShootdownPhase.Idle →
+      tlb_shootdown_begin phase cur_gen initiator_core online_mask frame_idx = phase) ∧
+    (tlb_shootdown_begin ShootdownPhase.Idle cur_gen initiator_core online_mask frame_idx = ShootdownPhase.PendingIpi →
+      cur_gen < TLB_GEN_MAX ∧ initiator_core < 8 ∧ frame_idx < 256 ∧ online_mask ≤ 255 ∧
+      tlb_mask_has_core online_mask initiator_core = true ∧ online_mask ≠ tlb_core_bit initiator_core) := by
+  refine ⟨fun h => keel_discharge_tlb_shootdown_begin_ensures_0 phase cur_gen initiator_core online_mask frame_idx h, ?_⟩
+  intro h
+  dsimp only [tlb_shootdown_begin] at h
+  simp only [ne_eq, not_true_eq_false, ↓reduceIte] at h
+  split at h
+  · cases h
+  · next hok =>
+    simp only [not_or] at hok
+    split at h
+    · cases h
+    · next hhas =>
+      split at h
+      · cases h
+      · next hne =>
+        exact ⟨by omega, by omega, by omega, by omega, by simpa using hhas, hne⟩
+
+-- Pinned to `core/smp.taut::tlb_shootdown_core_ack`
+theorem keel_tlb_shootdown_core_ack_sound
+    (phase : ShootdownPhase) (target_mask ack_mask core_id : Int) :
+    ((phase ≠ ShootdownPhase.PendingIpi ∨ core_id ≥ 8) →
+      tlb_shootdown_core_ack phase target_mask ack_mask core_id = IpiAckAction.Reject) ∧
+    (tlb_shootdown_core_ack phase target_mask ack_mask core_id = IpiAckAction.CompleteShootdown →
+      phase = ShootdownPhase.PendingIpi ∧ core_id < 8 ∧ target_mask ≤ 255 ∧
+      tlb_mask_is_subset ack_mask target_mask = true ∧
+      tlb_mask_has_core target_mask core_id = true ∧
+      tlb_mask_has_core ack_mask core_id = false ∧
+      tlb_mask_with_core ack_mask core_id = target_mask) := by
+  refine ⟨?_, ?_⟩
+  · intro h
+    exact keel_discharge_tlb_shootdown_core_ack_ensures_0 phase target_mask ack_mask core_id (Or.inl (Or.inl h))
+  · intro h
+    have hd := keel_discharge_tlb_shootdown_core_ack_ensures_1 phase target_mask ack_mask core_id
+    dsimp only at hd
+    rcases hd with hne | hgood
+    · exact False.elim (hne h)
+    · exact ⟨hgood.1.1.1.1.1.1, hgood.1.1.1.1.1.2, hgood.1.1.1.1.2, hgood.1.1.1.2,
+             hgood.1.1.2, by simpa using hgood.1.2, hgood.2⟩
+
+-- Pinned to `core/smp.taut::tlb_shootdown_complete`
+theorem keel_tlb_shootdown_complete_exact
+    (phase : ShootdownPhase) (target_mask ack_mask : Int) :
+    tlb_shootdown_complete ShootdownPhase.Idle target_mask ack_mask = false ∧
+    (tlb_shootdown_complete phase target_mask ack_mask = true →
+      (phase = ShootdownPhase.PendingIpi ∨ phase = ShootdownPhase.FlushedReady) ∧
+      ack_mask = target_mask) := by
+  refine ⟨rfl, ?_⟩
+  intro h
+  rw [keel_discharge_tlb_shootdown_complete_ensures_0 phase target_mask ack_mask] at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+  exact ⟨h.1.1, h.2⟩
+
+private theorem bv_low8_zero_implies_pow2_zero (x : Int) (k : Nat) (hk : k < 8)
+    (hzero : BitVec.ofInt 64 x &&& BitVec.ofInt 64 255 = 0#64) :
+    tautBand x ((2 ^ k : Nat) : Int) = 0 := by
+  rw [tautBand_zero_iff]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have hzi := congrArg (fun v => v.getLsbD i) hzero
+  have hm255 : (BitVec.ofInt 64 255).getLsbD i = decide (i < 8) := taut_bv_mask_getLsbD 8 i (by omega)
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero, hm255, bv_ofInt_pow2_getLsbD k i (by omega)] at hzi ⊢
+  by_cases hik : k = i
+  · subst hik
+    have hlt8 : k < 8 := hk
+    simp [hlt8] at hzi
+    simp [hzi]
+  · simp [hik]
+
+-- Pinned to `core/smp.taut::tlb_frame_reclaim_allowed`
+-- Universal Zero Use-After-Unmap Theorem:
+-- NO frame can be reclaimed if ANY core `c ∈ [0..7]` still holds a stale TLB entry,
+-- OR if `ack_mask ≠ target_mask`, OR if `phase ≠ FlushedReady`!
+theorem keel_tlb_frame_reclaim_zero_stale
+    (phase : ShootdownPhase) (target_mask ack_mask stale_mask : Int) :
+    (tlb_frame_reclaim_allowed phase target_mask ack_mask stale_mask = true →
+      phase = ShootdownPhase.FlushedReady ∧ ack_mask = target_mask ∧
+      ∀ c, 0 ≤ c ∧ c < 8 → tlb_mask_has_core stale_mask c = false) := by
+  intro h
+  dsimp only [tlb_frame_reclaim_allowed] at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  refine ⟨h.1.1.1, h.1.2, ?_⟩
+  intro c ⟨hc0, hc8⟩
+  have hzero : BitVec.ofInt 64 stale_mask &&& BitVec.ofInt 64 255 = 0#64 := (tautBand_zero_iff _ _).mp h.2
+  have hcases : c = 0 ∨ c = 1 ∨ c = 2 ∨ c = 3 ∨ c = 4 ∨ c = 5 ∨ c = 6 ∨ c = 7 := by omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · change ((tautBand stale_mask 1) != 0) = false; have hz : tautBand stale_mask 1 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 0 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 2) != 0) = false; have hz : tautBand stale_mask 2 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 1 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 4) != 0) = false; have hz : tautBand stale_mask 4 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 2 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 8) != 0) = false; have hz : tautBand stale_mask 8 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 3 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 16) != 0) = false; have hz : tautBand stale_mask 16 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 4 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 32) != 0) = false; have hz : tautBand stale_mask 32 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 5 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 64) != 0) = false; have hz : tautBand stale_mask 64 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 6 (by omega) hzero; simp [hz]
+  · change ((tautBand stale_mask 128) != 0) = false; have hz : tautBand stale_mask 128 = 0 := bv_low8_zero_implies_pow2_zero stale_mask 7 (by omega) hzero; simp [hz]
+
+theorem keel_tlb_shootdown_multi_core_lifecycle :
+    let p1 := tlb_shootdown_begin ShootdownPhase.Idle 0 0 7 5
+    let a1 := tlb_shootdown_core_ack p1 6 0 1
+    let a1_dup := tlb_shootdown_core_ack p1 6 2 1
+    let a2 := tlb_shootdown_core_ack p1 6 2 2
+    p1 = ShootdownPhase.PendingIpi ∧
+    a1 = IpiAckAction.FlushAndAck ∧
+    a1_dup = IpiAckAction.AlreadyAcked ∧
+    a2 = IpiAckAction.CompleteShootdown ∧
+    tlb_frame_reclaim_allowed p1 6 2 4 = false ∧
+    tlb_frame_reclaim_allowed ShootdownPhase.FlushedReady 6 6 0 = true := by
+  decide
+
+private theorem cdt_pack_unpack_aux (st_int depth rights : Int)
+    (hs : st_int = 0 ∨ st_int = 1 ∨ st_int = 2)
+    (hd : 0 ≤ depth ∧ depth ≤ 7) (hr : 0 ≤ rights ∧ rights ≤ 63) :
+    let packed := tautBand (tautBor (tautBor st_int (tautShl (tautBand rights 63) 2)) (tautShl (tautBand depth 7) 8)) 2047
+    tautBand packed 3 = st_int ∧
+    tautBand (tautUshr packed 2) 63 = rights ∧
+    tautBand (tautUshr packed 8) 7 = depth := by
+  have hst_hi : ∀ k, 2 ≤ k → k < 64 → (BitVec.ofInt 64 st_int).getLsbD k = false := by
+    intro k hk2 hk64
+    rcases hs with rfl | rfl | rfl
+    · exact bv_ofInt_zero_getLsbD k
+    · have h1 : (BitVec.ofInt 64 1).getLsbD k = decide (0 = k) := bv_ofInt_pow2_getLsbD 0 k (by omega)
+      rw [h1]; exact decide_eq_false (by omega)
+    · have h2 : (BitVec.ofInt 64 2).getLsbD k = decide (1 = k) := bv_ofInt_pow2_getLsbD 1 k (by omega)
+      rw [h2]; exact decide_eq_false (by omega)
+  have hr_hi : ∀ k, 6 ≤ k → k < 64 → (BitVec.ofInt 64 rights).getLsbD k = false := by
+    intro k hk6 hk64
+    have hnat : (BitVec.ofInt 64 rights).toNat = rights.toNat := by rw [BitVec.toNat_ofInt]; omega
+    rw [BitVec.getLsbD, hnat]
+    have hlt : rights.toNat < 2 ^ k := by
+      have hp : 2 ^ 6 ≤ 2 ^ k := Nat.pow_le_pow_right (by omega) hk6; omega
+    exact Nat.testBit_lt_two_pow hlt
+  have hrights_band : tautBand rights 63 = rights := by
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have hm63 : (BitVec.ofInt 64 63).getLsbD i = decide (i < 6) := taut_bv_mask_getLsbD 6 i (by omega)
+    rw [BitVec.getLsbD_and, hm63]
+    by_cases hi6 : i < 6
+    · simp [hi6]
+    · simp only [hi6, decide_false, Bool.and_false]
+      exact (hr_hi i (by omega) hi).symm
+  have hdepth_band : tautBand depth 7 = depth := by
+    apply tautBand_eq_of_bv _ _ _ (by omega)
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have hm7 : (BitVec.ofInt 64 7).getLsbD i = decide (i < 3) := taut_bv_mask_getLsbD 3 i (by omega)
+    rw [BitVec.getLsbD_and, hm7]
+    by_cases hi3 : i < 3
+    · simp [hi3]
+    · simp only [hi3, decide_false, Bool.and_false]
+      have hnat : (BitVec.ofInt 64 depth).toNat = depth.toNat := by rw [BitVec.toNat_ofInt]; omega
+      rw [BitVec.getLsbD, hnat]
+      have hlt : depth.toNat < 2 ^ i := by
+        have hp : 2 ^ 3 ≤ 2 ^ i := Nat.pow_le_pow_right (by omega) (by omega); omega
+      exact (Nat.testBit_lt_two_pow hlt).symm
+  dsimp only
+  rw [hrights_band, hdepth_band]
+  refine ⟨?_, ?_, ?_⟩
+  · apply tautBand_eq_of_bv _ _ _ (by omega)
+    rw [taut_bv_ofInt_band, taut_bv_ofInt_bor, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have hm3 : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) := taut_bv_mask_getLsbD 2 i (by omega)
+    have hm2047 : (BitVec.ofInt 64 2047).getLsbD i = decide (i < 11) := taut_bv_mask_getLsbD 11 i (by omega)
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft, hm3, hm2047]
+    by_cases hi2 : i < 2
+    · have hi11 : i < 11 := by omega
+      have hi8 : i < 8 := by omega
+      simp [hi2, hi11, hi8]
+    · simp only [hi2, decide_false, Bool.and_false]
+      exact (hst_hi i (by omega) hi).symm
+  · refine Eq.trans ?_ hrights_band
+    apply taut_bv_band_eq_band
+    rw [taut_bv_ofInt_ushr, taut_bv_ofInt_band, taut_bv_ofInt_bor, taut_bv_ofInt_bor,
+        taut_bv_ofInt_shl, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have hm63 : (BitVec.ofInt 64 63).getLsbD i = decide (i < 6) := taut_bv_mask_getLsbD 6 i (by omega)
+    have h2n : Int.toNat 2 = 2 := rfl
+    have h8n : Int.toNat 8 = 8 := rfl
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.ushiftRight_eq,
+               BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft, hm63, h2n, h8n]
+    by_cases hi6 : i < 6
+    · have hm2047 : (BitVec.ofInt 64 2047).getLsbD (2 + i) = true := by
+        have h : (BitVec.ofInt 64 2047).getLsbD (2 + i) = decide (2 + i < 11) :=
+          taut_bv_mask_getLsbD 11 (2 + i) (by omega)
+        rw [h]; exact decide_eq_true (by omega)
+      have hst0 := hst_hi (2 + i) (by omega) (by omega)
+      have hsub : 2 + i - 2 = i := by omega
+      have hlt64 : 2 + i < 64 := by omega
+      have hnlt2 : ¬ (2 + i < 2) := by omega
+      have hlt8 : 2 + i < 8 := by omega
+      simp only [hi6, decide_true, Bool.and_true, hlt64, hnlt2, hlt8, decide_false,
+                 Bool.not_false, Bool.not_true, Bool.false_and, Bool.true_and,
+                 Bool.or_false, Bool.false_or, hm2047, hst0, hsub]
+    · simp [hi6]
+  · refine Eq.trans ?_ hdepth_band
+    apply taut_bv_band_eq_band
+    rw [taut_bv_ofInt_ushr, taut_bv_ofInt_band, taut_bv_ofInt_bor, taut_bv_ofInt_bor,
+        taut_bv_ofInt_shl, taut_bv_ofInt_shl]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have hm7 : (BitVec.ofInt 64 7).getLsbD i = decide (i < 3) := taut_bv_mask_getLsbD 3 i (by omega)
+    have h2n : Int.toNat 2 = 2 := rfl
+    have h8n : Int.toNat 8 = 8 := rfl
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.ushiftRight_eq,
+               BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft, hm7, h2n, h8n]
+    by_cases hi3 : i < 3
+    · have hm2047 : (BitVec.ofInt 64 2047).getLsbD (8 + i) = true := by
+        have h : (BitVec.ofInt 64 2047).getLsbD (8 + i) = decide (8 + i < 11) :=
+          taut_bv_mask_getLsbD 11 (8 + i) (by omega)
+        rw [h]; exact decide_eq_true (by omega)
+      have hr0 := hr_hi (8 + i - 2) (by omega) (by omega)
+      have hst0 := hst_hi (8 + i) (by omega) (by omega)
+      have hsub : 8 + i - 8 = i := by omega
+      have hlt64 : 8 + i < 64 := by omega
+      have hnlt8 : ¬ (8 + i < 8) := by omega
+      simp only [hi3, decide_true, Bool.and_true, hlt64, hnlt8, decide_false,
+                 Bool.not_false, Bool.true_and, Bool.and_false,
+                 Bool.or_false, Bool.false_or, hm2047, hr0, hst0, hsub]
+    · simp [hi3]
+
+-- Pinned to `core/cdt.taut::cdt_pack_meta`
+-- Bit-Exact Lossless Pack/Unpack Theorem for ALL `(state, 0 ≤ depth ≤ 7, 0 ≤ rights ≤ 63)`.
+theorem keel_cdt_pack_unpack_exact (state : CdtNodeState) (depth rights : Int)
+    (hd : 0 ≤ depth ∧ depth ≤ 7) (hr : 0 ≤ rights ∧ rights ≤ 63) :
+    let packed := cdt_pack_meta state depth rights
+    cdt_meta_state packed = state ∧
+    cdt_meta_rights packed = rights ∧
+    cdt_meta_depth packed = depth := by
+  cases state with
+  | Free =>
+    have h := cdt_pack_unpack_aux 0 depth rights (Or.inl rfl) hd hr
+    exact ⟨by dsimp only [cdt_meta_state, cdt_pack_meta]; rw [h.1]; rfl, h.2.1, h.2.2⟩
+  | Active =>
+    have h := cdt_pack_unpack_aux 1 depth rights (Or.inr (Or.inl rfl)) hd hr
+    exact ⟨by dsimp only [cdt_meta_state, cdt_pack_meta]; rw [h.1]; rfl, h.2.1, h.2.2⟩
+  | Revoked =>
+    have h := cdt_pack_unpack_aux 2 depth rights (Or.inr (Or.inr rfl)) hd hr
+    exact ⟨by dsimp only [cdt_meta_state, cdt_pack_meta]; rw [h.1]; rfl, h.2.1, h.2.2⟩
+
+-- Universal CDT Graph Reachability & Structural Acyclicity
+inductive CdtReachPlus (parent : Nat → Option Nat) (u : Nat) : Nat → Prop where
+  | edge (c : Nat) : parent c = some u → CdtReachPlus parent u c
+  | step (b c : Nat) : CdtReachPlus parent u b → parent c = some b → CdtReachPlus parent u c
+
+inductive CdtReachStar (parent : Nat → Option Nat) (u : Nat) : Nat → Prop where
+  | refl : CdtReachStar parent u u
+  | step (b c : Nat) : CdtReachStar parent u b → parent c = some b → CdtReachStar parent u c
+
+-- Pinned to `core/cdt.taut::cdt_depth_edge_valid`
+-- Universal Structural Acyclicity Theorem: any depth-valid CDT has STRICTLY increasing depth
+-- along every derivation chain, hence ZERO cycles (`∀ v, ¬ CdtReachPlus parent v v`)!
+theorem keel_cdt_depth_acyclic (parent : Nat → Option Nat) (depth : Nat → Int)
+    (hvalid : ∀ c p, parent c = some p → cdt_depth_edge_valid (depth p) (depth c) = true) :
+    (∀ u v, CdtReachPlus parent u v → depth u < depth v) ∧
+    (∀ v, ¬ CdtReachPlus parent v v) := by
+  have hlt : ∀ u v, CdtReachPlus parent u v → depth u < depth v := by
+    intro u v hreach
+    induction hreach with
+    | edge c hpc =>
+      have hed := hvalid c u hpc
+      have h1 := taut_obl_cdt_depth_edge_valid_ensures_1 (depth u) (depth c)
+      dsimp only at h1
+      rcases h1 with hfalse | hstrict
+      · rw [hed] at hfalse; exact False.elim (hfalse rfl)
+      · exact hstrict
+    | step b c _ hcb ih =>
+      have hed := hvalid c b hcb
+      have h1 := taut_obl_cdt_depth_edge_valid_ensures_1 (depth b) (depth c)
+      dsimp only at h1
+      rcases h1 with hfalse | hstrict
+      · rw [hed] at hfalse; exact False.elim (hfalse rfl)
+      · exact Int.lt_trans ih hstrict
+  exact ⟨hlt, fun v hcyc => Int.lt_irrefl (depth v) (hlt v v hcyc)⟩
+
+-- Pinned to `core/cdt.taut::cdt_derive_allowed`
+theorem keel_cdt_derive_allowed_sound
+    (parent_state : CdtNodeState) (parent_owner caller_tid parent_rights parent_depth : Int)
+    (child_state : CdtNodeState) (parent_idx child_idx : Int) :
+    cdt_derive_allowed parent_state parent_owner caller_tid parent_rights parent_depth
+      child_state parent_idx child_idx = true ↔
+    (parent_state = CdtNodeState.Active ∧ child_state = CdtNodeState.Free ∧
+     parent_idx < 32 ∧ child_idx < 32 ∧ parent_idx ≠ child_idx ∧
+     cap_owner_matches parent_owner caller_tid = true ∧
+     cap_has_rights parent_rights 8 = true ∧ parent_depth < 7) := by
+  dsimp only [cdt_derive_allowed]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne]
+  constructor
+  · rintro ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
+  · rintro ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩
+    exact ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩
+
+-- Pinned to `core/cdt.taut::cdt_derive_child_rights`
+theorem keel_cdt_derive_rights_monotonic (parent_rights requested_rights : Int) :
+    tautBand (cdt_derive_child_rights parent_rights requested_rights) (-parent_rights - 1) = 0 ∧
+    tautBand (cdt_derive_child_rights parent_rights requested_rights) (-63 - 1) = 0 :=
+  ⟨keel_discharge_cdt_derive_child_rights_ensures_0 parent_rights requested_rights,
+   keel_discharge_cdt_derive_child_rights_ensures_1 parent_rights requested_rights⟩
+
+-- Universal Transitive Rights Monotonicity across arbitrary-length CDT derivation chains!
+theorem keel_cdt_transitive_rights_chain (parent : Nat → Option Nat) (rights : Nat → Int)
+    (hmono : ∀ c p, parent c = some p → tautBand (rights c) (-(rights p) - 1) = 0) :
+    ∀ r v, CdtReachStar parent r v → tautBand (rights v) (-(rights r) - 1) = 0 := by
+  intro r v hreach
+  induction hreach with
+  | refl =>
+    rw [tautBand_zero_iff, bv_ofInt_not]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp [hi]
+  | step b c _ hcb ih =>
+    have hstep := hmono c b hcb
+    rw [tautBand_zero_iff, bv_ofInt_not] at ih hstep ⊢
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have h1 := congrArg (fun x => x.getLsbD i) ih
+    have h2 := congrArg (fun x => x.getLsbD i) hstep
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero,
+               hi, decide_true, Bool.true_and] at h1 h2 ⊢
+    cases ha : (BitVec.ofInt 64 (rights r)).getLsbD i <;>
+      cases hb : (BitVec.ofInt 64 (rights b)).getLsbD i <;>
+      cases hc : (BitVec.ofInt 64 (rights c)).getLsbD i <;>
+      simp_all
+
+-- Pinned to `core/cdt.taut::cdt_derive_child_depth`
+theorem keel_cdt_derive_depth_strict (parent_depth : Int) (h : parent_depth < 7) :
+    cdt_derive_child_depth parent_depth = parent_depth + 1 ∧
+    cdt_derive_child_depth parent_depth ≤ 7 ∧
+    cdt_depth_edge_valid parent_depth (cdt_derive_child_depth parent_depth) = true :=
+  ⟨taut_obl_cdt_derive_child_depth_ensures_0 parent_depth h,
+   taut_obl_cdt_derive_child_depth_ensures_1 parent_depth h,
+   taut_obl_cdt_derive_child_depth_ensures_2 parent_depth h⟩
+
+-- Pinned to `core/cdt.taut::cdt_revoke_classify`
+theorem keel_cdt_revoke_classify_sound
+    (node_state : CdtNodeState) (node_parent target_root : Int) (parent_is_active : Bool) :
+    (node_state ≠ CdtNodeState.Active →
+      cdt_revoke_classify node_state node_parent target_root parent_is_active = CdtRevokeStep.Keep) ∧
+    (node_state = CdtNodeState.Active ∧ target_root < 32 ∧ node_parent = target_root →
+      cdt_revoke_classify node_state node_parent target_root parent_is_active = CdtRevokeStep.RevokeDirect) ∧
+    (node_state = CdtNodeState.Active ∧ node_parent < 32 ∧ node_parent ≠ target_root ∧ parent_is_active = false →
+      cdt_revoke_classify node_state node_parent target_root parent_is_active = CdtRevokeStep.RevokeTransitive) :=
+  ⟨fun h => keel_discharge_cdt_revoke_classify_ensures_0 node_state node_parent target_root parent_is_active h,
+   fun ⟨h1, h2, h3⟩ => keel_discharge_cdt_revoke_classify_ensures_1 node_state node_parent target_root parent_is_active ⟨⟨h1, h2⟩, h3⟩,
+   fun ⟨h1, h2, h3, h4⟩ => keel_discharge_cdt_revoke_classify_ensures_2 node_state node_parent target_root parent_is_active ⟨⟨⟨h1, h2⟩, h3⟩, by simpa using h4⟩⟩
+
+-- Functional model of `CdtTable.revoke_subtree` fixed-point sweep driven directly by `cdt_revoke_classify`.
+def cdtRevokePass (parent : Nat → Option Nat) (target_root : Nat) (st : Nat → CdtNodeState) :
+    Nat → CdtNodeState := fun u =>
+  let p_raw : Int := match parent u with | some p => (p : Int) | none => CDT_NO_NODE_RAW
+  let p_act : Bool := match parent u with | some p => (st p == CdtNodeState.Active) | none => true
+  match cdt_revoke_classify (st u) p_raw (target_root : Int) p_act with
+  | CdtRevokeStep.Keep => st u
+  | CdtRevokeStep.RevokeDirect => CdtNodeState.Revoked
+  | CdtRevokeStep.RevokeTransitive => CdtNodeState.Revoked
+
+def cdtRevokeSweep (parent : Nat → Option Nat) (target_root : Nat) :
+    Nat → (Nat → CdtNodeState) → (Nat → CdtNodeState)
+  | 0, st => st
+  | k + 1, st => cdtRevokePass parent target_root (cdtRevokeSweep parent target_root k st)
+
+inductive CdtReachDist (parent : Nat → Option Nat) (u : Nat) : Nat → Nat → Prop where
+  | one {c : Nat} : parent c = some u → CdtReachDist parent u 1 c
+  | succ {d b c : Nat} : CdtReachDist parent u d b → parent c = some b → CdtReachDist parent u (d + 1) c
+
+-- Universal Transitive Subtree Revocation Completeness Theorem:
+-- Every descendant `v` of `target_root` at derivation distance `d` (`1 ≤ d ≤ k`) is guaranteed
+-- to be non-Active after `k` passes of `cdtRevokePass` (and since depth ≤ 7, `k = 7` clears the ENTIRE subtree)!
+theorem keel_cdt_subtree_revocation_complete
+    (parent : Nat → Option Nat) (target_root : Nat)
+    (htr : target_root < 32)
+    (hparent_lt : ∀ c p, parent c = some p → p < 32) :
+    ∀ (k : Nat) (st : Nat → CdtNodeState) (v : Nat) (d : Nat),
+      d ≤ k → CdtReachDist parent target_root d v →
+      cdtRevokeSweep parent target_root k st v ≠ CdtNodeState.Active := by
+  intro k
+  induction k with
+  | zero =>
+    intro st v d hle hdist
+    cases hdist <;> omega
+  | succ k ih =>
+    intro st v d hle hdist
+    cases hdist with
+    | one hpc =>
+      dsimp only [cdtRevokeSweep, cdtRevokePass]
+      rw [hpc]
+      cases hst : cdtRevokeSweep parent target_root k st v with
+      | Free =>
+        have hk := keel_discharge_cdt_revoke_classify_ensures_0 CdtNodeState.Free (target_root : Int)
+          (target_root : Int) (cdtRevokeSweep parent target_root k st target_root == CdtNodeState.Active) (by decide)
+        rw [hk]; decide
+      | Revoked =>
+        have hk := keel_discharge_cdt_revoke_classify_ensures_0 CdtNodeState.Revoked (target_root : Int)
+          (target_root : Int) (cdtRevokeSweep parent target_root k st target_root == CdtNodeState.Active) (by decide)
+        rw [hk]; decide
+      | Active =>
+        have hd := keel_discharge_cdt_revoke_classify_ensures_1 CdtNodeState.Active (target_root : Int)
+          (target_root : Int) (cdtRevokeSweep parent target_root k st target_root == CdtNodeState.Active)
+          ⟨⟨rfl, by omega⟩, rfl⟩
+        rw [hd]; decide
+    | @succ d' b _ hdb hcb =>
+      have hb_inact : cdtRevokeSweep parent target_root k st b ≠ CdtNodeState.Active :=
+        ih st b d' (by omega) hdb
+      have hb_lt : b < 32 := hparent_lt v b hcb
+      dsimp only [cdtRevokeSweep, cdtRevokePass]
+      rw [hcb]
+      cases hst : cdtRevokeSweep parent target_root k st v with
+      | Free =>
+        have hk := keel_discharge_cdt_revoke_classify_ensures_0 CdtNodeState.Free (b : Int)
+          (target_root : Int) (cdtRevokeSweep parent target_root k st b == CdtNodeState.Active) (by decide)
+        rw [hk]; decide
+      | Revoked =>
+        have hk := keel_discharge_cdt_revoke_classify_ensures_0 CdtNodeState.Revoked (b : Int)
+          (target_root : Int) (cdtRevokeSweep parent target_root k st b == CdtNodeState.Active) (by decide)
+        rw [hk]; decide
+      | Active =>
+        by_cases hbeq : (b : Int) = (target_root : Int)
+        · have hd := keel_discharge_cdt_revoke_classify_ensures_1 CdtNodeState.Active (b : Int)
+            (target_root : Int) (cdtRevokeSweep parent target_root k st b == CdtNodeState.Active)
+            ⟨⟨rfl, by omega⟩, hbeq⟩
+          rw [hd]; decide
+        · have hbfalse : (cdtRevokeSweep parent target_root k st b == CdtNodeState.Active) = false := by
+            cases hsb : cdtRevokeSweep parent target_root k st b with
+            | Active => exact False.elim (hb_inact hsb)
+            | Free => rfl
+            | Revoked => rfl
+          have ht := keel_discharge_cdt_revoke_classify_ensures_2 CdtNodeState.Active (b : Int)
+            (target_root : Int) (cdtRevokeSweep parent target_root k st b == CdtNodeState.Active)
+            ⟨⟨⟨rfl, by omega⟩, hbeq⟩, by simp [hbfalse]⟩
+          rw [ht]; decide
+
+-- Universal Non-Interference of CDT Revocation:
+-- Every active node NOT reachable from `target_root` (whose entire ancestor chain is Active and ≠ `target_root`)
+-- remains strictly `Active` after arbitrarily many revocation sweeps!
+theorem keel_cdt_subtree_revocation_preserves_nondescendants
+    (parent : Nat → Option Nat) (target_root : Nat) (st : Nat → CdtNodeState)
+    (hclosed : ∀ u, st u = CdtNodeState.Active →
+      (∀ p, parent u = some p → p ≠ target_root ∧ st p = CdtNodeState.Active)) :
+    ∀ k u, st u = CdtNodeState.Active →
+      cdtRevokeSweep parent target_root k st u = CdtNodeState.Active := by
+  intro k
+  induction k with
+  | zero => intro u hu; exact hu
+  | succ k ih =>
+    intro u hu
+    dsimp only [cdtRevokeSweep, cdtRevokePass]
+    rw [ih u hu]
+    cases hp : parent u with
+    | none =>
+      dsimp only
+      have hk := keel_discharge_cdt_revoke_classify_ensures_3 CdtNodeState.Active CDT_NO_NODE_RAW
+        (target_root : Int) true ⟨rfl, Or.inl (by decide)⟩
+      rw [hk]
+    | some p =>
+      dsimp only
+      have ⟨hpne, hpact⟩ := hclosed u hu p hp
+      rw [ih p hpact]
+      have hne_int : (p : Int) ≠ (target_root : Int) := by omega
+      have hk := keel_discharge_cdt_revoke_classify_ensures_3 CdtNodeState.Active (p : Int)
+        (target_root : Int) (CdtNodeState.Active == CdtNodeState.Active)
+        ⟨rfl, Or.inr ⟨hne_int, rfl⟩⟩
+      rw [hk]
+
+-- Pinned to `core/cdt.taut::cdt_node_word`
+-- Static `.bss` arena disjointness: M6 tables `[816..824)`, `[824..832)`, `[832..840)`, `[840..968)`
+-- are pairwise disjoint, completely disjoint from M1–M5 `[0..816)`, and strictly inside `kmem[0..1024)`!
+theorem keel_cdt_bss_layout_disjoint
+    (li lf tf ci cs cf : Int)
+    (hl : 0 ≤ li ∧ li < 4 ∧ 0 ≤ lf ∧ lf < 2)
+    (ht : 0 ≤ tf ∧ tf < 8)
+    (hc : 0 ≤ ci ∧ ci < 8)
+    (hd : 0 ≤ cs ∧ cs < 32 ∧ 0 ≤ cf ∧ cf < 4) :
+    816 ≤ smp_lock_word li lf ∧ smp_lock_word li lf < 824 ∧
+    824 ≤ smp_tlb_state_word tf ∧ smp_tlb_state_word tf < 832 ∧
+    832 ≤ smp_tlb_core_word ci ∧ smp_tlb_core_word ci < 840 ∧
+    840 ≤ cdt_node_word cs cf ∧ cdt_node_word cs cf < 968 ∧
+    smp_lock_word li lf ≠ smp_tlb_state_word tf ∧
+    smp_lock_word li lf ≠ smp_tlb_core_word ci ∧
+    smp_lock_word li lf ≠ cdt_node_word cs cf ∧
+    smp_tlb_state_word tf ≠ smp_tlb_core_word ci ∧
+    smp_tlb_state_word tf ≠ cdt_node_word cs cf ∧
+    smp_tlb_core_word ci ≠ cdt_node_word cs cf := by
+  dsimp only [smp_lock_word, smp_tlb_state_word, smp_tlb_core_word, cdt_node_word,
+    SMP_LOCK_TABLE_OFF, SMP_LOCK_STRIDE, SMP_TLB_STATE_OFF, SMP_TLB_CORES_OFF,
+    CDT_TABLE_OFF, CDT_STRIDE]
+  omega
+
+
 

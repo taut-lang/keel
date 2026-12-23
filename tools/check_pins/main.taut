@@ -1,10 +1,10 @@
 // tools/check_pins/main.taut — Pure-Taut Native `@verify.lean` Verifier & Tamper Self-Test (backed by `taut_kit.verifykit`)
 // Uses `taut_kit.verifykit.NativePinAuditConfig`, `PinManifest.discover_in_source`, and `run_pin_self_test`
 // to verify `verify/pins.txt` against `core/`, `arch/`, `kernel/`, `profiles/`, validate the strict D-53
-// receipt, enforce exact 38/38 Tier-2 ModelCheck bijection + live execution, and under `--self-test` run:
+// receipt, enforce exact 48/48 Tier-2 ModelCheck bijection + live execution, and under `--self-test` run:
 //   1. `verifykit.run_pin_self_test()` + Keel live comment/whitespace invariance & 1-token tamper check;
 //   2. 4/4 `@verify.unique_result` degenerate-body negative controls;
-//   3. 13/13 `@linear RingClaimTicket` & `WrittenReservation` (incl. `RingEpoch` branding) negative controls!
+//   3. 20/20 `@linear` negative controls (13 RingClaimTicket + 3 IrqAckObligation + 4 TlbShootdownToken)!
 
 import std.encoding.json
 import std.os.args
@@ -365,6 +365,9 @@ pure fn expected_safety_models() List[Text] {
         "keel_arch_csr_mpu_safe",
         "keel_driver_mmio_revoke_safe",
         "keel_driver_irq_ack_storm_safe",
+        "keel_smp_ticket_lock_safe",
+        "keel_smp_tlb_shootdown_safe",
+        "keel_cdt_transitive_revoke_safe",
     ]
 }
 
@@ -391,6 +394,9 @@ pure fn expected_fault_models() List[Text] {
         "keel_arch_csr_mpu_fault_escalate",
         "keel_driver_mmio_fault_skip_revoke",
         "keel_driver_irq_fault_unmask_before_ack",
+        "keel_smp_ticket_lock_fault_skip_turn",
+        "keel_smp_tlb_shootdown_fault_early_reclaim",
+        "keel_cdt_fault_shallow_revoke",
     ]
 }
 
@@ -412,7 +418,7 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
 
 impl ModelCheckInventory {
     pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text] {
-        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut"] {
+        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut"] {
             let req_path = f"{verify_dir}/{rf}"
             if !fs.is_file(req_path) {
                 return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
@@ -490,7 +496,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
     let exp_fault = expected_fault_models()
     let exp_total = len(exp_safety) + len(exp_fault)
     let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
-    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut"] {
+    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut"] {
         let out = common.run_spawn_checked(taut, ["modelcheck", f"{cwd}/{rel}"], f"taut modelcheck {rel}", false)?
         if !out.contains(expected_pass_line) {
             return Err(f"FAIL-CLOSED: `{rel}` did not report `{expected_pass_line}`")
@@ -524,7 +530,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
         }
     }
     io.println(
-        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6}}.taut)"
     )
     Ok(exp_total)
 }
@@ -567,10 +573,51 @@ fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Tex
     Ok(0)
 }
 
+// M6 negative-control suite: proves `@linear TlbShootdownToken` cannot be silently dropped (`E0821`),
+// externally forged (`E0235`), released via `release_inactive` while active (`E0440`/`V1003`), or
+// passed to `tlb_reclaim_frame` before all target cores ack (`pending_mask != 0` -> `E0440`/`V1003`)!
+fn run_tlb_shootdown_token_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+    let tmp = f"{cwd}/build/tlb_token_negctrl_tmp"
+    discard prepare_core_sandbox(cwd, tmp)?
+
+    let drop_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_drop_tlb(smp core.SmpArena) UInt64 {\n    var g UInt64 = 0u64\n    let tok = smp.tlb_begin_shootdown(core.CoreId.from(0u64), core.CoreMask.from(7u64), core.Asid.from(1u64), 0x1000u64, 5u64, g)\n    g\n}\n"
+    let forge_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_forge_tlb(smp core.SmpArena) core.KernelErr {\n    let fake = core.TlbShootdownToken { gen = 1u64, frame_idx = 5u64, target_mask = 6u64, pending_mask = 0u64, active = true }\n    smp.tlb_reclaim_frame(fake)\n}\n"
+    let active_release_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_active_release_tlb(smp core.SmpArena) UInt64 {\n    var g UInt64 = 0u64\n    let tok = smp.tlb_begin_shootdown(core.CoreId.from(0u64), core.CoreMask.from(7u64), core.Asid.from(1u64), 0x1000u64, 5u64, g)\n    if g > 0u64 {\n        tok.release_inactive()\n    } else {\n        tok.release_inactive()\n    }\n    g\n}\n"
+    let early_reclaim_src = "import std.mem\nimport core\n\n@mem.no_heap\npub fn bad_early_reclaim_tlb(smp core.SmpArena) core.KernelErr {\n    var g UInt64 = 0u64\n    let tok = smp.tlb_begin_shootdown(core.CoreId.from(0u64), core.CoreMask.from(7u64), core.Asid.from(1u64), 0x1000u64, 5u64, g)\n    if g > 0u64 {\n        smp.tlb_reclaim_frame(tok)\n    } else {\n        tok.release_inactive()\n        core.KernelErr.WouldBlock\n    }\n}\n"
+
+    let cases = [
+        ("neg_drop_tlb.taut", drop_src, "E0821", "E0821", "drop uncompleted TlbShootdownToken -> E0821"),
+        ("neg_forge_tlb.taut", forge_src, "E0235", "E0235", "forge TlbShootdownToken externally -> E0235"),
+        ("neg_active_rel_tlb.taut", active_release_src, "E0440", "V1003", "release_inactive on active TlbShootdownToken -> E0440/V1003"),
+        ("neg_early_reclaim_tlb.taut", early_reclaim_src, "E0440", "V1003", "tlb_reclaim_frame before all target cores ack -> E0440/V1003"),
+    ]
+    for _, tc in cases {
+        let file_path = f"{tmp}/{tc.0}"
+        discard write_text(file_path, tc.1)?
+        let proc = process.Process.spawn_capture(taut, ["check", file_path])
+        let combined = f"{proc.stdout}\n{proc.stderr}"
+        if proc.is_ok() {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: TlbShootdownToken negative-control `{tc.4}` unexpectedly PASSED `taut check`!")
+        }
+        if combined.contains("parse error") || combined.contains("syntax error") {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: TlbShootdownToken negative-control `{tc.4}` failed with parse error:\n{combined}")
+        }
+        if !combined.contains(tc.2) && !combined.contains(tc.3) {
+            discard fs.remove_dir_all(tmp)
+            return Err(f"FAIL-CLOSED: TlbShootdownToken negative-control `{tc.4}` did not report `{tc.2}`/`{tc.3}`:\n{combined}")
+        }
+    }
+    discard fs.remove_dir_all(tmp)
+    io.println("[pins]  negative-control PASS: 4/4 @linear TlbShootdownToken checks (drop E0821, external forge E0235, active release E0440/V1003, early reclaim E0440/V1003) rejected fail-closed!")
+    Ok(0)
+}
+
 fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
-    let min_pins = parsed.get_int_opt("min-pins", 123).unwrap_or(123)
+    let min_pins = parsed.get_int_opt("min-pins", 140).unwrap_or(140)
 
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
@@ -637,6 +684,7 @@ fn run_main() Result[Int, Text] {
         discard run_unique_result_negative_controls(taut, cwd)?
         discard run_ring_claim_ticket_negative_controls(taut, cwd)?
         discard run_irq_ack_obligation_negative_controls(taut, cwd)?
+        discard run_tlb_shootdown_token_negative_controls(taut, cwd)?
     }
     Ok(0)
 }

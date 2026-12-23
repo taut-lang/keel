@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 725 Thms / 0 Stripped, Pins 112/112, ModelCheck 36/36, Live QEMU 10/10, Bench + Budgets, Coverage)
+    name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 1206 Thms / 0 Stripped, Pins 140/140, ModelCheck 48/48, Live QEMU 10/10, Bench + Budgets, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -101,7 +101,7 @@ jobs:
           fi
           "$LINT_BIN" --deny-warnings .
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (42/42 Models + Fault Injection across split verify/ suites)
+      - name: Tier-2 Exhaustive State-Space Model Checking (48/48 Models + Fault Injection across split verify/ suites)
         run: |
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
@@ -109,17 +109,19 @@ jobs:
           taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
           taut check --warn-redundant-checks verify/model_check_m4.taut
           taut check --warn-redundant-checks verify/model_check_m5.taut
+          taut check --warn-redundant-checks verify/model_check_m6.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m3_atomic.taut
           taut modelcheck verify/model_check_m4.taut
           taut modelcheck verify/model_check_m5.taut
+          taut modelcheck verify/model_check_m6.taut
 
-      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 917/917 Clean Axioms, 0 sorry) & Native Pins (123/123 + Strict-Wired + Tamper & Linear Self-Tests)
+      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 1206/1206 Clean Axioms, 0 sorry) & Native Pins (140/140 + Strict-Wired + Tamper & Linear Self-Tests)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 123 --self-test
+          ./build/tools/check_pins --min-pins 140 --self-test
 
       - name: Build Freestanding ELF64 Bare + Micro (Kova + KIR Translation Validation + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |
@@ -137,7 +139,7 @@ jobs:
           ./build/tools/boot_qemu --profile mcu32 --arch all
           ./build/tools/bench --all --require-budgets
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 28/28 live=0)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 33/33 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -158,7 +160,7 @@ jobs:
           cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   linux-arm64:
-    name: Linux AArch64 (0 Python, Hygiene Gate, Tier 1+2 Verify 36/36, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 28/28)
+    name: Linux AArch64 (0 Python, Hygiene Gate, Tier 1+2 Verify 48/48, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 33/33)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -203,7 +205,7 @@ jobs:
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 42/42 ModelCheck)
+      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 48/48 ModelCheck)
         run: |
           ./build/tools/lint_hygiene
           taut fmt --check .
@@ -221,12 +223,14 @@ jobs:
           taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
           taut check --warn-redundant-checks verify/model_check_m4.taut
           taut check --warn-redundant-checks verify/model_check_m5.taut
+          taut check --warn-redundant-checks verify/model_check_m6.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m3_atomic.taut
           taut modelcheck verify/model_check_m4.taut
           taut modelcheck verify/model_check_m5.taut
+          taut modelcheck verify/model_check_m6.taut
 
       - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
         shell: bash
@@ -266,7 +270,7 @@ jobs:
           ./build/tools/boot_qemu --profile mcu32 --arch all
           ./build/tools/bench --all --require-budgets
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 28/28)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 33/33)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -276,7 +280,7 @@ jobs:
           taut test tests/mcu32_test.taut --backend aot
 
   macos-arm64:
-    name: macOS ARM64 (0 Python, Hygiene Gate, Fmt, Tier 1+2 Verify 36/36, Kova Cross-ELF64 0-Undef Gate, Unit Tests 28/28)
+    name: macOS ARM64 (0 Python, Hygiene Gate, Fmt, Tier 1+2 Verify 48/48, Kova Cross-ELF64 0-Undef Gate, Unit Tests 33/33)
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -308,7 +312,7 @@ jobs:
           ./build/tools/boot_qemu --self-test
           ./build/tools/bench --self-test
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 42/42 ModelCheck)
+      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 48/48 ModelCheck)
         run: |
           ./build/tools/lint_hygiene
           taut fmt --check .
@@ -326,12 +330,14 @@ jobs:
           taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
           taut check --warn-redundant-checks verify/model_check_m4.taut
           taut check --warn-redundant-checks verify/model_check_m5.taut
+          taut check --warn-redundant-checks verify/model_check_m6.taut
           taut modelcheck verify/model_check.taut
           taut modelcheck verify/model_check_m2.taut
           taut modelcheck verify/model_check_m3.taut
           taut modelcheck verify/model_check_m3_atomic.taut
           taut modelcheck verify/model_check_m4.taut
           taut modelcheck verify/model_check_m5.taut
+          taut modelcheck verify/model_check_m6.taut
 
       - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
         shell: bash
@@ -363,7 +369,7 @@ jobs:
           ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only --validate-lowering
           ./build/tools/bench --iters 50000
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 28/28)
+      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 33/33)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot

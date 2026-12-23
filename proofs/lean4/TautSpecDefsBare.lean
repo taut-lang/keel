@@ -481,6 +481,10 @@ theorem tautPack_shr_hi_lo (tag payload : Int) (s w : Nat)
 
 def CAP_NO_PARENT : Int := 4294967295
 def CAP_NO_OWNER : Int := 4294967295
+def CDT_MAX_NODES : Int := 32
+def CDT_MAX_NODES_U64 : Int := 32
+def CDT_MAX_DEPTH : Int := 7
+def CDT_NO_NODE_RAW : Int := 4294967295
 def DRV_MAX_MMIO_LEASES : Int := 8
 def DRV_MAX_IRQ_LEASES : Int := 8
 def DRV_NO_LEASE_RAW : Int := 4294967295
@@ -510,6 +514,16 @@ def ROMFS_BLOB_LEN : Int := 72
 def ROMFS_MAX_NAME_LEN : Int := 16
 def ROMFS_CHECKSUM_SEED : Int := 5381
 def SCHED_MAX_TICKS : Int := 1073741823
+def MAX_CORES : Int := 8
+def MAX_CORES_U64 : Int := 8
+def CORE_ID_NONE_RAW : Int := 4294967295
+def ALL_CORES_MASK : Int := 255
+def SMP_MAX_LOCKS : Int := 4
+def TICKET_MAX : Int := 4294967295
+def TICKET_MOD : Int := 4294967296
+def TICKET_WAITERS_OVERFLOW : Int := 9
+def TLB_GEN_MAX : Int := 9223372036854775806
+def TLB_NO_FRAME_RAW : Int := 4294967295
 def ADDR_WIDTH_BYTES : Int := 8
 def ADDR_WIDTH_BITS : Int := (ADDR_WIDTH_BYTES * 8)
 def ARCH_MCU32_ADDR_MAX : Int := 4294967295
@@ -572,6 +586,12 @@ def DRV_MMIO_STRIDE : Int := 6
 def DRV_IRQ_TABLE_OFF : Int := 752
 def DRV_IRQ_STRIDE : Int := 6
 def DRV_DEV_STATE_OFF : Int := 800
+def SMP_LOCK_TABLE_OFF : Int := 816
+def SMP_LOCK_STRIDE : Int := 2
+def SMP_TLB_STATE_OFF : Int := 824
+def SMP_TLB_CORES_OFF : Int := 832
+def CDT_TABLE_OFF : Int := 840
+def CDT_STRIDE : Int := 4
 def BOOT_INFO_WORDS : Int := 24
 def BOOT_KMEM_BASE : Int := 0
 def BOOT_KMEM_BYTES : Int := 1
@@ -615,6 +635,10 @@ def TRAP_RET_FAULT_TAG : Int := 2305843009213693952
 def KEEL_RET_PARK : Int := 1346458187
 def SYSCALL_ERR_TAG : Int := 4294901760
 abbrev CSpace := Int
+def CdtNodeId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 32)) }
+def OptCdtNodeId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 32) ∨ (value = 4294967295))) }
+def CdtDepth := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 7)) }
+abbrev CdtTable := Int
 def DriverLeaseId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 8)) }
 def OptDriverLeaseId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 8) ∨ (value = 4294967295))) }
 def MmioPageBase := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (((value ≥ 4096) ∧ (value ≤ 281474976645120)) ∧ ((tautBand value 4095) = 0))) }
@@ -623,6 +647,13 @@ abbrev DriverCapTable := Int
 abbrev SharedRingArena := Int
 def RomAssetId := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 4)) }
 abbrev SchedCtxTable := Int
+def CoreId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 8)) }
+def OptCoreId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 8) ∨ (value = 4294967295))) }
+def SmpLockId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 4)) }
+def TicketNum := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 4294967295)) }
+def TlbGen := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 9223372036854775806)) }
+def CoreMask := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 255)) }
+abbrev SmpArena := Int
 abbrev PhysAddr := Int
 abbrev VirtAddr := Int
 def MmioAddr := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
@@ -652,6 +683,20 @@ def RingHdrField := { value : Int // ((value ≥ 0) ∧ (value < 4)) }
 def RingSlotIdx := { value : Int // ((value ≥ 0) ∧ (value < 16)) }
 def IrqNum := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value < 256)) }
 def MmioUart := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
+
+inductive CdtNodeState where
+  | Free
+  | Active
+  | Revoked
+  deriving Inhabited, DecidableEq
+open CdtNodeState
+
+inductive CdtRevokeStep where
+  | Keep
+  | RevokeDirect
+  | RevokeTransitive
+  deriving Inhabited, DecidableEq
+open CdtRevokeStep
 
 inductive DriverCapRights where
   | NoRights
@@ -686,6 +731,28 @@ inductive SchedChargeDecision where
   | InvalidCtx
   deriving Inhabited, DecidableEq
 open SchedChargeDecision
+
+inductive ShootdownPhase where
+  | Idle
+  | PendingIpi
+  | FlushedReady
+  deriving Inhabited, DecidableEq
+open ShootdownPhase
+
+inductive IpiAckAction where
+  | Reject
+  | FlushAndAck
+  | AlreadyAcked
+  | CompleteShootdown
+  deriving Inhabited, DecidableEq
+open IpiAckAction
+
+inductive TicketAcquireAction where
+  | Reject
+  | EnterNow
+  | SpinWait
+  deriving Inhabited, DecidableEq
+open TicketAcquireAction
 
 inductive CapKind where
   | Null
@@ -810,6 +877,14 @@ structure IrqAckObligation where
   pending : Bool
   deriving Inhabited
 
+structure TlbShootdownToken where
+  gen : Int
+  frame_idx : Int
+  target_mask : Int
+  pending_mask : Int
+  active : Bool
+  deriving Inhabited
+
 structure RingReservation where
   ring : Int
   ticket : Int
@@ -830,6 +905,32 @@ structure RingClaimTicket where
   epoch : Int
   issued : Bool
   deriving Inhabited
+
+def CdtNodeState_tag (self : CdtNodeState) : Int :=
+  (match self with | CdtNodeState.Free => 0 | CdtNodeState.Active => 1 | CdtNodeState.Revoked => 2)
+
+-- Taut Obligation: CdtNodeState_tag::ensures_0 [ensures] sha256=cca7bd70f231357b
+theorem taut_obl_CdtNodeState_tag_ensures_0 (self : CdtNodeState) : (let result := (CdtNodeState_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+  cases self <;> dsimp only [CdtNodeState_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def CdtNodeState_from_tag (v : Int) : (Option CdtNodeState) :=
+  (match v with | 0 => (Option.some CdtNodeState.Free) | 1 => (Option.some CdtNodeState.Active) | 2 => (Option.some CdtNodeState.Revoked) | _ => Option.none)
+
+def CdtNodeState_name (self : CdtNodeState) : String :=
+  (match self with | CdtNodeState.Free => "Free" | CdtNodeState.Active => "Active" | CdtNodeState.Revoked => "Revoked")
+
+def CdtRevokeStep_tag (self : CdtRevokeStep) : Int :=
+  (match self with | CdtRevokeStep.Keep => 0 | CdtRevokeStep.RevokeDirect => 1 | CdtRevokeStep.RevokeTransitive => 2)
+
+-- Taut Obligation: CdtRevokeStep_tag::ensures_0 [ensures] sha256=c1ff37e27d2d7ed0
+theorem taut_obl_CdtRevokeStep_tag_ensures_0 (self : CdtRevokeStep) : (let result := (CdtRevokeStep_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+  cases self <;> dsimp only [CdtRevokeStep_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def CdtRevokeStep_from_tag (v : Int) : (Option CdtRevokeStep) :=
+  (match v with | 0 => (Option.some CdtRevokeStep.Keep) | 1 => (Option.some CdtRevokeStep.RevokeDirect) | 2 => (Option.some CdtRevokeStep.RevokeTransitive) | _ => Option.none)
+
+def CdtRevokeStep_name (self : CdtRevokeStep) : String :=
+  (match self with | CdtRevokeStep.Keep => "Keep" | CdtRevokeStep.RevokeDirect => "RevokeDirect" | CdtRevokeStep.RevokeTransitive => "RevokeTransitive")
 
 def DriverCapRights_tag (self : DriverCapRights) : Int :=
   (match self with | DriverCapRights.NoRights => 0 | DriverCapRights.MmioRead => 1 | DriverCapRights.MmioWrite => 2 | DriverCapRights.IrqRecv => 4 | DriverCapRights.IrqAck => 8 | DriverCapRights.Delegate => 16 | DriverCapRights.RingIo => 32)
@@ -882,6 +983,45 @@ def SchedChargeDecision_from_tag (v : Int) : (Option SchedChargeDecision) :=
 
 def SchedChargeDecision_name (self : SchedChargeDecision) : String :=
   (match self with | SchedChargeDecision.Charged => "Charged" | SchedChargeDecision.BudgetExhausted => "BudgetExhausted" | SchedChargeDecision.InvalidCtx => "InvalidCtx")
+
+def ShootdownPhase_tag (self : ShootdownPhase) : Int :=
+  (match self with | ShootdownPhase.Idle => 0 | ShootdownPhase.PendingIpi => 1 | ShootdownPhase.FlushedReady => 2)
+
+-- Taut Obligation: ShootdownPhase_tag::ensures_0 [ensures] sha256=8b2a7192bd68e8d1
+theorem taut_obl_ShootdownPhase_tag_ensures_0 (self : ShootdownPhase) : (let result := (ShootdownPhase_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+  cases self <;> dsimp only [ShootdownPhase_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def ShootdownPhase_from_tag (v : Int) : (Option ShootdownPhase) :=
+  (match v with | 0 => (Option.some ShootdownPhase.Idle) | 1 => (Option.some ShootdownPhase.PendingIpi) | 2 => (Option.some ShootdownPhase.FlushedReady) | _ => Option.none)
+
+def ShootdownPhase_name (self : ShootdownPhase) : String :=
+  (match self with | ShootdownPhase.Idle => "Idle" | ShootdownPhase.PendingIpi => "PendingIpi" | ShootdownPhase.FlushedReady => "FlushedReady")
+
+def IpiAckAction_tag (self : IpiAckAction) : Int :=
+  (match self with | IpiAckAction.Reject => 0 | IpiAckAction.FlushAndAck => 1 | IpiAckAction.AlreadyAcked => 2 | IpiAckAction.CompleteShootdown => 3)
+
+-- Taut Obligation: IpiAckAction_tag::ensures_0 [ensures] sha256=97891fc919d7b7ed
+theorem taut_obl_IpiAckAction_tag_ensures_0 (self : IpiAckAction) : (let result := (IpiAckAction_tag self); ((result ≥ 0) ∧ (result ≤ 3))) := by
+  cases self <;> dsimp only [IpiAckAction_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def IpiAckAction_from_tag (v : Int) : (Option IpiAckAction) :=
+  (match v with | 0 => (Option.some IpiAckAction.Reject) | 1 => (Option.some IpiAckAction.FlushAndAck) | 2 => (Option.some IpiAckAction.AlreadyAcked) | 3 => (Option.some IpiAckAction.CompleteShootdown) | _ => Option.none)
+
+def IpiAckAction_name (self : IpiAckAction) : String :=
+  (match self with | IpiAckAction.Reject => "Reject" | IpiAckAction.FlushAndAck => "FlushAndAck" | IpiAckAction.AlreadyAcked => "AlreadyAcked" | IpiAckAction.CompleteShootdown => "CompleteShootdown")
+
+def TicketAcquireAction_tag (self : TicketAcquireAction) : Int :=
+  (match self with | TicketAcquireAction.Reject => 0 | TicketAcquireAction.EnterNow => 1 | TicketAcquireAction.SpinWait => 2)
+
+-- Taut Obligation: TicketAcquireAction_tag::ensures_0 [ensures] sha256=a6230a620cbb372b
+theorem taut_obl_TicketAcquireAction_tag_ensures_0 (self : TicketAcquireAction) : (let result := (TicketAcquireAction_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+  cases self <;> dsimp only [TicketAcquireAction_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def TicketAcquireAction_from_tag (v : Int) : (Option TicketAcquireAction) :=
+  (match v with | 0 => (Option.some TicketAcquireAction.Reject) | 1 => (Option.some TicketAcquireAction.EnterNow) | 2 => (Option.some TicketAcquireAction.SpinWait) | _ => Option.none)
+
+def TicketAcquireAction_name (self : TicketAcquireAction) : String :=
+  (match self with | TicketAcquireAction.Reject => "Reject" | TicketAcquireAction.EnterNow => "EnterNow" | TicketAcquireAction.SpinWait => "SpinWait")
 
 def CapKind_tag (self : CapKind) : Int :=
   (match self with | CapKind.Null => 0 | CapKind.Frame => 1 | CapKind.Endpoint => 2 | CapKind.Task => 3 | CapKind.Irq => 4 | CapKind.Console => 5 | CapKind.Ramfs => 6 | CapKind.Power => 7 | CapKind.Introspect => 8 | CapKind.SchedContext => 9 | CapKind.SharedRing => 10 | CapKind.Mmio => 11)
@@ -1006,6 +1146,154 @@ def CSpace_from_arena (arena : Int) : Int :=
   arena
 
 def CSpace_arena (self : Int) : Int :=
+  self
+
+def CdtNodeId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: CdtNodeId_index::ensures_0 [ensures] sha256=75f1cf376335f56d
+theorem taut_obl_CdtNodeId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 32))) : (let result := (CdtNodeId_index self); ((result ≥ 0) ∧ (result < 32))) := by
+  dsimp only [CdtNodeId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def CdtNodeId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: CdtNodeId_to_opt::ret_refinement [ret_refinement] sha256=b45d5ee7ad0c76e6
+theorem taut_obl_CdtNodeId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 32))) : (let result := (CdtNodeId_to_opt self); ((result < 32) ∨ (result = 4294967295))) := by
+  dsimp only [CdtNodeId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptCdtNodeId_none  : Int :=
+  CDT_NO_NODE_RAW
+
+-- Taut Obligation: OptCdtNodeId_none::ret_refinement [ret_refinement] sha256=fc733df58fbd4115
+theorem taut_obl_OptCdtNodeId_none_ret_refinement  : (let result := OptCdtNodeId_none; ((result < 32) ∨ (result = 4294967295))) := by
+  dsimp only [OptCdtNodeId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [CDT_NO_NODE_RAW] at * | intro _h | trivial)
+
+def OptCdtNodeId_some (id : Int) : Int :=
+  id
+
+-- Taut Obligation: OptCdtNodeId_some::ret_refinement [ret_refinement] sha256=8e1bf8ec9c384bc5
+theorem taut_obl_OptCdtNodeId_some_ret_refinement (id : Int) (h_alias_id : (((0 ≤ id) ∧ (id ≤ 18446744073709551615)) ∧ (id < 32))) : (let result := (OptCdtNodeId_some id); ((result < 32) ∨ (result = 4294967295))) := by
+  dsimp only [OptCdtNodeId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptCdtNodeId_is_none (self : Int) : Bool :=
+  (self == CDT_NO_NODE_RAW)
+
+def OptCdtNodeId_is_some (self : Int) : Bool :=
+  (decide (self < 32))
+
+def CdtDepth_root  : Int :=
+  0
+
+-- Taut Obligation: CdtDepth_root::ret_refinement [ret_refinement] sha256=9c2a7dc9ab6328ec
+theorem taut_obl_CdtDepth_root_ret_refinement  : (let result := CdtDepth_root; (result ≤ 7)) := by
+  dsimp only [CdtDepth_root] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def CdtDepth_can_derive (self : Int) : Bool :=
+  (decide (self < CDT_MAX_DEPTH))
+
+def cdt_state_from_raw (raw : Int) : CdtNodeState :=
+  (if (raw = 1) then CdtNodeState.Active else (if (raw = 2) then CdtNodeState.Revoked else CdtNodeState.Free))
+
+def cdt_meta_state («meta» : Int) : CdtNodeState :=
+  (cdt_state_from_raw (tautBand «meta» 3))
+
+def cdt_meta_rights («meta» : Int) : Int :=
+  (tautBand (tautUshr «meta» 2) 63)
+
+def cdt_meta_depth («meta» : Int) : Int :=
+  (tautBand (tautUshr «meta» 8) 7)
+
+def cdt_pack_meta (state : CdtNodeState) (depth : Int) (rights : Int) : Int :=
+  (let st := (match state with | CdtNodeState.Free => 0 | CdtNodeState.Active => 1 | CdtNodeState.Revoked => 2); let r := (tautShl (tautBand rights 63) 2); let d := (tautShl (tautBand depth 7) 8); (tautBand (tautBor (tautBor st r) d) 2047))
+
+-- Taut Obligation: cdt_pack_meta::ensures_0 [ensures] sha256=5c9e2556f4056f86
+def taut_obl_prop_cdt_pack_meta_ensures_0 : Prop :=
+  ∀ (state : CdtNodeState) (depth : Int) (rights : Int) (h_req_0 : (depth ≤ 7)), (let result := (cdt_pack_meta state depth rights); (result ≤ 2047))
+
+def cdt_depth_edge_valid (parent_depth : Int) (child_depth : Int) : Bool :=
+  (((decide (parent_depth < 7)) && (child_depth == (parent_depth + 1))) && (decide (child_depth ≤ 7)))
+
+-- Taut Obligation: cdt_depth_edge_valid::ensures_0 [ensures] sha256=e2a47bce013d8cdc
+theorem taut_obl_cdt_depth_edge_valid_ensures_0 (parent_depth : Int) (child_depth : Int) : (let result := (cdt_depth_edge_valid parent_depth child_depth); (result = (((decide (parent_depth < 7)) && (child_depth == (parent_depth + 1))) && (decide (child_depth ≤ 7))))) := by
+  first | rfl | (dsimp only [cdt_depth_edge_valid]; rfl)
+
+-- Taut Obligation: cdt_depth_edge_valid::ensures_1 [ensures] sha256=4e3010bcc2ac64a2
+theorem taut_obl_cdt_depth_edge_valid_ensures_1 (parent_depth : Int) (child_depth : Int) : (let result := (cdt_depth_edge_valid parent_depth child_depth); ((¬ result) ∨ (parent_depth < child_depth))) := by
+  dsimp only [cdt_depth_edge_valid] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def cdt_derive_allowed (parent_state : CdtNodeState) (parent_owner : Int) (caller_tid : Int) (parent_rights : Int) (parent_depth : Int) (child_state : CdtNodeState) (parent_idx : Int) (child_idx : Int) : Bool :=
+  ((((((((parent_state == CdtNodeState.Active) && (child_state == CdtNodeState.Free)) && (decide (parent_idx < 32))) && (decide (child_idx < 32))) && (parent_idx != child_idx)) && (cap_owner_matches parent_owner caller_tid)) && (cap_has_rights parent_rights 8)) && (decide (parent_depth < 7)))
+
+-- Taut Obligation: cdt_derive_allowed::ensures_0 [ensures] sha256=7e135c0ae3a36f4e
+theorem taut_obl_cdt_derive_allowed_ensures_0 (parent_state : CdtNodeState) (parent_owner : Int) (caller_tid : Int) (parent_rights : Int) (parent_depth : Int) (child_state : CdtNodeState) (parent_idx : Int) (child_idx : Int) : (let result := (cdt_derive_allowed parent_state parent_owner caller_tid parent_rights parent_depth child_state parent_idx child_idx); (result = ((((((((parent_state == CdtNodeState.Active) && (child_state == CdtNodeState.Free)) && (decide (parent_idx < 32))) && (decide (child_idx < 32))) && (parent_idx != child_idx)) && (cap_owner_matches parent_owner caller_tid)) && (cap_has_rights parent_rights 8)) && (decide (parent_depth < 7))))) := by
+  first | rfl | (dsimp only [cdt_derive_allowed]; rfl)
+
+def cdt_derive_child_rights (parent_rights : Int) (requested_rights : Int) : Int :=
+  (cap_attenuate_rights parent_rights requested_rights)
+
+-- Taut Obligation: cdt_derive_child_rights::ensures_0 [ensures] sha256=7085401311ddd019
+def taut_obl_prop_cdt_derive_child_rights_ensures_0 : Prop :=
+  ∀ (parent_rights : Int) (requested_rights : Int), (let result := (cdt_derive_child_rights parent_rights requested_rights); ((tautBand result (-parent_rights - 1)) = 0))
+
+-- Taut Obligation: cdt_derive_child_rights::ensures_1 [ensures] sha256=b6d5b16d75e8cfe1
+def taut_obl_prop_cdt_derive_child_rights_ensures_1 : Prop :=
+  ∀ (parent_rights : Int) (requested_rights : Int), (let result := (cdt_derive_child_rights parent_rights requested_rights); ((tautBand result (-63 - 1)) = 0))
+
+def cdt_derive_child_depth (parent_depth : Int) : Int :=
+  (parent_depth + 1)
+
+-- Taut Obligation: cdt_derive_child_depth::ensures_0 [ensures] sha256=2a4494e7b53c00c1
+theorem taut_obl_cdt_derive_child_depth_ensures_0 (parent_depth : Int) (h_req_0 : (parent_depth < 7)) : (let result := (cdt_derive_child_depth parent_depth); (result = (parent_depth + 1))) := by
+  first | rfl | (dsimp only [cdt_derive_child_depth]; rfl)
+
+-- Taut Obligation: cdt_derive_child_depth::ensures_1 [ensures] sha256=093eeba34f373032
+theorem taut_obl_cdt_derive_child_depth_ensures_1 (parent_depth : Int) (h_req_0 : (parent_depth < 7)) : (let result := (cdt_derive_child_depth parent_depth); (result ≤ 7)) := by
+  dsimp only [cdt_derive_child_depth] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: cdt_derive_child_depth::ensures_2 [ensures] sha256=c3ad70058291fee6
+theorem taut_obl_cdt_derive_child_depth_ensures_2 (parent_depth : Int) (h_req_0 : (parent_depth < 7)) : (let result := (cdt_derive_child_depth parent_depth); (cdt_depth_edge_valid parent_depth result)) := by
+  dsimp only [cdt_derive_child_depth] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [cdt_depth_edge_valid] at * | intro _h | trivial)
+
+def cdt_revoke_classify (node_state : CdtNodeState) (node_parent : Int) (target_root : Int) (parent_is_active : Bool) : CdtRevokeStep :=
+  (match node_state with | CdtNodeState.Free => CdtRevokeStep.Keep | CdtNodeState.Revoked => CdtRevokeStep.Keep | CdtNodeState.Active => (if ((target_root < 32) ∧ (node_parent = target_root)) then CdtRevokeStep.RevokeDirect else (if ((node_parent < 32) ∧ (¬ parent_is_active)) then CdtRevokeStep.RevokeTransitive else CdtRevokeStep.Keep)))
+
+-- Taut Obligation: cdt_revoke_classify::ensures_0 [ensures] sha256=885f9587e23a9f6c
+def taut_obl_prop_cdt_revoke_classify_ensures_0 : Prop :=
+  ∀ (node_state : CdtNodeState) (node_parent : Int) (target_root : Int) (parent_is_active : Bool), (let result := (cdt_revoke_classify node_state node_parent target_root parent_is_active); ((node_state ≠ CdtNodeState.Active) → (result = CdtRevokeStep.Keep)))
+
+-- Taut Obligation: cdt_revoke_classify::ensures_1 [ensures] sha256=da7c882b8857f974
+def taut_obl_prop_cdt_revoke_classify_ensures_1 : Prop :=
+  ∀ (node_state : CdtNodeState) (node_parent : Int) (target_root : Int) (parent_is_active : Bool), (let result := (cdt_revoke_classify node_state node_parent target_root parent_is_active); ((((node_state = CdtNodeState.Active) ∧ (target_root < 32)) ∧ (node_parent = target_root)) → (result = CdtRevokeStep.RevokeDirect)))
+
+-- Taut Obligation: cdt_revoke_classify::ensures_2 [ensures] sha256=f06ef9a81bdbd996
+def taut_obl_prop_cdt_revoke_classify_ensures_2 : Prop :=
+  ∀ (node_state : CdtNodeState) (node_parent : Int) (target_root : Int) (parent_is_active : Bool), (let result := (cdt_revoke_classify node_state node_parent target_root parent_is_active); (((((node_state = CdtNodeState.Active) ∧ (node_parent < 32)) ∧ (node_parent ≠ target_root)) ∧ (¬ parent_is_active)) → (result = CdtRevokeStep.RevokeTransitive)))
+
+-- Taut Obligation: cdt_revoke_classify::ensures_3 [ensures] sha256=1e8c8df757095b4b
+def taut_obl_prop_cdt_revoke_classify_ensures_3 : Prop :=
+  ∀ (node_state : CdtNodeState) (node_parent : Int) (target_root : Int) (parent_is_active : Bool), (let result := (cdt_revoke_classify node_state node_parent target_root parent_is_active); (((node_state = CdtNodeState.Active) ∧ ((node_parent ≥ 32) ∨ ((node_parent ≠ target_root) ∧ parent_is_active))) → (result = CdtRevokeStep.Keep)))
+
+def cdt_node_word (slot : Int) (field : Int) : Int :=
+  ((CDT_TABLE_OFF + (slot * CDT_STRIDE)) + field)
+
+-- Taut Obligation: cdt_node_word::ensures_0 [ensures] sha256=26d39789b8a5fe74
+theorem taut_obl_cdt_node_word_ensures_0 (slot : Int) (field : Int) (h_req_0 : ((((slot ≥ 0) ∧ (slot < 32)) ∧ (field ≥ 0)) ∧ (field < 4))) : (let result := (cdt_node_word slot field); ((result ≥ 840) ∧ (result < 968))) := by
+  dsimp only [cdt_node_word, CDT_STRIDE, CDT_TABLE_OFF] at *
+  repeat (first | omega | (have _hmul : 0 ≤ slot * CDT_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+def CdtTable_from_arena (arena : Int) : Int :=
+  arena
+
+def CdtTable_arena (self : Int) : Int :=
   self
 
 def DriverLeaseId_index (self : Int) : Int :=
@@ -1713,6 +2001,392 @@ def SchedCtxTable_from_arena (arena : Int) : Int :=
 def SchedCtxTable_arena (self : Int) : Int :=
   self
 
+def CoreId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: CoreId_index::ensures_0 [ensures] sha256=bf91892d072bc422
+theorem taut_obl_CoreId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 8))) : (let result := (CoreId_index self); ((result ≥ 0) ∧ (result < 8))) := by
+  dsimp only [CoreId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def tlb_core_bit (core_id : Int) : Int :=
+  (if (core_id = 0) then 1 else (if (core_id = 1) then 2 else (if (core_id = 2) then 4 else (if (core_id = 3) then 8 else (if (core_id = 4) then 16 else (if (core_id = 5) then 32 else (if (core_id = 6) then 64 else (if (core_id = 7) then 128 else 0))))))))
+
+-- Taut Obligation: tlb_core_bit::ensures_0 [ensures] sha256=99878c84f3971f75
+theorem taut_obl_tlb_core_bit_ensures_0 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 0) → (result = 1))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_1 [ensures] sha256=61be56fedfd5f98d
+theorem taut_obl_tlb_core_bit_ensures_1 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 1) → (result = 2))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_2 [ensures] sha256=6f9e096dddd48f9e
+theorem taut_obl_tlb_core_bit_ensures_2 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 2) → (result = 4))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_3 [ensures] sha256=c03b71e0adc39508
+theorem taut_obl_tlb_core_bit_ensures_3 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 3) → (result = 8))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_4 [ensures] sha256=e93f5b44f3fbbc8c
+theorem taut_obl_tlb_core_bit_ensures_4 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 4) → (result = 16))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_5 [ensures] sha256=0a36ecf1b71491fb
+theorem taut_obl_tlb_core_bit_ensures_5 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 5) → (result = 32))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_6 [ensures] sha256=55f21e0a3388523d
+theorem taut_obl_tlb_core_bit_ensures_6 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 6) → (result = 64))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_7 [ensures] sha256=1d1419597a3d4e10
+theorem taut_obl_tlb_core_bit_ensures_7 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id = 7) → (result = 128))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_8 [ensures] sha256=e98e67daa6032301
+theorem taut_obl_tlb_core_bit_ensures_8 (core_id : Int) : (let result := (tlb_core_bit core_id); ((core_id ≥ 8) → (result = 0))) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+-- Taut Obligation: tlb_core_bit::ensures_9 [ensures] sha256=5431790a444c6000
+theorem taut_obl_tlb_core_bit_ensures_9 (core_id : Int) : (let result := (tlb_core_bit core_id); (result ≤ 128)) := by
+  dsimp only [tlb_core_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def CoreId_bit (self : Int) : Int :=
+  (tlb_core_bit self)
+
+-- Taut Obligation: CoreId_bit::ensures_0 [ensures] sha256=1724ad4a317e32df
+theorem taut_obl_CoreId_bit_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 8))) : (let result := (CoreId_bit self); ((result ≥ 1) ∧ (result ≤ 128))) := by
+  dsimp only [CoreId_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [tlb_core_bit] at * | intro _h | trivial)
+
+def CoreId_to_opt (self : Int) : Int :=
+  self
+
+-- Taut Obligation: CoreId_to_opt::ret_refinement [ret_refinement] sha256=16aafd17fffbd091
+theorem taut_obl_CoreId_to_opt_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 8))) : (let result := (CoreId_to_opt self); ((result < 8) ∨ (result = 4294967295))) := by
+  dsimp only [CoreId_to_opt] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptCoreId_none  : Int :=
+  CORE_ID_NONE_RAW
+
+-- Taut Obligation: OptCoreId_none::ret_refinement [ret_refinement] sha256=b50dff9b44ae77de
+theorem taut_obl_OptCoreId_none_ret_refinement  : (let result := OptCoreId_none; ((result < 8) ∨ (result = 4294967295))) := by
+  dsimp only [OptCoreId_none] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [CORE_ID_NONE_RAW] at * | intro _h | trivial)
+
+def OptCoreId_some (id : Int) : Int :=
+  id
+
+-- Taut Obligation: OptCoreId_some::ret_refinement [ret_refinement] sha256=4495e4559e333b63
+theorem taut_obl_OptCoreId_some_ret_refinement (id : Int) (h_alias_id : (((0 ≤ id) ∧ (id ≤ 18446744073709551615)) ∧ (id < 8))) : (let result := (OptCoreId_some id); ((result < 8) ∨ (result = 4294967295))) := by
+  dsimp only [OptCoreId_some] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def OptCoreId_is_none (self : Int) : Bool :=
+  (self == CORE_ID_NONE_RAW)
+
+def OptCoreId_is_some (self : Int) : Bool :=
+  (decide (self < 8))
+
+def SmpLockId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: SmpLockId_index::ensures_0 [ensures] sha256=d2344cac83653de0
+theorem taut_obl_SmpLockId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 4))) : (let result := (SmpLockId_index self); ((result ≥ 0) ∧ (result < 4))) := by
+  dsimp only [SmpLockId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def ticket_next (ticket : Int) : Int :=
+  (if (ticket = TICKET_MAX) then 0 else (ticket + 1))
+
+-- Taut Obligation: ticket_next::ensures_0 [ensures] sha256=a4e4c195d421e772
+theorem taut_obl_ticket_next_ensures_0 (ticket : Int) (h_req_0 : (ticket ≤ TICKET_MAX)) : (let result := (ticket_next ticket); (result ≤ TICKET_MAX)) := by
+  dsimp only [ticket_next] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_next::ensures_1 [ensures] sha256=2ed82e95923c3276
+theorem taut_obl_ticket_next_ensures_1 (ticket : Int) (h_req_0 : (ticket ≤ TICKET_MAX)) : (let result := (ticket_next ticket); (((ticket = TICKET_MAX) ∧ (result = 0)) ∨ ((ticket < TICKET_MAX) ∧ (result = (ticket + 1))))) := by
+  dsimp only [ticket_next] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX] at * | intro _h | trivial)
+
+def TicketNum_next (self : Int) : Int :=
+  (ticket_next self)
+
+-- Taut Obligation: TicketNum_next::ret_refinement [ret_refinement] sha256=35b39bb5ddd8039b
+theorem taut_obl_TicketNum_next_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self ≤ 4294967295))) : (let result := (TicketNum_next self); (result ≤ 4294967295)) := by
+  dsimp only [TicketNum_next] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ticket_next] at * | dsimp only [TICKET_MAX] at * | intro _h | trivial)
+
+def TlbGen_is_max (self : Int) : Bool :=
+  (decide (self ≥ TLB_GEN_MAX))
+
+def CoreMask_contains (self : Int) (core : Int) : Bool :=
+  ((tautBand self (CoreId_bit core)) != 0)
+
+def CoreMask_without (self : Int) (core : Int) : Int :=
+  (tautBand self (-(CoreId_bit core) - 1))
+
+-- Implicit return refinement `CoreMask_without::ret_refinement` verified by Taut L0/L1 (no Lean 4 auto-tactic; omitted without sorry)
+
+def smp_phase_from_raw (raw : Int) : ShootdownPhase :=
+  (if (raw = 1) then ShootdownPhase.PendingIpi else (if (raw = 2) then ShootdownPhase.FlushedReady else ShootdownPhase.Idle))
+
+def ticket_waiters_count (serving : Int) (next_ticket : Int) : Int :=
+  (if (serving > TICKET_MAX) then 9 else (if (next_ticket > TICKET_MAX) then 9 else (let rem := (TICKET_MOD - serving); let sum := (rem + next_ticket); let d := (if (sum ≥ TICKET_MOD) then (sum - TICKET_MOD) else sum); (if (d ≤ 8) then d else 9))))
+
+-- Taut Obligation: ticket_waiters_count::ensures_0 [ensures] sha256=45aff3f2e256986f
+theorem taut_obl_ticket_waiters_count_ensures_0 (serving : Int) (next_ticket : Int) : (let result := (ticket_waiters_count serving next_ticket); (((serving > TICKET_MAX) ∨ (next_ticket > TICKET_MAX)) → (result = 9))) := by
+  dsimp only [ticket_waiters_count] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_waiters_count::ensures_1 [ensures] sha256=6556e383f7079d07
+theorem taut_obl_ticket_waiters_count_ensures_1 (serving : Int) (next_ticket : Int) : (let result := (ticket_waiters_count serving next_ticket); (((((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX)) ∧ (next_ticket ≥ serving)) ∧ ((next_ticket - serving) ≤ 8)) → (result = (next_ticket - serving)))) := by
+  dsimp only [ticket_waiters_count] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_waiters_count::ensures_2 [ensures] sha256=daacebd799f364be
+theorem taut_obl_ticket_waiters_count_ensures_2 (serving : Int) (next_ticket : Int) : (let result := (ticket_waiters_count serving next_ticket); (((((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX)) ∧ (next_ticket ≥ serving)) ∧ ((next_ticket - serving) > 8)) → (result = 9))) := by
+  dsimp only [ticket_waiters_count] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_waiters_count::ensures_3 [ensures] sha256=1500eb517164062a
+theorem taut_obl_ticket_waiters_count_ensures_3 (serving : Int) (next_ticket : Int) : (let result := (ticket_waiters_count serving next_ticket); (((((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX)) ∧ (next_ticket < serving)) ∧ (((TICKET_MOD - serving) + next_ticket) ≤ 8)) → (result = ((TICKET_MOD - serving) + next_ticket)))) := by
+  dsimp only [ticket_waiters_count] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_waiters_count::ensures_4 [ensures] sha256=2108f8913fdbe24d
+theorem taut_obl_ticket_waiters_count_ensures_4 (serving : Int) (next_ticket : Int) : (let result := (ticket_waiters_count serving next_ticket); (((((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX)) ∧ (next_ticket < serving)) ∧ (((TICKET_MOD - serving) + next_ticket) > 8)) → (result = 9))) := by
+  dsimp only [ticket_waiters_count] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+def ticket_lock_acquire_step (serving : Int) (next_ticket : Int) : TicketAcquireAction :=
+  (if ((serving > TICKET_MAX) ∨ (next_ticket > TICKET_MAX)) then TicketAcquireAction.Reject else (let w := (ticket_waiters_count serving next_ticket); (if (w = 0) then TicketAcquireAction.EnterNow else (if (w < 8) then TicketAcquireAction.SpinWait else TicketAcquireAction.Reject))))
+
+-- Taut Obligation: ticket_lock_acquire_step::ensures_0 [ensures] sha256=1bf5582e5bfa963f
+def taut_obl_prop_ticket_lock_acquire_step_ensures_0 : Prop :=
+  ∀ (serving : Int) (next_ticket : Int), (let result := (ticket_lock_acquire_step serving next_ticket); ((((serving > TICKET_MAX) ∨ (next_ticket > TICKET_MAX)) ∨ ((ticket_waiters_count serving next_ticket) ≥ 8)) → (result = TicketAcquireAction.Reject)))
+
+-- Taut Obligation: ticket_lock_acquire_step::ensures_1 [ensures] sha256=d25a35b15887f657
+def taut_obl_prop_ticket_lock_acquire_step_ensures_1 : Prop :=
+  ∀ (serving : Int) (next_ticket : Int), (let result := (ticket_lock_acquire_step serving next_ticket); ((((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX)) ∧ ((ticket_waiters_count serving next_ticket) = 0)) → (result = TicketAcquireAction.EnterNow)))
+
+-- Taut Obligation: ticket_lock_acquire_step::ensures_2 [ensures] sha256=283c04401160342c
+def taut_obl_prop_ticket_lock_acquire_step_ensures_2 : Prop :=
+  ∀ (serving : Int) (next_ticket : Int), (let result := (ticket_lock_acquire_step serving next_ticket); (((((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX)) ∧ ((ticket_waiters_count serving next_ticket) > 0)) ∧ ((ticket_waiters_count serving next_ticket) < 8)) → (result = TicketAcquireAction.SpinWait)))
+
+def ticket_lock_can_enter (my_ticket : Int) (serving : Int) (next_ticket : Int) : Bool :=
+  (let w := (ticket_waiters_count serving next_ticket); ((((((decide (my_ticket ≤ TICKET_MAX)) && (decide (serving ≤ TICKET_MAX))) && (decide (next_ticket ≤ TICKET_MAX))) && (my_ticket == serving)) && (decide (w > 0))) && (decide (w ≤ 8))))
+
+-- Taut Obligation: ticket_lock_can_enter::ensures_0 [ensures] sha256=a4b16e59963076b0
+theorem taut_obl_ticket_lock_can_enter_ensures_0 (my_ticket : Int) (serving : Int) (next_ticket : Int) : (let result := (ticket_lock_can_enter my_ticket serving next_ticket); (result = ((((((decide (my_ticket ≤ TICKET_MAX)) && (decide (serving ≤ TICKET_MAX))) && (decide (next_ticket ≤ TICKET_MAX))) && (my_ticket == serving)) && (decide ((ticket_waiters_count serving next_ticket) > 0))) && (decide ((ticket_waiters_count serving next_ticket) ≤ 8))))) := by
+  dsimp only [ticket_lock_can_enter] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ticket_waiters_count] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+def ticket_lock_release (serving : Int) (next_ticket : Int) : Int :=
+  (let w := (ticket_waiters_count serving next_ticket); (if ((w > 0) ∧ (w ≤ 8)) then (ticket_next serving) else serving))
+
+-- Taut Obligation: ticket_lock_release::ensures_0 [ensures] sha256=5e246e6a07786c8d
+theorem taut_obl_ticket_lock_release_ensures_0 (serving : Int) (next_ticket : Int) (h_req_0 : ((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX))) : (let result := (ticket_lock_release serving next_ticket); (result ≤ TICKET_MAX)) := by
+  dsimp only [ticket_lock_release] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ticket_waiters_count, ticket_next] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_lock_release::ensures_1 [ensures] sha256=ad00d7b0963e4f0b
+theorem taut_obl_ticket_lock_release_ensures_1 (serving : Int) (next_ticket : Int) (h_req_0 : ((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX))) : (let result := (ticket_lock_release serving next_ticket); ((((ticket_waiters_count serving next_ticket) > 0) ∧ ((ticket_waiters_count serving next_ticket) ≤ 8)) → (result = (ticket_next serving)))) := by
+  dsimp only [ticket_lock_release] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ticket_waiters_count, ticket_next] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+-- Taut Obligation: ticket_lock_release::ensures_2 [ensures] sha256=2c15da72cbfeafe5
+theorem taut_obl_ticket_lock_release_ensures_2 (serving : Int) (next_ticket : Int) (h_req_0 : ((serving ≤ TICKET_MAX) ∧ (next_ticket ≤ TICKET_MAX))) : (let result := (ticket_lock_release serving next_ticket); ((((ticket_waiters_count serving next_ticket) = 0) ∨ ((ticket_waiters_count serving next_ticket) > 8)) → (result = serving))) := by
+  dsimp only [ticket_lock_release] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ticket_waiters_count, ticket_next] at * | dsimp only [TICKET_MAX, TICKET_MOD] at * | intro _h | trivial)
+
+def tlb_mask_has_core (mask : Int) (core_id : Int) : Bool :=
+  (if (core_id = 0) then ((tautBand mask 1) != 0) else (if (core_id = 1) then ((tautBand mask 2) != 0) else (if (core_id = 2) then ((tautBand mask 4) != 0) else (if (core_id = 3) then ((tautBand mask 8) != 0) else (if (core_id = 4) then ((tautBand mask 16) != 0) else (if (core_id = 5) then ((tautBand mask 32) != 0) else (if (core_id = 6) then ((tautBand mask 64) != 0) else (if (core_id = 7) then ((tautBand mask 128) != 0) else false))))))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_0 [ensures] sha256=2557a6fa6e7bd4dd
+def taut_obl_prop_tlb_mask_has_core_ensures_0 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 0) → (result = ((tautBand mask 1) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_1 [ensures] sha256=a6d21dd816afed65
+def taut_obl_prop_tlb_mask_has_core_ensures_1 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 1) → (result = ((tautBand mask 2) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_2 [ensures] sha256=924e38d44bf47818
+def taut_obl_prop_tlb_mask_has_core_ensures_2 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 2) → (result = ((tautBand mask 4) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_3 [ensures] sha256=bca6ba97ecddd073
+def taut_obl_prop_tlb_mask_has_core_ensures_3 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 3) → (result = ((tautBand mask 8) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_4 [ensures] sha256=4f8bb7360250735d
+def taut_obl_prop_tlb_mask_has_core_ensures_4 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 4) → (result = ((tautBand mask 16) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_5 [ensures] sha256=3592bf8f3ccf8dbd
+def taut_obl_prop_tlb_mask_has_core_ensures_5 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 5) → (result = ((tautBand mask 32) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_6 [ensures] sha256=3edb95d4d1fb3087
+def taut_obl_prop_tlb_mask_has_core_ensures_6 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 6) → (result = ((tautBand mask 64) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_7 [ensures] sha256=800b005f20a86b0c
+def taut_obl_prop_tlb_mask_has_core_ensures_7 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id = 7) → (result = ((tautBand mask 128) != 0))))
+
+-- Taut Obligation: tlb_mask_has_core::ensures_8 [ensures] sha256=94020786f371ca62
+def taut_obl_prop_tlb_mask_has_core_ensures_8 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_has_core mask core_id); ((core_id ≥ 8) → (¬ result)))
+
+def tlb_mask_with_core (mask : Int) (core_id : Int) : Int :=
+  (if (core_id = 0) then (tautBor mask 1) else (if (core_id = 1) then (tautBor mask 2) else (if (core_id = 2) then (tautBor mask 4) else (if (core_id = 3) then (tautBor mask 8) else (if (core_id = 4) then (tautBor mask 16) else (if (core_id = 5) then (tautBor mask 32) else (if (core_id = 6) then (tautBor mask 64) else (if (core_id = 7) then (tautBor mask 128) else mask))))))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_0 [ensures] sha256=a8db06c284353404
+def taut_obl_prop_tlb_mask_with_core_ensures_0 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 0) → (result = (tautBor mask 1))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_1 [ensures] sha256=d26180190b7c245f
+def taut_obl_prop_tlb_mask_with_core_ensures_1 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 1) → (result = (tautBor mask 2))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_2 [ensures] sha256=54497023b297f6f2
+def taut_obl_prop_tlb_mask_with_core_ensures_2 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 2) → (result = (tautBor mask 4))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_3 [ensures] sha256=5ec21b43af9d7411
+def taut_obl_prop_tlb_mask_with_core_ensures_3 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 3) → (result = (tautBor mask 8))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_4 [ensures] sha256=ee0f04187885c088
+def taut_obl_prop_tlb_mask_with_core_ensures_4 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 4) → (result = (tautBor mask 16))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_5 [ensures] sha256=b81ba51a860ad9b9
+def taut_obl_prop_tlb_mask_with_core_ensures_5 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 5) → (result = (tautBor mask 32))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_6 [ensures] sha256=d3a38b4002f76481
+def taut_obl_prop_tlb_mask_with_core_ensures_6 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 6) → (result = (tautBor mask 64))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_7 [ensures] sha256=5e6d1550c4561e75
+def taut_obl_prop_tlb_mask_with_core_ensures_7 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id = 7) → (result = (tautBor mask 128))))
+
+-- Taut Obligation: tlb_mask_with_core::ensures_8 [ensures] sha256=e540ba2be3ae8d60
+def taut_obl_prop_tlb_mask_with_core_ensures_8 : Prop :=
+  ∀ (mask : Int) (core_id : Int), (let result := (tlb_mask_with_core mask core_id); ((core_id ≥ 8) → (result = mask)))
+
+def tlb_mask_is_subset (sub : Int) (sup : Int) : Bool :=
+  ((tautBand sub (-sup - 1)) == 0)
+
+-- Taut Obligation: tlb_mask_is_subset::ensures_0 [ensures] sha256=1aed3e4ae2c084ae
+theorem taut_obl_tlb_mask_is_subset_ensures_0 (sub : Int) (sup : Int) : (let result := (tlb_mask_is_subset sub sup); (result = ((tautBand sub (-sup - 1)) == 0))) := by
+  first | rfl | (dsimp only [tlb_mask_is_subset]; rfl)
+
+def tlb_shootdown_begin (phase : ShootdownPhase) (cur_gen : Int) (initiator_core : Int) (online_mask : Int) (frame_idx : Int) : ShootdownPhase :=
+  (if (phase ≠ ShootdownPhase.Idle) then phase else (if ((((cur_gen ≥ TLB_GEN_MAX) ∨ (initiator_core ≥ 8)) ∨ (frame_idx ≥ 256)) ∨ (online_mask > 255)) then ShootdownPhase.Idle else (if (¬ (tlb_mask_has_core online_mask initiator_core)) then ShootdownPhase.Idle else (if (online_mask = (tlb_core_bit initiator_core)) then ShootdownPhase.FlushedReady else ShootdownPhase.PendingIpi))))
+
+-- Taut Obligation: tlb_shootdown_begin::ensures_0 [ensures] sha256=0a0cd6ba7def9e41
+def taut_obl_prop_tlb_shootdown_begin_ensures_0 : Prop :=
+  ∀ (phase : ShootdownPhase) (cur_gen : Int) (initiator_core : Int) (online_mask : Int) (frame_idx : Int), (let result := (tlb_shootdown_begin phase cur_gen initiator_core online_mask frame_idx); ((phase ≠ ShootdownPhase.Idle) → (result = phase)))
+
+-- Taut Obligation: tlb_shootdown_begin::ensures_1 [ensures] sha256=e725adf160e56639
+def taut_obl_prop_tlb_shootdown_begin_ensures_1 : Prop :=
+  ∀ (phase : ShootdownPhase) (cur_gen : Int) (initiator_core : Int) (online_mask : Int) (frame_idx : Int), (let result := (tlb_shootdown_begin phase cur_gen initiator_core online_mask frame_idx); (((phase = ShootdownPhase.Idle) ∧ ((((cur_gen ≥ TLB_GEN_MAX) ∨ (initiator_core ≥ 8)) ∨ (frame_idx ≥ 256)) ∨ (online_mask > 255))) → (result = ShootdownPhase.Idle)))
+
+-- Taut Obligation: tlb_shootdown_begin::ensures_2 [ensures] sha256=0e81df38213cf5bd
+def taut_obl_prop_tlb_shootdown_begin_ensures_2 : Prop :=
+  ∀ (phase : ShootdownPhase) (cur_gen : Int) (initiator_core : Int) (online_mask : Int) (frame_idx : Int), (let result := (tlb_shootdown_begin phase cur_gen initiator_core online_mask frame_idx); (((((((phase = ShootdownPhase.Idle) ∧ (cur_gen < TLB_GEN_MAX)) ∧ (initiator_core < 8)) ∧ (frame_idx < 256)) ∧ (online_mask ≤ 255)) ∧ (¬ (tlb_mask_has_core online_mask initiator_core))) → (result = ShootdownPhase.Idle)))
+
+-- Taut Obligation: tlb_shootdown_begin::ensures_3 [ensures] sha256=ce553d62f66ac0b3
+def taut_obl_prop_tlb_shootdown_begin_ensures_3 : Prop :=
+  ∀ (phase : ShootdownPhase) (cur_gen : Int) (initiator_core : Int) (online_mask : Int) (frame_idx : Int), (let result := (tlb_shootdown_begin phase cur_gen initiator_core online_mask frame_idx); ((((((((phase = ShootdownPhase.Idle) ∧ (cur_gen < TLB_GEN_MAX)) ∧ (initiator_core < 8)) ∧ (frame_idx < 256)) ∧ (online_mask ≤ 255)) ∧ (tlb_mask_has_core online_mask initiator_core)) ∧ (online_mask = (tlb_core_bit initiator_core))) → (result = ShootdownPhase.FlushedReady)))
+
+-- Taut Obligation: tlb_shootdown_begin::ensures_4 [ensures] sha256=1c8c1e2641af249f
+def taut_obl_prop_tlb_shootdown_begin_ensures_4 : Prop :=
+  ∀ (phase : ShootdownPhase) (cur_gen : Int) (initiator_core : Int) (online_mask : Int) (frame_idx : Int), (let result := (tlb_shootdown_begin phase cur_gen initiator_core online_mask frame_idx); ((((((((phase = ShootdownPhase.Idle) ∧ (cur_gen < TLB_GEN_MAX)) ∧ (initiator_core < 8)) ∧ (frame_idx < 256)) ∧ (online_mask ≤ 255)) ∧ (tlb_mask_has_core online_mask initiator_core)) ∧ (online_mask ≠ (tlb_core_bit initiator_core))) → (result = ShootdownPhase.PendingIpi)))
+
+def tlb_shootdown_core_ack (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (core_id : Int) : IpiAckAction :=
+  (if ((((phase ≠ ShootdownPhase.PendingIpi) ∨ (core_id ≥ 8)) ∨ (target_mask > 255)) ∨ (¬ (tlb_mask_is_subset ack_mask target_mask))) then IpiAckAction.Reject else (if (¬ (tlb_mask_has_core target_mask core_id)) then IpiAckAction.Reject else (if (tlb_mask_has_core ack_mask core_id) then IpiAckAction.AlreadyAcked else (if ((tlb_mask_with_core ack_mask core_id) = target_mask) then IpiAckAction.CompleteShootdown else IpiAckAction.FlushAndAck))))
+
+-- Taut Obligation: tlb_shootdown_core_ack::ensures_0 [ensures] sha256=547601ac5c9b1588
+def taut_obl_prop_tlb_shootdown_core_ack_ensures_0 : Prop :=
+  ∀ (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (core_id : Int), (let result := (tlb_shootdown_core_ack phase target_mask ack_mask core_id); (((((phase ≠ ShootdownPhase.PendingIpi) ∨ (core_id ≥ 8)) ∨ (target_mask > 255)) ∨ (¬ (tlb_mask_is_subset ack_mask target_mask))) → (result = IpiAckAction.Reject)))
+
+-- Taut Obligation: tlb_shootdown_core_ack::ensures_1 [ensures] sha256=eafa84c8e6c66642
+def taut_obl_prop_tlb_shootdown_core_ack_ensures_1 : Prop :=
+  ∀ (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (core_id : Int), (let result := (tlb_shootdown_core_ack phase target_mask ack_mask core_id); ((result ≠ IpiAckAction.CompleteShootdown) ∨ (((((((phase = ShootdownPhase.PendingIpi) ∧ (core_id < 8)) ∧ (target_mask ≤ 255)) ∧ (tlb_mask_is_subset ack_mask target_mask)) ∧ (tlb_mask_has_core target_mask core_id)) ∧ (¬ (tlb_mask_has_core ack_mask core_id))) ∧ ((tlb_mask_with_core ack_mask core_id) = target_mask))))
+
+-- Taut Obligation: tlb_shootdown_core_ack::ensures_2 [ensures] sha256=960e3d35c17719ad
+def taut_obl_prop_tlb_shootdown_core_ack_ensures_2 : Prop :=
+  ∀ (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (core_id : Int), (let result := (tlb_shootdown_core_ack phase target_mask ack_mask core_id); ((result ≠ IpiAckAction.FlushAndAck) ∨ (((((((phase = ShootdownPhase.PendingIpi) ∧ (core_id < 8)) ∧ (target_mask ≤ 255)) ∧ (tlb_mask_is_subset ack_mask target_mask)) ∧ (tlb_mask_has_core target_mask core_id)) ∧ (¬ (tlb_mask_has_core ack_mask core_id))) ∧ ((tlb_mask_with_core ack_mask core_id) ≠ target_mask))))
+
+def tlb_shootdown_complete (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) : Bool :=
+  (let active := (match phase with | ShootdownPhase.Idle => false | ShootdownPhase.PendingIpi => true | ShootdownPhase.FlushedReady => true); ((active && ((tautBand target_mask (-255 - 1)) == 0)) && (ack_mask == target_mask)))
+
+-- Taut Obligation: tlb_shootdown_complete::ensures_0 [ensures] sha256=0e9d45e3b9c6b2ed
+def taut_obl_prop_tlb_shootdown_complete_ensures_0 : Prop :=
+  ∀ (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int), (let result := (tlb_shootdown_complete phase target_mask ack_mask); (result = ((((phase == ShootdownPhase.PendingIpi) || (phase == ShootdownPhase.FlushedReady)) && ((tautBand target_mask (-255 - 1)) == 0)) && (ack_mask == target_mask))))
+
+def tlb_frame_reclaim_allowed (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (stale_tlb_mask : Int) : Bool :=
+  ((((phase == ShootdownPhase.FlushedReady) && ((tautBand target_mask (-255 - 1)) == 0)) && (ack_mask == target_mask)) && ((tautBand stale_tlb_mask 255) == 0))
+
+-- Taut Obligation: tlb_frame_reclaim_allowed::ensures_0 [ensures] sha256=b4f45974888d9868
+theorem taut_obl_tlb_frame_reclaim_allowed_ensures_0 (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (stale_tlb_mask : Int) : (let result := (tlb_frame_reclaim_allowed phase target_mask ack_mask stale_tlb_mask); (result = ((((phase == ShootdownPhase.FlushedReady) && ((tautBand target_mask (-255 - 1)) == 0)) && (ack_mask == target_mask)) && ((tautBand stale_tlb_mask 255) == 0)))) := by
+  first | rfl | (dsimp only [tlb_frame_reclaim_allowed]; rfl)
+
+-- Taut Obligation: tlb_frame_reclaim_allowed::ensures_1 [ensures] sha256=e47b99535f2ab438
+def taut_obl_prop_tlb_frame_reclaim_allowed_ensures_1 : Prop :=
+  ∀ (phase : ShootdownPhase) (target_mask : Int) (ack_mask : Int) (stale_tlb_mask : Int), (let result := (tlb_frame_reclaim_allowed phase target_mask ack_mask stale_tlb_mask); ((¬ result) ∨ (((tautBand stale_tlb_mask 255) = 0) ∧ (ack_mask = target_mask))))
+
+def smp_lock_word (lock_idx : Int) (field : Int) : Int :=
+  ((SMP_LOCK_TABLE_OFF + (lock_idx * SMP_LOCK_STRIDE)) + field)
+
+-- Taut Obligation: smp_lock_word::ensures_0 [ensures] sha256=93fa580a949d121b
+theorem taut_obl_smp_lock_word_ensures_0 (lock_idx : Int) (field : Int) (h_req_0 : ((((lock_idx ≥ 0) ∧ (lock_idx < 4)) ∧ (field ≥ 0)) ∧ (field < 2))) : (let result := (smp_lock_word lock_idx field); ((result ≥ 816) ∧ (result < 824))) := by
+  dsimp only [smp_lock_word, SMP_LOCK_STRIDE, SMP_LOCK_TABLE_OFF] at *
+  repeat (first | omega | (have _hmul : 0 ≤ lock_idx * SMP_LOCK_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+def smp_tlb_state_word (field : Int) : Int :=
+  (SMP_TLB_STATE_OFF + field)
+
+-- Taut Obligation: smp_tlb_state_word::ensures_0 [ensures] sha256=43fc312fd1ea2b73
+theorem taut_obl_smp_tlb_state_word_ensures_0 (field : Int) (h_req_0 : ((field ≥ 0) ∧ (field < 8))) : (let result := (smp_tlb_state_word field); ((result ≥ 824) ∧ (result < 832))) := by
+  dsimp only [smp_tlb_state_word] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [SMP_TLB_STATE_OFF] at * | intro _h | trivial)
+
+def smp_tlb_core_word (core_idx : Int) : Int :=
+  (SMP_TLB_CORES_OFF + core_idx)
+
+-- Taut Obligation: smp_tlb_core_word::ensures_0 [ensures] sha256=61877d6d3846a77f
+theorem taut_obl_smp_tlb_core_word_ensures_0 (core_idx : Int) (h_req_0 : ((core_idx ≥ 0) ∧ (core_idx < 8))) : (let result := (smp_tlb_core_word core_idx); ((result ≥ 832) ∧ (result < 840))) := by
+  dsimp only [smp_tlb_core_word] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [SMP_TLB_CORES_OFF] at * | intro _h | trivial)
+
+def SmpArena_from_arena (arena : Int) : Int :=
+  arena
+
+def SmpArena_arena (self : Int) : Int :=
+  self
+
+-- Single-inout Lean 4 projection refused fail-closed for `SmpArena_tlb_begin_shootdown`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
+
+-- Single-inout Lean 4 projection refused fail-closed for `SmpArena_tlb_ack_core`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
+
 def TaskId_index (self : Int) : Int :=
   self
 
@@ -2015,6 +2689,15 @@ def keel_bare_magic_value  : Int :=
 def keel_bare_magic  : Int :=
   keel_bare_magic_value
 
+def CdtNodeId_try_from (v : Int) : (Option Int) :=
+  (if (v < 32) then (Option.some v) else Option.none)
+
+def OptCdtNodeId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 32) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
+
+def CdtDepth_try_from (v : Int) : (Option Int) :=
+  (if (v ≤ 7) then (Option.some v) else Option.none)
+
 def DriverLeaseId_try_from (v : Int) : (Option Int) :=
   (if (v < 8) then (Option.some v) else Option.none)
 
@@ -2029,6 +2712,24 @@ def MmioRegionLen_try_from (v : Int) : (Option Int) :=
 
 def RomAssetId_try_from (v : Int) : (Option Int) :=
   (if (v < 4) then (Option.some v) else Option.none)
+
+def CoreId_try_from (v : Int) : (Option Int) :=
+  (if (v < 8) then (Option.some v) else Option.none)
+
+def OptCoreId_try_from (v : Int) : (Option Int) :=
+  (if ((v < 8) ∨ (v = 4294967295)) then (Option.some v) else Option.none)
+
+def SmpLockId_try_from (v : Int) : (Option Int) :=
+  (if (v < 4) then (Option.some v) else Option.none)
+
+def TicketNum_try_from (v : Int) : (Option Int) :=
+  (if (v ≤ 4294967295) then (Option.some v) else Option.none)
+
+def TlbGen_try_from (v : Int) : (Option Int) :=
+  (if (v ≤ 9223372036854775806) then (Option.some v) else Option.none)
+
+def CoreMask_try_from (v : Int) : (Option Int) :=
+  (if (v ≤ 255) then (Option.some v) else Option.none)
 
 def MmioAddr_try_from (v : Int) : (Option Int) :=
   (if (v ≤ ARCH_CANONICAL_ADDR_MAX) then (Option.some v) else Option.none)
