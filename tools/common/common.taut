@@ -221,3 +221,18 @@ pub fn copy_dir_recursive(src Text, dst Text) Result[Int, Text] {
     }
     Ok(copied)
 }
+
+// Portable cross-OS temporary directory (`TMPDIR` -> `TEMP` -> `TMP` -> `<cwd>/build/tmp`).
+pub fn temp_dir() Text {
+    let env_dir = env.Env.get("TMPDIR")
+    .unwrap_or(env.Env.get("TEMP").unwrap_or(env.Env.get("TMP").unwrap_or("")))
+    .trim()
+    let base = if len(env_dir) > 0 { env_dir } else { f"{env.Env.cwd()}/build/tmp" }
+    let trimmed = if len(base) > 1 && (base.ends_with("/") || base.ends_with("\\")) {
+        base[..len(base) - 1]
+    } else {
+        base
+    }
+    discard fs.mkdir_all(trimmed)
+    trimmed
+}

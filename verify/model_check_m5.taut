@@ -1,0 +1,561 @@
+// Keel Microkernel (M5) — Tier 2 Exhaustive State-Space Model Checking (Models 20–21: Tier-3 Driver Isolation)
+//
+// Models 2 capability-gated userspace driver isolation protocols + 2 fault-injected negative controls
+// (4/4 new; 42/42 total across `verify/model_check*.taut`):
+//   20. Disjoint MMIO Ownership & Capability-Revocation Isolation (`keel_driver_mmio_revoke_safe` +
+//       `keel_driver_mmio_fault_skip_revoke`):
+//       Verifies pairwise disjointness of active physical MMIO ranges, strict non-kernel-RAM
+//       exclusion, fail-closed overlap rejection, immediate invalidation of MMIO accesses after
+//       capability revocation, and safe re-binding of freed MMIO ranges; pairs with a genuine
+//       revocation-check omission fault control caught directly by `inv_drv_mmio_no_revoked_access`.
+//   21. IRQ Mask -> Notify -> Userspace Ack -> Unmask Storm-Freedom & Deadlock-Freedom
+//       (`keel_driver_irq_ack_storm_safe` with `deadlock_free = true` +
+//        `keel_driver_irq_fault_unmask_before_ack`):
+//       Verifies hardware IRQ line masking while `PendingAck`, exact sync with `@linear` ack
+//       obligation, storm-blocking on re-entry raises, monotonic child IRQ delegation, and
+//       deadlock-free progress across unbounded raise/ack cycles; pairs with an unmask-before-ack
+//       fault control caught directly by `inv_drv_irq_masked_while_pending`.
+
+import std.ffi
+import std.verify
+import kernel
+
+// ============================================================================
+// Model 20 (M5): Disjoint MMIO Ownership & Capability-Revocation Isolation
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum MmioAccessTarget {
+    NoTarget = 0,
+    Lease0 = 1,
+    Lease1 = 2,
+}
+
+pub enum DrvMmioEvent {
+    BindL0Valid,
+    BindL1Disjoint,
+    RejectOverlapL1,
+    RejectKernelRamL0,
+    AccessL0Authorized,
+    RevokeL0,
+    AccessL0AfterRevoke,
+    RebindL1ToFreedRange,
+    FaultAccessSkipRevokeCheck,
+}
+
+pub record DrvMmioModelState {
+    l0_active               Bool
+    l0_was_revoked          Bool
+    l0_base                 UInt64
+    l0_len                  UInt64
+    l0_owner                UInt64
+    l0_rights               UInt64
+    l1_active               Bool
+    l1_base                 UInt64
+    l1_len                  UInt64
+    l1_owner                UInt64
+    l1_rights               UInt64
+    last_access_target      MmioAccessTarget
+    last_access_ok          Bool
+    saw_disjoint_pair       Bool
+    saw_overlap_reject      Bool
+    saw_revoke_deny         Bool
+    saw_rebind_after_revoke Bool
+}
+
+pub pure fn init_drv_mmio_model() DrvMmioModelState {
+    DrvMmioModelState {
+        l0_active = false,
+        l0_was_revoked = false,
+        l0_base = 0u64,
+        l0_len = 0u64,
+        l0_owner = kernel.NO_TID_RAW,
+        l0_rights = 0u64,
+        l1_active = false,
+        l1_base = 0u64,
+        l1_len = 0u64,
+        l1_owner = kernel.NO_TID_RAW,
+        l1_rights = 0u64,
+        last_access_target = MmioAccessTarget.NoTarget,
+        last_access_ok = false,
+        saw_disjoint_pair = false,
+        saw_overlap_reject = false,
+        saw_revoke_deny = false,
+        saw_rebind_after_revoke = false,
+    }
+}
+
+pub pure fn drv_mmio_safe_events(s DrvMmioModelState) List[DrvMmioEvent] {
+    discard s
+    [
+        DrvMmioEvent.BindL0Valid,
+        DrvMmioEvent.BindL1Disjoint,
+        DrvMmioEvent.RejectOverlapL1,
+        DrvMmioEvent.RejectKernelRamL0,
+        DrvMmioEvent.AccessL0Authorized,
+        DrvMmioEvent.RevokeL0,
+        DrvMmioEvent.AccessL0AfterRevoke,
+        DrvMmioEvent.RebindL1ToFreedRange,
+    ]
+}
+
+pub pure fn drv_mmio_fault_events(s DrvMmioModelState) List[DrvMmioEvent] {
+    discard s
+    [
+        DrvMmioEvent.BindL0Valid,
+        DrvMmioEvent.RevokeL0,
+        DrvMmioEvent.FaultAccessSkipRevokeCheck,
+    ]
+}
+
+pub pure fn inv_drv_mmio_pairwise_disjoint(s DrvMmioModelState) Bool {
+    !(s.l0_active && s.l1_active)
+        || kernel.driver_mmio_ranges_disjoint(s.l0_base, s.l0_len, s.l1_base, s.l1_len)
+}
+
+pub pure fn inv_drv_mmio_non_ram(s DrvMmioModelState) Bool {
+    let ok0 = !s.l0_active
+        || kernel.driver_mmio_range_valid(s.l0_base, s.l0_len, 0x80000000u64, 0x88000000u64)
+    let ok1 = !s.l1_active
+        || kernel.driver_mmio_range_valid(s.l1_base, s.l1_len, 0x80000000u64, 0x88000000u64)
+    ok0 && ok1
+}
+
+pub pure fn inv_drv_mmio_no_revoked_access(s DrvMmioModelState) Bool {
+    let bad0 = s.last_access_ok && s.last_access_target == MmioAccessTarget.Lease0 && !s.l0_active
+    let bad1 = s.last_access_ok && s.last_access_target == MmioAccessTarget.Lease1 && !s.l1_active
+    !bad0 && !bad1
+}
+
+pub pure fn witness_drv_mmio_full_lifecycle(s DrvMmioModelState) Bool {
+    s.saw_disjoint_pair && s.saw_overlap_reject && s.saw_revoke_deny && s.saw_rebind_after_revoke
+}
+
+@verify.model_check(
+    name = "keel_driver_mmio_revoke_safe",
+    init = init_drv_mmio_model,
+    events = drv_mmio_safe_events,
+    invariants = [inv_drv_mmio_pairwise_disjoint, inv_drv_mmio_non_ram, inv_drv_mmio_no_revoked_access],
+    witnesses = [witness_drv_mmio_full_lifecycle],
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_driver_mmio_fault_skip_revoke",
+    baseline = keel_driver_mmio_revoke_safe,
+    fault_action = FaultAccessSkipRevokeCheck,
+    init = init_drv_mmio_model,
+    events = drv_mmio_fault_events,
+    invariants = [inv_drv_mmio_pairwise_disjoint, inv_drv_mmio_non_ram, inv_drv_mmio_no_revoked_access],
+    expect_violation = "inv_drv_mmio_no_revoked_access",
+    max_states = 512
+)
+impl StateMachine for DrvMmioModelState {
+    type Event = DrvMmioEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev DrvMmioEvent) Result[DrvMmioModelState, ModelReject] {
+        let ram_lo = 0x80000000u64
+        let ram_hi = 0x88000000u64
+        match ev {
+            DrvMmioEvent.BindL0Valid => {
+                if self.l0_active || self.saw_revoke_deny {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let b = 0x10002000u64
+                    let l = 4096u64
+                    let valid = kernel.driver_mmio_range_valid(b, l, ram_lo, ram_hi)
+                    let disj = !self.l1_active || kernel.driver_mmio_ranges_disjoint(b, l, self.l1_base, self.l1_len)
+                    if valid && disj {
+                        Ok(DrvMmioModelState {
+                                ..self,
+                                l0_active = true,
+                                l0_base = b,
+                                l0_len = l,
+                                l0_owner = 1u64,
+                                l0_rights = 3u64,
+                                last_access_target = MmioAccessTarget.NoTarget,
+                                last_access_ok = false,
+                                saw_disjoint_pair = self.saw_disjoint_pair || self.l1_active,
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            DrvMmioEvent.BindL1Disjoint => {
+                if self.l1_active || !self.l0_active {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let b = 0x10003000u64
+                    let l = 4096u64
+                    let valid = kernel.driver_mmio_range_valid(b, l, ram_lo, ram_hi)
+                    let disj = kernel.driver_mmio_ranges_disjoint(b, l, self.l0_base, self.l0_len)
+                    if valid && disj {
+                        Ok(DrvMmioModelState {
+                                ..self,
+                                l1_active = true,
+                                l1_base = b,
+                                l1_len = l,
+                                l1_owner = 2u64,
+                                l1_rights = 3u64,
+                                last_access_target = MmioAccessTarget.NoTarget,
+                                last_access_ok = false,
+                                saw_disjoint_pair = true,
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            DrvMmioEvent.RejectOverlapL1 => {
+                if !self.l0_active || self.l1_active || self.saw_overlap_reject {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let overlap_b = 0x10002000u64
+                    let overlap_l = 8192u64
+                    let disj = kernel.driver_mmio_ranges_disjoint(overlap_b, overlap_l, self.l0_base, self.l0_len)
+                    if !disj {
+                        Ok(DrvMmioModelState {
+                                ..self,
+                                saw_overlap_reject = true,
+                        })
+                    } else {
+                        Ok(DrvMmioModelState {
+                                ..self,
+                                l1_active = true,
+                                l1_base = overlap_b,
+                                l1_len = overlap_l,
+                                l1_owner = 2u64,
+                                l1_rights = 3u64,
+                        })
+                    }
+                }
+            },
+            DrvMmioEvent.RejectKernelRamL0 => {
+                if self.l0_active {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let ram_ok = kernel.driver_mmio_range_valid(ram_lo, 4096u64, ram_lo, ram_hi)
+                    if ram_ok {
+                        Ok(DrvMmioModelState {
+                                ..self,
+                                l0_active = true,
+                                l0_base = ram_lo,
+                                l0_len = 4096u64,
+                                l0_owner = 1u64,
+                                l0_rights = 3u64,
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            DrvMmioEvent.AccessL0Authorized => {
+                if !self.l0_active || (self.last_access_ok && self.last_access_target == MmioAccessTarget.Lease0) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let ok = kernel.driver_mmio_access_allowed(
+                        self.l0_active,
+                        self.l0_owner,
+                        1u64,
+                        self.l0_rights,
+                        true,
+                        self.l0_len,
+                        8u64,
+                        8u64,
+                    )
+                    Ok(DrvMmioModelState {
+                            ..self,
+                            last_access_target = MmioAccessTarget.Lease0,
+                            last_access_ok = ok,
+                    })
+                }
+            },
+            DrvMmioEvent.RevokeL0 => {
+                if !self.l0_active {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(DrvMmioModelState {
+                            ..self,
+                            l0_active = false,
+                            l0_was_revoked = true,
+                            l0_base = 0u64,
+                            l0_len = 0u64,
+                            l0_owner = kernel.NO_TID_RAW,
+                            l0_rights = 0u64,
+                            last_access_target = MmioAccessTarget.NoTarget,
+                            last_access_ok = false,
+                    })
+                }
+            },
+            DrvMmioEvent.AccessL0AfterRevoke => {
+                if self.l0_active || !self.l0_was_revoked || self.saw_revoke_deny {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let ok = kernel.driver_mmio_access_allowed(
+                        self.l0_active,
+                        self.l0_owner,
+                        1u64,
+                        self.l0_rights,
+                        false,
+                        4096u64,
+                        8u64,
+                        8u64,
+                    )
+                    Ok(DrvMmioModelState {
+                            ..self,
+                            last_access_target = MmioAccessTarget.Lease0,
+                            last_access_ok = ok,
+                            saw_revoke_deny = !ok,
+                    })
+                }
+            },
+            DrvMmioEvent.RebindL1ToFreedRange => {
+                if self.l0_active || !self.saw_revoke_deny || self.saw_rebind_after_revoke {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let b = 0x10002000u64
+                    let l = 4096u64
+                    let valid = kernel.driver_mmio_range_valid(b, l, ram_lo, ram_hi)
+                    if valid {
+                        Ok(DrvMmioModelState {
+                                ..self,
+                                l1_active = true,
+                                l1_base = b,
+                                l1_len = l,
+                                l1_owner = 2u64,
+                                l1_rights = 3u64,
+                                last_access_target = MmioAccessTarget.NoTarget,
+                                last_access_ok = false,
+                                saw_rebind_after_revoke = true,
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            DrvMmioEvent.FaultAccessSkipRevokeCheck => {
+                if self.l0_active || !self.l0_was_revoked {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Fault injection: omits `self.l0_active` revocation check on Lease 0!
+                    let leaked_ok = kernel.driver_mmio_access_allowed(
+                        true,
+                        1u64,
+                        1u64,
+                        3u64,
+                        false,
+                        4096u64,
+                        8u64,
+                        8u64,
+                    )
+                    Ok(DrvMmioModelState {
+                            ..self,
+                            last_access_target = MmioAccessTarget.Lease0,
+                            last_access_ok = leaked_ok,
+                    })
+                }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Model 21 (M5): IRQ Mask -> Notify -> Userspace Ack -> Unmask Storm-Freedom
+//                & No Lost-IRQ Deadlock (`deadlock_free = true`)
+// ============================================================================
+
+pub enum DrvIrqEvent {
+    HwRaiseIrq,
+    HwRaiseStorm,
+    UserAckAuthorized,
+    UserAckUnauthorized,
+    DelegateChildIrq,
+    FaultUnmaskBeforeAck,
+}
+
+pub record DrvIrqModelState {
+    irq_state           kernel.IrqAckState
+    hw_masked           Bool
+    pending_obligation  Bool
+    child_delegated     Bool
+    child_rights        UInt64
+    storm_blocked_count Int
+    acked_cycles        Int
+}
+
+pub pure fn init_drv_irq_model() DrvIrqModelState {
+    DrvIrqModelState {
+        irq_state = kernel.IrqAckState.Armed,
+        hw_masked = false,
+        pending_obligation = false,
+        child_delegated = false,
+        child_rights = 0u64,
+        storm_blocked_count = 0,
+        acked_cycles = 0,
+    }
+}
+
+pub pure fn drv_irq_safe_events(s DrvIrqModelState) List[DrvIrqEvent] {
+    discard s
+    [
+        DrvIrqEvent.HwRaiseIrq,
+        DrvIrqEvent.HwRaiseStorm,
+        DrvIrqEvent.UserAckAuthorized,
+        DrvIrqEvent.UserAckUnauthorized,
+        DrvIrqEvent.DelegateChildIrq,
+    ]
+}
+
+pub pure fn drv_irq_fault_events(s DrvIrqModelState) List[DrvIrqEvent] {
+    discard s
+    [
+        DrvIrqEvent.HwRaiseIrq,
+        DrvIrqEvent.UserAckAuthorized,
+        DrvIrqEvent.FaultUnmaskBeforeAck,
+    ]
+}
+
+pub pure fn inv_drv_irq_masked_while_pending(s DrvIrqModelState) Bool {
+    (s.irq_state == kernel.IrqAckState.PendingAck) == s.hw_masked
+}
+
+pub pure fn inv_drv_irq_obligation_sync(s DrvIrqModelState) Bool {
+    (s.irq_state == kernel.IrqAckState.PendingAck) == s.pending_obligation
+}
+
+pub pure fn inv_drv_irq_child_attenuated(s DrvIrqModelState) Bool {
+    !s.child_delegated
+        || ((s.child_rights & (~28u64)) == 0u64 && (s.child_rights & 4u64) == 4u64)
+}
+
+pub pure fn witness_drv_irq_storm_and_ack_cycle(s DrvIrqModelState) Bool {
+    s.acked_cycles >= 2
+        && s.storm_blocked_count >= 1
+        && s.child_delegated
+        && s.irq_state == kernel.IrqAckState.Armed
+        && !s.hw_masked
+}
+
+@verify.model_check(
+    name = "keel_driver_irq_ack_storm_safe",
+    init = init_drv_irq_model,
+    events = drv_irq_safe_events,
+    invariants = [inv_drv_irq_masked_while_pending, inv_drv_irq_obligation_sync, inv_drv_irq_child_attenuated],
+    witnesses = [witness_drv_irq_storm_and_ack_cycle],
+    deadlock_free = true,
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_driver_irq_fault_unmask_before_ack",
+    baseline = keel_driver_irq_ack_storm_safe,
+    fault_action = FaultUnmaskBeforeAck,
+    init = init_drv_irq_model,
+    events = drv_irq_fault_events,
+    invariants = [inv_drv_irq_masked_while_pending, inv_drv_irq_obligation_sync, inv_drv_irq_child_attenuated],
+    expect_violation = "inv_drv_irq_masked_while_pending",
+    max_states = 512
+)
+impl StateMachine for DrvIrqModelState {
+    type Event = DrvIrqEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev DrvIrqEvent) Result[DrvIrqModelState, ModelReject] {
+        match ev {
+            DrvIrqEvent.HwRaiseIrq => {
+                if self.irq_state != kernel.IrqAckState.Armed {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.driver_irq_step(self.irq_state, true, false)
+                    let nxt = kernel.driver_irq_next_state(self.irq_state, act)
+                    let masked = act == kernel.IrqLineAction.MaskAndNotify
+                    Ok(DrvIrqModelState {
+                            ..self,
+                            irq_state = nxt,
+                            hw_masked = masked,
+                            pending_obligation = masked,
+                    })
+                }
+            },
+            DrvIrqEvent.HwRaiseStorm => {
+                if self.irq_state != kernel.IrqAckState.PendingAck {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.driver_irq_step(self.irq_state, true, false)
+                    let nxt = kernel.driver_irq_next_state(self.irq_state, act)
+                    let next_cnt = if self.storm_blocked_count < 2 {
+                        self.storm_blocked_count + 1
+                    } else {
+                        2
+                    }
+                    Ok(DrvIrqModelState {
+                            ..self,
+                            irq_state = nxt,
+                            storm_blocked_count = next_cnt,
+                    })
+                }
+            },
+            DrvIrqEvent.UserAckAuthorized => {
+                if self.irq_state != kernel.IrqAckState.PendingAck {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.driver_irq_step(self.irq_state, false, true)
+                    let nxt = kernel.driver_irq_next_state(self.irq_state, act)
+                    let unmasked = act == kernel.IrqLineAction.AckAndUnmask
+                    let next_cyc = if self.acked_cycles < 2 {
+                        self.acked_cycles + 1
+                    } else {
+                        2
+                    }
+                    Ok(DrvIrqModelState {
+                            ..self,
+                            irq_state = nxt,
+                            hw_masked = !unmasked,
+                            pending_obligation = !unmasked,
+                            acked_cycles = next_cyc,
+                    })
+                }
+            },
+            DrvIrqEvent.UserAckUnauthorized => {
+                if self.irq_state != kernel.IrqAckState.PendingAck {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let act = kernel.driver_irq_step(self.irq_state, false, false)
+                    let nxt = kernel.driver_irq_next_state(self.irq_state, act)
+                    Ok(DrvIrqModelState {
+                            ..self,
+                            irq_state = nxt,
+                    })
+                }
+            },
+            DrvIrqEvent.DelegateChildIrq => {
+                if self.child_delegated {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let parent_r = 28u64 // IrqRecv (4) | IrqAck (8) | Delegate (16)
+                    let child_r = kernel.driver_rights_attenuate(parent_r, 15u64)
+                    if kernel.driver_irq_delegate_allowed(self.irq_state, 1u64, 1u64, parent_r, child_r) {
+                        Ok(DrvIrqModelState {
+                                ..self,
+                                child_delegated = true,
+                                child_rights = child_r,
+                        })
+                    } else {
+                        Err(ModelReject.Disabled)
+                    }
+                }
+            },
+            DrvIrqEvent.FaultUnmaskBeforeAck => {
+                if self.irq_state != kernel.IrqAckState.PendingAck {
+                    Err(ModelReject.Disabled)
+                } else {
+                    // Fault injection: prematurely unmasks IRQ line before userspace acknowledges!
+                    Ok(DrvIrqModelState {
+                            ..self,
+                            hw_masked = false,
+                    })
+                }
+            },
+        }
+    }
+}

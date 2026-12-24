@@ -5,4 +5,4 @@ taut = "0.6"
 min_taut_version = "0.6.1"
 
 [dependencies]
-taut_kit = { git = "https://github.com/taut-lang/taut-kit.git", rev = "be63f91c7ba97a1e140188fe0cdc05b1d894d38e" }
+taut_kit = { git = "https://github.com/taut-lang/taut-kit.git", rev = "9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271" }

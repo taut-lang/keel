@@ -13,6 +13,7 @@ import std.ffi
 import std.os.fs
 import std.os.process
 import std.text
+import tools.common
 
 const ELF_SHT_PROGBITS Int = 1
 const ELF_SHT_REL Int = 9
@@ -334,14 +335,22 @@ pure fn a64_cond_smt(cond Int, nv Int, zv Int, cv Int, vv Int) Result[Text, Text
     }
 }
 
-pure fn a64_read_reg(r Int, reg_def List[Bool], reg_ver List[Int]) Result[Text, Text] {
+record A64EdgeState {
+    cond      Text
+    reg_def   List[Bool]
+    reg_sym   List[Text]
+    flags_def Bool
+    fver      Int
+}
+
+pure fn a64_read_reg(r Int, reg_def List[Bool], reg_sym List[Text]) Result[Text, Text] {
     if r == 31 {
         return Ok("#x0000000000000000")
     }
     if r < 0 || r >= 31 || !reg_def[r] {
         return Err(f"leaf-mc-a64: read of undefined register x{r}")
     }
-    Ok(f"x{r}_{reg_ver[r]}")
+    Ok(reg_sym[r])
 }
 
 fn build_a64_leaf_smt2(
@@ -377,528 +386,13 @@ fn build_a64_leaf_smt2(
     tb.push("(set-logic QF_BV)\n")
     tb.push(f"{spec.entry_smt}\n")
 
-    var reg_def List[Bool] = []
-    var reg_ver List[Int] = []
-    var ri = 0
-    while ri < 31 {
-        if ri < spec.arg_count {
-            reg_def.push(true)
-            tb.push(f"(define-fun x{ri}_0 () (_ BitVec 64) arg{ri})\n")
-        } else {
-            reg_def.push(false)
-        }
-        reg_ver.push(0)
-        ri = ri + 1
-    }
-
-    var flags_def = false
-    var fver = 0
-    var wi = 0
-    while wi < len(words) {
-        let w = words[wi]
-        let wu = w.as(Int)
-        if w == A64_RET_WORD {
-            break
-        }
-        if w == A64_NOP_WORD {
-            wi = wi + 1
-            continue
-        }
-        let rd = wu & 31
-        let rn = (wu >> 5) & 31
-        let rm = (wu >> 16) & 31
-        let top11 = (wu >> 21) & 0x7FF
-        let top9 = (wu >> 23) & 0x1FF
-        let top8 = (wu >> 24) & 0xFF
-
-        if top11.match(0x450 | 0x550 | 0x650) {
-            // 64-bit logical shifted register (`and`, `orr`, `eor`, shift == 0, imm6 == 0)
-            let imm6 = (wu >> 10) & 63
-            if imm6 != 0 {
-                return Err(f"leaf-mc-a64: unsupported shifted logical word {lmc_hex32(w)} in `{spec.sym_name}`")
-            }
-            if rd >= 19 && rd <= 30 {
-                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
-            }
-            let a = a64_read_reg(rn, reg_def, reg_ver)?
-            let b = a64_read_reg(rm, reg_def, reg_ver)?
-            let op = if top11 == 0x450 { "bvand" } else if top11 == 0x550 { "bvor" } else { "bvxor" }
-            if rd < 31 {
-                reg_ver[rd] = reg_ver[rd] + 1
-                reg_def[rd] = true
-                tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) ({op} {a} {b}))\n")
-            }
-        } else if top9 == 0x124 {
-            // 64-bit `and xd, xn, #bitmask`
-            if rd >= 19 && rd <= 30 {
-                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
-            }
-            let n_bit = (wu >> 22) & 1
-            let immr = (wu >> 16) & 63
-            let imms = (wu >> 10) & 63
-            let mask = a64_decode_bitmask64(n_bit, immr, imms)?
-            let a = a64_read_reg(rn, reg_def, reg_ver)?
-            if rd < 31 {
-                reg_ver[rd] = reg_ver[rd] + 1
-                reg_def[rd] = true
-                tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) (bvand {a} {lmc_hex64(mask)}))\n")
-            }
-        } else if top8.match(0x91 | 0xD1 | 0xF1) {
-            // 64-bit `add`/`sub`/`subs` immediate
-            let sh = (wu >> 22) & 3
-            if sh > 1 || rn == 31 {
-                return Err(f"leaf-mc-a64: unsupported add/sub imm word {lmc_hex32(w)} in `{spec.sym_name}`")
-            }
-            if top8 != 0xF1 && rd == 31 {
-                return Err(f"leaf-mc-a64: sp write word {lmc_hex32(w)} in `{spec.sym_name}`")
-            }
-            if rd >= 19 && rd <= 30 {
-                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
-            }
-            let imm12 = ((wu >> 10) & 0xFFF).as(UInt64) << (sh * 12).as(UInt64)
-            let a = a64_read_reg(rn, reg_def, reg_ver)?
-            let b = lmc_hex64(imm12)
-            let is_add = top8 == 0x91
-            let res_expr = if is_add { f"(bvadd {a} {b})" } else { f"(bvsub {a} {b})" }
-            if top8 == 0xF1 {
-                fver = fver + 1
-                flags_def = true
-                tb.push(f"(define-fun subr_{fver} () (_ BitVec 64) {res_expr})\n")
-                tb.push(f"(define-fun nf_{fver} () Bool (= ((_ extract 63 63) subr_{fver}) #b1))\n")
-                tb.push(f"(define-fun zf_{fver} () Bool (= subr_{fver} #x0000000000000000))\n")
-                tb.push(f"(define-fun cf_{fver} () Bool (bvuge {a} {b}))\n")
-                tb.push(f"(define-fun vf_{fver} () Bool (and (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) {b})) (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) subr_{fver}))))\n")
-                if rd < 31 {
-                    reg_ver[rd] = reg_ver[rd] + 1
-                    reg_def[rd] = true
-                    tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) subr_{fver})\n")
-                }
-            } else {
-                reg_ver[rd] = reg_ver[rd] + 1
-                reg_def[rd] = true
-                tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) {res_expr})\n")
-            }
-        } else if top11.match(0x458 | 0x658 | 0x758) {
-            // 64-bit `add`/`sub`/`subs` shifted register (shift == 0)
-            let imm6 = (wu >> 10) & 63
-            if imm6 != 0 {
-                return Err(f"leaf-mc-a64: unsupported shifted add/sub word {lmc_hex32(w)} in `{spec.sym_name}`")
-            }
-            if rd >= 19 && rd <= 30 {
-                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
-            }
-            let a = a64_read_reg(rn, reg_def, reg_ver)?
-            let b = a64_read_reg(rm, reg_def, reg_ver)?
-            let is_add = top11 == 0x458
-            let res_expr = if is_add { f"(bvadd {a} {b})" } else { f"(bvsub {a} {b})" }
-            if top11 == 0x758 {
-                fver = fver + 1
-                flags_def = true
-                tb.push(f"(define-fun subr_{fver} () (_ BitVec 64) {res_expr})\n")
-                tb.push(f"(define-fun nf_{fver} () Bool (= ((_ extract 63 63) subr_{fver}) #b1))\n")
-                tb.push(f"(define-fun zf_{fver} () Bool (= subr_{fver} #x0000000000000000))\n")
-                tb.push(f"(define-fun cf_{fver} () Bool (bvuge {a} {b}))\n")
-                tb.push(f"(define-fun vf_{fver} () Bool (and (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) {b})) (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) subr_{fver}))))\n")
-                if rd < 31 {
-                    reg_ver[rd] = reg_ver[rd] + 1
-                    reg_def[rd] = true
-                    tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) subr_{fver})\n")
-                }
-            } else if rd < 31 {
-                reg_ver[rd] = reg_ver[rd] + 1
-                reg_def[rd] = true
-                tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) {res_expr})\n")
-            }
-        } else if top9 == 0x1A5 || top9 == 0x1E5 {
-            // 64-bit `movz` / `movk`
-            if rd >= 19 && rd <= 30 {
-                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
-            }
-            let hw = (wu >> 21) & 3
-            let imm16 = ((wu >> 5) & 0xFFFF).as(UInt64)
-            let sh = (hw * 16).as(UInt64)
-            let placed = imm16 << sh
-            if rd < 31 {
-                if top9 == 0x1A5 {
-                    reg_ver[rd] = reg_ver[rd] + 1
-                    reg_def[rd] = true
-                    tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) {lmc_hex64(placed)})\n")
-                } else {
-                    let prev = a64_read_reg(rd, reg_def, reg_ver)?
-                    let clr = ~(0xFFFFu64 << sh)
-                    reg_ver[rd] = reg_ver[rd] + 1
-                    reg_def[rd] = true
-                    tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) (bvor (bvand {prev} {lmc_hex64(clr)}) {lmc_hex64(placed)}))\n")
-                }
-            }
-        } else if top11 == 0x4D4 {
-            // 64-bit `csel` (op2 == 0) / `csinc` (op2 == 1)
-            let op2 = (wu >> 10) & 3
-            let cond = (wu >> 12) & 15
-            if (op2 != 0 && op2 != 1) || !flags_def {
-                return Err(f"leaf-mc-a64: unsupported csel/csinc word {lmc_hex32(w)} in `{spec.sym_name}`")
-            }
-            if rd >= 19 && rd <= 30 {
-                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
-            }
-            let a = a64_read_reg(rn, reg_def, reg_ver)?
-            let b = a64_read_reg(rm, reg_def, reg_ver)?
-            let cs = a64_cond_smt(cond, fver, fver, fver, fver)?
-            let false_val = if op2 == 0 { b } else { f"(bvadd {b} #x0000000000000001)" }
-            if rd < 31 {
-                reg_ver[rd] = reg_ver[rd] + 1
-                reg_def[rd] = true
-                tb.push(f"(define-fun x{rd}_{reg_ver[rd]} () (_ BitVec 64) (ite {cs} {a} {false_val}))\n")
-            }
-        } else {
-            return Err(f"leaf-mc-a64: unsupported instruction word {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
-        }
-        wi = wi + 1
-    }
-
-    if !reg_def[0] {
-        return Err(f"leaf-mc-a64: return register x0 undefined at RET in `{spec.sym_name}`")
-    }
-    tb.push(f"(define-fun result () (_ BitVec 64) x0_{reg_ver[0]})\n")
-    tb.push(f"(assert (not {spec.post_smt}))\n")
-    tb.push("(check-sat)\n")
-    Ok(tb.finish())
-}
-
-// =========================================================================
-// 3. RV64 (`EM_RISCV = 243`, rv64-lp64) Fail-Closed Decoder -> QF_BV SMT
-// =========================================================================
-
-record RvRawInst {
-    rel_off Int
-    width   Int
-    bits    UInt32
-}
-
-@ffi.repr(UInt8)
-enum RvOp {
-    Ret = 0,
-    Nop = 1,
-    Addi = 2,
-    Slti = 3,
-    Sltiu = 4,
-    Xori = 5,
-    Ori = 6,
-    Andi = 7,
-    Slli = 8,
-    Srli = 9,
-    Add = 10,
-    Sub = 11,
-    Slt = 12,
-    Sltu = 13,
-    Xor = 14,
-    Or = 15,
-    And = 16,
-    Lui = 17,
-    Beq = 18,
-    Bne = 19,
-    Bltu = 20,
-    Bgeu = 21,
-    Jump = 22,
-}
-
-record RvDecodedInst {
-    op         RvOp
-    rel_off    Int
-    rd         Int
-    rs1        Int
-    rs2        Int
-    imm        UInt64
-    target_off Int
-}
-
-pure fn rv_is_nop(inst RvRawInst) Bool {
-    (inst.width == 4 && inst.bits == RV_NOP32_WORD) || (inst.width == 2 && inst.bits == RV_NOP16_WORD)
-}
-
-pure fn rv_is_ret(inst RvRawInst) Bool {
-    (inst.width == 4 && inst.bits == RV_RET32_WORD) || (inst.width == 2 && inst.bits == RV_RET16_WORD)
-}
-
-pure fn rv_is_callee_saved(rd Int) Bool {
-    rd.match(2 | 8 | 9) || (rd >= 18 && rd <= 27)
-}
-
-pure fn rv_decode_one(raw RvRawInst, sym_name Text) Result[RvDecodedInst, Text] {
-    if rv_is_ret(raw) {
-        return Ok(RvDecodedInst { op = RvOp.Ret, rel_off = raw.rel_off, rd = 0, rs1 = 0, rs2 = 0, imm = 0u64, target_off = 0 })
-    }
-    if rv_is_nop(raw) {
-        return Ok(RvDecodedInst { op = RvOp.Nop, rel_off = raw.rel_off, rd = 0, rs1 = 0, rs2 = 0, imm = 0u64, target_off = 0 })
-    }
-    let w = raw.bits.as(Int)
-    if raw.width == 2 {
-        let quad = w & 3
-        let f3 = (w >> 13) & 7
-        if quad == 1 && f3 == 2 {
-            // c.li rd, imm6
-            let rd = (w >> 7) & 31
-            let i6 = (((w >> 12) & 1) << 5) | ((w >> 2) & 31)
-            return Ok(RvDecodedInst { op = RvOp.Addi, rel_off = raw.rel_off, rd = rd, rs1 = 0, rs2 = 0, imm = lmc_sext_u64(i6.as(UInt64), 6), target_off = 0 })
-        }
-        if quad == 1 && f3 == 0 {
-            // c.addi rd, imm6
-            let rd = (w >> 7) & 31
-            let i6 = (((w >> 12) & 1) << 5) | ((w >> 2) & 31)
-            return Ok(RvDecodedInst { op = RvOp.Addi, rel_off = raw.rel_off, rd = rd, rs1 = rd, rs2 = 0, imm = lmc_sext_u64(i6.as(UInt64), 6), target_off = 0 })
-        }
-        if quad == 2 && ((w >> 12) & 15) == 8 {
-            // c.mv rd, rs2
-            let rd = (w >> 7) & 31
-            let rs2 = (w >> 2) & 31
-            if rd != 0 && rs2 != 0 {
-                return Ok(RvDecodedInst { op = RvOp.Add, rel_off = raw.rel_off, rd = rd, rs1 = 0, rs2 = rs2, imm = 0u64, target_off = 0 })
-            }
-        }
-        if quad == 2 && ((w >> 12) & 15) == 9 {
-            // c.add rd, rs2
-            let rd = (w >> 7) & 31
-            let rs2 = (w >> 2) & 31
-            if rd != 0 && rs2 != 0 {
-                return Ok(RvDecodedInst { op = RvOp.Add, rel_off = raw.rel_off, rd = rd, rs1 = rd, rs2 = rs2, imm = 0u64, target_off = 0 })
-            }
-        }
-        if quad == 2 && f3 == 0 {
-            // c.slli rd, shamt6
-            let rd = (w >> 7) & 31
-            let sh = (((w >> 12) & 1) << 5) | ((w >> 2) & 31)
-            if rd != 0 {
-                return Ok(RvDecodedInst { op = RvOp.Slli, rel_off = raw.rel_off, rd = rd, rs1 = rd, rs2 = 0, imm = sh.as(UInt64), target_off = 0 })
-            }
-        }
-        if quad == 1 && f3 == 4 && ((w >> 10) & 3) == 2 {
-            // c.andi rd', imm6
-            let rd = 8 + ((w >> 7) & 7)
-            let i6 = (((w >> 12) & 1) << 5) | ((w >> 2) & 31)
-            return Ok(RvDecodedInst { op = RvOp.Andi, rel_off = raw.rel_off, rd = rd, rs1 = rd, rs2 = 0, imm = lmc_sext_u64(i6.as(UInt64), 6), target_off = 0 })
-        }
-        return Err(f"leaf-mc-rv64: unsupported RVC word {lmc_hex32(raw.bits)} at +{raw.rel_off} in `{sym_name}`")
-    }
-
-    let opc = w & 0x7F
-    let rd = (w >> 7) & 31
-    let f3 = (w >> 12) & 7
-    let rs1 = (w >> 15) & 31
-    let rs2 = (w >> 20) & 31
-    let f7 = (w >> 25) & 0x7F
-
-    if opc == 0x13 {
-        let imm12 = lmc_sext_u64(((w >> 20) & 0xFFF).as(UInt64), 12)
-        if f3 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.Addi, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = imm12, target_off = 0 })
-        }
-        if f3 == 2 {
-            return Ok(RvDecodedInst { op = RvOp.Slti, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = imm12, target_off = 0 })
-        }
-        if f3 == 3 {
-            return Ok(RvDecodedInst { op = RvOp.Sltiu, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = imm12, target_off = 0 })
-        }
-        if f3 == 4 {
-            return Ok(RvDecodedInst { op = RvOp.Xori, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = imm12, target_off = 0 })
-        }
-        if f3 == 6 {
-            return Ok(RvDecodedInst { op = RvOp.Ori, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = imm12, target_off = 0 })
-        }
-        if f3 == 7 {
-            return Ok(RvDecodedInst { op = RvOp.Andi, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = imm12, target_off = 0 })
-        }
-        if f3 == 1 && ((w >> 26) & 0x3F) == 0 {
-            let sh = ((w >> 20) & 0x3F).as(UInt64)
-            return Ok(RvDecodedInst { op = RvOp.Slli, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = sh, target_off = 0 })
-        }
-        if f3 == 5 && ((w >> 26) & 0x3F) == 0 {
-            let sh = ((w >> 20) & 0x3F).as(UInt64)
-            return Ok(RvDecodedInst { op = RvOp.Srli, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = 0, imm = sh, target_off = 0 })
-        }
-    } else if opc == 0x33 {
-        if f3 == 0 && f7 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.Add, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-        if f3 == 0 && f7 == 0x20 {
-            return Ok(RvDecodedInst { op = RvOp.Sub, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-        if f3 == 2 && f7 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.Slt, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-        if f3 == 3 && f7 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.Sltu, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-        if f3 == 4 && f7 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.Xor, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-        if f3 == 6 && f7 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.Or, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-        if f3 == 7 && f7 == 0 {
-            return Ok(RvDecodedInst { op = RvOp.And, rel_off = raw.rel_off, rd = rd, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = 0 })
-        }
-    } else if opc == 0x37 {
-        let u32 = raw.bits & 0xFFFFF000u32
-        let imm = lmc_sext_u64(u32.as(UInt64), 32)
-        return Ok(RvDecodedInst { op = RvOp.Lui, rel_off = raw.rel_off, rd = rd, rs1 = 0, rs2 = 0, imm = imm, target_off = 0 })
-    } else if opc == 0x63 {
-        // B-type branch (strictly forward-only!)
-        let b12 = (w >> 31) & 1
-        let b10_5 = (w >> 25) & 0x3F
-        let b4_1 = (w >> 8) & 0xF
-        let b11 = (w >> 7) & 1
-        let raw_b = (b12 << 12) | (b11 << 11) | (b10_5 << 5) | (b4_1 << 1)
-        if b12 != 0 || raw_b <= 0 {
-            return Err(f"leaf-mc-rv64: backward/zero branch at +{raw.rel_off} in `{sym_name}`")
-        }
-        let op = if f3 == 0 {
-            RvOp.Beq
-        } else if f3 == 1 {
-            RvOp.Bne
-        } else if f3 == 6 {
-            RvOp.Bltu
-        } else if f3 == 7 {
-            RvOp.Bgeu
-        } else {
-            return Err(f"leaf-mc-rv64: unsupported branch funct3={f3} at +{raw.rel_off} in `{sym_name}`")
-        }
-        return Ok(RvDecodedInst { op = op, rel_off = raw.rel_off, rd = 0, rs1 = rs1, rs2 = rs2, imm = 0u64, target_off = raw.rel_off + raw_b })
-    } else if opc == 0x6F && rd == 0 {
-        // J-type unconditional jump `j` (strictly forward-only!)
-        let b20 = (w >> 31) & 1
-        let b10_1 = (w >> 21) & 0x3FF
-        let b11 = (w >> 20) & 1
-        let b19_12 = (w >> 12) & 0xFF
-        let raw_j = (b20 << 20) | (b19_12 << 12) | (b11 << 11) | (b10_1 << 1)
-        if b20 != 0 || raw_j <= 0 {
-            return Err(f"leaf-mc-rv64: backward/zero jump at +{raw.rel_off} in `{sym_name}`")
-        }
-        return Ok(RvDecodedInst { op = RvOp.Jump, rel_off = raw.rel_off, rd = 0, rs1 = 0, rs2 = 0, imm = 0u64, target_off = raw.rel_off + raw_j })
-    }
-    Err(f"leaf-mc-rv64: unsupported RV64 word {lmc_hex32(raw.bits)} at +{raw.rel_off} in `{sym_name}`")
-}
-
-record RvEdgeState {
-    cond    Text
-    reg_def List[Bool]
-    reg_sym List[Text]
-}
-
-pure fn rv_find_idx_by_off(insts List[RvDecodedInst], target_off Int) Int {
-    var i = 0
-    while i < len(insts) {
-        if insts[i].rel_off == target_off {
-            return i
-        }
-        i = i + 1
-    }
-    -1
-}
-
-pure fn rv_read_reg(r Int, cur_def List[Bool], cur_sym List[Text], sym_name Text) Result[Text, Text] {
-    if r == 0 {
-        return Ok("#x0000000000000000")
-    }
-    if r < 0 || r >= 32 || !cur_def[r] {
-        return Err(f"leaf-mc-rv64: read of undefined register x{r} in `{sym_name}`")
-    }
-    Ok(cur_sym[r])
-}
-
-fn build_rv64_leaf_smt2(
-    data Bytes,
-    span ElfSymbolSpan,
-    spec KeelLeafSpec,
-) Result[Text, Text] {
-    if (span.size & 1) != 0 {
-        return Err(f"leaf-mc-rv64: symbol `{spec.sym_name}` odd byte span {span.size}")
-    }
-    var all_raw List[RvRawInst] = []
-    var off = 0
-    while off < span.size {
-        let h0 = data.read_u16_le(span.file_off + off)
-        if (h0 & 3u16) == 3u16 {
-            if off + 4 > span.size {
-                return Err(f"leaf-mc-rv64: truncated 32-bit inst at +{off} in `{spec.sym_name}`")
-            }
-            let w = data.read_u32_le(span.file_off + off)
-            all_raw.push(RvRawInst { rel_off = off, width = 4, bits = w })
-            off = off + 4
-        } else {
-            all_raw.push(RvRawInst { rel_off = off, width = 2, bits = h0.as(UInt32) })
-            off = off + 2
-        }
-    }
-
-    var last_ret = -1
-    var ii = 0
-    while ii < len(all_raw) {
-        if rv_is_ret(all_raw[ii]) {
-            last_ret = ii
-        }
-        ii = ii + 1
-    }
-    if last_ret < 0 {
-        return Err(f"leaf-mc-rv64: symbol `{spec.sym_name}` missing ret")
-    }
-    var active List[RvRawInst] = []
-    ii = 0
-    while ii <= last_ret {
-        active.push(all_raw[ii])
-        ii = ii + 1
-    }
-
-    // Check for standard balanced 16-byte Kova RV64 leaf prologue/epilogue and normalize to body stream.
-    let has_frame = len(active) >= 8
-        && active[0].width == 4 && active[0].bits == PROLOGUE_RV_0
-        && active[1].width == 4 && active[1].bits == PROLOGUE_RV_1
-        && active[2].width == 4 && active[2].bits == PROLOGUE_RV_2
-        && active[3].width == 4 && active[3].bits == PROLOGUE_RV_3
-
-    var decoded List[RvDecodedInst] = []
-    var idx = if has_frame { 4 } else { 0 }
-    while idx < len(active) {
-        if has_frame && idx + 3 < len(active)
-            && active[idx].width == 4 && active[idx].bits == EPILOGUE_RV_0
-            && active[idx + 1].width == 4 && active[idx + 1].bits == EPILOGUE_RV_1
-            && active[idx + 2].width == 4 && active[idx + 2].bits == EPILOGUE_RV_2
-            && rv_is_ret(active[idx + 3])
-        {
-            decoded.push(RvDecodedInst {
-                    op = RvOp.Ret,
-                    rel_off = active[idx].rel_off,
-                    rd = 0,
-                    rs1 = 0,
-                    rs2 = 0,
-                    imm = 0u64,
-                    target_off = 0,
-            })
-            idx = idx + 4
-            continue
-        }
-        let d = rv_decode_one(active[idx], spec.sym_name)?
-        if d.rd != 0 && rv_is_callee_saved(d.rd) {
-            return Err(f"leaf-mc-rv64: callee-saved write x{d.rd} in `{spec.sym_name}`")
-        }
-        decoded.push(d)
-        idx = idx + 1
-    }
-
-    var tb = text.TextBuilder.new()
-    tb.push("(set-logic QF_BV)\n")
-    tb.push(f"{spec.entry_smt}\n")
-
     var init_def List[Bool] = []
     var init_sym List[Text] = []
     var ri = 0
-    while ri < 32 {
-        if ri == 0 {
+    while ri < 31 {
+        if ri < spec.arg_count {
             init_def.push(true)
-            init_sym.push("#x0000000000000000")
-        } else if ri >= 10 && ri < 10 + spec.arg_count {
-            let arg_i = ri - 10
-            init_def.push(true)
-            init_sym.push(f"arg{arg_i}")
+            init_sym.push(f"arg{ri}")
         } else {
             init_def.push(false)
             init_sym.push("#x0000000000000000")
@@ -906,46 +400,52 @@ fn build_rv64_leaf_smt2(
         ri = ri + 1
     }
 
-    var in_edges List[List[RvEdgeState]] = []
+    var in_edges List[List[A64EdgeState]] = []
     var di = 0
-    while di < len(decoded) {
+    while di < len(words) {
         in_edges.push([])
         di = di + 1
     }
-    in_edges[0] = [RvEdgeState { cond = "true", reg_def = init_def, reg_sym = init_sym }]
+    in_edges[0] = [A64EdgeState { cond = "true", reg_def = init_def, reg_sym = init_sym, flags_def = false, fver = 0 }]
 
     var sym_ctr = 0
+    var fver = 0
     var ret_conds List[Text] = []
     var ret_vals List[Text] = []
 
-    var si = 0
-    while si < len(decoded) {
-        let edges = in_edges[si]
+    var wi = 0
+    while wi < len(words) {
+        let edges = in_edges[wi]
         if len(edges) == 0 {
-            si = si + 1
+            wi = wi + 1
             continue
         }
         var reach_cond = edges[0].cond
         var cur_def = edges[0].reg_def
         var cur_sym = edges[0].reg_sym
+        var cur_flags_def = edges[0].flags_def
+        var cur_fver = edges[0].fver
         if len(edges) > 1 {
             var ctb = text.TextBuilder.new()
             ctb.push("(or")
             var ei = 0
             while ei < len(edges) {
                 ctb.push(f" {edges[ei].cond}")
+                if !edges[ei].flags_def || edges[ei].fver != cur_fver {
+                    cur_flags_def = false
+                }
                 ei = ei + 1
             }
             ctb.push(")")
             sym_ctr = sym_ctr + 1
-            let rc_nm = f"rc_{sym_ctr}"
+            let rc_nm = f"arc_{sym_ctr}"
             tb.push(f"(define-fun {rc_nm} () Bool {ctb.finish()})\n")
             reach_cond = rc_nm
 
             var m_def List[Bool] = []
             var m_sym List[Text] = []
             var r = 0
-            while r < 32 {
+            while r < 31 {
                 var all_d = true
                 var e1 = 0
                 while e1 < len(edges) {
@@ -960,21 +460,18 @@ fn build_rv64_leaf_smt2(
                     var all_same = true
                     var e2 = len(edges) - 2
                     while e2 >= 0 {
-                        if edges[e2].reg_sym[r] != expr {
-                            all_same = false
-                            expr = f"(ite {edges[e2].cond} {edges[e2].reg_sym[r]} {expr})"
-                        }
+                        if edges[e2].reg_sym[r] != expr { all_same = false }
+                        expr = f"(ite {edges[e2].cond} {edges[e2].reg_sym[r]} {expr})"
                         e2 = e2 - 1
                     }
+                    m_def.push(true)
                     if all_same {
-                        m_def.push(true)
-                        m_sym.push(expr)
+                        m_sym.push(edges[0].reg_sym[r])
                     } else {
                         sym_ctr = sym_ctr + 1
-                        let mv = f"phi_{sym_ctr}"
-                        tb.push(f"(define-fun {mv} () (_ BitVec 64) {expr})\n")
-                        m_def.push(true)
-                        m_sym.push(mv)
+                        let mn = f"am_{sym_ctr}"
+                        tb.push(f"(define-fun {mn} () (_ BitVec 64) {expr})\n")
+                        m_sym.push(mn)
                     }
                 }
                 r = r + 1
@@ -983,140 +480,238 @@ fn build_rv64_leaf_smt2(
             cur_sym = m_sym
         }
 
-        let inst = decoded[si]
-        if inst.op == RvOp.Ret {
-            if !cur_def[10] {
-                return Err(f"leaf-mc-rv64: return register a0 (x10) undefined at ret in `{spec.sym_name}`")
-            }
+        let w = words[wi]
+        let wu = w.as(Int)
+        if w == A64_RET_WORD {
+            let rv = a64_read_reg(0, cur_def, cur_sym)?
             ret_conds.push(reach_cond)
-            ret_vals.push(cur_sym[10])
-        } else if inst.op == RvOp.Jump {
-            let tgt = rv_find_idx_by_off(decoded, inst.target_off)
-            if tgt <= si {
-                return Err(f"leaf-mc-rv64: invalid jump target +{inst.target_off} in `{spec.sym_name}`")
-            }
-            var dst_edges = in_edges[tgt]
-            dst_edges.push(RvEdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym })
-            in_edges[tgt] = dst_edges
-        } else if inst.op.match(RvOp.Beq | RvOp.Bne | RvOp.Bltu | RvOp.Bgeu) {
-            let tgt = rv_find_idx_by_off(decoded, inst.target_off)
-            if tgt <= si || si + 1 >= len(decoded) {
-                return Err(f"leaf-mc-rv64: invalid branch target +{inst.target_off} in `{spec.sym_name}`")
-            }
-            let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-            let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-            let cmp = if inst.op == RvOp.Beq {
-                f"(= {a} {b})"
-            } else if inst.op == RvOp.Bne {
-                f"(distinct {a} {b})"
-            } else if inst.op == RvOp.Bltu {
-                f"(bvult {a} {b})"
-            } else {
-                f"(bvuge {a} {b})"
-            }
-            sym_ctr = sym_ctr + 1
-            let tk_c = f"brt_{sym_ctr}"
-            let ft_c = f"brf_{sym_ctr}"
-            tb.push(f"(define-fun {tk_c} () Bool (and {reach_cond} {cmp}))\n")
-            tb.push(f"(define-fun {ft_c} () Bool (and {reach_cond} (not {cmp})))\n")
-            var te = in_edges[tgt]
-            te.push(RvEdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym })
-            in_edges[tgt] = te
-            var fe = in_edges[si + 1]
-            fe.push(RvEdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym })
-            in_edges[si + 1] = fe
-        } else {
-            var next_def = cur_def
-            var next_sym = cur_sym
-            if inst.op != RvOp.Nop && inst.rd != 0 {
-                let expr = match inst.op {
-                    RvOp.Lui => lmc_hex64(inst.imm),
-                    RvOp.Addi => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvadd {a} {lmc_hex64(inst.imm)})"
-                    },
-                    RvOp.Slti => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(ite (bvslt {a} {lmc_hex64(inst.imm)}) #x0000000000000001 #x0000000000000000)"
-                    },
-                    RvOp.Sltiu => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(ite (bvult {a} {lmc_hex64(inst.imm)}) #x0000000000000001 #x0000000000000000)"
-                    },
-                    RvOp.Xori => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvxor {a} {lmc_hex64(inst.imm)})"
-                    },
-                    RvOp.Ori => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvor {a} {lmc_hex64(inst.imm)})"
-                    },
-                    RvOp.Andi => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvand {a} {lmc_hex64(inst.imm)})"
-                    },
-                    RvOp.Slli => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvshl {a} {lmc_hex64(inst.imm)})"
-                    },
-                    RvOp.Srli => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvlshr {a} {lmc_hex64(inst.imm)})"
-                    },
-                    RvOp.Add => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvadd {a} {b})"
-                    },
-                    RvOp.Sub => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvsub {a} {b})"
-                    },
-                    RvOp.Slt => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(ite (bvslt {a} {b}) #x0000000000000001 #x0000000000000000)"
-                    },
-                    RvOp.Sltu => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(ite (bvult {a} {b}) #x0000000000000001 #x0000000000000000)"
-                    },
-                    RvOp.Xor => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvxor {a} {b})"
-                    },
-                    RvOp.Or => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvor {a} {b})"
-                    },
-                    RvOp.And => {
-                        let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
-                        let b = rv_read_reg(inst.rs2, cur_def, cur_sym, spec.sym_name)?
-                        f"(bvand {a} {b})"
-                    },
-                    _ => { return Err(f"leaf-mc-rv64: unexpected op in `{spec.sym_name}`") },
-                }
-                sym_ctr = sym_ctr + 1
-                let vn = f"v_{sym_ctr}"
-                tb.push(f"(define-fun {vn} () (_ BitVec 64) {expr})\n")
-                next_def[inst.rd] = true
-                next_sym[inst.rd] = vn
-            }
-            if si + 1 < len(decoded) {
-                var nxt = in_edges[si + 1]
-                nxt.push(RvEdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym })
-                in_edges[si + 1] = nxt
-            }
+            ret_vals.push(rv)
+            wi = wi + 1
+            continue
         }
-        si = si + 1
+        if w == A64_NOP_WORD {
+            if wi + 1 < len(words) {
+                var nxt = in_edges[wi + 1]
+                nxt.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+                in_edges[wi + 1] = nxt
+            }
+            wi = wi + 1
+            continue
+        }
+        let rd = wu & 31
+        let rn = (wu >> 5) & 31
+        let rm = (wu >> 16) & 31
+        let top11 = (wu >> 21) & 0x7FF
+        let top9 = (wu >> 23) & 0x1FF
+        let top8 = (wu >> 24) & 0xFF
+        let top6 = (wu >> 26) & 0x3F
+
+        if top8 == 0x54 && (wu & 0x10) == 0 {
+            // Forward-only `b.<cond> <imm19>`
+            let imm19 = (wu >> 5) & 0x7FFFF
+            if !cur_flags_def || imm19 <= 0 || imm19 >= 0x40000 || wi + imm19 >= len(words) {
+                return Err(f"leaf-mc-a64: unsupported or backward b.cond {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
+            }
+            let cond = wu & 15
+            let cs = a64_cond_smt(cond, cur_fver, cur_fver, cur_fver, cur_fver)?
+            sym_ctr = sym_ctr + 1
+            let tk_c = f"abrt_{sym_ctr}"
+            let ft_c = f"abrf_{sym_ctr}"
+            tb.push(f"(define-fun {tk_c} () Bool (and {reach_cond} {cs}))\n")
+            tb.push(f"(define-fun {ft_c} () Bool (and {reach_cond} (not {cs})))\n")
+            let tgt = wi + imm19
+            var te = in_edges[tgt]
+            te.push(A64EdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+            in_edges[tgt] = te
+            if wi + 1 < len(words) {
+                var fe = in_edges[wi + 1]
+                fe.push(A64EdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+                in_edges[wi + 1] = fe
+            }
+            wi = wi + 1
+            continue
+        } else if top6 == 0x05 {
+            // Forward-only unconditional `b <imm26>`
+            let imm26 = wu & 0x3FFFFFF
+            if imm26 <= 0 || imm26 >= 0x2000000 || wi + imm26 >= len(words) {
+                return Err(f"leaf-mc-a64: unsupported or backward b {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
+            }
+            let tgt = wi + imm26
+            var te = in_edges[tgt]
+            te.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+            in_edges[tgt] = te
+            wi = wi + 1
+            continue
+        }
+
+        var next_def = cur_def
+        var next_sym = cur_sym
+        var next_flags_def = cur_flags_def
+        var next_fver = cur_fver
+
+        if top11.match(0x450 | 0x550 | 0x650) {
+            // 64-bit logical shifted register (`and`, `orr`, `eor`, shift == 0, imm6 == 0)
+            let imm6 = (wu >> 10) & 63
+            if imm6 != 0 {
+                return Err(f"leaf-mc-a64: unsupported shifted logical word {lmc_hex32(w)} in `{spec.sym_name}`")
+            }
+            if rd >= 19 && rd <= 30 {
+                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
+            }
+            let a = a64_read_reg(rn, cur_def, cur_sym)?
+            let b = a64_read_reg(rm, cur_def, cur_sym)?
+            let op = if top11 == 0x450 { "bvand" } else if top11 == 0x550 { "bvor" } else { "bvxor" }
+            if rd < 31 {
+                sym_ctr = sym_ctr + 1
+                let vn = f"av_{sym_ctr}"
+                tb.push(f"(define-fun {vn} () (_ BitVec 64) ({op} {a} {b}))\n")
+                next_def[rd] = true
+                next_sym[rd] = vn
+            }
+        } else if top9 == 0x124 || top9 == 0x164 {
+            // 64-bit `and` / `orr` bitmask immediate (incl. `mov xd, #bitmask` = `orr xd, xzr, #bitmask`)
+            if rd >= 19 && rd <= 30 {
+                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
+            }
+            let n_bit = (wu >> 22) & 1
+            let immr = (wu >> 16) & 63
+            let imms = (wu >> 10) & 63
+            let mask = a64_decode_bitmask64(n_bit, immr, imms)?
+            let a = a64_read_reg(rn, cur_def, cur_sym)?
+            let op = if top9 == 0x124 { "bvand" } else { "bvor" }
+            if rd < 31 {
+                sym_ctr = sym_ctr + 1
+                let vn = f"av_{sym_ctr}"
+                tb.push(f"(define-fun {vn} () (_ BitVec 64) ({op} {a} {lmc_hex64(mask)}))\n")
+                next_def[rd] = true
+                next_sym[rd] = vn
+            }
+        } else if top8.match(0x91 | 0xD1 | 0xF1) {
+            // 64-bit `add`/`sub`/`subs` immediate
+            let sh = (wu >> 22) & 3
+            if sh > 1 || rn == 31 {
+                return Err(f"leaf-mc-a64: unsupported add/sub imm word {lmc_hex32(w)} in `{spec.sym_name}`")
+            }
+            if top8 != 0xF1 && rd == 31 {
+                return Err(f"leaf-mc-a64: sp write word {lmc_hex32(w)} in `{spec.sym_name}`")
+            }
+            if rd >= 19 && rd <= 30 {
+                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
+            }
+            let imm12 = ((wu >> 10) & 0xFFF).as(UInt64) << (sh * 12).as(UInt64)
+            let a = a64_read_reg(rn, cur_def, cur_sym)?
+            let b = lmc_hex64(imm12)
+            let is_add = top8 == 0x91
+            let res_expr = if is_add { f"(bvadd {a} {b})" } else { f"(bvsub {a} {b})" }
+            if top8 == 0xF1 {
+                fver = fver + 1
+                next_flags_def = true
+                next_fver = fver
+                tb.push(f"(define-fun subr_{fver} () (_ BitVec 64) {res_expr})\n")
+                tb.push(f"(define-fun nf_{fver} () Bool (= ((_ extract 63 63) subr_{fver}) #b1))\n")
+                tb.push(f"(define-fun zf_{fver} () Bool (= subr_{fver} #x0000000000000000))\n")
+                tb.push(f"(define-fun cf_{fver} () Bool (bvuge {a} {b}))\n")
+                tb.push(f"(define-fun vf_{fver} () Bool (and (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) {b})) (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) subr_{fver}))))\n")
+                if rd < 31 {
+                    next_def[rd] = true
+                    next_sym[rd] = f"subr_{fver}"
+                }
+            } else if rd < 31 {
+                sym_ctr = sym_ctr + 1
+                let vn = f"av_{sym_ctr}"
+                tb.push(f"(define-fun {vn} () (_ BitVec 64) {res_expr})\n")
+                next_def[rd] = true
+                next_sym[rd] = vn
+            }
+        } else if top11.match(0x458 | 0x658 | 0x758) {
+            // 64-bit `add`/`sub`/`subs` shifted register (shift == 0)
+            let imm6 = (wu >> 10) & 63
+            if imm6 != 0 {
+                return Err(f"leaf-mc-a64: unsupported shifted add/sub word {lmc_hex32(w)} in `{spec.sym_name}`")
+            }
+            if rd >= 19 && rd <= 30 {
+                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
+            }
+            let a = a64_read_reg(rn, cur_def, cur_sym)?
+            let b = a64_read_reg(rm, cur_def, cur_sym)?
+            let is_add = top11 == 0x458
+            let res_expr = if is_add { f"(bvadd {a} {b})" } else { f"(bvsub {a} {b})" }
+            if top11 == 0x758 {
+                fver = fver + 1
+                next_flags_def = true
+                next_fver = fver
+                tb.push(f"(define-fun subr_{fver} () (_ BitVec 64) {res_expr})\n")
+                tb.push(f"(define-fun nf_{fver} () Bool (= ((_ extract 63 63) subr_{fver}) #b1))\n")
+                tb.push(f"(define-fun zf_{fver} () Bool (= subr_{fver} #x0000000000000000))\n")
+                tb.push(f"(define-fun cf_{fver} () Bool (bvuge {a} {b}))\n")
+                tb.push(f"(define-fun vf_{fver} () Bool (and (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) {b})) (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) subr_{fver}))))\n")
+                if rd < 31 {
+                    next_def[rd] = true
+                    next_sym[rd] = f"subr_{fver}"
+                }
+            } else if rd < 31 {
+                sym_ctr = sym_ctr + 1
+                let vn = f"av_{sym_ctr}"
+                tb.push(f"(define-fun {vn} () (_ BitVec 64) {res_expr})\n")
+                next_def[rd] = true
+                next_sym[rd] = vn
+            }
+        } else if top9 == 0x1A5 || top9 == 0x1E5 {
+            // 64-bit `movz` / `movk`
+            if rd >= 19 && rd <= 30 {
+                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
+            }
+            let hw = (wu >> 21) & 3
+            let imm16 = ((wu >> 5) & 0xFFFF).as(UInt64)
+            let sh = (hw * 16).as(UInt64)
+            let placed = imm16 << sh
+            if rd < 31 {
+                sym_ctr = sym_ctr + 1
+                let vn = f"av_{sym_ctr}"
+                if top9 == 0x1A5 {
+                    tb.push(f"(define-fun {vn} () (_ BitVec 64) {lmc_hex64(placed)})\n")
+                } else {
+                    let prev = a64_read_reg(rd, cur_def, cur_sym)?
+                    let clr = ~(0xFFFFu64 << sh)
+                    tb.push(f"(define-fun {vn} () (_ BitVec 64) (bvor (bvand {prev} {lmc_hex64(clr)}) {lmc_hex64(placed)}))\n")
+                }
+                next_def[rd] = true
+                next_sym[rd] = vn
+            }
+        } else if top11 == 0x4D4 {
+            // 64-bit `csel` (op2 == 0) / `csinc` (op2 == 1)
+            let op2 = (wu >> 10) & 3
+            let cond = (wu >> 12) & 15
+            if (op2 != 0 && op2 != 1) || !cur_flags_def {
+                return Err(f"leaf-mc-a64: unsupported csel/csinc word {lmc_hex32(w)} in `{spec.sym_name}`")
+            }
+            if rd >= 19 && rd <= 30 {
+                return Err(f"leaf-mc-a64: callee-saved write x{rd} in `{spec.sym_name}`")
+            }
+            let a = a64_read_reg(rn, cur_def, cur_sym)?
+            let b = a64_read_reg(rm, cur_def, cur_sym)?
+            let cs = a64_cond_smt(cond, cur_fver, cur_fver, cur_fver, cur_fver)?
+            let false_val = if op2 == 0 { b } else { f"(bvadd {b} #x0000000000000001)" }
+            if rd < 31 {
+                sym_ctr = sym_ctr + 1
+                let vn = f"av_{sym_ctr}"
+                tb.push(f"(define-fun {vn} () (_ BitVec 64) (ite {cs} {a} {false_val}))\n")
+                next_def[rd] = true
+                next_sym[rd] = vn
+            }
+        } else {
+            return Err(f"leaf-mc-a64: unsupported instruction word {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
+        }
+        if wi + 1 < len(words) {
+            var nxt = in_edges[wi + 1]
+            nxt.push(A64EdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym, flags_def = next_flags_def, fver = next_fver })
+            in_edges[wi + 1] = nxt
+        }
+        wi = wi + 1
     }
 
     if len(ret_vals) == 0 {
-        return Err(f"leaf-mc-rv64: no reachable ret in `{spec.sym_name}`")
+        return Err(f"leaf-mc-a64: no reachable RET in `{spec.sym_name}`")
     }
     var res_expr = ret_vals[len(ret_vals) - 1]
     var rki = len(ret_vals) - 2
@@ -1135,7 +730,7 @@ fn build_rv64_leaf_smt2(
 // =========================================================================
 
 fn run_z3_qfbv(smt Text, tag Text) Result[Text, Text] {
-    let smt_path = unique_tmp_path(f"/tmp/keel_leaf_mc_{tag}.smt2")?
+    let smt_path = unique_tmp_path(f"{common.temp_dir()}/keel_leaf_mc_{tag}.smt2")?
     match fs.write(smt_path, smt) {
         Ok(_) => {}
         Err(e) => { return Err(f"leaf-mc: cannot write temp SMT2 `{smt_path}`: {e.message()}") }
@@ -1178,9 +773,9 @@ fn run_mutated_leaf_negative_control(
                     mut_off = span.file_off + off
                     flip_mask = 1u32 << 12u32 // funct3 7(and) -> 6(or)
                     break
-                } else if find_kind == "rv_bnez_to_beqz" && opc == 0x63 && (f3 == 0 || f3 == 1) {
+                } else if find_kind == "rv_bnez_to_beqz" && opc == 0x63 && f3.match(0 | 1 | 6 | 7) {
                     mut_off = span.file_off + off
-                    flip_mask = 1u32 << 12u32 // funct3 bne <-> beq
+                    flip_mask = 1u32 << 12u32 // invert B-type branch cond: beq<->bne or bltu<->bgeu
                     break
                 } else if find_kind == "rv_seqz_imm" && opc == 0x13 && f3 == 3 {
                     mut_off = span.file_off + off
@@ -1198,13 +793,18 @@ fn run_mutated_leaf_negative_control(
             let w = data.read_u32_le(span.file_off + off)
             let wu = w.as(Int)
             let top11 = (wu >> 21) & 0x7FF
+            let top8 = (wu >> 24) & 0xFF
             if find_kind == "a64_and_to_orr" && top11 == 0x450 {
                 mut_off = span.file_off + off
                 flip_mask = 1u32 << 29u32 // and (0x8a...) -> orr (0xaa...)
                 break
             } else if find_kind == "a64_invert_cond" && top11 == 0x4D4 {
                 mut_off = span.file_off + off
-                flip_mask = 1u32 << 12u32 // invert LSB of cond (`eq` <-> `ne`)
+                flip_mask = 1u32 << 12u32 // invert LSB of csel/csinc cond (`eq` <-> `ne`)
+                break
+            } else if find_kind == "a64_invert_cond" && top8 == 0x54 && (wu & 0x10) == 0 {
+                mut_off = span.file_off + off
+                flip_mask = 1u32 // invert LSB of b.<cond> (`eq`<->`ne`, `lo`<->`hs`)
                 break
             }
             off = off + 4

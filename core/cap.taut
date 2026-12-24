@@ -39,19 +39,26 @@ pub pure fn cap_pack_meta(valid Bool, kind UInt8, rights UInt64) UInt64 {
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn cap_meta_valid(meta UInt64) Bool {
+pub pure fn cap_meta_valid(meta UInt64) Bool
+    ensures result == ((meta & 1u64) != 0u64)
+{
     (meta & 1u64) != 0u64
 }
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn cap_meta_kind(meta UInt64) UInt8 {
+pub pure fn cap_meta_kind(meta UInt64) UInt8
+    ensures result == ((meta >> 8u64) & 255u64).as(UInt8)
+{
     ((meta >> 8u64) & 255u64).as(UInt8)
 }
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn cap_meta_rights(meta UInt64) UInt64 {
+pub pure fn cap_meta_rights(meta UInt64) UInt64
+    ensures result <= 63u64
+    ensures result == ((meta >> 16u64) & 63u64)
+{
     (meta >> 16u64) & 63u64
 }
 
@@ -69,13 +76,17 @@ pub pure fn cap_pack_link(owner_tid UInt64, parent_slot UInt64) UInt64 {
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn cap_link_owner(link UInt64) UInt64 {
+pub pure fn cap_link_owner(link UInt64) UInt64
+    ensures result <= CAP_NO_OWNER
+{
     (link >> 32u64) & 0xFFFFFFFFu64
 }
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn cap_link_parent(link UInt64) UInt64 {
+pub pure fn cap_link_parent(link UInt64) UInt64
+    ensures result <= CAP_NO_PARENT
+{
     link & 0xFFFFFFFFu64
 }
 
@@ -126,7 +137,10 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn get_owner(self, slot Int) UInt64 {
+    pub fn get_owner(self, slot Int) UInt64
+        ensures result <= CAP_NO_OWNER
+        ensures (slot < 0 || slot >= 64) => result == CAP_NO_OWNER
+    {
         if slot < 0 || slot >= 64 {
             return CAP_NO_OWNER
         }
@@ -139,7 +153,9 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn is_valid(self, slot Int) Bool {
+    pub fn is_valid(self, slot Int) Bool
+        ensures (slot < 0 || slot >= 64) => !result
+    {
         if slot < 0 || slot >= 64 {
             return false
         }
@@ -147,7 +163,9 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn get_kind(self, slot Int) UInt8 {
+    pub fn get_kind(self, slot Int) UInt8
+        ensures (slot < 0 || slot >= 64) => result == 0u8
+    {
         if slot < 0 || slot >= 64 {
             return 0u8
         }
@@ -159,7 +177,10 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn get_rights(self, slot Int) UInt64 {
+    pub fn get_rights(self, slot Int) UInt64
+        ensures result <= RIGHT_ALL
+        ensures (slot < 0 || slot >= 64) => result == 0u64
+    {
         if slot < 0 || slot >= 64 {
             return 0u64
         }
@@ -171,7 +192,9 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn get_object(self, slot Int) UInt64 {
+    pub fn get_object(self, slot Int) UInt64
+        ensures (slot < 0 || slot >= 64) => result == 0u64
+    {
         if slot < 0 || slot >= 64 {
             return 0u64
         }
@@ -179,7 +202,9 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn get_badge(self, slot Int) UInt64 {
+    pub fn get_badge(self, slot Int) UInt64
+        ensures (slot < 0 || slot >= 64) => result == 0u64
+    {
         if slot < 0 || slot >= 64 {
             return 0u64
         }
@@ -195,7 +220,11 @@ impl CSpace {
         obj_id UInt64,
         rights UInt64,
         badge UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (owner_tid < 0 || owner_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (owner_tid >= 0 && owner_tid < 16 && (slot < 0 || slot >= 64)) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidTask || result == KernelErr.InvalidSlot
+    {
         if owner_tid < 0 || owner_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -224,7 +253,17 @@ impl CSpace {
         dst_slot Int,
         requested_rights UInt64,
         badge UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (caller_tid >= 0 && caller_tid < 16
+        && (src_slot < 0 || src_slot >= 64 || dst_slot < 0 || dst_slot >= 64 || src_slot == dst_slot)) =>
+    result == KernelErr.InvalidSlot
+    ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -268,7 +307,15 @@ impl CSpace {
         slot Int,
         expected_kind CapKind,
         needed_rights UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (caller_tid >= 0 && caller_tid < 16 && (slot < 0 || slot >= 64)) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -296,8 +343,15 @@ impl CSpace {
     // Revokes all direct and transitive children derived from `parent_slot` (scoped to `caller_tid`, preserving `parent_slot`).
     // Bounded non-recursive fixed-point sweep (zero stack recursion, zero heap).
     @mem.no_heap
-    pub fn revoke_children(self, caller_tid Int, parent_slot Int) Int {
-        if caller_tid < 0 || caller_tid >= 16 || parent_slot < 0 || parent_slot >= 64 {
+    pub fn revoke_children(self, caller_tid Int, parent_slot Int) Int
+        ensures result >= 0
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == 0
+        ensures (parent_slot < 0 || parent_slot >= 64) => result == 0
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return 0
+        }
+        if parent_slot < 0 || parent_slot >= 64 {
             return 0
         }
         let arena = self.arena()
@@ -313,12 +367,14 @@ impl CSpace {
         var pass Int = 0
         while pass < 64
             invariant pass >= 0 && pass <= 64
+            invariant revoked >= 0 && revoked <= pass * 64
             decreases 64 - pass
         {
             var changed Bool = false
             var s Int = 0
             while s < 64
                 invariant s >= 0 && s <= 64
+                invariant revoked >= 0 && revoked <= pass * 64 + s
                 decreases 64 - s
             {
                 let meta = arena.load(cap_slot_word(s, 0))
@@ -339,7 +395,7 @@ impl CSpace {
                         arena.store(cap_slot_word(s, 1), 0u64)
                         arena.store(cap_slot_word(s, 2), 0u64)
                         arena.store(cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
-                        revoked = wrapping { revoked + 1 }
+                        revoked = revoked + 1
                         changed = true
                     }
                 }
@@ -354,7 +410,15 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn delete(self, caller_tid Int, slot Int) KernelErr {
+    pub fn delete(self, caller_tid Int, slot Int) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (caller_tid >= 0 && caller_tid < 16 && (slot < 0 || slot >= 64)) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+    {
         if caller_tid < 0 || caller_tid >= 16 {
             return KernelErr.InvalidTask
         }

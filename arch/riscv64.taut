@@ -101,6 +101,7 @@ pub const RV64_MSTATUS_MPP_MASK UInt64 = 3u64 << 11u64
 pub const RV64_MSTATUS_MPP_SMODE UInt64 = 1u64 << 11u64
 pub const RV64_MSTATUS_FS_MASK UInt64 = 3u64 << 13u64
 
+// @allow(prefer_ffi_repr_enum: RV64 hardware scause and SiFive MMIO architectural constants)
 pub const RV64_SCAUSE_INST_ACCESS UInt64 = 1u64
 pub const RV64_SCAUSE_ILLEGAL_INST UInt64 = 2u64
 pub const RV64_SCAUSE_LOAD_ACCESS UInt64 = 5u64

@@ -795,3 +795,857 @@ theorem keel_ksh_shell_bounds_sound (raw_len start slice_len line_len : Int) :
   rcases h with hfalse | hbounds
   · rw [hok] at hfalse; exact False.elim (hfalse rfl)
   · exact ⟨hbounds.1.1.1, hbounds.1.1.2, hbounds.1.2, hbounds.2⟩
+
+-- ============================================================================
+-- 4. M5 `core/driver_cap.taut` Multi-Entry Exact Discharges (`boot_mcu32` & `boot_bare`)
+--    14/14 MCU32 + 14/14 Bare = 28 Exact-Type Discharges (0 sorry, 0 stripped)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_driver_irq_delegate_allowed_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_irq_delegate_allowed_ensures_0 := by
+  intro parent_state parent_owner caller_tid parent_rights child_rights
+  dsimp only [boot_mcu32.driver_irq_delegate_allowed]
+  cases parent_state with
+  | Unbound => left; simp
+  | Revoked => left; simp
+  | Armed =>
+    by_cases h : (((((true && boot_mcu32.cap_owner_matches parent_owner caller_tid) &&
+        boot_mcu32.cap_has_rights parent_rights 16) && boot_mcu32.cap_has_rights child_rights 4) &&
+        (boot_mcu32.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_mcu32.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inl rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+  | PendingAck =>
+    by_cases h : (((((true && boot_mcu32.cap_owner_matches parent_owner caller_tid) &&
+        boot_mcu32.cap_has_rights parent_rights 16) && boot_mcu32.cap_has_rights child_rights 4) &&
+        (boot_mcu32.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_mcu32.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inr rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+
+theorem keel_discharge_mcu32_driver_mmio_range_valid_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_mmio_range_valid_ensures_0 :=
+  keel_discharge_driver_mmio_range_valid_ensures_0
+
+theorem keel_discharge_mcu32_driver_mmio_access_allowed_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_mmio_access_allowed_ensures_0 :=
+  keel_discharge_driver_mmio_access_allowed_ensures_0
+
+theorem keel_discharge_mcu32_driver_rights_attenuate_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_rights_attenuate_ensures_0 :=
+  keel_discharge_driver_rights_attenuate_ensures_0
+
+theorem keel_discharge_mcu32_driver_rights_attenuate_ensures_1 :
+    boot_mcu32.taut_obl_prop_driver_rights_attenuate_ensures_1 :=
+  keel_discharge_driver_rights_attenuate_ensures_1
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_0 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_1 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_1 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_2 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_2 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_3 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_3 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_4 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_4 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_mcu32_driver_irq_step_ensures_5 :
+    boot_mcu32.taut_obl_prop_driver_irq_step_ensures_5 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_mcu32.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_mcu32_driver_irq_next_state_ensures_0 :
+    boot_mcu32.taut_obl_prop_driver_irq_next_state_ensures_0 := by
+  intro state action
+  dsimp only [boot_mcu32.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_mcu32_driver_irq_next_state_ensures_1 :
+    boot_mcu32.taut_obl_prop_driver_irq_next_state_ensures_1 := by
+  intro state action
+  dsimp only [boot_mcu32.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_mcu32_driver_irq_next_state_ensures_2 :
+    boot_mcu32.taut_obl_prop_driver_irq_next_state_ensures_2 := by
+  intro state action
+  dsimp only [boot_mcu32.driver_irq_next_state]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_bare_driver_irq_delegate_allowed_ensures_0 :
+    boot_bare.taut_obl_prop_driver_irq_delegate_allowed_ensures_0 := by
+  intro parent_state parent_owner caller_tid parent_rights child_rights
+  dsimp only [boot_bare.driver_irq_delegate_allowed]
+  cases parent_state with
+  | Unbound => left; simp
+  | Revoked => left; simp
+  | Armed =>
+    by_cases h : (((((true && boot_bare.cap_owner_matches parent_owner caller_tid) &&
+        boot_bare.cap_has_rights parent_rights 16) && boot_bare.cap_has_rights child_rights 4) &&
+        (boot_bare.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_bare.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inl rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+  | PendingAck =>
+    by_cases h : (((((true && boot_bare.cap_owner_matches parent_owner caller_tid) &&
+        boot_bare.cap_has_rights parent_rights 16) && boot_bare.cap_has_rights child_rights 4) &&
+        (boot_bare.tautBand child_rights (-parent_rights - 1) == 0)) &&
+        (boot_bare.tautBand child_rights (-63 - 1) == 0)) = true
+    · right
+      simp only [Bool.true_and, Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨⟨⟨⟨⟨Or.inr rfl, h.1.1.1.1⟩, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
+    · left; exact h
+
+theorem keel_discharge_bare_driver_mmio_range_valid_ensures_0 :
+    boot_bare.taut_obl_prop_driver_mmio_range_valid_ensures_0 :=
+  keel_discharge_driver_mmio_range_valid_ensures_0
+
+theorem keel_discharge_bare_driver_mmio_access_allowed_ensures_0 :
+    boot_bare.taut_obl_prop_driver_mmio_access_allowed_ensures_0 :=
+  keel_discharge_driver_mmio_access_allowed_ensures_0
+
+theorem keel_discharge_bare_driver_rights_attenuate_ensures_0 :
+    boot_bare.taut_obl_prop_driver_rights_attenuate_ensures_0 :=
+  keel_discharge_driver_rights_attenuate_ensures_0
+
+theorem keel_discharge_bare_driver_rights_attenuate_ensures_1 :
+    boot_bare.taut_obl_prop_driver_rights_attenuate_ensures_1 :=
+  keel_discharge_driver_rights_attenuate_ensures_1
+
+theorem keel_discharge_bare_driver_irq_step_ensures_0 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_0 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+theorem keel_discharge_bare_driver_irq_step_ensures_1 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_1 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_2 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_2 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_3 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_3 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨rfl, hr⟩
+  simp [hr]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_4 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_4 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_bare_driver_irq_step_ensures_5 :
+    boot_bare.taut_obl_prop_driver_irq_step_ensures_5 := by
+  intro state event_is_raise has_ack_right
+  dsimp only [boot_bare.driver_irq_step]
+  intro h
+  rcases h with ⟨⟨rfl, hr⟩, ha⟩
+  simp [hr, ha]
+
+theorem keel_discharge_bare_driver_irq_next_state_ensures_0 :
+    boot_bare.taut_obl_prop_driver_irq_next_state_ensures_0 := by
+  intro state action
+  dsimp only [boot_bare.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_bare_driver_irq_next_state_ensures_1 :
+    boot_bare.taut_obl_prop_driver_irq_next_state_ensures_1 := by
+  intro state action
+  dsimp only [boot_bare.driver_irq_next_state]
+  intro h
+  subst h; rfl
+
+theorem keel_discharge_bare_driver_irq_next_state_ensures_2 :
+    boot_bare.taut_obl_prop_driver_irq_next_state_ensures_2 := by
+  intro state action
+  dsimp only [boot_bare.driver_irq_next_state]
+  intro h
+  rcases h with rfl | rfl <;> rfl
+
+-- ============================================================================
+-- 5. M6 `core/smp.taut` & `core/cdt.taut` Multi-Entry Exact Discharges
+--    38/38 MCU32 (`boot_mcu32`) + 38/38 Bare (`boot_bare`) = 76 Discharges
+-- ============================================================================
+
+-- --- 5a. `boot_mcu32` (38 exact-type discharges) ---
+
+theorem keel_discharge_mcu32_cdt_pack_meta_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_pack_meta_ensures_0 := by
+  intro state depth rights _hreq
+  dsimp only [boot_mcu32.cdt_pack_meta]
+  cases state
+  · exact keel_discharge_cdt_pack_meta_ensures_0 boot.CdtNodeState.Free depth rights _hreq
+  · exact keel_discharge_cdt_pack_meta_ensures_0 boot.CdtNodeState.Active depth rights _hreq
+  · exact keel_discharge_cdt_pack_meta_ensures_0 boot.CdtNodeState.Revoked depth rights _hreq
+
+theorem keel_discharge_mcu32_cdt_derive_child_rights_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_derive_child_rights_ensures_0 :=
+  keel_discharge_cdt_derive_child_rights_ensures_0
+
+theorem keel_discharge_mcu32_cdt_derive_child_rights_ensures_1 :
+    boot_mcu32.taut_obl_prop_cdt_derive_child_rights_ensures_1 :=
+  keel_discharge_cdt_derive_child_rights_ensures_1
+
+theorem keel_discharge_mcu32_cdt_revoke_classify_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_revoke_classify_ensures_0 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_mcu32.cdt_revoke_classify]
+  intro hne
+  cases node_state with
+  | Free => rfl
+  | Revoked => rfl
+  | Active => exact False.elim (hne rfl)
+
+theorem keel_discharge_mcu32_cdt_revoke_classify_ensures_1 :
+    boot_mcu32.taut_obl_prop_cdt_revoke_classify_ensures_1 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_mcu32.cdt_revoke_classify]
+  rintro ⟨⟨rfl, htr⟩, hpeq⟩
+  simp [htr, hpeq]
+
+theorem keel_discharge_mcu32_cdt_revoke_classify_ensures_2 :
+    boot_mcu32.taut_obl_prop_cdt_revoke_classify_ensures_2 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_mcu32.cdt_revoke_classify]
+  rintro ⟨⟨⟨rfl, hplt⟩, hpne⟩, hpinact⟩
+  simp [hplt, hpne, hpinact]
+
+theorem keel_discharge_mcu32_cdt_revoke_classify_ensures_3 :
+    boot_mcu32.taut_obl_prop_cdt_revoke_classify_ensures_3 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_mcu32.cdt_revoke_classify]
+  rintro ⟨rfl, hcond⟩
+  rcases hcond with hge | ⟨hne, hact⟩
+  · have h1 : ¬ (target_root < 32 ∧ node_parent = target_root) := by omega
+    have h2 : ¬ (node_parent < 32 ∧ ¬ parent_is_active = true) := by omega
+    simp only [h1, h2, ↓reduceIte]
+  · have h1 : ¬ (target_root < 32 ∧ node_parent = target_root) := fun hc => hne hc.2
+    have h2 : ¬ (node_parent < 32 ∧ ¬ parent_is_active = true) := fun hc => hc.2 hact
+    simp only [h1, h2, ↓reduceIte]
+
+theorem keel_discharge_mcu32_ticket_lock_acquire_step_ensures_0 :
+    boot_mcu32.taut_obl_prop_ticket_lock_acquire_step_ensures_0 := by
+  intro serving next_ticket
+  dsimp only [boot_mcu32.ticket_lock_acquire_step]
+  intro h
+  by_cases hbad : serving > boot_mcu32.TICKET_MAX ∨ next_ticket > boot_mcu32.TICKET_MAX
+  · simp [hbad]
+  · rcases h with h1 | hw
+    · exact False.elim (hbad h1)
+    · have hne0 : ¬ (boot_mcu32.ticket_waiters_count serving next_ticket = 0) := by omega
+      have hnotlt : ¬ (boot_mcu32.ticket_waiters_count serving next_ticket < 8) := by omega
+      simp [hbad, hne0, hnotlt]
+
+theorem keel_discharge_mcu32_ticket_lock_acquire_step_ensures_1 :
+    boot_mcu32.taut_obl_prop_ticket_lock_acquire_step_ensures_1 := by
+  intro serving next_ticket
+  dsimp only [boot_mcu32.ticket_lock_acquire_step]
+  rintro ⟨⟨hs, hn⟩, hw0⟩
+  have hok : ¬ (serving > boot_mcu32.TICKET_MAX ∨ next_ticket > boot_mcu32.TICKET_MAX) := by omega
+  simp [hok, hw0]
+
+theorem keel_discharge_mcu32_ticket_lock_acquire_step_ensures_2 :
+    boot_mcu32.taut_obl_prop_ticket_lock_acquire_step_ensures_2 := by
+  intro serving next_ticket
+  dsimp only [boot_mcu32.ticket_lock_acquire_step]
+  rintro ⟨⟨⟨hs, hn⟩, hwpos⟩, hwlt⟩
+  have hok : ¬ (serving > boot_mcu32.TICKET_MAX ∨ next_ticket > boot_mcu32.TICKET_MAX) := by omega
+  have hne0 : ¬ (boot_mcu32.ticket_waiters_count serving next_ticket = 0) := by omega
+  simp [hok, hne0, hwlt]
+
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_0 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_0 :=
+  keel_discharge_tlb_mask_has_core_ensures_0
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_1 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_1 :=
+  keel_discharge_tlb_mask_has_core_ensures_1
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_2 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_2 :=
+  keel_discharge_tlb_mask_has_core_ensures_2
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_3 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_3 :=
+  keel_discharge_tlb_mask_has_core_ensures_3
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_4 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_4 :=
+  keel_discharge_tlb_mask_has_core_ensures_4
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_5 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_5 :=
+  keel_discharge_tlb_mask_has_core_ensures_5
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_6 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_6 :=
+  keel_discharge_tlb_mask_has_core_ensures_6
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_7 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_7 :=
+  keel_discharge_tlb_mask_has_core_ensures_7
+theorem keel_discharge_mcu32_tlb_mask_has_core_ensures_8 : boot_mcu32.taut_obl_prop_tlb_mask_has_core_ensures_8 :=
+  keel_discharge_tlb_mask_has_core_ensures_8
+
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_0 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_0 :=
+  keel_discharge_tlb_mask_with_core_ensures_0
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_1 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_1 :=
+  keel_discharge_tlb_mask_with_core_ensures_1
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_2 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_2 :=
+  keel_discharge_tlb_mask_with_core_ensures_2
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_3 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_3 :=
+  keel_discharge_tlb_mask_with_core_ensures_3
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_4 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_4 :=
+  keel_discharge_tlb_mask_with_core_ensures_4
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_5 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_5 :=
+  keel_discharge_tlb_mask_with_core_ensures_5
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_6 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_6 :=
+  keel_discharge_tlb_mask_with_core_ensures_6
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_7 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_7 :=
+  keel_discharge_tlb_mask_with_core_ensures_7
+theorem keel_discharge_mcu32_tlb_mask_with_core_ensures_8 : boot_mcu32.taut_obl_prop_tlb_mask_with_core_ensures_8 :=
+  keel_discharge_tlb_mask_with_core_ensures_8
+
+theorem keel_discharge_mcu32_tlb_shootdown_begin_ensures_0 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_begin_ensures_0 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_mcu32.tlb_shootdown_begin]; intro hne; simp [hne]
+
+theorem keel_discharge_mcu32_tlb_shootdown_begin_ensures_1 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_begin_ensures_1 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_mcu32.tlb_shootdown_begin]; rintro ⟨rfl, hbad⟩; simp [hbad]
+
+theorem keel_discharge_mcu32_tlb_shootdown_begin_ensures_2 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_begin_ensures_2 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_mcu32.tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hno⟩
+  have hok : ¬ (((cur_gen ≥ boot_mcu32.TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  simp [hok, hno]
+
+theorem keel_discharge_mcu32_tlb_shootdown_begin_ensures_3 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_begin_ensures_3 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_mcu32.tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hhas⟩, heq⟩
+  have hne : ¬ (boot_mcu32.ShootdownPhase.Idle ≠ boot_mcu32.ShootdownPhase.Idle) := fun hc => hc rfl
+  have hok : ¬ (((cur_gen ≥ boot_mcu32.TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  have hnhas : ¬ (¬ (boot_mcu32.tlb_mask_has_core online_mask initiator_core = true)) := fun hc => hc hhas
+  simp only [hne, hok, hnhas, ↓reduceIte]
+  simp only [heq, ↓reduceIte]
+
+theorem keel_discharge_mcu32_tlb_shootdown_begin_ensures_4 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_begin_ensures_4 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_mcu32.tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hhas⟩, hne_eq⟩
+  have hne : ¬ (boot_mcu32.ShootdownPhase.Idle ≠ boot_mcu32.ShootdownPhase.Idle) := fun hc => hc rfl
+  have hok : ¬ (((cur_gen ≥ boot_mcu32.TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  have hnhas : ¬ (¬ (boot_mcu32.tlb_mask_has_core online_mask initiator_core = true)) := fun hc => hc hhas
+  simp only [hne, hok, hnhas, ↓reduceIte]
+  simp only [hne_eq, ↓reduceIte]
+
+theorem keel_discharge_mcu32_tlb_shootdown_core_ack_ensures_0 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_core_ack_ensures_0 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [boot_mcu32.tlb_shootdown_core_ack]; intro h; simp only [h, ↓reduceIte]
+
+theorem keel_discharge_mcu32_tlb_shootdown_core_ack_ensures_1 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_core_ack_ensures_1 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [boot_mcu32.tlb_shootdown_core_ack]
+  split
+  · left; decide
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    split
+    · left; decide
+    · next htg =>
+      split
+      · left; decide
+      · next hna =>
+        split
+        · next hcomp =>
+          right
+          exact ⟨⟨⟨⟨⟨⟨hok.1.1.1, by omega⟩, by omega⟩, hok.2⟩, by simpa using htg⟩, hna⟩, hcomp⟩
+        · left; decide
+
+theorem keel_discharge_mcu32_tlb_shootdown_core_ack_ensures_2 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_core_ack_ensures_2 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [boot_mcu32.tlb_shootdown_core_ack]
+  split
+  · left; decide
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    split
+    · left; decide
+    · next htg =>
+      split
+      · left; decide
+      · next hna =>
+        split
+        · left; decide
+        · next hne =>
+          right
+          exact ⟨⟨⟨⟨⟨⟨hok.1.1.1, by omega⟩, by omega⟩, hok.2⟩, by simpa using htg⟩, hna⟩, hne⟩
+
+theorem keel_discharge_mcu32_tlb_shootdown_complete_ensures_0 :
+    boot_mcu32.taut_obl_prop_tlb_shootdown_complete_ensures_0 := by
+  intro phase target_mask ack_mask
+  cases phase <;> simp [boot_mcu32.tlb_shootdown_complete]
+
+theorem keel_discharge_mcu32_tlb_frame_reclaim_allowed_ensures_1 :
+    boot_mcu32.taut_obl_prop_tlb_frame_reclaim_allowed_ensures_1 := by
+  intro phase target_mask ack_mask stale_tlb_mask
+  dsimp only [boot_mcu32.tlb_frame_reclaim_allowed]
+  by_cases h : ((((phase == boot_mcu32.ShootdownPhase.FlushedReady) && ((boot_mcu32.tautBand target_mask (-255 - 1)) == 0)) &&
+      (ack_mask == target_mask)) && ((boot_mcu32.tautBand stale_tlb_mask 255) == 0)) = true
+  · right
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.2, h.1.2⟩
+  · left; exact h
+
+-- --- 5b. `boot_bare` (38 exact-type discharges) ---
+
+theorem keel_discharge_bare_cdt_pack_meta_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_pack_meta_ensures_0 := by
+  intro state depth rights _hreq
+  dsimp only [boot_bare.cdt_pack_meta]
+  cases state
+  · exact keel_discharge_cdt_pack_meta_ensures_0 boot.CdtNodeState.Free depth rights _hreq
+  · exact keel_discharge_cdt_pack_meta_ensures_0 boot.CdtNodeState.Active depth rights _hreq
+  · exact keel_discharge_cdt_pack_meta_ensures_0 boot.CdtNodeState.Revoked depth rights _hreq
+
+theorem keel_discharge_bare_cdt_derive_child_rights_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_derive_child_rights_ensures_0 :=
+  keel_discharge_cdt_derive_child_rights_ensures_0
+
+theorem keel_discharge_bare_cdt_derive_child_rights_ensures_1 :
+    boot_bare.taut_obl_prop_cdt_derive_child_rights_ensures_1 :=
+  keel_discharge_cdt_derive_child_rights_ensures_1
+
+theorem keel_discharge_bare_cdt_revoke_classify_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_revoke_classify_ensures_0 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_bare.cdt_revoke_classify]
+  intro hne
+  cases node_state with
+  | Free => rfl
+  | Revoked => rfl
+  | Active => exact False.elim (hne rfl)
+
+theorem keel_discharge_bare_cdt_revoke_classify_ensures_1 :
+    boot_bare.taut_obl_prop_cdt_revoke_classify_ensures_1 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_bare.cdt_revoke_classify]
+  rintro ⟨⟨rfl, htr⟩, hpeq⟩
+  simp [htr, hpeq]
+
+theorem keel_discharge_bare_cdt_revoke_classify_ensures_2 :
+    boot_bare.taut_obl_prop_cdt_revoke_classify_ensures_2 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_bare.cdt_revoke_classify]
+  rintro ⟨⟨⟨rfl, hplt⟩, hpne⟩, hpinact⟩
+  simp [hplt, hpne, hpinact]
+
+theorem keel_discharge_bare_cdt_revoke_classify_ensures_3 :
+    boot_bare.taut_obl_prop_cdt_revoke_classify_ensures_3 := by
+  intro node_state node_parent target_root parent_is_active
+  dsimp only [boot_bare.cdt_revoke_classify]
+  rintro ⟨rfl, hcond⟩
+  rcases hcond with hge | ⟨hne, hact⟩
+  · have h1 : ¬ (target_root < 32 ∧ node_parent = target_root) := by omega
+    have h2 : ¬ (node_parent < 32 ∧ ¬ parent_is_active = true) := by omega
+    simp only [h1, h2, ↓reduceIte]
+  · have h1 : ¬ (target_root < 32 ∧ node_parent = target_root) := fun hc => hne hc.2
+    have h2 : ¬ (node_parent < 32 ∧ ¬ parent_is_active = true) := fun hc => hc.2 hact
+    simp only [h1, h2, ↓reduceIte]
+
+theorem keel_discharge_bare_ticket_lock_acquire_step_ensures_0 :
+    boot_bare.taut_obl_prop_ticket_lock_acquire_step_ensures_0 := by
+  intro serving next_ticket
+  dsimp only [boot_bare.ticket_lock_acquire_step]
+  intro h
+  by_cases hbad : serving > boot_bare.TICKET_MAX ∨ next_ticket > boot_bare.TICKET_MAX
+  · simp [hbad]
+  · rcases h with h1 | hw
+    · exact False.elim (hbad h1)
+    · have hne0 : ¬ (boot_bare.ticket_waiters_count serving next_ticket = 0) := by omega
+      have hnotlt : ¬ (boot_bare.ticket_waiters_count serving next_ticket < 8) := by omega
+      simp [hbad, hne0, hnotlt]
+
+theorem keel_discharge_bare_ticket_lock_acquire_step_ensures_1 :
+    boot_bare.taut_obl_prop_ticket_lock_acquire_step_ensures_1 := by
+  intro serving next_ticket
+  dsimp only [boot_bare.ticket_lock_acquire_step]
+  rintro ⟨⟨hs, hn⟩, hw0⟩
+  have hok : ¬ (serving > boot_bare.TICKET_MAX ∨ next_ticket > boot_bare.TICKET_MAX) := by omega
+  simp [hok, hw0]
+
+theorem keel_discharge_bare_ticket_lock_acquire_step_ensures_2 :
+    boot_bare.taut_obl_prop_ticket_lock_acquire_step_ensures_2 := by
+  intro serving next_ticket
+  dsimp only [boot_bare.ticket_lock_acquire_step]
+  rintro ⟨⟨⟨hs, hn⟩, hwpos⟩, hwlt⟩
+  have hok : ¬ (serving > boot_bare.TICKET_MAX ∨ next_ticket > boot_bare.TICKET_MAX) := by omega
+  have hne0 : ¬ (boot_bare.ticket_waiters_count serving next_ticket = 0) := by omega
+  simp [hok, hne0, hwlt]
+
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_0 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_0 :=
+  keel_discharge_tlb_mask_has_core_ensures_0
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_1 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_1 :=
+  keel_discharge_tlb_mask_has_core_ensures_1
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_2 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_2 :=
+  keel_discharge_tlb_mask_has_core_ensures_2
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_3 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_3 :=
+  keel_discharge_tlb_mask_has_core_ensures_3
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_4 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_4 :=
+  keel_discharge_tlb_mask_has_core_ensures_4
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_5 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_5 :=
+  keel_discharge_tlb_mask_has_core_ensures_5
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_6 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_6 :=
+  keel_discharge_tlb_mask_has_core_ensures_6
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_7 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_7 :=
+  keel_discharge_tlb_mask_has_core_ensures_7
+theorem keel_discharge_bare_tlb_mask_has_core_ensures_8 : boot_bare.taut_obl_prop_tlb_mask_has_core_ensures_8 :=
+  keel_discharge_tlb_mask_has_core_ensures_8
+
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_0 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_0 :=
+  keel_discharge_tlb_mask_with_core_ensures_0
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_1 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_1 :=
+  keel_discharge_tlb_mask_with_core_ensures_1
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_2 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_2 :=
+  keel_discharge_tlb_mask_with_core_ensures_2
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_3 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_3 :=
+  keel_discharge_tlb_mask_with_core_ensures_3
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_4 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_4 :=
+  keel_discharge_tlb_mask_with_core_ensures_4
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_5 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_5 :=
+  keel_discharge_tlb_mask_with_core_ensures_5
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_6 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_6 :=
+  keel_discharge_tlb_mask_with_core_ensures_6
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_7 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_7 :=
+  keel_discharge_tlb_mask_with_core_ensures_7
+theorem keel_discharge_bare_tlb_mask_with_core_ensures_8 : boot_bare.taut_obl_prop_tlb_mask_with_core_ensures_8 :=
+  keel_discharge_tlb_mask_with_core_ensures_8
+
+theorem keel_discharge_bare_tlb_shootdown_begin_ensures_0 :
+    boot_bare.taut_obl_prop_tlb_shootdown_begin_ensures_0 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_bare.tlb_shootdown_begin]; intro hne; simp [hne]
+
+theorem keel_discharge_bare_tlb_shootdown_begin_ensures_1 :
+    boot_bare.taut_obl_prop_tlb_shootdown_begin_ensures_1 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_bare.tlb_shootdown_begin]; rintro ⟨rfl, hbad⟩; simp [hbad]
+
+theorem keel_discharge_bare_tlb_shootdown_begin_ensures_2 :
+    boot_bare.taut_obl_prop_tlb_shootdown_begin_ensures_2 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_bare.tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hno⟩
+  have hok : ¬ (((cur_gen ≥ boot_bare.TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  simp [hok, hno]
+
+theorem keel_discharge_bare_tlb_shootdown_begin_ensures_3 :
+    boot_bare.taut_obl_prop_tlb_shootdown_begin_ensures_3 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_bare.tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hhas⟩, heq⟩
+  have hne : ¬ (boot_bare.ShootdownPhase.Idle ≠ boot_bare.ShootdownPhase.Idle) := fun hc => hc rfl
+  have hok : ¬ (((cur_gen ≥ boot_bare.TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  have hnhas : ¬ (¬ (boot_bare.tlb_mask_has_core online_mask initiator_core = true)) := fun hc => hc hhas
+  simp only [hne, hok, hnhas, ↓reduceIte]
+  simp only [heq, ↓reduceIte]
+
+theorem keel_discharge_bare_tlb_shootdown_begin_ensures_4 :
+    boot_bare.taut_obl_prop_tlb_shootdown_begin_ensures_4 := by
+  intro phase cur_gen initiator_core online_mask frame_idx
+  dsimp only [boot_bare.tlb_shootdown_begin]
+  rintro ⟨⟨⟨⟨⟨⟨rfl, hgen⟩, hcore⟩, hfrm⟩, hmask⟩, hhas⟩, hne_eq⟩
+  have hne : ¬ (boot_bare.ShootdownPhase.Idle ≠ boot_bare.ShootdownPhase.Idle) := fun hc => hc rfl
+  have hok : ¬ (((cur_gen ≥ boot_bare.TLB_GEN_MAX ∨ initiator_core ≥ 8) ∨ frame_idx ≥ 256) ∨ online_mask > 255) := by omega
+  have hnhas : ¬ (¬ (boot_bare.tlb_mask_has_core online_mask initiator_core = true)) := fun hc => hc hhas
+  simp only [hne, hok, hnhas, ↓reduceIte]
+  simp only [hne_eq, ↓reduceIte]
+
+theorem keel_discharge_bare_tlb_shootdown_core_ack_ensures_0 :
+    boot_bare.taut_obl_prop_tlb_shootdown_core_ack_ensures_0 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [boot_bare.tlb_shootdown_core_ack]; intro h; simp only [h, ↓reduceIte]
+
+theorem keel_discharge_bare_tlb_shootdown_core_ack_ensures_1 :
+    boot_bare.taut_obl_prop_tlb_shootdown_core_ack_ensures_1 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [boot_bare.tlb_shootdown_core_ack]
+  split
+  · left; decide
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    split
+    · left; decide
+    · next htg =>
+      split
+      · left; decide
+      · next hna =>
+        split
+        · next hcomp =>
+          right
+          exact ⟨⟨⟨⟨⟨⟨hok.1.1.1, by omega⟩, by omega⟩, hok.2⟩, by simpa using htg⟩, hna⟩, hcomp⟩
+        · left; decide
+
+theorem keel_discharge_bare_tlb_shootdown_core_ack_ensures_2 :
+    boot_bare.taut_obl_prop_tlb_shootdown_core_ack_ensures_2 := by
+  intro phase target_mask ack_mask core_id
+  dsimp only [boot_bare.tlb_shootdown_core_ack]
+  split
+  · left; decide
+  · next hok =>
+    simp only [not_or, Classical.not_not] at hok
+    split
+    · left; decide
+    · next htg =>
+      split
+      · left; decide
+      · next hna =>
+        split
+        · left; decide
+        · next hne =>
+          right
+          exact ⟨⟨⟨⟨⟨⟨hok.1.1.1, by omega⟩, by omega⟩, hok.2⟩, by simpa using htg⟩, hna⟩, hne⟩
+
+theorem keel_discharge_bare_tlb_shootdown_complete_ensures_0 :
+    boot_bare.taut_obl_prop_tlb_shootdown_complete_ensures_0 := by
+  intro phase target_mask ack_mask
+  cases phase <;> simp [boot_bare.tlb_shootdown_complete]
+
+theorem keel_discharge_bare_tlb_frame_reclaim_allowed_ensures_1 :
+    boot_bare.taut_obl_prop_tlb_frame_reclaim_allowed_ensures_1 := by
+  intro phase target_mask ack_mask stale_tlb_mask
+  dsimp only [boot_bare.tlb_frame_reclaim_allowed]
+  by_cases h : ((((phase == boot_bare.ShootdownPhase.FlushedReady) && ((boot_bare.tautBand target_mask (-255 - 1)) == 0)) &&
+      (ack_mask == target_mask)) && ((boot_bare.tautBand stale_tlb_mask 255) == 0)) = true
+  · right
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.2, h.1.2⟩
+  · left; exact h
+
+-- ============================================================================
+-- M7 Core Proof Coverage Multi-Entry Discharges (`boot_mcu32` + `boot_bare`, 42 total)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_cap_meta_rights_ensures_0 :
+    boot_mcu32.taut_obl_prop_cap_meta_rights_ensures_0 :=
+  keel_discharge_cap_meta_rights_ensures_0
+
+theorem keel_discharge_mcu32_cap_link_owner_ensures_0 :
+    boot_mcu32.taut_obl_prop_cap_link_owner_ensures_0 :=
+  keel_discharge_cap_link_owner_ensures_0
+
+theorem keel_discharge_mcu32_cap_link_parent_ensures_0 :
+    boot_mcu32.taut_obl_prop_cap_link_parent_ensures_0 :=
+  keel_discharge_cap_link_parent_ensures_0
+
+theorem keel_discharge_mcu32_cdt_meta_rights_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_meta_rights_ensures_0 :=
+  keel_discharge_cdt_meta_rights_ensures_0
+
+theorem keel_discharge_mcu32_cdt_meta_depth_ensures_0 :
+    boot_mcu32.taut_obl_prop_cdt_meta_depth_ensures_0 :=
+  keel_discharge_cdt_meta_depth_ensures_0
+
+theorem keel_discharge_mcu32_IrqAckObligation_release_unfired_ensures_0 :
+    boot_mcu32.taut_obl_prop_IrqAckObligation_release_unfired_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_IrqAckObligation_consume_acked_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_IrqAckObligation_consume_acked_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_ring_pos32_ensures_0 :
+    boot_mcu32.taut_obl_prop_ring_pos32_ensures_0 :=
+  keel_discharge_ring_pos32_ensures_0
+
+theorem keel_discharge_mcu32_RingIdx_pos32_ensures_0 :
+    boot_mcu32.taut_obl_prop_RingIdx_pos32_ensures_0 :=
+  keel_discharge_RingIdx_pos32_ensures_0
+
+theorem keel_discharge_mcu32_RingClaimTicket_release_empty_ensures_0 :
+    boot_mcu32.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
+  fun _ _ _ h => h
+
+theorem keel_discharge_mcu32_TlbShootdownToken_release_inactive_ensures_0 :
+    boot_mcu32.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_TlbShootdownToken_consume_completed_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
+  fun _ _ h => h.2
+
+theorem keel_discharge_mcu32_TlbShootdownToken_consume_aborted_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_CoreMask_without_ensures_0 :
+    boot_mcu32.taut_obl_prop_CoreMask_without_ensures_0 :=
+  keel_discharge_CoreMask_without_ensures_0
+
+theorem keel_discharge_mcu32_RingReservation_release_empty_ensures_0 :
+    boot_mcu32.taut_obl_prop_RingReservation_release_empty_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_WrittenReservation_finish_published_ensures_0 :
+    boot_mcu32.taut_obl_prop_WrittenReservation_finish_published_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_WrittenReservation_finish_aborted_ensures_0 :
+    boot_mcu32.taut_obl_prop_WrittenReservation_finish_aborted_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_WrittenReservation_finish_reset_internal_ensures_0 :
+    boot_mcu32.taut_obl_prop_WrittenReservation_finish_reset_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_mcu32_KernelArena_from_addr_ensures_0 :
+    boot_mcu32.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
+  keel_discharge_KernelArena_from_addr_ensures_0
+
+theorem keel_discharge_mcu32_hex_nibble_ascii_ensures_0 :
+    boot_mcu32.taut_obl_prop_hex_nibble_ascii_ensures_0 :=
+  keel_discharge_hex_nibble_ascii_ensures_0
+
+theorem keel_discharge_mcu32_hex_nibble_ascii_ensures_1 :
+    boot_mcu32.taut_obl_prop_hex_nibble_ascii_ensures_1 :=
+  keel_discharge_hex_nibble_ascii_ensures_1
+
+theorem keel_discharge_bare_cap_meta_rights_ensures_0 :
+    boot_bare.taut_obl_prop_cap_meta_rights_ensures_0 :=
+  keel_discharge_cap_meta_rights_ensures_0
+
+theorem keel_discharge_bare_cap_link_owner_ensures_0 :
+    boot_bare.taut_obl_prop_cap_link_owner_ensures_0 :=
+  keel_discharge_cap_link_owner_ensures_0
+
+theorem keel_discharge_bare_cap_link_parent_ensures_0 :
+    boot_bare.taut_obl_prop_cap_link_parent_ensures_0 :=
+  keel_discharge_cap_link_parent_ensures_0
+
+theorem keel_discharge_bare_cdt_meta_rights_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_meta_rights_ensures_0 :=
+  keel_discharge_cdt_meta_rights_ensures_0
+
+theorem keel_discharge_bare_cdt_meta_depth_ensures_0 :
+    boot_bare.taut_obl_prop_cdt_meta_depth_ensures_0 :=
+  keel_discharge_cdt_meta_depth_ensures_0
+
+theorem keel_discharge_bare_IrqAckObligation_release_unfired_ensures_0 :
+    boot_bare.taut_obl_prop_IrqAckObligation_release_unfired_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_IrqAckObligation_consume_acked_internal_ensures_0 :
+    boot_bare.taut_obl_prop_IrqAckObligation_consume_acked_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_ring_pos32_ensures_0 :
+    boot_bare.taut_obl_prop_ring_pos32_ensures_0 :=
+  keel_discharge_ring_pos32_ensures_0
+
+theorem keel_discharge_bare_RingIdx_pos32_ensures_0 :
+    boot_bare.taut_obl_prop_RingIdx_pos32_ensures_0 :=
+  keel_discharge_RingIdx_pos32_ensures_0
+
+theorem keel_discharge_bare_RingClaimTicket_release_empty_ensures_0 :
+    boot_bare.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
+  fun _ _ _ h => h
+
+theorem keel_discharge_bare_TlbShootdownToken_release_inactive_ensures_0 :
+    boot_bare.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_TlbShootdownToken_consume_completed_internal_ensures_0 :
+    boot_bare.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
+  fun _ _ h => h.2
+
+theorem keel_discharge_bare_TlbShootdownToken_consume_aborted_internal_ensures_0 :
+    boot_bare.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_CoreMask_without_ensures_0 :
+    boot_bare.taut_obl_prop_CoreMask_without_ensures_0 :=
+  keel_discharge_CoreMask_without_ensures_0
+
+theorem keel_discharge_bare_RingReservation_release_empty_ensures_0 :
+    boot_bare.taut_obl_prop_RingReservation_release_empty_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_WrittenReservation_finish_published_ensures_0 :
+    boot_bare.taut_obl_prop_WrittenReservation_finish_published_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_WrittenReservation_finish_aborted_ensures_0 :
+    boot_bare.taut_obl_prop_WrittenReservation_finish_aborted_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_WrittenReservation_finish_reset_internal_ensures_0 :
+    boot_bare.taut_obl_prop_WrittenReservation_finish_reset_internal_ensures_0 :=
+  fun _ _ h => h
+
+theorem keel_discharge_bare_KernelArena_from_addr_ensures_0 :
+    boot_bare.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
+  keel_discharge_KernelArena_from_addr_ensures_0
+
+theorem keel_discharge_bare_hex_nibble_ascii_ensures_0 :
+    boot_bare.taut_obl_prop_hex_nibble_ascii_ensures_0 :=
+  keel_discharge_hex_nibble_ascii_ensures_0
+
+theorem keel_discharge_bare_hex_nibble_ascii_ensures_1 :
+    boot_bare.taut_obl_prop_hex_nibble_ascii_ensures_1 :=
+  keel_discharge_hex_nibble_ascii_ensures_1
+
+

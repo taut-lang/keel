@@ -87,11 +87,24 @@ pub type CapSlot = Int where self >= 0 && self < 64
 @derive(Eq, Ord)
 pub type FrameIdx = Int where self >= 0 && self < 256
 
+pub const NO_TID_RAW UInt64 = 0xFFFFFFFFu64
+pub const NO_EP_RAW UInt64 = 0xFFFFFFFFu64
+
 @derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
 pub type TaskId = UInt64 where self < 16u64
 
 @derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
 pub type EndpointId = UInt64 where self < 16u64
+
+// Zero-cost typed-sentinel nominal task & endpoint IDs (`0..15` or exact sentinel `0xFFFFFFFF`,
+// Pass 4.4 erased to raw `u64`): prevents cross-domain mixing between TaskId, EndpointId, and bare `UInt64`.
+@derive(Eq, Ord)
+pub type OptTaskId = UInt64 where self < 16u64 || self == 0xFFFFFFFFu64
+
+@derive(Eq, Ord)
+pub type OptEndpointId = UInt64 where self < 16u64 || self == 0xFFFFFFFFu64
 
 @derive(Eq, Ord)
 pub type Asid = UInt64 where self <= 65535u64
@@ -167,21 +180,30 @@ impl RingReservation {
     @mem.no_heap
     pub pure fn release_empty(self)
         requires self.ticket >= 0x7FFFFFFFFFFFFFE0u64
-    {}
+        ensures self.ticket >= 0x7FFFFFFFFFFFFFE0u64
+    {
+        return
+    }
 }
 
 impl WrittenReservation {
     @mem.consume
     @mem.no_heap
     pub pure fn finish_published(self)
-        requires self.published && !self.aborted
-    {}
+        requires self.published == true && self.aborted == false
+        ensures self.published == true && self.aborted == false
+    {
+        return
+    }
 
     @mem.consume
     @mem.no_heap
     pub pure fn finish_aborted(self)
-        requires self.aborted && !self.published
-    {}
+        requires self.aborted == true && self.published == false
+        ensures self.aborted == true && self.published == false
+    {
+        return
+    }
 
     // Package-private cancellation discharge invoked exclusively by
     // `core.SharedRingArena.cancel_and_reset_written` AFTER physically reinitializing
@@ -190,8 +212,11 @@ impl WrittenReservation {
     @mem.consume
     @mem.no_heap
     pub(pkg) pure fn finish_reset_internal(self)
-        requires !self.published && !self.aborted
-    {}
+        requires self.published == false && self.aborted == false
+        ensures self.published == false && self.aborted == false
+    {
+        return
+    }
 }
 
 @derive(Eq, Ord)
@@ -212,6 +237,7 @@ pub enum CapKind {
     Introspect = 8,
     SchedContext = 9,
     SharedRing = 10,
+    Mmio = 11,
 }
 
 @ffi.repr(UInt8)
@@ -236,6 +262,14 @@ pub enum SyscallOp {
     RingStats = 17,
     RingSubmit = 18,
     RingComplete = 19,
+    DriverMmioMap = 20,
+    DriverMmioOp = 21,
+    DriverIrqDelegate = 22,
+    DriverIrqAck = 23,
+    DriverRevoke = 24,
+    RingDriverEnqueue = 25,
+    RingDriverDequeue = 26,
+    RingDriverPostCq = 27,
 }
 
 @ffi.repr(UInt8)
@@ -246,6 +280,14 @@ pub enum TaskState {
     BlockedSend = 3,
     BlockedRecv = 4,
     Dead = 5,
+}
+
+@ffi.repr(UInt8)
+pub enum EndpointState {
+    Idle = 0,
+    RecvWait = 1,
+    SendWait = 2,
+    Buffered = 3,
 }
 
 @ffi.repr(UInt8)
@@ -269,9 +311,13 @@ pub enum KernelErr {
     RingFull = 16,
     RingEmpty = 17,
     RingEnqueuedCqFull = 18,
+    MmioOverlap = 19,
+    IrqNotPending = 20,
+    LeaseRevoked = 21,
 }
 
 // Capability rights bitmask constants (6-bit authority space `0..=63`).
+// @allow(prefer_ffi_repr_enum: combinable 6-bit capability rights bitmask)
 pub const RIGHT_NONE UInt64 = 0u64
 pub const RIGHT_READ UInt64 = 1u64
 pub const RIGHT_WRITE UInt64 = 2u64
@@ -306,10 +352,17 @@ pub const RING_MASK UInt64 = 15u64
 //   [552..632)  M3 MCS SchedContext table: 16 contexts x 5 words (valid, budget, period, consumed, refills)
 //   [632..668)  M3 Zero-copy SharedRing SQ: 4 header words (head, tail, epoch, claim_tail) + 16x2 entry words
 //   [668..704)  M3 Zero-copy SharedRing CQ: 4 header words (head, tail, epoch, claim_tail) + 16x2 entry words
-//   [704..1024) Reserved for Tier-3 keel-server extensions
+//   [704..752)  M5 Tier-3 Driver MMIO Capability Lease table: 8 leases x 6 words
+//   [752..800)  M5 Tier-3 Driver IRQ Delegation & Ack table:  8 leases x 6 words
+//   [800..816)  M5 Tier-3 Isolated Virtual Device MMIO backing registers (16 words)
+//   [816..824)  M6 SMP FIFO Ticket Spinlock table: 4 locks x 2 words (next_ticket, now_serving)
+//   [824..840)  M6 Cross-Core TLB Shootdown IPI state (8 words) + per-core TLB shadow (8 words)
+//   [840..968)  M6 Hierarchical CDT (Capability Derivation Tree): 32 nodes x 4 words
+//   [968..1024) Reserved for future Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize
 
+// @allow(prefer_ffi_repr_enum: static .bss frame allocator word offset table)
 pub const FRAME_OFF_BASE_PHYS Int = 0
 pub const FRAME_OFF_TOTAL Int = 1
 pub const FRAME_OFF_FREE Int = 2
@@ -327,6 +380,7 @@ pub const EP_STRIDE Int = 8
 
 pub const TASK_PENDING_EP_OFF Int = 520
 
+// @allow(prefer_ffi_repr_enum: static .bss trap/console telemetry word offset table)
 pub const STAT_SYSCALL_COUNT Int = 536
 pub const STAT_CAP_DENY_COUNT Int = 537
 pub const STAT_BAD_PTR_COUNT Int = 538
@@ -347,7 +401,23 @@ pub const RING_SQ_OFF Int = 632
 pub const RING_CQ_OFF Int = 668
 pub const RING_STRIDE Int = 36
 
+// M5 Tier-3 Userspace Driver Isolation tables in `.bss` (words [704..816)).
+pub const DRV_MMIO_TABLE_OFF Int = 704
+pub const DRV_MMIO_STRIDE Int = 6
+pub const DRV_IRQ_TABLE_OFF Int = 752
+pub const DRV_IRQ_STRIDE Int = 6
+pub const DRV_DEV_STATE_OFF Int = 800
+
+// M6 Formal SMP Ticket Spinlocks, Cross-Core TLB Shootdown & Hierarchical CDT tables in `.bss` ([816..968)).
+pub const SMP_LOCK_TABLE_OFF Int = 816
+pub const SMP_LOCK_STRIDE Int = 2
+pub const SMP_TLB_STATE_OFF Int = 824
+pub const SMP_TLB_CORES_OFF Int = 832
+pub const CDT_TABLE_OFF Int = 840
+pub const CDT_STRIDE Int = 4
+
 // Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
+// @allow(prefer_ffi_repr_enum: BootInfo C-ABI word offset table matching hal.S)
 pub const BOOT_INFO_WORDS Int = 24
 pub const BOOT_KMEM_BASE Int = 0
 pub const BOOT_KMEM_BYTES Int = 1
@@ -376,6 +446,7 @@ pub const BOOT_USER_SCRATCH_END Int = 23
 
 // Unified cross-architecture TrapFrame prefix (first 10 words of stack trap frame).
 pub const TRAP_FRAME_WORDS Int = 10
+// @allow(prefer_ffi_repr_enum: TrapFrame C-ABI word offset table matching hal.S)
 pub const TF_OP Int = 0
 pub const TF_A0 Int = 1
 pub const TF_A1 Int = 2
@@ -406,6 +477,147 @@ pub const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000u64
 // ============================================================================
 // Canonical OOP Methods on Target-Width Address & Arena Handle Types
 // ============================================================================
+
+impl TaskId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 16
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptTaskId {
+        OptTaskId.from(self.raw())
+    }
+}
+
+impl EndpointId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 16
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptEndpointId {
+        OptEndpointId.from(self.raw())
+    }
+}
+
+impl OptTaskId {
+    @mem.no_heap
+    pub pure fn none() OptTaskId
+        ensures result.raw() == NO_TID_RAW
+    {
+        OptTaskId.from(NO_TID_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(tid TaskId) OptTaskId {
+        OptTaskId.from(tid.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+        ensures (raw < 16u64) => result.raw() == raw
+        ensures (raw >= 16u64) => result.raw() == NO_TID_RAW
+    {
+        if raw < 16u64 {
+            OptTaskId.from(raw)
+        } else {
+            OptTaskId.from(NO_TID_RAW)
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == NO_TID_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 16u64
+    }
+}
+
+impl OptEndpointId {
+    @mem.no_heap
+    pub pure fn none() OptEndpointId
+        ensures result.raw() == NO_EP_RAW
+    {
+        OptEndpointId.from(NO_EP_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(ep EndpointId) OptEndpointId {
+        OptEndpointId.from(ep.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) OptEndpointId
+        ensures result.raw() <= NO_EP_RAW
+        ensures (raw < 16u64) => result.raw() == raw
+        ensures (raw >= 16u64) => result.raw() == NO_EP_RAW
+    {
+        if raw < 16u64 {
+            OptEndpointId.from(raw)
+        } else {
+            OptEndpointId.from(NO_EP_RAW)
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == NO_EP_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 16u64
+    }
+}
+
+impl TaskState {
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) TaskState {
+        if raw == 1u64 {
+            TaskState.Ready
+        } else if raw == 2u64 {
+            TaskState.Running
+        } else if raw == 3u64 {
+            TaskState.BlockedSend
+        } else if raw == 4u64 {
+            TaskState.BlockedRecv
+        } else if raw == 5u64 {
+            TaskState.Dead
+        } else {
+            TaskState.Free
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn is_runnable(self) Bool {
+        self == TaskState.Ready || self == TaskState.Running
+    }
+}
+
+impl EndpointState {
+    @mem.no_heap
+    pub pure fn from_raw(raw UInt64) EndpointState {
+        if raw == 1u64 {
+            EndpointState.RecvWait
+        } else if raw == 2u64 {
+            EndpointState.SendWait
+        } else if raw == 3u64 {
+            EndpointState.Buffered
+        } else {
+            EndpointState.Idle
+        }
+    }
+}
 
 impl PhysAddr {
     @mem.no_heap
@@ -455,7 +667,9 @@ impl PhysAddr {
 
 impl VirtAddr {
     @mem.no_heap
-    pub pure fn is_page_aligned(self) Bool {
+    pub pure fn is_page_aligned(self) Bool
+        ensures result == ((self.raw() & PAGE_MASK) == 0usize)
+    {
         (self.raw() & PAGE_MASK) == 0usize
     }
 
@@ -539,7 +753,9 @@ impl MmioAddr {
 
 impl KernelArena {
     @mem.no_heap
-    pub pure fn from_addr(addr USize) KernelArena {
+    pub pure fn from_addr(addr USize) KernelArena
+        ensures result.raw() == addr.as(MutPtr[UInt64])
+    {
         KernelArena.from(addr.as(MutPtr[UInt64]))
     }
 
@@ -653,6 +869,7 @@ impl BootInfoPtr {
         requires (self.raw() & 7usize) == 0usize
         requires self.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
         requires idx >= 0 && idx < 24
+        ensures result <= ARCH_CANONICAL_ADDR_MAX
     {
         let raw = self.load(idx)
         if raw <= ARCH_CANONICAL_ADDR_MAX.as(UInt64) {

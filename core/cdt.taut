@@ -1,0 +1,508 @@
+// Keel Core (Tier 0 -> Tier 2 Capability Foundation) — Hierarchical CDT Transitive Revocation (`M6`)
+// Strictly zero kernel heap (`@mem.no_heap`), zero stack recursion, zero bloat to `keel-mcu32`/`keel-bare`:
+//   1. Bounded Static Capability Derivation Tree (`32` nodes x `4` words in `kmem[840..968)`, 0 extra `.bss`):
+//      each derived node tracks `(state, depth, rights, parent_idx, obj_id, owner_tid)`.
+//   2. Structural Acyclicity by Strict Depth Bound (`0 <= depth <= 7`, `child_depth == parent_depth + 1`):
+//      proves cycles are structurally impossible and bounds non-recursive transitive revocation to <= 7 sweeps!
+//   3. Monotonic Rights Attenuation (`child_rights ⊆ parent_rights ⊆ ... ⊆ root_rights`) and Complete
+//      Transitive Subtree Revocation (`revoke_subtree(root)` leaves ZERO active reachable descendants).
+
+import std.ffi
+import std.mem
+import std.verify
+
+pub const CDT_MAX_NODES Int = 32
+pub const CDT_MAX_NODES_U64 UInt64 = 32u64
+pub const CDT_MAX_DEPTH UInt64 = 7u64
+pub const CDT_NO_NODE_RAW UInt64 = 0xFFFFFFFFu64
+
+// Bounded zero-cost nominal CDT identifiers (`D-54`, `D-64`, `@layout.niche`).
+@derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
+pub type CdtNodeId = UInt64 where self < 32u64
+
+@derive(Eq, Ord)
+pub type OptCdtNodeId = UInt64 where self < 32u64 || self == 0xFFFFFFFFu64
+
+@derive(Eq, Ord)
+pub type CdtDepth = UInt64 where self <= 7u64
+
+// Compact 1-byte CDT node lifecycle & transitive-revocation sweep enums (`D-60`).
+@ffi.repr(UInt8)
+pub enum CdtNodeState {
+    Free = 0,
+    Active = 1,
+    Revoked = 2,
+}
+
+@ffi.repr(UInt8)
+pub enum CdtRevokeStep {
+    Keep = 0,
+    RevokeDirect = 1,
+    RevokeTransitive = 2,
+}
+
+// Nominal zero-cost handle over the static `.bss` CDT table (`kmem[840..968)`).
+pub type CdtTable = MutPtr[UInt64]
+
+impl CdtNodeId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 32
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptCdtNodeId {
+        OptCdtNodeId.from(self.raw())
+    }
+}
+
+impl OptCdtNodeId {
+    @mem.no_heap
+    pub pure fn none() OptCdtNodeId
+        ensures result.raw() == CDT_NO_NODE_RAW
+    {
+        OptCdtNodeId.from(CDT_NO_NODE_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(id CdtNodeId) OptCdtNodeId {
+        OptCdtNodeId.from(id.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == CDT_NO_NODE_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 32u64
+    }
+}
+
+impl CdtDepth {
+    @mem.no_heap
+    pub pure fn root() CdtDepth {
+        CdtDepth.from(0u64)
+    }
+
+    @mem.no_heap
+    pub pure fn can_derive(self) Bool {
+        self.raw() < CDT_MAX_DEPTH
+    }
+}
+
+@mem.no_heap
+pure fn cdt_state_from_raw(raw UInt64) CdtNodeState {
+    if raw == 1u64 {
+        CdtNodeState.Active
+    } else if raw == 2u64 {
+        CdtNodeState.Revoked
+    } else {
+        CdtNodeState.Free
+    }
+}
+
+@mem.no_heap
+pure fn cdt_meta_state(meta UInt64) CdtNodeState {
+    cdt_state_from_raw(meta & 3u64)
+}
+
+@mem.no_heap
+pure fn cdt_meta_rights(meta UInt64) UInt64
+    ensures result <= 63u64
+{
+    (meta >> 2u64) & 63u64
+}
+
+@mem.no_heap
+pure fn cdt_meta_depth(meta UInt64) UInt64
+    ensures result <= 7u64
+{
+    (meta >> 8u64) & 7u64
+}
+
+// ============================================================================
+// Pure Formally Verified CDT Derivation & Revocation Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// Packs `(state, depth, rights)` into CDT node word 0:
+//   [1:0]  state  (`Free=0, Active=1, Revoked=2`)
+//   [7:2]  rights (`0..=63`)
+//   [10:8] depth  (`0..=7`)
+// Full bit-exact pack/unpack invertibility is proved in Lean 4 (`keel_cdt_pack_unpack_exact`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_pack_unpack_exact")
+pub pure fn cdt_pack_meta(state CdtNodeState, depth UInt64, rights UInt64) UInt64
+    requires depth <= 7u64
+    ensures result <= 2047u64
+{
+    let st UInt64 = match state {
+        CdtNodeState.Free => 0u64,
+        CdtNodeState.Active => 1u64,
+        CdtNodeState.Revoked => 2u64,
+    }
+    let r = (rights & 63u64) << 2u64
+    let d = (depth & 7u64) << 8u64
+    (st | r | d) & 2047u64
+}
+
+// Strict parent->child depth invariant: every derivation edge strictly increases depth by 1
+// within `0..=7`, making cycles structurally impossible in any reachable CDT!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_depth_acyclic")
+pub pure fn cdt_depth_edge_valid(parent_depth UInt64, child_depth UInt64) Bool
+    ensures result == (parent_depth < 7u64 && child_depth == (parent_depth + 1u64) && child_depth <= 7u64)
+    ensures !result || parent_depth < child_depth
+{
+    parent_depth < 7u64 && child_depth == (parent_depth + 1u64) && child_depth <= 7u64
+}
+
+// Complete derivation precondition gate: parent must be Active, owned by caller, hold RIGHT_GRANT,
+// have depth < CDT_MAX_DEPTH, target distinct Free child slot within `[0, 32)`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_derive_allowed_sound")
+pub pure fn cdt_derive_allowed(
+    parent_state CdtNodeState,
+    parent_owner UInt64,
+    caller_tid UInt64,
+    parent_rights UInt64,
+    parent_depth UInt64,
+    child_state CdtNodeState,
+    parent_idx UInt64,
+    child_idx UInt64,
+) Bool
+    ensures result == (parent_state == CdtNodeState.Active
+    && child_state == CdtNodeState.Free
+    && parent_idx < 32u64
+    && child_idx < 32u64
+    && parent_idx != child_idx
+    && cap_owner_matches(parent_owner, caller_tid)
+    && cap_has_rights(parent_rights, 8u64)
+    && parent_depth < 7u64)
+{
+    parent_state == CdtNodeState.Active
+        && child_state == CdtNodeState.Free
+        && parent_idx < 32u64
+        && child_idx < 32u64
+        && parent_idx != child_idx
+        && cap_owner_matches(parent_owner, caller_tid)
+        && cap_has_rights(parent_rights, 8u64)
+        && parent_depth < 7u64
+}
+
+// Monotonic CDT child rights attenuation: derived child can NEVER gain a bit absent from parent.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_derive_rights_monotonic")
+pub pure fn cdt_derive_child_rights(parent_rights UInt64, requested_rights UInt64) UInt64
+    ensures (result & (~parent_rights)) == 0u64
+    ensures (result & (~63u64)) == 0u64
+{
+    cap_attenuate_rights(parent_rights, requested_rights)
+}
+
+// Strict CDT child depth increment (`child_depth == parent_depth + 1 <= CDT_MAX_DEPTH`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_derive_depth_strict")
+pub pure fn cdt_derive_child_depth(parent_depth UInt64) UInt64
+    requires parent_depth < 7u64
+    ensures result == (parent_depth + 1u64)
+    ensures result <= 7u64
+    ensures cdt_depth_edge_valid(parent_depth, result)
+{
+    parent_depth + 1u64
+}
+
+// Single-node classification rule for bounded fixed-point transitive subtree revocation:
+//   - Inactive (`Free`/`Revoked`) nodes -> `Keep`
+//   - Active direct child of `target_root` -> `RevokeDirect`
+//   - Active node whose parent is no longer `Active` -> `RevokeTransitive`
+//   - Active root or node with an Active parent != `target_root` -> `Keep`
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_revoke_classify_sound")
+pub pure fn cdt_revoke_classify(
+    node_state CdtNodeState,
+    node_parent UInt64,
+    target_root UInt64,
+    parent_is_active Bool,
+) CdtRevokeStep
+    ensures (node_state != CdtNodeState.Active) => result == CdtRevokeStep.Keep
+    ensures (node_state == CdtNodeState.Active && target_root < 32u64 && node_parent == target_root) => result == CdtRevokeStep.RevokeDirect
+    ensures (node_state == CdtNodeState.Active && node_parent < 32u64 && node_parent != target_root && !parent_is_active) => result == CdtRevokeStep.RevokeTransitive
+    ensures (node_state == CdtNodeState.Active && (node_parent >= 32u64 || (node_parent != target_root && parent_is_active))) => result == CdtRevokeStep.Keep
+{
+    match node_state {
+        CdtNodeState.Free => CdtRevokeStep.Keep,
+        CdtNodeState.Revoked => CdtRevokeStep.Keep,
+        CdtNodeState.Active => {
+            if target_root < 32u64 && node_parent == target_root {
+                CdtRevokeStep.RevokeDirect
+            } else if node_parent < 32u64 && !parent_is_active {
+                CdtRevokeStep.RevokeTransitive
+            } else {
+                CdtRevokeStep.Keep
+            }
+        },
+    }
+}
+
+// Static `.bss` arena word index for CDT node `(slot, field)` strictly within `kmem[840..968)`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_cdt_bss_layout_disjoint")
+pub pure fn cdt_node_word(slot Int, field Int) Int
+    requires slot >= 0 && slot < 32 && field >= 0 && field < 4
+    ensures result >= 840 && result < 968
+{
+    CDT_TABLE_OFF + slot * CDT_STRIDE + field
+}
+
+// ============================================================================
+// OOP `CdtTable` Methods over Static `.bss` `kmem[840..968)` (0 Heap, 0 Recursion)
+// ============================================================================
+
+impl CdtTable {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) CdtTable {
+        CdtTable.from(arena.raw())
+    }
+
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
+    }
+
+    @mem.no_heap
+    pub fn init(self) {
+        let arena = self.arena()
+        var s Int = 0
+        while s < 32
+            invariant s >= 0 && s <= 32
+            decreases 32 - s
+        {
+            arena.store(cdt_node_word(s, 0), 0u64)
+            arena.store(cdt_node_word(s, 1), CDT_NO_NODE_RAW)
+            arena.store(cdt_node_word(s, 2), 0u64)
+            arena.store(cdt_node_word(s, 3), NO_TID_RAW)
+            s = s + 1
+        }
+    }
+
+    @mem.no_heap
+    pub fn state(self, node CdtNodeId) CdtNodeState
+        ensures result == CdtNodeState.Free || result == CdtNodeState.Active || result == CdtNodeState.Revoked
+    {
+        cdt_meta_state(self.arena().load(cdt_node_word(node.index(), 0)))
+    }
+
+    @mem.no_heap
+    pub fn depth(self, node CdtNodeId) UInt64
+        ensures result <= CDT_MAX_DEPTH
+    {
+        cdt_meta_depth(self.arena().load(cdt_node_word(node.index(), 0)))
+    }
+
+    @mem.no_heap
+    pub fn rights(self, node CdtNodeId) UInt64
+        ensures result <= RIGHT_ALL
+    {
+        let meta = self.arena().load(cdt_node_word(node.index(), 0))
+        if cdt_meta_state(meta) != CdtNodeState.Active {
+            0u64
+        } else {
+            cdt_meta_rights(meta)
+        }
+    }
+
+    @mem.no_heap
+    pub fn parent(self, node CdtNodeId) OptCdtNodeId
+        ensures result.raw() <= CDT_NO_NODE_RAW
+    {
+        let raw = self.arena().load(cdt_node_word(node.index(), 1))
+        if raw < 32u64 {
+            OptCdtNodeId.from(raw)
+        } else {
+            OptCdtNodeId.none()
+        }
+    }
+
+    @mem.no_heap
+    pub fn obj_id(self, node CdtNodeId) UInt64 {
+        self.arena().load(cdt_node_word(node.index(), 2))
+    }
+
+    @mem.no_heap
+    pub fn owner(self, node CdtNodeId) UInt64
+        ensures result < 16u64 || result == NO_TID_RAW
+    {
+        let raw = self.arena().load(cdt_node_word(node.index(), 3))
+        if raw < 16u64 {
+            raw
+        } else {
+            NO_TID_RAW
+        }
+    }
+
+    // Mints a depth-0 root capability node into a Free CDT slot.
+    @mem.no_heap
+    pub fn mint_root(
+        self,
+        slot CdtNodeId,
+        owner TaskId,
+        obj_id UInt64,
+        rights UInt64,
+    ) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
+        let arena = self.arena()
+        let idx = slot.index()
+        let cur_st = cdt_meta_state(arena.load(cdt_node_word(idx, 0)))
+        if cur_st != CdtNodeState.Free {
+            return KernelErr.InvalidSlot
+        }
+        arena.store(cdt_node_word(idx, 0), cdt_pack_meta(CdtNodeState.Active, 0u64, rights & RIGHT_ALL))
+        arena.store(cdt_node_word(idx, 1), CDT_NO_NODE_RAW)
+        arena.store(cdt_node_word(idx, 2), obj_id)
+        arena.store(cdt_node_word(idx, 3), owner.raw())
+        KernelErr.Ok
+    }
+
+    // Derives a monotonically attenuated, strictly deeper (`parent_depth + 1 <= 7`) child node.
+    @mem.no_heap
+    pub fn derive_child(
+        self,
+        parent_slot CdtNodeId,
+        child_slot CdtNodeId,
+        caller_tid Int,
+        target_owner TaskId,
+        req_rights UInt64,
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.PermDenied
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        let arena = self.arena()
+        let pidx = parent_slot.index()
+        let cidx = child_slot.index()
+        let pmeta = arena.load(cdt_node_word(pidx, 0))
+        let pst = cdt_meta_state(pmeta)
+        let prights = cdt_meta_rights(pmeta)
+        let pdepth = cdt_meta_depth(pmeta)
+        let powner = arena.load(cdt_node_word(pidx, 3))
+        let cst = cdt_meta_state(arena.load(cdt_node_word(cidx, 0)))
+        if pst != CdtNodeState.Active {
+            return KernelErr.InvalidCap
+        }
+        if cst != CdtNodeState.Free || parent_slot == child_slot {
+            return KernelErr.InvalidSlot
+        }
+        if pdepth >= 7u64
+            || !cdt_derive_allowed(
+            pst,
+            powner,
+            caller_tid.as(UInt64),
+            prights,
+            pdepth,
+            cst,
+            parent_slot.raw(),
+            child_slot.raw(),
+        )
+        {
+            return KernelErr.PermDenied
+        }
+        let cdepth = cdt_derive_child_depth(pdepth)
+        if !cdt_depth_edge_valid(pdepth, cdepth) {
+            return KernelErr.PermDenied
+        }
+        let crights = cdt_derive_child_rights(prights, req_rights)
+        let pobj = arena.load(cdt_node_word(pidx, 2))
+        arena.store(cdt_node_word(cidx, 0), cdt_pack_meta(CdtNodeState.Active, cdepth, crights))
+        arena.store(cdt_node_word(cidx, 1), parent_slot.raw())
+        arena.store(cdt_node_word(cidx, 2), pobj)
+        arena.store(cdt_node_word(cidx, 3), target_owner.raw())
+        KernelErr.Ok
+    }
+
+    // Complete non-recursive transitive subtree revocation (zero stack recursion, zero heap):
+    // sweeps up to `CDT_MAX_DEPTH + 1` (8) bounded passes, guaranteeing that EVERY active
+    // descendant at depth `1..=7` reachable from `root_slot` is revoked to `CdtNodeState.Revoked`.
+    // When `revoke_root` is true, `root_slot` itself is also transitioned to `Revoked`.
+    @mem.no_heap
+    pub fn revoke_subtree(self, root_slot CdtNodeId, caller_tid Int, revoke_root Bool) Int
+        ensures result >= 0
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == 0
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return 0
+        }
+        let arena = self.arena()
+        let ridx = root_slot.index()
+        let rmeta = arena.load(cdt_node_word(ridx, 0))
+        if cdt_meta_state(rmeta) != CdtNodeState.Active {
+            return 0
+        }
+        let rowner = arena.load(cdt_node_word(ridx, 3))
+        if !cap_owner_matches(rowner, caller_tid.as(UInt64)) {
+            return 0
+        }
+        var revoked Int = 0
+        if revoke_root {
+            arena.store(cdt_node_word(ridx, 0), cdt_pack_meta(CdtNodeState.Revoked, 0u64, 0u64))
+            arena.store(cdt_node_word(ridx, 1), CDT_NO_NODE_RAW)
+            revoked = 1
+        }
+        var pass Int = 0
+        while pass < 8
+            invariant pass >= 0 && pass <= 8
+            invariant revoked >= 0 && revoked <= 1 + pass * 32
+            decreases 8 - pass
+        {
+            var changed Bool = false
+            var s Int = 0
+            while s < 32
+                invariant s >= 0 && s <= 32
+                invariant revoked >= 0 && revoked <= 1 + pass * 32 + s
+                decreases 32 - s
+            {
+                let meta = arena.load(cdt_node_word(s, 0))
+                let st = cdt_meta_state(meta)
+                if st == CdtNodeState.Active {
+                    let p = arena.load(cdt_node_word(s, 1))
+                    let p_active = if p < 32u64 {
+                        cdt_meta_state(arena.load(cdt_node_word(p.as(Int), 0))) == CdtNodeState.Active
+                    } else {
+                        true
+                    }
+                    let step = cdt_revoke_classify(st, p, root_slot.raw(), p_active)
+                    if step != CdtRevokeStep.Keep {
+                        arena.store(cdt_node_word(s, 0), cdt_pack_meta(CdtNodeState.Revoked, 0u64, 0u64))
+                        arena.store(cdt_node_word(s, 1), CDT_NO_NODE_RAW)
+                        revoked = revoked + 1
+                        changed = true
+                    }
+                }
+                s = s + 1
+            }
+            if !changed {
+                return revoked
+            }
+            pass = pass + 1
+        }
+        revoked
+    }
+}

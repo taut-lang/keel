@@ -95,22 +95,34 @@ fn test_types_nominal_target_width_and_native_enum_tags() {
     assert kernel.SyscallOp.IpcRecv.tag() == 3u8
     assert kernel.SyscallOp.GetTaskId.tag() == 5u8
     assert kernel.SyscallOp.Exit.tag() == 6u8
-    assert kernel.CapKind.COUNT == 11
+    assert kernel.CapKind.COUNT == 12
     assert kernel.CapKind.Introspect.tag() == 8u8
     assert kernel.CapKind.SchedContext.tag() == 9u8
     assert kernel.CapKind.SharedRing.tag() == 10u8
-    assert kernel.SyscallOp.COUNT == 20
+    assert kernel.CapKind.Mmio.tag() == 11u8
+    assert kernel.SyscallOp.COUNT == 28
     assert kernel.SyscallOp.SchedInfo.tag() == 16u8
     assert kernel.SyscallOp.RingStats.tag() == 17u8
     assert kernel.SyscallOp.RingSubmit.tag() == 18u8
     assert kernel.SyscallOp.RingComplete.tag() == 19u8
+    assert kernel.SyscallOp.DriverMmioMap.tag() == 20u8
+    assert kernel.SyscallOp.DriverMmioOp.tag() == 21u8
+    assert kernel.SyscallOp.DriverIrqDelegate.tag() == 22u8
+    assert kernel.SyscallOp.DriverIrqAck.tag() == 23u8
+    assert kernel.SyscallOp.DriverRevoke.tag() == 24u8
+    assert kernel.SyscallOp.RingDriverEnqueue.tag() == 25u8
+    assert kernel.SyscallOp.RingDriverDequeue.tag() == 26u8
+    assert kernel.SyscallOp.RingDriverPostCq.tag() == 27u8
     assert kernel.TaskState.COUNT == 6
-    assert kernel.KernelErr.COUNT == 19
+    assert kernel.KernelErr.COUNT == 22
     assert kernel.KernelErr.LineTooLong.tag() == 14u8
     assert kernel.KernelErr.BudgetExhausted.tag() == 15u8
     assert kernel.KernelErr.RingFull.tag() == 16u8
     assert kernel.KernelErr.RingEmpty.tag() == 17u8
     assert kernel.KernelErr.RingEnqueuedCqFull.tag() == 18u8
+    assert kernel.KernelErr.MmioOverlap.tag() == 19u8
+    assert kernel.KernelErr.IrqNotPending.tag() == 20u8
+    assert kernel.KernelErr.LeaseRevoked.tag() == 21u8
     assert kernel.CapKind.Ramfs.tag() == 6u8
     assert kernel.CapKind.Power.tag() == 7u8
     assert kernel.SyscallOp.ConsoleRead.tag() == 7u8
@@ -410,22 +422,30 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
     cs.init()
     ipc.init()
 
-    assert ipc.task_create(0, 4, kernel.Asid.from(1u64)).tag() == 0u8
-    assert ipc.task_create(1, 9, kernel.Asid.from(2u64)).tag() == 0u8
-    assert ipc.task_create(2, 9, kernel.Asid.from(3u64)).tag() == 0u8
-    assert ipc.pick_next(0) == 1
-    assert ipc.pick_next(1) == 2
-    assert ipc.pick_next(2) == 1
+    // Empty scheduler returns typed `OptTaskId.none()` (zero `-1` sentinel); nominal `try_from` bounds checked.
+    assert ipc.pick_next(0).is_none()
+    assert kernel.TaskId.try_from(16u64).is_none()
+    assert kernel.EndpointId.try_from(16u64).is_none()
+    assert kernel.OptTaskId.try_from(16u64).is_none()
+    assert kernel.OptEndpointId.try_from(16u64).is_none()
+
+    assert ipc.task_create(0, 4, kernel.Asid.from(1u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(1, 9, kernel.Asid.from(2u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(2, 9, kernel.Asid.from(3u64)) == kernel.KernelErr.Ok
+    assert ipc.pick_next(0) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
+    assert ipc.pick_next(1) == kernel.OptTaskId.some(kernel.TaskId.from(2u64))
+    assert ipc.pick_next(2) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
 
     discard cs.mint_root(0, 5, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_SEND, 0x777u64)
     discard cs.mint_root(1, 6, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_RECV, 0u64)
     discard cs.mint_root(0, 7, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_READ, 0u64)
     discard cs.mint_root(1, 8, kernel.CapKind.Endpoint, 2u64, kernel.RIGHT_SEND, 0x888u64)
-    assert ipc.send_with_cap(7, 0, 1u64, 2u64, 3u64, 4u64, true).tag() == 3u8
-    // KEEL-05: non-blocking recv on idle EP returns WouldBlock (8) without parking task 1!
-    assert ipc.recv_with_cap(6, 1, false).tag() == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Ready.tag()
+    assert ipc.send_with_cap(7, 0, 1u64, 2u64, 3u64, 4u64, true) == kernel.KernelErr.PermDenied
+    // KEEL-05: non-blocking recv on idle EP returns WouldBlock without parking task 1!
+    assert ipc.recv_with_cap(6, 1, false) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
     // P1-01: blocking send on idle EP parks task 0 in BlockedSend and returns WouldBlock (never Ok)!
+    let ep2 = kernel.EndpointId.from(2u64)
     assert ipc.send_with_cap(
         5,
         0,
@@ -434,33 +454,31 @@ fn test_ipc_rendezvous_and_scheduler_determinism() {
         0x30u64,
         0x40u64,
         true,
-    ).tag() == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend.tag()
-    assert ipc.task_get_pending_ep(0) == 2u64
-    assert ipc.recv_with_cap(6, 1, false).tag() == 0u8
-    assert ipc.task_get_state(0) == kernel.TaskState.Ready.tag()
-    assert ipc.task_get_pending_ep(0) == kernel.NO_EP
+    ) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend
+    assert ipc.task_get_pending_ep(0) == ep2.to_opt()
+    assert ipc.ep_get_state(ep2) == kernel.EndpointState.SendWait
+    assert ipc.ep_get_sender(ep2) == kernel.OptTaskId.some(kernel.TaskId.from(0u64))
+    assert ipc.recv_with_cap(6, 1, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(0) == kernel.TaskState.Ready
+    assert ipc.task_get_pending_ep(0) == kernel.OptEndpointId.none()
+    assert ipc.ep_get_state(ep2) == kernel.EndpointState.Idle
     assert ipc.task_get_badge(1) == 0x777u64
     assert ipc.task_get_msg(1, 3) == 0x40u64
     // KEEL-05: ipc.reply rejects Ready target (task 0 is Ready after rendezvous) and foreign cap!
-    assert ipc.reply(1, 8, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64).tag()
-    == kernel.KernelErr.InvalidTask.tag()
-    assert ipc.reply(1, 5, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64).tag()
-    == kernel.KernelErr.PermDenied.tag()
+    assert ipc.reply(1, 8, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.InvalidTask
+    assert ipc.reply(1, 5, 0, 0x99u64, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.PermDenied
     // Park task 0 in BlockedSend on EP 2, reject unrelated EP 3 reply (KEEL-05), then authorized EP 2 reply succeeds!
     discard cs.mint_root(1, 9, kernel.CapKind.Endpoint, 3u64, kernel.RIGHT_SEND, 0x999u64)
-    assert ipc.send_with_cap(5, 0, 1u64, 2u64, 3u64, 4u64, true).tag()
-    == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend.tag()
+    assert ipc.send_with_cap(5, 0, 1u64, 2u64, 3u64, 4u64, true) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend
     // KEEL-05: replying with a valid RIGHT_SEND cap to UNRELATED EP 3 MUST fail closed!
-    assert ipc.reply(1, 9, 0, 0x77u64, 0x11u64, 0x22u64, 0x33u64, 0x44u64).tag()
-    == kernel.KernelErr.InvalidTask.tag()
-    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend.tag()
+    assert ipc.reply(1, 9, 0, 0x77u64, 0x11u64, 0x22u64, 0x33u64, 0x44u64) == kernel.KernelErr.InvalidTask
+    assert ipc.task_get_state(0) == kernel.TaskState.BlockedSend
     assert ipc.task_get_msg(0, 3) == 4u64
-    assert ipc.reply(1, 8, 0, 0x99u64, 0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64).tag()
-    == 0u8
-    assert ipc.task_get_state(0) == kernel.TaskState.Ready.tag()
-    assert ipc.task_get_pending_ep(0) == kernel.NO_EP
+    assert ipc.reply(1, 8, 0, 0x99u64, 0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(0) == kernel.TaskState.Ready
+    assert ipc.task_get_pending_ep(0) == kernel.OptEndpointId.none()
     assert ipc.task_get_msg(0, 3) == 0xDDu64
 
     free_buf(base)
@@ -567,7 +585,7 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     tf.store(kernel.TF_A1, ubuf64)
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
     assert tf.load(kernel.TF_A0) == kernel.KernelErr.WouldBlock.tag().as(UInt64)
-    assert ipc.task_get_state(3) == kernel.TaskState.Ready.tag()
+    assert ipc.task_get_state(3) == kernel.TaskState.Ready
 
     // 6. Unaligned user write buffer -> BadUserPtr (11); unknown syscall -> InvalidSyscall (10)
     tf.store(kernel.TF_A0, 22u64)
@@ -586,7 +604,7 @@ fn test_m1_trap_dispatch_syscalls_cap_deny_and_bad_ptr() {
     let exit_ret = kernel.keel_trap_dispatch(tf_raw, info_raw)
     assert exit_ret == kernel.TRAP_RET_EXIT_TAG
     assert !kernel.trap_ret_is_machine_halt(exit_ret)
-    assert ipc.task_get_state(3) == kernel.TaskState.Dead.tag()
+    assert ipc.task_get_state(3) == kernel.TaskState.Dead
 
     tf.store(kernel.TF_CAUSE, 13u64)
     assert kernel.keel_trap_dispatch(tf_raw, info_raw) == (kernel.TRAP_RET_FAULT_TAG | 13u64)
@@ -903,16 +921,16 @@ fn test_m2_ramfs_shell_syscalls_and_audit_probes() {
 
 @test
 fn test_p0_02_exit_probe_classifier_never_powers_off() {
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, 5u8) == 0u64
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 13u64, 1u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, kernel.TaskState.Dead) == 0u64
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 13u64, kernel.TaskState.Ready)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 0x54000000u64, 5u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_FAULT_TAG | 0x54000000u64, kernel.TaskState.Dead)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 99u64, 5u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 99u64, kernel.TaskState.Dead)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, 1u8)
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_EXIT_TAG | 42u64, kernel.TaskState.Ready)
     == kernel.KEEL_RET_PARK
-    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_HALT_TAG, 5u8) == kernel.KEEL_RET_PARK
+    assert kernel.classify_exit_probe_action(kernel.TRAP_RET_HALT_TAG, kernel.TaskState.Dead) == kernel.KEEL_RET_PARK
 }
 
 @test
@@ -939,32 +957,28 @@ fn test_p1_01_02_03_ipc_semantics_isolation_and_termination() {
     discard cs.mint_root(2, 12, kernel.CapKind.Endpoint, 0u64, kernel.RIGHT_RECV, 0u64)
     discard cs.mint_root(2, 13, kernel.CapKind.Endpoint, 1u64, kernel.RIGHT_RECV, 0u64)
 
-    assert ipc.send_with_cap(10, 1, 0xAA01u64, 0u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.Ok.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Ready.tag()
-    assert ipc.task_get_pending_ep(1) == kernel.NO_EP
-    assert ipc.send_with_cap(11, 1, 0xBB02u64, 0u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.Ok.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Ready.tag()
-    assert ipc.send_with_cap(10, 1, 0xDEADu64, 0u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.recv_with_cap(12, 2, false).tag() == kernel.KernelErr.Ok.tag()
+    let ep0 = kernel.EndpointId.from(0u64)
+    assert ipc.send_with_cap(10, 1, 0xAA01u64, 0u64, 0u64, 0u64, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
+    assert ipc.task_get_pending_ep(1) == kernel.OptEndpointId.none()
+    assert ipc.ep_get_state(ep0) == kernel.EndpointState.Buffered
+    assert ipc.send_with_cap(11, 1, 0xBB02u64, 0u64, 0u64, 0u64, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
+    assert ipc.send_with_cap(10, 1, 0xDEADu64, 0u64, 0u64, 0u64, false) == kernel.KernelErr.WouldBlock
+    assert ipc.recv_with_cap(12, 2, false) == kernel.KernelErr.Ok
     assert ipc.task_get_msg(2, 0) == 0xAA01u64
     assert ipc.task_get_badge(2) == 0xA0u64
-    assert ipc.recv_with_cap(13, 2, false).tag() == kernel.KernelErr.Ok.tag()
+    assert ipc.recv_with_cap(13, 2, false) == kernel.KernelErr.Ok
     assert ipc.task_get_msg(2, 0) == 0xBB02u64
     assert ipc.task_get_badge(2) == 0xB1u64
 
-    assert ipc.send_with_cap(10, 1, 0x1111u64, 0x2222u64, 0u64, 0u64, true).tag()
-    == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend.tag()
-    assert ipc.task_get_pending_ep(1) == 0u64
-    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, true).tag()
-    == kernel.KernelErr.InvalidTask.tag()
-    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, false).tag()
-    == kernel.KernelErr.InvalidTask.tag()
+    assert ipc.send_with_cap(10, 1, 0x1111u64, 0x2222u64, 0u64, 0u64, true) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend
+    assert ipc.task_get_pending_ep(1) == ep0.to_opt()
+    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, true) == kernel.KernelErr.InvalidTask
+    assert ipc.send_with_cap(11, 1, 0x9999u64, 0x8888u64, 0u64, 0u64, false) == kernel.KernelErr.InvalidTask
     assert ipc.task_get_msg(1, 0) == 0x1111u64
-    assert ipc.task_get_pending_ep(1) == 0u64
+    assert ipc.task_get_pending_ep(1) == ep0.to_opt()
 
     populate_synth_boot_info(
         info_raw,
@@ -984,11 +998,12 @@ fn test_p1_01_02_03_ipc_semantics_isolation_and_termination() {
     tf.store(kernel.TF_A0, 7u64)
     let ex = kernel.keel_trap_dispatch(tf_raw, info_raw)
     assert ex == (kernel.TRAP_RET_EXIT_TAG | 7u64)
-    assert ipc.task_get_state(1) == kernel.TaskState.Dead.tag()
-    assert ipc.task_get_pending_ep(1) == kernel.NO_EP
+    assert ipc.task_get_state(1) == kernel.TaskState.Dead
+    assert ipc.task_get_pending_ep(1) == kernel.OptEndpointId.none()
+    assert ipc.ep_get_state(ep0) == kernel.EndpointState.Idle
     assert ipc.task_get_msg(1, 0) == 0u64
-    assert ipc.recv_with_cap(12, 2, false).tag() == kernel.KernelErr.WouldBlock.tag()
-    assert ipc.task_get_state(1) == kernel.TaskState.Dead.tag()
+    assert ipc.recv_with_cap(12, 2, false) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.Dead
 
     free_buf(ubuf_alloc)
     free_buf(tf_raw)
@@ -1479,6 +1494,507 @@ fn test_phase3d2_frame_concrete_arena_refinement_and_noninterference() {
     assert arena.load(8) == canary_cspace
     assert arena.load(264) == canary_task
     assert arena.load(632) == canary_ring
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m5_driver_cap_disjoint_mmio_irq_linear_ack_and_shared_ring_syscalls() {
+    let info_raw = alloc_words(32usize)
+    let kmem_raw = alloc_words(1024usize)
+    let tf_raw = alloc_words(40usize)
+    let udata_raw = alloc_words(128usize)
+    let pt_raw = alloc_words(16usize)
+
+    populate_synth_boot_info(
+        info_raw,
+        kmem_raw,
+        8192u64,
+        pt_raw,
+        0x80000000u64,
+        udata_raw.as(UInt64),
+        wrapping { udata_raw.as(UInt64) + 512u64 },
+        udata_raw.as(UInt64),
+        wrapping { udata_raw.as(UInt64) + 1024u64 },
+    )
+    let info = kernel.BootInfoPtr.from(info_raw)
+    info.store(kernel.BOOT_ACTIVE_TID, 1u64)
+
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let cs = kernel.CSpace.from_arena(arena)
+    let rings = kernel.SharedRingArena.from_arena(arena)
+    let drv = kernel.DriverCapTable.from_arena(arena)
+    cs.init()
+    rings.init_sq_cq()
+    drv.init()
+
+    // Verify bounded nominal types & pure disjointness / IRQ policy helpers
+    assert kernel.DriverLeaseId.try_from(0u64).is_some()
+    assert kernel.DriverLeaseId.try_from(7u64).is_some()
+    assert kernel.DriverLeaseId.try_from(8u64).is_none()
+    assert kernel.MmioPageBase.try_from(0u64).is_none()
+    assert kernel.MmioPageBase.try_from(4097u64).is_none()
+    assert kernel.MmioPageBase.try_from(0x10002000u64).is_some()
+    assert kernel.MmioRegionLen.try_from(4096u64).is_some()
+    assert kernel.MmioRegionLen.try_from(4095u64).is_none()
+    assert kernel.driver_mmio_ranges_disjoint(0x10002000u64, 4096u64, 0x10003000u64, 4096u64)
+    assert !kernel.driver_mmio_ranges_disjoint(0x10002000u64, 8192u64, 0x10003000u64, 4096u64)
+    assert kernel.driver_irq_step(kernel.IrqAckState.Armed, true, false) == kernel.IrqLineAction.MaskAndNotify
+    assert kernel.driver_irq_step(kernel.IrqAckState.PendingAck, true, false) == kernel.IrqLineAction.StormBlocked
+    assert kernel.driver_irq_step(kernel.IrqAckState.PendingAck, false, true) == kernel.IrqLineAction.AckAndUnmask
+    assert kernel.driver_irq_step(kernel.IrqAckState.Revoked, true, true) == kernel.IrqLineAction.Reject
+
+    // Mint least-privilege caps for tid=1 and bind tid=2's disjoint MMIO lease 4 @ 0x1000_4000
+    assert cs.mint_root(
+        1,
+        29,
+        kernel.CapKind.SharedRing,
+        0u64,
+        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+        0u64
+    ) == kernel.KernelErr.Ok
+    assert cs.mint_root(1, 30, kernel.CapKind.Mmio, 0u64, kernel.RIGHT_READ | kernel.RIGHT_WRITE |
+        kernel.RIGHT_GRANT, 0u64) == kernel.KernelErr.Ok
+    assert cs.mint_root(
+        1,
+        31,
+        kernel.CapKind.Irq,
+        0u64,
+        kernel.RIGHT_RECV | kernel.RIGHT_GRANT,
+        0u64
+    ) == kernel.KernelErr.Ok
+    assert cs.mint_root(1, 32, kernel.CapKind.Mmio, 1u64, kernel.RIGHT_READ, 0u64) == kernel.KernelErr.Ok
+    let irq_root_r = kernel.DriverCapRights.IrqRecv.bit() | kernel.DriverCapRights.IrqAck.bit() | kernel.DriverCapRights.Delegate.bit()
+    assert drv.irq_bind_root(
+        kernel.DriverLeaseId.from(0u64),
+        kernel.TaskId.from(1u64),
+        kernel.IrqNum.from(10u32),
+        irq_root_r
+    ) == kernel.KernelErr.Ok
+    assert drv.mmio_bind(
+        kernel.DriverLeaseId.from(4u64),
+        kernel.TaskId.from(2u64),
+        0x10004000u64,
+        4096u64,
+        kernel.DriverCapRights.MmioRead.bit() | kernel.DriverCapRights.MmioWrite.bit(),
+        kernel.arch_ram_base().as(UInt64),
+        kernel.arch_ram_end().as(UInt64),
+    ) == kernel.KernelErr.Ok
+
+    let tf = kernel.TrapFramePtr.from(tf_raw)
+    tf.store(kernel.TF_CAUSE, 8u64)
+    tf.store(kernel.TF_EPC, 0x80005000u64)
+
+    // 1. SYS_DRIVER_MMIO_MAP: reject kernel RAM & overlapping tid=2 MMIO, accept disjoint 0x1000_2000
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverMmioMap.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, kernel.arch_ram_base().as(UInt64))
+    tf.store(kernel.TF_A3, 4096u64)
+    tf.store(kernel.TF_A4, 3u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.PermDenied.tag().as(UInt64)
+
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, 0x10004000u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.MmioOverlap.tag().as(UInt64)
+
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, 0x10002000u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+
+    // 2. SYS_DRIVER_IRQ_DELEGATE: monotonic child delegation 0 -> 1
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverIrqDelegate.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 31u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, 1u64)
+    tf.store(kernel.TF_A3, 1u64)
+    tf.store(kernel.TF_A4, 63u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert drv.irq_rights(kernel.DriverLeaseId.from(1u64)) == irq_root_r
+
+    // 3. Zero-copy SharedRing userspace driver round-trip (Enqueue -> Dequeue -> MMIO Op -> IRQ Ack -> PostCq -> Complete)
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingDriverEnqueue.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, 0xD001u64)
+    tf.store(kernel.TF_A2, 0x1357u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert rings.len(kernel.RING_SQ_OFF) == 1u64
+    assert rings.len(kernel.RING_CQ_OFF) == 0u64
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingDriverDequeue.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, udata_raw.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    let sq_tag = unsafe { udata_raw.as(Ptr[UInt64]).read_volatile() }
+    let sq_arg = unsafe { wrapping { udata_raw + 8usize }.as(Ptr[UInt64]).read_volatile() }
+    assert sq_tag == 0xD001u64 && sq_arg == 0x1357u64
+
+    // RO MMIO cap slot 32 cannot write (`PermDenied`), RW slot 30 writes CTRL + DATA_IN + CMD=1
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverMmioOp.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 32u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_CTRL_OFF)
+    tf.store(kernel.TF_A3, 0x42u64)
+    tf.store(kernel.TF_A4, 0u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.PermDenied.tag().as(UInt64)
+
+    tf.store(kernel.TF_A0, 30u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_DATA_IN_OFF)
+    tf.store(kernel.TF_A3, sq_arg)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_CMD_OFF)
+    tf.store(kernel.TF_A3, 1u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert drv.irq_state(kernel.DriverLeaseId.from(0u64)) == kernel.IrqAckState.PendingAck
+
+    // Read device output + ack masked IRQ (double ack -> IrqNotPending!)
+    let out_ptr = wrapping { udata_raw + 32usize }
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_DATA_OUT_OFF)
+    tf.store(kernel.TF_A3, 0u64)
+    tf.store(kernel.TF_A4, out_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    let dev_res = unsafe { out_ptr.as(Ptr[UInt64]).read_volatile() }
+    assert dev_res == kernel.driver_ring_xform(0x1357u64, 0x42u64)
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverIrqAck.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 31u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, out_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert unsafe { out_ptr.as(Ptr[UInt64]).read_volatile() } == 1u64
+    assert drv.irq_state(kernel.DriverLeaseId.from(0u64)) == kernel.IrqAckState.Armed
+    tf.store(kernel.TF_A0, 31u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.IrqNotPending.tag().as(UInt64)
+
+    // Post completion to CQ + client reap via RingComplete
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingDriverPostCq.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, sq_tag)
+    tf.store(kernel.TF_A2, dev_res)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+
+    let cq_ptr = wrapping { udata_raw + 64usize }
+    tf.store(kernel.TF_OP, kernel.SyscallOp.RingComplete.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 29u64)
+    tf.store(kernel.TF_A1, cq_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert unsafe { cq_ptr.as(Ptr[UInt64]).read_volatile() } == 0xD001u64
+    assert unsafe { wrapping { cq_ptr + 8usize }.as(Ptr[UInt64]).read_volatile() } == dev_res
+
+    // 4. SYS_DRIVER_REVOKE immediately invalidates MMIO & transitively revokes child IRQ lease 1
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverRevoke.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, kernel.CapKind.Mmio.tag().as(UInt64))
+    tf.store(kernel.TF_A2, 0u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverMmioOp.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 30u64)
+    tf.store(kernel.TF_A1, 0u64)
+    tf.store(kernel.TF_A2, kernel.DRV_REG_DATA_OUT_OFF)
+    tf.store(kernel.TF_A3, 0u64)
+    tf.store(kernel.TF_A4, out_ptr.as(UInt64))
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.LeaseRevoked.tag().as(UInt64)
+
+    tf.store(kernel.TF_OP, kernel.SyscallOp.DriverRevoke.tag().as(UInt64))
+    tf.store(kernel.TF_A0, 31u64)
+    tf.store(kernel.TF_A1, kernel.CapKind.Irq.tag().as(UInt64))
+    tf.store(kernel.TF_A2, 0u64)
+    assert kernel.keel_trap_dispatch(tf_raw, info_raw) == kernel.TRAP_RET_RESUME
+    assert tf.load(kernel.TF_A0) == kernel.KernelErr.Ok.tag().as(UInt64)
+    assert drv.irq_state(kernel.DriverLeaseId.from(1u64)) == kernel.IrqAckState.Revoked
+
+    free_buf(pt_raw)
+    free_buf(udata_raw)
+    free_buf(tf_raw)
+    free_buf(kmem_raw)
+    free_buf(info_raw)
+}
+
+@test
+fn test_m6_smp_ticket_spinlock_wrap_and_fifo() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let smp = kernel.SmpArena.from_arena(arena)
+
+    // Canary words immediately before (`815`) and after (`968`) the M6 `.bss` slice `[816..968)`
+    let pre_canary = 0x5A5A111122223333u64
+    let post_canary = 0xA5A5444455556666u64
+    arena.store(815, pre_canary)
+    arena.store(968, post_canary)
+
+    smp.init()
+    assert kernel.CoreId.try_from(0u64).is_some()
+    assert kernel.CoreId.try_from(7u64).is_some()
+    assert kernel.CoreId.try_from(8u64).is_none()
+    assert kernel.SmpLockId.try_from(3u64).is_some()
+    assert kernel.SmpLockId.try_from(4u64).is_none()
+    assert kernel.TicketNum.try_from(0xFFFFFFFFu64).is_some()
+    assert kernel.TicketNum.try_from(0x100000000u64).is_none()
+    assert kernel.TlbGen.try_from(kernel.TLB_GEN_MAX).is_some()
+    assert kernel.CoreMask.try_from(255u64).is_some()
+    assert kernel.CoreMask.try_from(256u64).is_none()
+
+    // Exact 32-bit wraparound `0xFFFFFFFD -> 0xFFFFFFFE -> 0xFFFFFFFF -> 0 -> 1 -> 2` with 8 cores!
+    let lock0 = kernel.SmpLockId.from(0u64)
+    smp.lock_init_at(lock0, kernel.TicketNum.from(0xFFFFFFFDu64))
+    assert smp.lock_waiters(lock0) == 0u64
+
+    var i Int = 0
+    while i < 8
+        invariant i >= 0 && i <= 8
+        decreases 8 - i
+    {
+        var tk UInt64 = 0u64
+        let act = smp.lock_acquire_ticket(lock0, tk)
+        if i == 0 {
+            assert act == kernel.TicketAcquireAction.EnterNow
+        } else {
+            assert act == kernel.TicketAcquireAction.SpinWait
+        }
+        assert tk <= kernel.TICKET_MAX
+        arena.store(976 + i, tk)
+        i = i + 1
+    }
+    assert smp.lock_waiters(lock0) == 8u64
+    // 9th core MUST fail closed (`Reject`, bounded by `MAX_CORES = 8`)!
+    var overflow_tk UInt64 = 0u64
+    assert smp.lock_acquire_ticket(lock0, overflow_tk) == kernel.TicketAcquireAction.Reject
+
+    // Verify strict FIFO turn order across exact 32-bit rollover: ONLY holder `j` satisfies `lock_is_turn`!
+    var j Int = 0
+    while j < 8
+        invariant j >= 0 && j <= 8
+        decreases 8 - j
+    {
+        var k Int = 0
+        while k < 8
+            invariant k >= 0 && k <= 8
+            decreases 8 - k
+        {
+            let tk_k = arena.load(976 + k)
+            assert tk_k <= kernel.TICKET_MAX
+            let is_mine = smp.lock_is_turn(lock0, kernel.TicketNum.from(tk_k))
+            assert is_mine == (k == j)
+            k = k + 1
+        }
+        assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+        j = j + 1
+    }
+    assert smp.lock_waiters(lock0) == 0u64
+    assert smp.lock_serving(lock0) == 5u64
+    assert smp.lock_release(lock0) == kernel.KernelErr.InvalidSlot
+    assert arena.load(815) == pre_canary
+    assert arena.load(968) == post_canary
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m6_smp_tlb_shootdown_ipi_and_linear_token() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let smp = kernel.SmpArena.from_arena(arena)
+    smp.init()
+
+    let c0 = kernel.CoreId.from(0u64)
+    let c1 = kernel.CoreId.from(1u64)
+    let c2 = kernel.CoreId.from(2u64)
+    let c4 = kernel.CoreId.from(4u64)
+
+    // 1. Multi-core shootdown: Cores 0, 1, 2 map frame 12 -> Core 0 initiates shootdown
+    assert smp.tlb_map_core(c0, 12u64) == kernel.KernelErr.Ok
+    assert smp.tlb_map_core(c1, 12u64) == kernel.KernelErr.Ok
+    assert smp.tlb_map_core(c2, 12u64) == kernel.KernelErr.Ok
+    assert smp.tlb_stale_mask_for_frame(12u64) == 7u64
+
+    var gen1 UInt64 = 0u64
+    var tok = smp.tlb_begin_shootdown(
+        c0,
+        kernel.CoreMask.from(7u64),
+        kernel.Asid.from(2u64),
+        0x10000u64,
+        12u64,
+        gen1,
+    )
+    assert gen1 == 1u64
+    assert smp.tlb_phase() == kernel.ShootdownPhase.PendingIpi
+    assert smp.tlb_target_mask() == 6u64
+    assert smp.tlb_ack_mask() == 0u64
+    // Core 0 flushed locally; Cores 1 & 2 still hold stale TLB entries!
+    assert smp.tlb_stale_mask_for_frame(12u64) == 6u64
+    assert !kernel.tlb_frame_reclaim_allowed(smp.tlb_phase(), 6u64, 0u64, 6u64)
+
+    // Concurrent second shootdown while active MUST fail closed (`gen2 == 0`)!
+    var gen_bad UInt64 = 0u64
+    let bad_tok = smp.tlb_begin_shootdown(
+        c0,
+        kernel.CoreMask.from(7u64),
+        kernel.Asid.from(2u64),
+        0x20000u64,
+        13u64,
+        gen_bad,
+    )
+    assert gen_bad == 0u64
+    bad_tok.release_inactive()
+
+    // Non-target Core 4 rejected; Core 1 acks (`FlushAndAck`); duplicate Core 1 -> `AlreadyAcked`; Core 2 -> `CompleteShootdown`
+    assert smp.tlb_ack_core(c4, tok) == kernel.IpiAckAction.Reject
+    assert smp.tlb_ack_core(c1, tok) == kernel.IpiAckAction.FlushAndAck
+    assert smp.tlb_stale_mask_for_frame(12u64) == 4u64
+    assert !kernel.tlb_frame_reclaim_allowed(smp.tlb_phase(), 6u64, 2u64, 4u64)
+    assert smp.tlb_ack_core(c1, tok) == kernel.IpiAckAction.AlreadyAcked
+    let fin = smp.tlb_ack_core(c2, tok)
+    assert fin == kernel.IpiAckAction.CompleteShootdown
+    assert smp.tlb_phase() == kernel.ShootdownPhase.FlushedReady
+    assert smp.tlb_stale_mask_for_frame(12u64) == 0u64
+    assert kernel.tlb_shootdown_complete(smp.tlb_phase(), 6u64, 6u64)
+    assert kernel.tlb_frame_reclaim_allowed(smp.tlb_phase(), 6u64, 6u64, 0u64)
+    if fin == kernel.IpiAckAction.CompleteShootdown {
+        assert smp.tlb_reclaim_frame(tok) == kernel.KernelErr.Ok
+    } else {
+        smp.tlb_abort_no_reclaim(tok)
+    }
+    assert smp.tlb_phase() == kernel.ShootdownPhase.Idle
+
+    // 2. Single-core fast path (`online_mask == 1u64`, only Core 0 online): immediately `FlushedReady`
+    assert smp.tlb_map_core(c0, 20u64) == kernel.KernelErr.Ok
+    var gen2 UInt64 = 0u64
+    let tok2 = smp.tlb_begin_shootdown(
+        c0,
+        kernel.CoreMask.from(1u64),
+        kernel.Asid.from(3u64),
+        0x30000u64,
+        20u64,
+        gen2,
+    )
+    assert gen2 == 2u64
+    assert smp.tlb_phase() == kernel.ShootdownPhase.FlushedReady
+    assert smp.tlb_stale_mask_for_frame(20u64) == 0u64
+    if gen2 > 0u64 {
+        // Single-core fast path has `target_mask == 0`, so `pending_mask == 0` immediately!
+        smp.tlb_abort_no_reclaim(tok2)
+    } else {
+        tok2.release_inactive()
+    }
+
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_m6_cdt_hierarchical_derivation_and_transitive_revoke() {
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let cdt = kernel.CdtTable.from_arena(arena)
+    let pre_canary = 0x123456789ABCDEF0u64
+    let post_canary = 0x0FEDCBA987654321u64
+    arena.store(839, pre_canary)
+    arena.store(968, post_canary)
+
+    cdt.init()
+    assert kernel.CdtNodeId.try_from(0u64).is_some()
+    assert kernel.CdtNodeId.try_from(31u64).is_some()
+    assert kernel.CdtNodeId.try_from(32u64).is_none()
+    assert kernel.CdtDepth.try_from(7u64).is_some()
+    assert kernel.CdtDepth.try_from(8u64).is_none()
+
+    let t1 = kernel.TaskId.from(1u64)
+    let t2 = kernel.TaskId.from(2u64)
+    let root_r = kernel.RIGHT_READ | kernel.RIGHT_WRITE | kernel.RIGHT_GRANT
+    assert cdt.mint_root(kernel.CdtNodeId.from(0u64), t1, 0xCAFEu64, root_r) == kernel.KernelErr.Ok
+
+    // Build maximum-depth chain: depth 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (8 nodes!)
+    var d UInt64 = 0u64
+    while d < 7u64
+        invariant d <= 7u64
+        decreases 7 - d.as(Int)
+    {
+        let p = kernel.CdtNodeId.from(d)
+        let c = kernel.CdtNodeId.from(d + 1u64)
+        assert cdt.derive_child(p, c, 1, t1, root_r | kernel.RIGHT_EXEC) == kernel.KernelErr.Ok
+        assert cdt.depth(c) == d + 1u64
+        assert cdt.rights(c) == root_r
+        assert cdt.parent(c) == kernel.OptCdtNodeId.some(p)
+        d = d + 1u64
+    }
+    // Depth 8 derivation MUST fail closed (`PermDenied` since `parent_depth == 7 == CDT_MAX_DEPTH`)!
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(7u64),
+        kernel.CdtNodeId.from(8u64),
+        1,
+        t1,
+        kernel.RIGHT_READ,
+    ) == kernel.KernelErr.PermDenied
+
+    // Cross-owner derivation MUST fail closed!
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(0u64),
+        kernel.CdtNodeId.from(9u64),
+        2,
+        t2,
+        kernel.RIGHT_READ,
+    ) == kernel.KernelErr.PermDenied
+
+    // Mint an independent sibling subtree off root (`0 -> 10 -> 11`)
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(0u64),
+        kernel.CdtNodeId.from(10u64),
+        1,
+        t1,
+        kernel.RIGHT_READ | kernel.RIGHT_GRANT,
+    ) == kernel.KernelErr.Ok
+    assert cdt.derive_child(
+        kernel.CdtNodeId.from(10u64),
+        kernel.CdtNodeId.from(11u64),
+        1,
+        t2,
+        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
+    ) == kernel.KernelErr.Ok
+    // Attenuated: node 10 lacked RIGHT_WRITE, so node 11 gets ONLY RIGHT_READ!
+    assert cdt.rights(kernel.CdtNodeId.from(11u64)) == kernel.RIGHT_READ
+
+    // Revoking node 1 MUST transitively revoke all 7 nodes `1..=7`, while keeping root `0` & sibling branch `10, 11` Active!
+    assert cdt.revoke_subtree(kernel.CdtNodeId.from(1u64), 1, true) == 7
+    var k UInt64 = 1u64
+    while k <= 7u64
+        invariant k >= 1u64 && k <= 8u64
+        decreases 8 - k.as(Int)
+    {
+        assert cdt.state(kernel.CdtNodeId.from(k)) == kernel.CdtNodeState.Revoked
+        k = k + 1u64
+    }
+    assert cdt.state(kernel.CdtNodeId.from(0u64)) == kernel.CdtNodeState.Active
+    assert cdt.state(kernel.CdtNodeId.from(10u64)) == kernel.CdtNodeState.Active
+    assert cdt.state(kernel.CdtNodeId.from(11u64)) == kernel.CdtNodeState.Active
+
+    // Revoking root `0` MUST transitively revoke `0, 10, 11` (3 nodes), leaving ZERO active nodes!
+    assert cdt.revoke_subtree(kernel.CdtNodeId.from(0u64), 1, true) == 3
+    assert cdt.state(kernel.CdtNodeId.from(0u64)) == kernel.CdtNodeState.Revoked
+    assert cdt.state(kernel.CdtNodeId.from(10u64)) == kernel.CdtNodeState.Revoked
+    assert cdt.state(kernel.CdtNodeId.from(11u64)) == kernel.CdtNodeState.Revoked
+    assert arena.load(839) == pre_canary
+    assert arena.load(968) == post_canary
 
     free_buf(kmem_raw)
 }

@@ -390,7 +390,20 @@ fn build_arch_bare(
     Ok(0)
 }
 
-fn build_arch_mcu32(arch Text, opt Text, obj_only Bool) Result[Int, Text] {
+fn build_arch_mcu32(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+    if backend == "kova" {
+        if arch == "riscv32" {
+            return Err(
+                "FAIL-CLOSED: `--profile mcu32 --arch riscv32 --backend kova` blocked by verified upstream Stage-0/Kova 32-bit freestanding gaps (zero fake fallback): (1) frozen Stage-0 `taut 0.6.1 --backend kova --target riscv32` evaluates `@target` as 64-bit host, omits `@ffi.export`/`.text.boot`, skips `--no-runtime` pruning (leaking RamFS + 8 hosted undefs + stdlib `f64` ops -> `emit_rv32: double-precision FP op 79 unsupported on RV32IMAF`); (2) `kova 1.3.4` ELF32 `riscv32` omits `.rodata` data sections/relocations for `@embed`/c-strings; (3) `kova as` rejects `riscv32`/`riscv32-elf`. See `docs/OS_TIERS.md` §3.1."
+            )
+        }
+        return Err(
+            "FAIL-CLOSED: `--profile mcu32 --arch armv7em --backend kova` blocked by verified upstream Stage-0/Kova 32-bit freestanding gaps (zero fake fallback): (1) frozen Stage-0 `taut 0.6.1 --backend kova` rejects `--target cortex-m4`/`arm32` outright; (2) `kova 1.3.4` ELF32 `arm32` omits `.rodata`/`.text.boot` sections & relocations for `@embed`/c-strings; (3) `kova as` rejects `arm32`/`thumbv7m`. See `docs/OS_TIERS.md` §3.1."
+        )
+    }
+    if backend != "llvm" {
+        return Err(f"FAIL-CLOSED: unsupported backend `{backend}` for keel-mcu32 (expected llvm|kova)")
+    }
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
     discard fs.mkdir_all(build_dir)

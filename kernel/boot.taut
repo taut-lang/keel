@@ -211,7 +211,7 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     if s1.tag() != KernelErr.Ok.tag() || s2.tag() != KernelErr.Ok.tag() {
         return 41u64
     }
-    if ipc.pick_next(0) != 2 {
+    if ipc.pick_next(0) != OptTaskId.some(TaskId.from(2u64)) {
         return 42u64
     }
     let mc1 = cs.mint_root(1, 10, CapKind.Endpoint, 0u64, RIGHT_SEND, 0x42u64)
@@ -221,10 +221,10 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
         return 43u64
     }
     let r_wait = ipc.recv_with_cap(11, 2, true)
-    if r_wait.tag() != KernelErr.WouldBlock.tag() || ipc.task_get_state(2) != TaskState.BlockedRecv.tag() {
+    if r_wait != KernelErr.WouldBlock || ipc.task_get_state(2) != TaskState.BlockedRecv {
         return 44u64
     }
-    if ipc.pick_next(2) != 1 {
+    if ipc.pick_next(2) != OptTaskId.some(TaskId.from(1u64)) {
         return 45u64
     }
     let m0 = 0x1111222233334444u64
@@ -232,7 +232,7 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     let m2 = 0x9999AAAABBBBCCCCu64
     let m3 = 0xDDDDEEEEFFFF0001u64
     let s_ok = ipc.send_with_cap(10, 1, m0, m1, m2, m3, true)
-    if s_ok.tag() != KernelErr.Ok.tag() || ipc.task_get_state(2) != TaskState.Ready.tag() {
+    if s_ok != KernelErr.Ok || ipc.task_get_state(2) != TaskState.Ready {
         return 46u64
     }
     if ipc.task_get_badge(2) != 0x42u64
@@ -245,22 +245,24 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     }
     let csum = ipc_msg_checksum(m0, m1, m2, m3)
     let bad_rep = ipc.reply(2, 12, 1, 0x99u64, csum, 0u64, 0u64, 0u64)
-    if bad_rep.tag() != KernelErr.InvalidTask.tag() {
+    if bad_rep != KernelErr.InvalidTask {
         return 48u64
     }
     let s_park = ipc.send_with_cap(10, 1, csum, 0u64, 0u64, 0u64, true)
-    if s_park.tag() != KernelErr.WouldBlock.tag() || ipc.task_get_state(1) != TaskState.BlockedSend.tag() {
+    if s_park != KernelErr.WouldBlock || ipc.task_get_state(1) != TaskState.BlockedSend {
         return 48u64
     }
     let rep = ipc.reply(2, 12, 1, 0x99u64, csum, 0u64, 0u64, 0u64)
-    if rep.tag() != KernelErr.Ok.tag()
+    if rep != KernelErr.Ok
         || ipc.task_get_msg(1, 0) != csum
-        || ipc.task_get_state(1) != TaskState.Ready.tag()
+        || ipc.task_get_state(1) != TaskState.Ready
     {
         return 48u64
     }
     discard ipc.task_set_prio(2, 5)
-    if ipc.pick_next(1) != 2 || ipc.pick_next(2) != 1 {
+    if ipc.pick_next(1) != OptTaskId.some(TaskId.from(2u64))
+        || ipc.pick_next(2) != OptTaskId.some(TaskId.from(1u64))
+    {
         return 49u64
     }
     0u64
@@ -374,6 +376,225 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
     0u64
 }
 
+@mem.no_heap
+fn run_test_driver_cap(arena KernelArena) UInt64 {
+    let drv = DriverCapTable.from_arena(arena)
+    drv.init()
+    let ram_lo = arch_ram_base().as(UInt64)
+    let ram_hi = arch_ram_end().as(UInt64)
+    let t1 = TaskId.from(1u64)
+    let t2 = TaskId.from(2u64)
+    let l0 = DriverLeaseId.from(0u64)
+    let l1 = DriverLeaseId.from(1u64)
+    let l2 = DriverLeaseId.from(2u64)
+    let rw_rights = DriverCapRights.MmioRead.bit() | DriverCapRights.MmioWrite.bit() | DriverCapRights.Delegate.bit()
+
+    // 1. Reject kernel RAM MMIO mapping (`PermDenied`)
+    if drv.mmio_bind(l0, t1, ram_lo, 4096u64, rw_rights, ram_lo, ram_hi) != KernelErr.PermDenied {
+        return 74u64
+    }
+    // 2. Bind two disjoint page-aligned MMIO regions & reject overlapping region (`MmioOverlap`)
+    if drv.mmio_bind(l0, t1, 0x10002000u64, 4096u64, rw_rights, ram_lo, ram_hi) != KernelErr.Ok {
+        return 75u64
+    }
+    if drv.mmio_bind(l1, t2, 0x10003000u64, 4096u64, rw_rights, ram_lo, ram_hi) != KernelErr.Ok {
+        return 75u64
+    }
+    if drv.mmio_bind(l2, t2, 0x10002000u64, 8192u64, rw_rights, ram_lo, ram_hi) != KernelErr.MmioOverlap {
+        return 76u64
+    }
+    // 3. Capability-gated virtual MMIO register write/read + cross-owner denial
+    var out_v UInt64 = 0u64
+    if drv.mmio_reg_op(l0, 2, DRV_REG_DATA_IN_OFF, true, 0x1234u64, out_v) != KernelErr.PermDenied {
+        return 77u64
+    }
+    if drv.mmio_reg_op(l0, 1, DRV_REG_CTRL_OFF, true, 0x42u64, out_v) != KernelErr.Ok
+        || drv.mmio_reg_op(l0, 1, DRV_REG_DATA_IN_OFF, true, 0x1357u64, out_v) != KernelErr.Ok
+        || drv.mmio_reg_op(l0, 1, DRV_REG_CMD_OFF, true, 1u64, out_v) != KernelErr.Ok
+        || out_v != driver_ring_xform(0x1357u64, 0x42u64)
+    {
+        return 77u64
+    }
+    // 4. Monotonic IRQ delegation + `@linear IrqAckObligation` storm-blocking & one-shot ack
+    let irq_rights = DriverCapRights.IrqRecv.bit() | DriverCapRights.IrqAck.bit() | DriverCapRights.Delegate.bit()
+    if drv.irq_bind_root(l0, t1, IrqNum.from(10u32), irq_rights) != KernelErr.Ok {
+        return 78u64
+    }
+    if drv.irq_delegate(l0, l1, 1, t2, DriverCapRights.IrqRecv.bit() | DriverCapRights.IrqAck.bit() |
+        DriverCapRights.MmioWrite.bit()) != KernelErr.Ok {
+        return 78u64
+    }
+    if (drv.irq_rights(l1) & DriverCapRights.MmioWrite.bit()) != 0u64 {
+        return 78u64
+    }
+    var seq1 UInt64 = 0u64
+    let ob1 = drv.irq_raise(l0, seq1)
+    if seq1 == 0u64 {
+        ob1.release_unfired()
+        return 79u64
+    }
+    if seq1 != 1u64 {
+        discard drv.irq_ack_with_obligation(l0, 1, ob1)
+        return 79u64
+    }
+    // Storm-freedom: 2nd raise while `PendingAck` MUST be blocked (`seq2 == 0`)!
+    var seq2 UInt64 = 0u64
+    let ob2 = drv.irq_raise(l0, seq2)
+    if seq2 != 0u64 {
+        discard drv.irq_ack_with_obligation(l0, 1, ob1)
+        discard drv.irq_ack_with_obligation(l0, 1, ob2)
+        return 79u64
+    }
+    ob2.release_unfired()
+    if drv.irq_ack_with_obligation(l0, 1, ob1) != KernelErr.Ok
+        || drv.irq_state(l0) != IrqAckState.Armed
+    {
+        return 79u64
+    }
+    // 5. Revocation invalidates MMIO + transitively revokes child IRQ lease
+    if drv.mmio_revoke(l0, 1) != KernelErr.Ok
+        || drv.mmio_reg_op(l0, 1, DRV_REG_DATA_OUT_OFF, false, 0u64, out_v) != KernelErr.LeaseRevoked
+        || drv.irq_revoke(l0, 1) != 2
+        || drv.irq_state(l1) != IrqAckState.Revoked
+    {
+        return 79u64
+    }
+    0u64
+}
+
+@mem.no_heap
+fn run_test_smp_cdt(arena KernelArena) UInt64 {
+    let smp = SmpArena.from_arena(arena)
+    smp.init()
+    let lock0 = SmpLockId.from(0u64)
+
+    // 1. FIFO Ticket Spinlock across exact 32-bit rollover (0xFFFFFFFE -> 0xFFFFFFFF -> 0 -> 1)
+    smp.lock_init_at(lock0, TicketNum.from(0xFFFFFFFEu64))
+    var t0 UInt64 = 0u64
+    var t1 UInt64 = 0u64
+    var t2 UInt64 = 0u64
+    if smp.lock_acquire_ticket(lock0, t0) != TicketAcquireAction.EnterNow || t0 != 0xFFFFFFFEu64 {
+        return 81u64
+    }
+    if smp.lock_acquire_ticket(lock0, t1) != TicketAcquireAction.SpinWait || t1 != 0xFFFFFFFFu64 {
+        return 82u64
+    }
+    if smp.lock_acquire_ticket(lock0, t2) != TicketAcquireAction.SpinWait || t2 != 0u64 {
+        return 83u64
+    }
+    if smp.lock_waiters(lock0) != 3u64
+        || !smp.lock_is_turn(lock0, TicketNum.from(t0))
+        || smp.lock_is_turn(lock0, TicketNum.from(t1))
+        || smp.lock_is_turn(lock0, TicketNum.from(t2))
+    {
+        return 84u64
+    }
+    if smp.lock_release(lock0) != KernelErr.Ok
+        || !smp.lock_is_turn(lock0, TicketNum.from(t1))
+        || smp.lock_is_turn(lock0, TicketNum.from(t2))
+        || smp.lock_release(lock0) != KernelErr.Ok
+        || !smp.lock_is_turn(lock0, TicketNum.from(t2))
+        || smp.lock_release(lock0) != KernelErr.Ok
+        || smp.lock_waiters(lock0) != 0u64
+        || smp.lock_serving(lock0) != 1u64
+        || smp.lock_release(lock0) != KernelErr.InvalidSlot
+    {
+        return 85u64
+    }
+
+    // 2. Cross-Core TLB Shootdown IPI + `@linear TlbShootdownToken` zero-stale frame reclaim
+    let c0 = CoreId.from(0u64)
+    let c1 = CoreId.from(1u64)
+    let c2 = CoreId.from(2u64)
+    let c3 = CoreId.from(3u64)
+    if smp.tlb_map_core(c0, 5u64) != KernelErr.Ok
+        || smp.tlb_map_core(c1, 5u64) != KernelErr.Ok
+        || smp.tlb_map_core(c2, 5u64) != KernelErr.Ok
+    {
+        return 86u64
+    }
+    var gen1 UInt64 = 0u64
+    var tok = smp.tlb_begin_shootdown(c0, CoreMask.from(7u64), Asid.from(1u64), 0x4000u64, 5u64, gen1)
+    if gen1 == 0u64 {
+        tok.release_inactive()
+        return 87u64
+    }
+    if smp.tlb_phase() != ShootdownPhase.PendingIpi
+        || smp.tlb_target_mask() != 6u64
+        || smp.tlb_stale_mask_for_frame(5u64) != 6u64
+    {
+        smp.tlb_abort_no_reclaim(tok)
+        return 87u64
+    }
+    let a1 = smp.tlb_ack_core(c1, tok)
+    let a1_dup = smp.tlb_ack_core(c1, tok)
+    let a3_bad = smp.tlb_ack_core(c3, tok)
+    let a2 = smp.tlb_ack_core(c2, tok)
+    if a1 != IpiAckAction.FlushAndAck
+        || a1_dup != IpiAckAction.AlreadyAcked
+        || a3_bad != IpiAckAction.Reject
+        || a2 != IpiAckAction.CompleteShootdown
+    {
+        smp.tlb_abort_no_reclaim(tok)
+        return 88u64
+    }
+    if smp.tlb_reclaim_frame(tok) != KernelErr.Ok
+        || smp.tlb_phase() != ShootdownPhase.Idle
+        || smp.tlb_stale_mask_for_frame(5u64) != 0u64
+    {
+        return 88u64
+    }
+
+    // 3. Hierarchical CDT derivation, depth acyclicity, attenuation & transitive subtree revocation
+    let cdt = CdtTable.from_arena(arena)
+    cdt.init()
+    let n0 = CdtNodeId.from(0u64)
+    let n1 = CdtNodeId.from(1u64)
+    let n2 = CdtNodeId.from(2u64)
+    let n3 = CdtNodeId.from(3u64)
+    let n4 = CdtNodeId.from(4u64)
+    let n5 = CdtNodeId.from(5u64)
+    let n6 = CdtNodeId.from(6u64)
+    let owner1 = TaskId.from(1u64)
+    let root_r = RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT
+    if cdt.mint_root(n0, owner1, 0xA001u64, root_r) != KernelErr.Ok
+        || cdt.derive_child(n0, n1, 2, owner1, RIGHT_READ) != KernelErr.PermDenied
+        || cdt.derive_child(n0, n1, 1, owner1, RIGHT_READ | RIGHT_GRANT | RIGHT_EXEC) != KernelErr.Ok
+        || cdt.rights(n1) != (RIGHT_READ | RIGHT_GRANT)
+        || cdt.depth(n1) != 1u64
+        || cdt.derive_child(n1, n2, 1, owner1, RIGHT_READ | RIGHT_WRITE) != KernelErr.Ok
+        || cdt.rights(n2) != RIGHT_READ
+        || cdt.depth(n2) != 2u64
+        || cdt.derive_child(n0, n3, 1, owner1, RIGHT_READ) != KernelErr.Ok
+    {
+        return 89u64
+    }
+    // Selective child subtree revoke: revokes n1 + n2, keeps root n0 & sibling n3 Active
+    if cdt.revoke_subtree(n1, 1, true) != 2
+        || cdt.state(n0) != CdtNodeState.Active
+        || cdt.state(n1) != CdtNodeState.Revoked
+        || cdt.state(n2) != CdtNodeState.Revoked
+        || cdt.state(n3) != CdtNodeState.Active
+    {
+        return 89u64
+    }
+    // 3-deep chain + complete transitive root revocation
+    if cdt.derive_child(n0, n4, 1, owner1, RIGHT_READ | RIGHT_GRANT) != KernelErr.Ok
+        || cdt.derive_child(n4, n5, 1, owner1, RIGHT_READ | RIGHT_GRANT) != KernelErr.Ok
+        || cdt.derive_child(n5, n6, 1, owner1, RIGHT_READ) != KernelErr.Ok
+        || cdt.depth(n6) != 3u64
+        || cdt.revoke_subtree(n0, 1, true) != 5
+        || cdt.state(n0) != CdtNodeState.Revoked
+        || cdt.state(n3) != CdtNodeState.Revoked
+        || cdt.state(n4) != CdtNodeState.Revoked
+        || cdt.state(n5) != CdtNodeState.Revoked
+        || cdt.state(n6) != CdtNodeState.Revoked
+    {
+        return 89u64
+    }
+    0u64
+}
+
 // KEEL-01 (DEF-132): Classify post-`arch_enter_user` kernel return action.
 @mem.no_heap
 @verify.checkfree
@@ -398,7 +619,7 @@ pub pure fn classify_user_exit_action(ret UInt64) UInt64
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_exit_probe_action_never_powers_off")
-pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
+pub pure fn classify_exit_probe_action(ret UInt64, task_state TaskState) UInt64
     ensures result == 0u64 || result == KEEL_RET_PARK
     ensures ((ret & TRAP_RET_FAULT_TAG) == 0u64) || result == KEEL_RET_PARK
 {
@@ -408,7 +629,7 @@ pub pure fn classify_exit_probe_action(ret UInt64, task_state UInt8) UInt64
     } else if (ret & TRAP_RET_EXIT_TAG) != 0u64
         && (ret & TRAP_RET_FAULT_TAG) == 0u64
         && (ret & 0xFFFFu64) == 42u64
-        && task_state == 5u8
+        && task_state == TaskState.Dead
     {
         0u64
     } else {
@@ -471,6 +692,8 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
     ipc.init()
     sched.init_all()
     rings.init_sq_cq()
+    let drv = DriverCapTable.from_arena(arena)
+    drv.init()
     arena.store(STAT_SYSCALL_COUNT, 0u64)
     arena.store(STAT_CAP_DENY_COUNT, 0u64)
     arena.store(STAT_BAD_PTR_COUNT, 0u64)
@@ -507,7 +730,25 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
     let c27 = cs.mint_root(1, 27, CapKind.Introspect, 0u64, RIGHT_READ, 0u64)
     let c28 = cs.mint_root(1, 28, CapKind.SchedContext, 1u64, RIGHT_READ | RIGHT_GRANT, 0u64)
     let c29 = cs.mint_root(1, 29, CapKind.SharedRing, 0u64, RIGHT_READ | RIGHT_WRITE, 0u64)
+    let c30 = cs.mint_root(1, 30, CapKind.Mmio, 0u64, RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT, 0u64)
+    let c31 = cs.mint_root(1, 31, CapKind.Irq, 0u64, RIGHT_RECV | RIGHT_GRANT, 0u64)
+    let c32 = cs.mint_root(1, 32, CapKind.Mmio, 1u64, RIGHT_READ, 0u64)
     let c40 = cs.mint_root(2, 40, CapKind.Endpoint, 2u64, RIGHT_SEND | RIGHT_RECV, 0x2222u64)
+    let d_irq0 = drv.irq_bind_root(
+        DriverLeaseId.from(0u64),
+        TaskId.from(1u64),
+        IrqNum.from(10u32),
+        DriverCapRights.IrqRecv.bit() | DriverCapRights.IrqAck.bit() | DriverCapRights.Delegate.bit(),
+    )
+    let d_mmio_t2 = drv.mmio_bind(
+        DriverLeaseId.from(4u64),
+        TaskId.from(2u64),
+        0x10004000u64,
+        4096u64,
+        DriverCapRights.MmioRead.bit() | DriverCapRights.MmioWrite.bit(),
+        arch_ram_base().as(UInt64),
+        arch_ram_end().as(UInt64),
+    )
     if c20.tag() != KernelErr.Ok.tag()
         || c21.tag() != KernelErr.Ok.tag()
         || c22.tag() != KernelErr.Ok.tag()
@@ -518,7 +759,12 @@ fn run_m2_userspace_shell(arena KernelArena, info BootInfoPtr) UInt64
         || c27.tag() != KernelErr.Ok.tag()
         || c28.tag() != KernelErr.Ok.tag()
         || c29.tag() != KernelErr.Ok.tag()
+        || c30.tag() != KernelErr.Ok.tag()
+        || c31.tag() != KernelErr.Ok.tag()
+        || c32.tag() != KernelErr.Ok.tag()
         || c40.tag() != KernelErr.Ok.tag()
+        || d_irq0 != KernelErr.Ok
+        || d_mmio_t2 != KernelErr.Ok
     {
         return 72u64
     }
@@ -714,6 +960,26 @@ pub fn keel_main_body(
     console_puts(con, c"[KEEL] PASS shared_ring (zero-copy SharedRing wrap-safe SPSC/MPSC + SQ->CQ)")
     console_put_nl(con)
 
+    let r_drv = run_test_driver_cap(arena)
+    if r_drv != 0u64 {
+        console_puts(con, c"[KEEL] FAIL driver_cap code=")
+        console_put_hex(con, r_drv)
+        console_put_nl(con)
+        return r_drv
+    }
+    console_puts(con, c"[KEEL] PASS driver_cap (disjoint MMIO + monotonic IRQ delegate + linear ack + revoke)")
+    console_put_nl(con)
+
+    let r_smp = run_test_smp_cdt(arena)
+    if r_smp != 0u64 {
+        console_puts(con, c"[KEEL] FAIL smp_cdt code=")
+        console_put_hex(con, r_smp)
+        console_put_nl(con)
+        return r_smp
+    }
+    console_puts(con, c"[KEEL] PASS smp_cdt (FIFO ticket wrap + TLB shootdown IPI + linear token + CDT transitive revoke)")
+    console_put_nl(con)
+
     // M1 Test: Build 3-level 4 KiB W^X + U/K-isolated page tables & enable hardware MMU!
     let mmu_ctrl = arch_build_and_enable_mmu(info)
     if mmu_ctrl == 0u64 {
@@ -748,7 +1014,7 @@ pub fn keel_main_body(
     console_put_hex(con, arena.load(STAT_BAD_PATH_COUNT))
     console_put_nl(con)
 
-    console_puts(con, c"[KEEL] ALL_PASS tests=11/11 arch_id=")
+    console_puts(con, c"[KEEL] ALL_PASS tests=13/13 arch_id=")
     console_put_hex(con, arch_id_code())
     console_put_nl(con)
     0u64

@@ -333,18 +333,16 @@ impl StateMachine for FrameModelState {
 // ============================================================================
 
 pub record IpcModelState {
-    // Real `TaskState` tags: 0=Free, 1=Ready, 3=BlockedSend, 4=BlockedRecv, 5=Dead
-    t0_state        UInt8
-    t0_pend_ep      UInt64
-    t1_state        UInt8
-    t1_pend_ep      UInt64
-    // Endpoint 0: 0=EP_IDLE, 1=EP_RECV_WAIT, 2=EP_SEND_WAIT, 3=EP_BUFFERED
-    ep0_state       UInt64
-    ep0_waiter      UInt64
-    ep0_sender      UInt64
+    t0_state        kernel.TaskState
+    t0_pend_ep      kernel.OptEndpointId
+    t1_state        kernel.TaskState
+    t1_pend_ep      kernel.OptEndpointId
+    ep0_state       kernel.EndpointState
+    ep0_waiter      kernel.OptTaskId
+    ep0_sender      kernel.OptTaskId
     // Secondary Endpoint 1 (idle) used to verify P1-02 (no multi-EP blocking) & wrong-EP reply rejection
-    ep1_state       UInt64
-    ep1_sender      UInt64
+    ep1_state       kernel.EndpointState
+    ep1_sender      kernel.OptTaskId
     saw_rendezvous  Bool
     saw_reply       Bool
     saw_buffered    Bool
@@ -369,15 +367,15 @@ pub enum IpcEvent {
 
 pub pure fn init_ipc_model() IpcModelState {
     IpcModelState {
-        t0_state = 1u8,
-        t0_pend_ep = kernel.NO_EP,
-        t1_state = 1u8,
-        t1_pend_ep = kernel.NO_EP,
-        ep0_state = kernel.EP_IDLE,
-        ep0_waiter = kernel.NO_TID,
-        ep0_sender = kernel.NO_TID,
-        ep1_state = kernel.EP_IDLE,
-        ep1_sender = kernel.NO_TID,
+        t0_state = kernel.TaskState.Ready,
+        t0_pend_ep = kernel.OptEndpointId.none(),
+        t1_state = kernel.TaskState.Ready,
+        t1_pend_ep = kernel.OptEndpointId.none(),
+        ep0_state = kernel.EndpointState.Idle,
+        ep0_waiter = kernel.OptTaskId.none(),
+        ep0_sender = kernel.OptTaskId.none(),
+        ep1_state = kernel.EndpointState.Idle,
+        ep1_sender = kernel.OptTaskId.none(),
         saw_rendezvous = false,
         saw_reply = false,
         saw_buffered = false,
@@ -390,15 +388,15 @@ pub pure fn init_ipc_model() IpcModelState {
 
 pub pure fn init_ipc_lifecycle_model() IpcModelState {
     IpcModelState {
-        t0_state = 0u8,
-        t0_pend_ep = kernel.NO_EP,
-        t1_state = 1u8,
-        t1_pend_ep = kernel.NO_EP,
-        ep0_state = kernel.EP_IDLE,
-        ep0_waiter = kernel.NO_TID,
-        ep0_sender = kernel.NO_TID,
-        ep1_state = kernel.EP_IDLE,
-        ep1_sender = kernel.NO_TID,
+        t0_state = kernel.TaskState.Free,
+        t0_pend_ep = kernel.OptEndpointId.none(),
+        t1_state = kernel.TaskState.Ready,
+        t1_pend_ep = kernel.OptEndpointId.none(),
+        ep0_state = kernel.EndpointState.Idle,
+        ep0_waiter = kernel.OptTaskId.none(),
+        ep0_sender = kernel.OptTaskId.none(),
+        ep1_state = kernel.EndpointState.Idle,
+        ep1_sender = kernel.OptTaskId.none(),
         saw_rendezvous = false,
         saw_reply = false,
         saw_buffered = false,
@@ -460,31 +458,35 @@ pub pure fn ipc_lifecycle_fault_events(s IpcModelState) List[IpcEvent] {
 }
 
 pub pure fn inv_ipc_no_mutual_block(s IpcModelState) Bool {
-    !(s.t0_state == 3u8 && s.t1_state == 4u8)
+    !(s.t0_state == kernel.TaskState.BlockedSend && s.t1_state == kernel.TaskState.BlockedRecv)
 }
 
 pub pure fn inv_ipc_ep_sync(s IpcModelState) Bool {
-    let ep_idle_ok = s.ep0_state != kernel.EP_IDLE
-        || (s.ep0_waiter == kernel.NO_TID
-        && s.ep0_sender == kernel.NO_TID
-        && s.t0_pend_ep != 0u64
-        && s.t1_pend_ep != 0u64)
-    let ep_recv_ok = s.ep0_state != kernel.EP_RECV_WAIT
-        || (s.ep0_waiter == 1u64
-        && s.t1_state == 4u8
-        && s.t1_pend_ep == 0u64
-        && s.t0_pend_ep != 0u64)
-    let ep_send_ok = s.ep0_state != kernel.EP_SEND_WAIT
-        || (s.ep0_sender == 0u64
-        && s.t0_state == 3u8
-        && s.t0_pend_ep == 0u64
-        && s.t1_pend_ep != 0u64)
-    let ep_buf_ok = s.ep0_state != kernel.EP_BUFFERED
-        || (s.ep0_waiter == kernel.NO_TID
-        && s.ep0_sender == kernel.NO_TID
-        && s.t0_state != 3u8
-        && s.t0_pend_ep != 0u64
-        && s.t1_pend_ep != 0u64)
+    let ep0 = kernel.OptEndpointId.some(kernel.EndpointId.from(0u64))
+    let t0 = kernel.OptTaskId.some(kernel.TaskId.from(0u64))
+    let t1 = kernel.OptTaskId.some(kernel.TaskId.from(1u64))
+    let no_tid = kernel.OptTaskId.none()
+    let ep_idle_ok = s.ep0_state != kernel.EndpointState.Idle
+        || (s.ep0_waiter == no_tid
+        && s.ep0_sender == no_tid
+        && s.t0_pend_ep != ep0
+        && s.t1_pend_ep != ep0)
+    let ep_recv_ok = s.ep0_state != kernel.EndpointState.RecvWait
+        || (s.ep0_waiter == t1
+        && s.t1_state == kernel.TaskState.BlockedRecv
+        && s.t1_pend_ep == ep0
+        && s.t0_pend_ep != ep0)
+    let ep_send_ok = s.ep0_state != kernel.EndpointState.SendWait
+        || (s.ep0_sender == t0
+        && s.t0_state == kernel.TaskState.BlockedSend
+        && s.t0_pend_ep == ep0
+        && s.t1_pend_ep != ep0)
+    let ep_buf_ok = s.ep0_state != kernel.EndpointState.Buffered
+        || (s.ep0_waiter == no_tid
+        && s.ep0_sender == no_tid
+        && s.t0_state != kernel.TaskState.BlockedSend
+        && s.t0_pend_ep != ep0
+        && s.t1_pend_ep != ep0)
     ep_idle_ok && ep_recv_ok && ep_send_ok && ep_buf_ok
 }
 
@@ -493,24 +495,25 @@ pub pure fn inv_ipc_no_lost_wakeup(s IpcModelState) Bool {
 }
 
 pub pure fn inv_ipc_dead_detached(s IpcModelState) Bool {
-    s.t0_state != 5u8
-        || (s.t0_pend_ep == kernel.NO_EP && s.ep0_sender != 0u64 && s.ep0_waiter != 0u64)
+    let t0 = kernel.OptTaskId.some(kernel.TaskId.from(0u64))
+    s.t0_state != kernel.TaskState.Dead
+        || (s.t0_pend_ep == kernel.OptEndpointId.none() && s.ep0_sender != t0 && s.ep0_waiter != t0)
 }
 
 pub pure fn witness_ipc_completed(s IpcModelState) Bool {
     s.saw_rendezvous
         && s.saw_reply
         && s.saw_buffered
-        && s.ep0_state == kernel.EP_IDLE
-        && s.t0_state == 1u8
-        && s.t1_state == 1u8
+        && s.ep0_state == kernel.EndpointState.Idle
+        && s.t0_state == kernel.TaskState.Ready
+        && s.t1_state == kernel.TaskState.Ready
 }
 
 pub pure fn witness_ipc_lifecycle_detached(s IpcModelState) Bool {
     s.saw_exit_detach
-        && s.t0_state == 5u8
-        && s.t0_pend_ep == kernel.NO_EP
-        && s.ep0_state == kernel.EP_IDLE
+        && s.t0_state == kernel.TaskState.Dead
+        && s.t0_pend_ep == kernel.OptEndpointId.none()
+        && s.ep0_state == kernel.EndpointState.Idle
 }
 
 @verify.model_check(
@@ -555,14 +558,20 @@ impl StateMachine for IpcModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev IpcEvent) Result[IpcModelState, ModelReject] {
+        let ep0 = kernel.EndpointId.from(0u64)
+        let ep1 = kernel.EndpointId.from(1u64)
+        let t0 = kernel.TaskId.from(0u64)
+        let t1 = kernel.TaskId.from(1u64)
+        let no_tid = kernel.OptTaskId.none()
+        let no_ep = kernel.OptEndpointId.none()
         match ev {
             IpcEvent.T0CreateFromFree => {
-                // Production `ipc_task_create` requires `TaskState.Free` (0); NEVER revives `Dead` (5)!
-                if self.t0_state == 0u8 {
+                // Production `ipc_task_create` requires `TaskState.Free`; NEVER revives `TaskState.Dead`!
+                if self.t0_state == kernel.TaskState.Free {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 1u8,
-                            t0_pend_ep = kernel.NO_EP,
+                            t0_state = kernel.TaskState.Ready,
+                            t0_pend_ep = no_ep,
                     })
                 } else {
                     Err(ModelReject.Disabled)
@@ -572,7 +581,7 @@ impl StateMachine for IpcModelState {
                 let dec = kernel.ipc_decide_send(
                     self.t0_state,
                     self.t0_pend_ep,
-                    0u64,
+                    ep0,
                     self.ep0_state,
                     self.ep0_waiter,
                     self.t1_state,
@@ -582,23 +591,23 @@ impl StateMachine for IpcModelState {
                 if dec == kernel.IpcSendDecision.DirectRendezvous {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 1u8,
-                            t0_pend_ep = kernel.NO_EP,
-                            t1_state = 1u8,
-                            t1_pend_ep = kernel.NO_EP,
-                            ep0_state = kernel.EP_IDLE,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = kernel.NO_TID,
+                            t0_state = kernel.TaskState.Ready,
+                            t0_pend_ep = no_ep,
+                            t1_state = kernel.TaskState.Ready,
+                            t1_pend_ep = no_ep,
+                            ep0_state = kernel.EndpointState.Idle,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
                             saw_rendezvous = true,
                     })
                 } else if dec == kernel.IpcSendDecision.ParkBlockedSend {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 3u8,
-                            t0_pend_ep = 0u64,
-                            ep0_state = kernel.EP_SEND_WAIT,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = 0u64,
+                            t0_state = kernel.TaskState.BlockedSend,
+                            t0_pend_ep = kernel.OptEndpointId.some(ep0),
+                            ep0_state = kernel.EndpointState.SendWait,
+                            ep0_waiter = no_tid,
+                            ep0_sender = kernel.OptTaskId.some(t0),
                     })
                 } else {
                     Err(ModelReject.Disabled)
@@ -608,7 +617,7 @@ impl StateMachine for IpcModelState {
                 let dec = kernel.ipc_decide_send(
                     self.t0_state,
                     self.t0_pend_ep,
-                    0u64,
+                    ep0,
                     self.ep0_state,
                     self.ep0_waiter,
                     self.t1_state,
@@ -618,22 +627,22 @@ impl StateMachine for IpcModelState {
                 if dec == kernel.IpcSendDecision.DirectRendezvous {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 1u8,
-                            t0_pend_ep = kernel.NO_EP,
-                            t1_state = 1u8,
-                            t1_pend_ep = kernel.NO_EP,
-                            ep0_state = kernel.EP_IDLE,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = kernel.NO_TID,
+                            t0_state = kernel.TaskState.Ready,
+                            t0_pend_ep = no_ep,
+                            t1_state = kernel.TaskState.Ready,
+                            t1_pend_ep = no_ep,
+                            ep0_state = kernel.EndpointState.Idle,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
                             saw_rendezvous = true,
                     })
                 } else if dec == kernel.IpcSendDecision.BufferInEndpoint {
-                    // P1-01: Non-blocking buffered send keeps t0 runnable (`Ready`) with `pending_ep = NO_EP`!
+                    // P1-01: Non-blocking buffered send keeps t0 runnable (`Ready`) with `pending_ep = none()`!
                     Ok(IpcModelState {
                             ..self,
-                            ep0_state = kernel.EP_BUFFERED,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = kernel.NO_TID,
+                            ep0_state = kernel.EndpointState.Buffered,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
                     })
                 } else {
                     Err(ModelReject.Disabled)
@@ -641,17 +650,17 @@ impl StateMachine for IpcModelState {
             },
             IpcEvent.T0AttemptSecondEp1 => {
                 // P1-02: Already-blocked sender attempting to send on a 2nd endpoint MUST be rejected!
-                if self.t0_state != 3u8 {
+                if self.t0_state != kernel.TaskState.BlockedSend {
                     Err(ModelReject.Disabled)
                 } else {
                     let dec = kernel.ipc_decide_send(
                         self.t0_state,
                         self.t0_pend_ep,
-                        1u64,
+                        ep1,
                         self.ep1_state,
-                        kernel.NO_TID,
-                        0u8,
-                        kernel.NO_EP,
+                        no_tid,
+                        kernel.TaskState.Free,
+                        no_ep,
                         true,
                     )
                     if dec != kernel.IpcSendDecision.RejectInvalidTask {
@@ -665,7 +674,7 @@ impl StateMachine for IpcModelState {
                 let dec = kernel.ipc_decide_recv(
                     self.t1_state,
                     self.t1_pend_ep,
-                    0u64,
+                    ep0,
                     self.ep0_state,
                     self.ep0_sender,
                     self.t0_state,
@@ -675,35 +684,35 @@ impl StateMachine for IpcModelState {
                 if dec == kernel.IpcRecvDecision.ConsumeBuffered {
                     Ok(IpcModelState {
                             ..self,
-                            ep0_state = kernel.EP_IDLE,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = kernel.NO_TID,
+                            ep0_state = kernel.EndpointState.Idle,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
                             saw_buffered = true,
                     })
                 } else if dec == kernel.IpcRecvDecision.DirectRendezvous {
-                    if self.t0_state == 5u8 {
+                    if self.t0_state == kernel.TaskState.Dead {
                         Ok(IpcModelState { ..self, dead_revived = true })
                     } else {
                         Ok(IpcModelState {
                                 ..self,
-                                t0_state = 1u8,
-                                t0_pend_ep = kernel.NO_EP,
-                                t1_state = 1u8,
-                                t1_pend_ep = kernel.NO_EP,
-                                ep0_state = kernel.EP_IDLE,
-                                ep0_waiter = kernel.NO_TID,
-                                ep0_sender = kernel.NO_TID,
+                                t0_state = kernel.TaskState.Ready,
+                                t0_pend_ep = no_ep,
+                                t1_state = kernel.TaskState.Ready,
+                                t1_pend_ep = no_ep,
+                                ep0_state = kernel.EndpointState.Idle,
+                                ep0_waiter = no_tid,
+                                ep0_sender = no_tid,
                                 saw_rendezvous = true,
                         })
                     }
                 } else if dec == kernel.IpcRecvDecision.ParkBlockedRecv {
                     Ok(IpcModelState {
                             ..self,
-                            t1_state = 4u8,
-                            t1_pend_ep = 0u64,
-                            ep0_state = kernel.EP_RECV_WAIT,
-                            ep0_waiter = 1u64,
-                            ep0_sender = kernel.NO_TID,
+                            t1_state = kernel.TaskState.BlockedRecv,
+                            t1_pend_ep = kernel.OptEndpointId.some(ep0),
+                            ep0_state = kernel.EndpointState.RecvWait,
+                            ep0_waiter = kernel.OptTaskId.some(t1),
+                            ep0_sender = no_tid,
                     })
                 } else {
                     Err(ModelReject.Disabled)
@@ -711,25 +720,25 @@ impl StateMachine for IpcModelState {
             },
             IpcEvent.T1ReplyEp0 => {
                 // P1-06: Calls the EXACT production `kernel.ipc_decide_reply`!
-                // Accepts ONLY when t0 is BlockedSend on ep0 (`EP_SEND_WAIT`, sender=0), NEVER when idle/Ready!
+                // Accepts ONLY when t0 is BlockedSend on ep0 (`EndpointState.SendWait`, sender=t0)!
                 let dec = kernel.ipc_decide_reply(
                     self.t1_state,
                     self.t1_pend_ep,
                     self.t0_state,
                     self.t0_pend_ep,
-                    0u64,
+                    ep0,
                     self.ep0_state,
                     self.ep0_sender,
-                    0,
+                    t0,
                 )
                 if dec == kernel.IpcReplyDecision.DeliverAndWake {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 1u8,
-                            t0_pend_ep = kernel.NO_EP,
-                            ep0_state = kernel.EP_IDLE,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = kernel.NO_TID,
+                            t0_state = kernel.TaskState.Ready,
+                            t0_pend_ep = no_ep,
+                            ep0_state = kernel.EndpointState.Idle,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
                             saw_reply = true,
                     })
                 } else {
@@ -738,7 +747,7 @@ impl StateMachine for IpcModelState {
             },
             IpcEvent.T1ReplyWrongEp1 => {
                 // Wrong-endpoint reply while t0 is BlockedSend on ep0 MUST be rejected by `ipc_decide_reply`!
-                if self.t0_state != 3u8 {
+                if self.t0_state != kernel.TaskState.BlockedSend {
                     Err(ModelReject.Disabled)
                 } else {
                     let dec = kernel.ipc_decide_reply(
@@ -746,10 +755,10 @@ impl StateMachine for IpcModelState {
                         self.t1_pend_ep,
                         self.t0_state,
                         self.t0_pend_ep,
-                        1u64,
+                        ep1,
                         self.ep1_state,
                         self.ep1_sender,
-                        0,
+                        t0,
                     )
                     if dec == kernel.IpcReplyDecision.DeliverAndWake {
                         Ok(IpcModelState { ..self, lost_wakeup = true })
@@ -760,38 +769,38 @@ impl StateMachine for IpcModelState {
             },
             IpcEvent.T0ExitDetach => {
                 // P1-03: Terminating live t0 runs production `ipc_endpoint_matches_terminated_task` to detach ep0!
-                if self.t0_state == 0u8 || self.t0_state == 5u8 {
+                if self.t0_state == kernel.TaskState.Free || self.t0_state == kernel.TaskState.Dead {
                     Err(ModelReject.Disabled)
                 } else if kernel.ipc_endpoint_matches_terminated_task(
                     self.ep0_state,
                     self.ep0_waiter,
                     self.ep0_sender,
-                    0u64,
+                    t0,
                 ) {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 5u8,
-                            t0_pend_ep = kernel.NO_EP,
-                            ep0_state = kernel.EP_IDLE,
-                            ep0_waiter = kernel.NO_TID,
-                            ep0_sender = kernel.NO_TID,
+                            t0_state = kernel.TaskState.Dead,
+                            t0_pend_ep = no_ep,
+                            ep0_state = kernel.EndpointState.Idle,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
                             saw_exit_detach = true,
                     })
                 } else {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 5u8,
-                            t0_pend_ep = kernel.NO_EP,
+                            t0_state = kernel.TaskState.Dead,
+                            t0_pend_ep = no_ep,
                     })
                 }
             },
             IpcEvent.FaultLostWakeup => {
                 // Negative-control bug: receiver consumes endpoint without waking sender t0.
-                if self.ep0_state == kernel.EP_SEND_WAIT && self.t0_state == 3u8 {
+                if self.ep0_state == kernel.EndpointState.SendWait && self.t0_state == kernel.TaskState.BlockedSend {
                     Ok(IpcModelState {
                             ..self,
-                            ep0_state = kernel.EP_IDLE,
-                            ep0_sender = kernel.NO_TID,
+                            ep0_state = kernel.EndpointState.Idle,
+                            ep0_sender = no_tid,
                             lost_wakeup = true,
                     })
                 } else {
@@ -800,11 +809,11 @@ impl StateMachine for IpcModelState {
             },
             IpcEvent.FaultExitWithoutDetach => {
                 // Negative-control bug: task terminates to `Dead` without detaching endpoint reference!
-                if self.ep0_state == kernel.EP_SEND_WAIT && self.t0_state == 3u8 {
+                if self.ep0_state == kernel.EndpointState.SendWait && self.t0_state == kernel.TaskState.BlockedSend {
                     Ok(IpcModelState {
                             ..self,
-                            t0_state = 5u8,
-                            t0_pend_ep = kernel.NO_EP,
+                            t0_state = kernel.TaskState.Dead,
+                            t0_pend_ep = no_ep,
                     })
                 } else {
                     Err(ModelReject.Disabled)

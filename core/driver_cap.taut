@@ -1,0 +1,1091 @@
+// Keel Core (Tier 0 -> Tier 3 Foundation) — Capability-Gated Userspace Driver Isolation (`M5`)
+// Strictly zero kernel heap (`@mem.no_heap`), zero dynamic allocation, zero ambient authority:
+//   1. Disjoint Physical MMIO Ownership: page-aligned, strictly outside kernel/physical RAM,
+//      pairwise non-overlapping across all 8 active driver MMIO capability leases.
+//   2. Monotonic IRQ Delegation & One-Shot Linear Ack: IRQ capabilities can only be attenuated
+//      by a live parent holding `DriverCapRights.Delegate`; every delivered interrupt masks the
+//      line (`Armed -> PendingAck`) and mints a zero-byte `@linear IrqAckObligation` (`E0821`)
+//      that MUST be explicitly acknowledged before unmasking (`PendingAck -> Armed`), preventing
+//      IRQ storms and unauthorized IRQ hijacking.
+//   3. Zero-Copy `SharedRing` Userspace Driver Protocol: deterministic isolated virtual-device
+//      register transform operating over static `.bss` backing words `kmem[704..816)`.
+
+import std.ffi
+import std.mem
+import std.verify
+
+pub const DRV_MAX_MMIO_LEASES Int = 8
+pub const DRV_MAX_IRQ_LEASES Int = 8
+pub const DRV_NO_LEASE_RAW UInt64 = 0xFFFFFFFFu64
+pub const DRV_MMIO_MIN_LEN UInt64 = 4096u64
+pub const DRV_MMIO_MAX_LEN UInt64 = 0x01000000u64
+pub const DRV_MMIO_ADDR_MAX UInt64 = 0x0000FFFFFFFF0000u64
+pub const DRV_RIGHT_ALL UInt64 = 63u64
+
+// Virtual isolated device register byte offsets inside a leased 4 KiB MMIO window.
+// @allow(prefer_ffi_repr_enum: hardware MMIO register byte-offset table)
+pub const DRV_REG_CMD_OFF UInt64 = 0u64
+pub const DRV_REG_DATA_IN_OFF UInt64 = 8u64
+pub const DRV_REG_DATA_OUT_OFF UInt64 = 16u64
+pub const DRV_REG_STATUS_OFF UInt64 = 24u64
+pub const DRV_REG_CTRL_OFF UInt64 = 32u64
+
+// Bounded zero-cost nominal driver lease identifiers (`D-54`, `D-64`, `@layout.niche`).
+@derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
+pub type DriverLeaseId = UInt64 where self < 8u64
+
+@derive(Eq, Ord)
+pub type OptDriverLeaseId = UInt64 where self < 8u64 || self == 0xFFFFFFFFu64
+
+@derive(Eq, Ord)
+pub type MmioPageBase = UInt64 where self >= 4096u64 && self <= 0x0000FFFFFFFF0000u64 && (self & 4095u64) == 0u64
+
+@derive(Eq, Ord)
+pub type MmioRegionLen = UInt64 where self >= 4096u64 && self <= 0x01000000u64 && (self & 4095u64) == 0u64
+
+// Compact 1-byte driver capability right bits & IRQ line/acknowledgment enums (`D-60`).
+@ffi.repr(UInt8)
+pub enum DriverCapRights {
+    NoRights = 0,
+    MmioRead = 1,
+    MmioWrite = 2,
+    IrqRecv = 4,
+    IrqAck = 8,
+    Delegate = 16,
+    RingIo = 32,
+}
+
+@ffi.repr(UInt8)
+pub enum IrqAckState {
+    Unbound = 0,
+    Armed = 1,
+    PendingAck = 2,
+    Revoked = 3,
+}
+
+@ffi.repr(UInt8)
+pub enum IrqLineAction {
+    Reject = 0,
+    MaskAndNotify = 1,
+    AckAndUnmask = 2,
+    StormBlocked = 3,
+}
+
+// Nominal value descriptors for MMIO & IRQ driver capabilities (0 heap, C-ABI layout).
+@ffi.repr(C)
+pub record MmioCapRegion {
+    pub lease  DriverLeaseId
+    pub owner  TaskId
+    pub base   MmioPageBase
+    pub length MmioRegionLen
+    pub rights UInt64
+    pub epoch  UInt64
+}
+
+@ffi.repr(C)
+pub record IrqCap {
+    pub lease     DriverLeaseId
+    pub owner     TaskId
+    pub irq       IrqNum
+    pub rights    UInt64
+    pub ack_state IrqAckState
+    pub seq       UInt64
+}
+
+// Zero-byte `@mem.no_heap`-compatible `@linear` one-shot IRQ acknowledgment obligation (`D-62`, `D-63`):
+//   - Package-private `pending` makes external forgery impossible (`E0235`);
+//   - Single-consumption (`E0821`) guarantees every delivered IRQ notification is explicitly
+//     acknowledged (or explicitly retired on revocation) before leaving scope;
+//   - Pass-5 ghost erasure compiles to 0 bytes / 0 stack / 0 `.bss` on freestanding targets!
+@ffi.repr(C)
+@linear
+pub ghost record IrqAckObligation {
+    pub lease_id DriverLeaseId
+    pub irq_num  IrqNum
+    pub seq      UInt64
+    pending      Bool
+}
+
+impl IrqAckObligation {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn release_unfired(self)
+        requires self.pending == false
+        ensures self.pending == false
+    {
+        return
+    }
+
+    @mem.consume
+    @mem.no_heap
+    pub(pkg) pure fn consume_acked_internal(self)
+        requires self.pending == true
+        ensures self.pending == true
+    {
+        return
+    }
+}
+
+// Nominal zero-cost handle over static `.bss` driver tables (`kmem[704..816)`).
+pub type DriverCapTable = MutPtr[UInt64]
+
+impl DriverLeaseId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 8
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptDriverLeaseId {
+        OptDriverLeaseId.from(self.raw())
+    }
+}
+
+impl OptDriverLeaseId {
+    @mem.no_heap
+    pub pure fn none() OptDriverLeaseId {
+        OptDriverLeaseId.from(DRV_NO_LEASE_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(id DriverLeaseId) OptDriverLeaseId {
+        OptDriverLeaseId.from(id.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == DRV_NO_LEASE_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 8u64
+    }
+}
+
+impl DriverCapRights {
+    @mem.no_heap
+    pub pure fn bit(self) UInt64
+        ensures result <= 32u64
+    {
+        self.tag().as(UInt64)
+    }
+}
+
+@mem.no_heap
+pure fn drv_irq_state_from_raw(raw UInt64) IrqAckState {
+    if raw == 1u64 {
+        IrqAckState.Armed
+    } else if raw == 2u64 {
+        IrqAckState.PendingAck
+    } else if raw == 3u64 {
+        IrqAckState.Revoked
+    } else {
+        IrqAckState.Unbound
+    }
+}
+
+@mem.no_heap
+pure fn drv_irq_state_is_live(st IrqAckState) Bool {
+    match st {
+        IrqAckState.Unbound => false,
+        IrqAckState.Armed => true,
+        IrqAckState.PendingAck => true,
+        IrqAckState.Revoked => false,
+    }
+}
+
+impl MmioCapRegion {
+    @mem.no_heap
+    pub pure fn end_addr(self) UInt64
+        ensures result == self.base.raw() + self.length.raw()
+    {
+        self.base.raw() + self.length.raw()
+    }
+
+    @mem.no_heap
+    pub pure fn disjoint_from(self, other MmioCapRegion) Bool {
+        driver_mmio_ranges_disjoint(
+            self.base.raw(),
+            self.length.raw(),
+            other.base.raw(),
+            other.length.raw(),
+        )
+    }
+}
+
+impl IrqCap {
+    @mem.no_heap
+    pub pure fn is_pending(self) Bool {
+        self.ack_state == IrqAckState.PendingAck
+    }
+
+    @mem.no_heap
+    pub pure fn can_delegate(self, caller_tid TaskId, child_rights UInt64) Bool {
+        driver_irq_delegate_allowed(
+            self.ack_state,
+            self.owner.raw(),
+            caller_tid.raw(),
+            self.rights,
+            child_rights,
+        )
+    }
+}
+
+// ============================================================================
+// Pure Formally Verified Driver Isolation Policies (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// Validates a physical MMIO lease window:
+//   - Non-null, 4 KiB page-aligned base & length (`4 KiB <= byte_len <= 16 MiB`);
+//   - Overflow-free `base + byte_len`;
+//   - Strictly disjoint from kernel/physical RAM `[ram_base, ram_end)`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_mmio_range_valid_sound")
+pub pure fn driver_mmio_range_valid(
+    base UInt64,
+    byte_len UInt64,
+    ram_base UInt64,
+    ram_end UInt64,
+) Bool
+    ensures !result
+    || (base >= 4096u64
+    && base <= DRV_MMIO_ADDR_MAX
+    && (base & 4095u64) == 0u64
+    && byte_len >= 4096u64
+    && byte_len <= DRV_MMIO_MAX_LEN
+    && (byte_len & 4095u64) == 0u64
+    && ram_base <= ram_end
+    && ((base + byte_len) <= ram_base || ram_end <= base))
+{
+    if base < 4096u64
+        || base > DRV_MMIO_ADDR_MAX
+        || (base & 4095u64) != 0u64
+        || byte_len < 4096u64
+        || byte_len > DRV_MMIO_MAX_LEN
+        || (byte_len & 4095u64) != 0u64
+        || ram_base > ram_end
+    {
+        false
+    } else {
+        let end = base + byte_len
+        end <= ram_base || ram_end <= base
+    }
+}
+
+// Overflow-free pairwise disjointness predicate between two bounded physical MMIO leases:
+// proves ZERO physical address can simultaneously belong to `[a_base, a_base + a_len)` and `[b_base, b_base + b_len)`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_mmio_disjoint_no_shared_byte")
+pub pure fn driver_mmio_ranges_disjoint(
+    a_base UInt64,
+    a_len UInt64,
+    b_base UInt64,
+    b_len UInt64,
+) Bool
+    ensures result
+== (a_base <= DRV_MMIO_ADDR_MAX
+    && a_len >= 4096u64
+    && a_len <= DRV_MMIO_MAX_LEN
+    && b_base <= DRV_MMIO_ADDR_MAX
+    && b_len >= 4096u64
+    && b_len <= DRV_MMIO_MAX_LEN
+    && ((a_base + a_len) <= b_base || (b_base + b_len) <= a_base))
+{
+    a_base <= DRV_MMIO_ADDR_MAX
+        && a_len >= 4096u64
+        && a_len <= DRV_MMIO_MAX_LEN
+        && b_base <= DRV_MMIO_ADDR_MAX
+        && b_len >= 4096u64
+        && b_len <= DRV_MMIO_MAX_LEN
+        && (((a_base + a_len) <= b_base) || ((b_base + b_len) <= a_base))
+}
+
+// Strict capability-gated MMIO register access check:
+// requires active (non-revoked) lease, matching owner task, matching read/write right,
+// valid 4-byte or 8-byte aligned register offset, and overflow-free in-window bounds.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_mmio_access_revoked_denied")
+pub pure fn driver_mmio_access_allowed(
+    active Bool,
+    owner_tid UInt64,
+    caller_tid UInt64,
+    rights UInt64,
+    is_write Bool,
+    byte_len UInt64,
+    offset UInt64,
+    width UInt64,
+) Bool
+    ensures !result
+    || (active
+    && cap_owner_matches(owner_tid, caller_tid)
+    && (width == 4u64 || width == 8u64)
+    && byte_len >= 4096u64
+    && byte_len <= DRV_MMIO_MAX_LEN
+    && offset <= byte_len
+    && width <= (byte_len - offset)
+    && (offset & (width - 1u64)) == 0u64)
+{
+    let needed = if is_write { 2u64 } else { 1u64 }
+    if !active
+        || !cap_owner_matches(owner_tid, caller_tid)
+        || !cap_has_rights(rights, needed)
+        || !(width == 4u64 || width == 8u64)
+        || byte_len < 4096u64
+        || byte_len > DRV_MMIO_MAX_LEN
+        || offset > byte_len
+    {
+        false
+    } else {
+        width <= (byte_len - offset) && (offset & (width - 1u64)) == 0u64
+    }
+}
+
+// Monotonic driver capability rights attenuation: child can NEVER gain a bit absent from parent.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_rights_attenuate_monotonic")
+pub pure fn driver_rights_attenuate(parent UInt64, requested UInt64) UInt64
+    ensures (result & (~parent)) == 0u64
+    ensures (result & (~63u64)) == 0u64
+{
+    (parent & requested) & 63u64
+}
+
+// Monotonic IRQ delegation gate:
+// parent lease MUST be live (`Armed` or `PendingAck`), owned by `caller_tid`, hold `Delegate` (16),
+// and `child_rights` MUST be a non-empty subset of `parent_rights` containing at least `IrqRecv` (4).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_irq_delegate_monotonic_sound")
+pub pure fn driver_irq_delegate_allowed(
+    parent_state IrqAckState,
+    parent_owner UInt64,
+    caller_tid UInt64,
+    parent_rights UInt64,
+    child_rights UInt64,
+) Bool
+    ensures !result
+    || ((parent_state == IrqAckState.Armed || parent_state == IrqAckState.PendingAck)
+    && cap_owner_matches(parent_owner, caller_tid)
+    && cap_has_rights(parent_rights, 16u64)
+    && cap_has_rights(child_rights, 4u64)
+    && (child_rights & (~parent_rights)) == 0u64
+    && (child_rights & (~63u64)) == 0u64)
+{
+    let live = match parent_state {
+        IrqAckState.Unbound => false,
+        IrqAckState.Armed => true,
+        IrqAckState.PendingAck => true,
+        IrqAckState.Revoked => false,
+    }
+    live
+        && cap_owner_matches(parent_owner, caller_tid)
+        && cap_has_rights(parent_rights, 16u64)
+        && cap_has_rights(child_rights, 4u64)
+        && (child_rights & (~parent_rights)) == 0u64
+        && (child_rights & (~63u64)) == 0u64
+}
+
+// Exhaustive IRQ mask -> notify -> userspace ack -> unmask classifier (0 wildcards, `@verify.unique_result`):
+//   - `Unbound` / `Revoked` -> ALWAYS `Reject` (revoked line can never re-notify or unmask!)
+//   - `Armed` + hardware raise -> `MaskAndNotify` (masks IRQ line & issues `@linear IrqAckObligation`)
+//   - `Armed` + ack -> `Reject` (spurious ack rejected fail-closed!)
+//   - `PendingAck` + hardware raise -> `StormBlocked` (line stays masked; zero IRQ storm!)
+//   - `PendingAck` + authorized ack -> `AckAndUnmask` (consumes ack obligation & unmasks IRQ line!)
+//   - `PendingAck` + unauthorized ack -> `Reject` (stays masked!)
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_irq_step_storm_and_ack_sound")
+pub pure fn driver_irq_step(
+    state IrqAckState,
+    event_is_raise Bool,
+    has_ack_right Bool,
+) IrqLineAction
+    ensures (state == IrqAckState.Unbound || state == IrqAckState.Revoked) => result == IrqLineAction.Reject
+    ensures (state == IrqAckState.Armed && event_is_raise) => result == IrqLineAction.MaskAndNotify
+    ensures (state == IrqAckState.Armed && !event_is_raise) => result == IrqLineAction.Reject
+    ensures (state == IrqAckState.PendingAck && event_is_raise) => result == IrqLineAction.StormBlocked
+    ensures (state == IrqAckState.PendingAck && !event_is_raise && has_ack_right) => result == IrqLineAction.AckAndUnmask
+    ensures (state == IrqAckState.PendingAck && !event_is_raise && !has_ack_right) => result == IrqLineAction.Reject
+{
+    match state {
+        IrqAckState.Unbound => IrqLineAction.Reject,
+        IrqAckState.Revoked => IrqLineAction.Reject,
+        IrqAckState.Armed => if event_is_raise {
+            IrqLineAction.MaskAndNotify
+        } else {
+            IrqLineAction.Reject
+        },
+        IrqAckState.PendingAck => if event_is_raise {
+            IrqLineAction.StormBlocked
+        } else if has_ack_right {
+            IrqLineAction.AckAndUnmask
+        } else {
+            IrqLineAction.Reject
+        },
+    }
+}
+
+// Exhaustive next-state transition function for hardware IRQ leases (0 wildcards, `@verify.unique_result`).
+// Guarantees `Revoked` is absorbing (`driver_irq_step` always yields `Reject`, so state stays `Revoked`).
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_irq_transition_preserves_revoked")
+pub pure fn driver_irq_next_state(state IrqAckState, action IrqLineAction) IrqAckState
+    ensures action == IrqLineAction.MaskAndNotify => result == IrqAckState.PendingAck
+    ensures action == IrqLineAction.AckAndUnmask => result == IrqAckState.Armed
+    ensures (action == IrqLineAction.Reject || action == IrqLineAction.StormBlocked) => result == state
+{
+    match action {
+        IrqLineAction.MaskAndNotify => IrqAckState.PendingAck,
+        IrqLineAction.AckAndUnmask => IrqAckState.Armed,
+        IrqLineAction.StormBlocked => state,
+        IrqLineAction.Reject => state,
+    }
+}
+
+// Deterministic isolated virtual-device register transform for the Tier-3 userspace driver round-trip.
+// Distinct from kernel SharedRing loopback (`^ 0x5A5A`) so live QEMU CQ results prove execution
+// went through the unprivileged userspace driver + capability-gated MMIO register window!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_driver_ring_xform_deterministic")
+pub pure fn driver_ring_xform(req_word UInt64, dev_ctrl UInt64) UInt64
+    ensures result == ((req_word ^ 0xA5A5u64) ^ (dev_ctrl & 0xFFu64))
+{
+    (req_word ^ 0xA5A5u64) ^ (dev_ctrl & 0xFFu64)
+}
+
+// ============================================================================
+// Zero-Heap Static `.bss` `DriverCapTable` OOP Implementation (`kmem[704..816)`)
+// ============================================================================
+
+@mem.no_heap
+pure fn drv_mmio_word(slot Int, field Int) Int
+    requires slot >= 0 && slot < 8 && field >= 0 && field < 6
+    ensures result >= 704 && result < 752
+{
+    DRV_MMIO_TABLE_OFF + slot * DRV_MMIO_STRIDE + field
+}
+
+@mem.no_heap
+pure fn drv_irq_word(slot Int, field Int) Int
+    requires slot >= 0 && slot < 8 && field >= 0 && field < 6
+    ensures result >= 752 && result < 800
+{
+    DRV_IRQ_TABLE_OFF + slot * DRV_IRQ_STRIDE + field
+}
+
+@mem.no_heap
+pure fn drv_dev_word(reg_idx Int) Int
+    requires reg_idx >= 0 && reg_idx < 16
+    ensures result >= 800 && result < 816
+{
+    DRV_DEV_STATE_OFF + reg_idx
+}
+
+impl DriverCapTable {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) DriverCapTable {
+        DriverCapTable.from(arena.raw())
+    }
+
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
+    }
+
+    @mem.no_heap
+    pub fn init(self) {
+        let arena = self.arena()
+        var s Int = 0
+        while s < 8
+            invariant s >= 0 && s <= 8
+            decreases 8 - s
+        {
+            arena.store(drv_mmio_word(s, 0), 0u64)
+            arena.store(drv_mmio_word(s, 1), NO_TID_RAW)
+            arena.store(drv_mmio_word(s, 2), 0u64)
+            arena.store(drv_mmio_word(s, 3), 0u64)
+            arena.store(drv_mmio_word(s, 4), 0u64)
+            arena.store(drv_mmio_word(s, 5), 1u64)
+
+            arena.store(drv_irq_word(s, 0), IrqAckState.Unbound.tag().as(UInt64))
+            arena.store(drv_irq_word(s, 1), NO_TID_RAW)
+            arena.store(drv_irq_word(s, 2), 0u64)
+            arena.store(drv_irq_word(s, 3), 0u64)
+            arena.store(drv_irq_word(s, 4), DRV_NO_LEASE_RAW)
+            arena.store(drv_irq_word(s, 5), 0u64)
+            s = s + 1
+        }
+        var d Int = 0
+        while d < 16
+            invariant d >= 0 && d <= 16
+            decreases 16 - d
+        {
+            arena.store(drv_dev_word(d), 0u64)
+            d = d + 1
+        }
+    }
+
+    @mem.no_heap
+    pub fn mmio_is_active(self, lease DriverLeaseId) Bool {
+        self.arena().load(drv_mmio_word(lease.index(), 0)) == 1u64
+    }
+
+    @mem.no_heap
+    pub fn mmio_owner(self, lease DriverLeaseId) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 1))
+        if raw < 16u64 {
+            OptTaskId.from(raw)
+        } else {
+            OptTaskId.from(NO_TID_RAW)
+        }
+    }
+
+    @mem.no_heap
+    pub fn mmio_base(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_MMIO_ADDR_MAX
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 2))
+        if raw <= DRV_MMIO_ADDR_MAX {
+            raw
+        } else {
+            0u64
+        }
+    }
+
+    @mem.no_heap
+    pub fn mmio_len(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_MMIO_MAX_LEN
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 3))
+        if raw <= DRV_MMIO_MAX_LEN {
+            raw
+        } else {
+            0u64
+        }
+    }
+
+    @mem.no_heap
+    pub fn mmio_rights(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_RIGHT_ALL
+    {
+        self.arena().load(drv_mmio_word(lease.index(), 4)) & DRV_RIGHT_ALL
+    }
+
+    @mem.no_heap
+    pub fn mmio_epoch(self, lease DriverLeaseId) UInt64
+        ensures result >= 1u64
+    {
+        let ep = self.arena().load(drv_mmio_word(lease.index(), 5))
+        if ep == 0u64 {
+            1u64
+        } else {
+            ep
+        }
+    }
+
+    // Binds a disjoint, page-aligned, non-RAM physical MMIO capability lease into `lease`.
+    // Fails closed with:
+    //   - `KernelErr.PermDenied`  if range is unaligned, invalid, or overlaps kernel/physical RAM;
+    //   - `KernelErr.InvalidSlot` if `lease` is already active;
+    //   - `KernelErr.MmioOverlap` if ANY other active MMIO lease overlaps `[phys_base, phys_base + byte_len)`.
+    @mem.no_heap
+    pub fn mmio_bind(
+        self,
+        lease DriverLeaseId,
+        owner TaskId,
+        phys_base UInt64,
+        byte_len UInt64,
+        rights UInt64,
+        ram_base UInt64,
+        ram_end UInt64,
+    ) KernelErr
+        ensures result == KernelErr.Ok
+        || result == KernelErr.PermDenied
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.MmioOverlap
+    {
+        if !driver_mmio_range_valid(phys_base, byte_len, ram_base, ram_end) {
+            return KernelErr.PermDenied
+        }
+        let arena = self.arena()
+        let idx = lease.index()
+        if arena.load(drv_mmio_word(idx, 0)) == 1u64 {
+            return KernelErr.InvalidSlot
+        }
+        var s Int = 0
+        while s < 8
+            invariant s >= 0 && s <= 8
+            decreases 8 - s
+        {
+            if arena.load(drv_mmio_word(s, 0)) == 1u64 {
+                let ob = arena.load(drv_mmio_word(s, 2))
+                let ol = arena.load(drv_mmio_word(s, 3))
+                if !driver_mmio_ranges_disjoint(phys_base, byte_len, ob, ol) {
+                    return KernelErr.MmioOverlap
+                }
+            }
+            s = s + 1
+        }
+        let prev_ep = arena.load(drv_mmio_word(idx, 5))
+        let next_ep = wrapping { prev_ep + 1u64 }
+        arena.store(drv_mmio_word(idx, 0), 1u64)
+        arena.store(drv_mmio_word(idx, 1), owner.raw())
+        arena.store(drv_mmio_word(idx, 2), phys_base)
+        arena.store(drv_mmio_word(idx, 3), byte_len)
+        arena.store(drv_mmio_word(idx, 4), rights & DRV_RIGHT_ALL)
+        arena.store(drv_mmio_word(idx, 5), if next_ep == 0u64 { 1u64 } else { next_ep })
+        KernelErr.Ok
+    }
+
+    // Revokes an active MMIO lease owned by `caller_tid`, immediately invalidating access
+    // and releasing the physical MMIO range for clean reuse.
+    @mem.no_heap
+    pub fn mmio_revoke(self, lease DriverLeaseId, caller_tid Int) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.PermDenied
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        let arena = self.arena()
+        let idx = lease.index()
+        if arena.load(drv_mmio_word(idx, 0)) != 1u64 {
+            return KernelErr.LeaseRevoked
+        }
+        let owner = arena.load(drv_mmio_word(idx, 1))
+        if !cap_owner_matches(owner, caller_tid.as(UInt64)) {
+            return KernelErr.PermDenied
+        }
+        let prev_ep = arena.load(drv_mmio_word(idx, 5))
+        let next_ep = wrapping { prev_ep + 1u64 }
+        arena.store(drv_mmio_word(idx, 0), 0u64)
+        arena.store(drv_mmio_word(idx, 1), NO_TID_RAW)
+        arena.store(drv_mmio_word(idx, 2), 0u64)
+        arena.store(drv_mmio_word(idx, 3), 0u64)
+        arena.store(drv_mmio_word(idx, 4), 0u64)
+        arena.store(drv_mmio_word(idx, 5), if next_ep == 0u64 { 1u64 } else { next_ep })
+        KernelErr.Ok
+    }
+
+    // Performs a capability-gated 64-bit MMIO register read or write against the isolated virtual
+    // device window backed by `kmem[800..816)`. Writing `DRV_REG_CMD_OFF` with `1` executes
+    // `driver_ring_xform(data_in, ctrl)` into `DRV_REG_DATA_OUT_OFF` and sets `DRV_REG_STATUS_OFF = 1`.
+    @mem.no_heap
+    pub fn mmio_reg_op(
+        self,
+        lease DriverLeaseId,
+        caller_tid Int,
+        offset UInt64,
+        is_write Bool,
+        write_val UInt64,
+        inout out_val UInt64,
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.PermDenied
+        || result == KernelErr.Unaligned
+        || result == KernelErr.BadUserPtr
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        let arena = self.arena()
+        let idx = lease.index()
+        let active = arena.load(drv_mmio_word(idx, 0)) == 1u64
+        if !active {
+            return KernelErr.LeaseRevoked
+        }
+        let owner = arena.load(drv_mmio_word(idx, 1))
+        let byte_len = arena.load(drv_mmio_word(idx, 3))
+        let rights = arena.load(drv_mmio_word(idx, 4))
+        if !driver_mmio_access_allowed(
+            active,
+            owner,
+            caller_tid.as(UInt64),
+            rights,
+            is_write,
+            byte_len,
+            offset,
+            8u64,
+        ) {
+            let needed = if is_write { 2u64 } else { 1u64 }
+            if !cap_owner_matches(owner, caller_tid.as(UInt64)) || !cap_has_rights(rights, needed) {
+                return KernelErr.PermDenied
+            }
+            return KernelErr.Unaligned
+        }
+        if offset >= 128u64 {
+            return KernelErr.BadUserPtr
+        }
+        let reg_idx = (offset >> 3u64).as(Int)
+        if !is_write {
+            out_val = arena.load(drv_dev_word(reg_idx))
+            return KernelErr.Ok
+        }
+        arena.store(drv_dev_word(reg_idx), write_val)
+        if offset == DRV_REG_CMD_OFF && write_val == 1u64 {
+            let data_in = arena.load(drv_dev_word(1))
+            let ctrl = arena.load(drv_dev_word(4))
+            let res = driver_ring_xform(data_in, ctrl)
+            arena.store(drv_dev_word(2), res)
+            arena.store(drv_dev_word(3), 1u64)
+            out_val = res
+        } else {
+            out_val = write_val
+        }
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn irq_state(self, lease DriverLeaseId) IrqAckState
+        ensures result == IrqAckState.Unbound
+        || result == IrqAckState.Armed
+        || result == IrqAckState.PendingAck
+        || result == IrqAckState.Revoked
+    {
+        drv_irq_state_from_raw(self.arena().load(drv_irq_word(lease.index(), 0)))
+    }
+
+    @mem.no_heap
+    pub fn irq_owner(self, lease DriverLeaseId) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
+        let raw = self.arena().load(drv_irq_word(lease.index(), 1))
+        if raw < 16u64 {
+            OptTaskId.from(raw)
+        } else {
+            OptTaskId.from(NO_TID_RAW)
+        }
+    }
+
+    @mem.no_heap
+    pub fn irq_num(self, lease DriverLeaseId) UInt32
+        ensures result < 256u32
+    {
+        (self.arena().load(drv_irq_word(lease.index(), 2)) & 255u64).as(UInt32)
+    }
+
+    @mem.no_heap
+    pub fn irq_rights(self, lease DriverLeaseId) UInt64
+        ensures result <= DRV_RIGHT_ALL
+    {
+        self.arena().load(drv_irq_word(lease.index(), 3)) & DRV_RIGHT_ALL
+    }
+
+    @mem.no_heap
+    pub fn irq_seq(self, lease DriverLeaseId) UInt64
+        ensures result <= 0x7FFFFFFFFFFFFFFEu64
+    {
+        let raw = self.arena().load(drv_irq_word(lease.index(), 5))
+        if raw <= 0x7FFFFFFFFFFFFFFEu64 {
+            raw
+        } else {
+            0u64
+        }
+    }
+
+    // Binds a root hardware IRQ lease into `lease` in `IrqAckState.Armed`.
+    // Prevents two independent root leases from hijacking the same hardware IRQ line!
+    @mem.no_heap
+    pub fn irq_bind_root(
+        self,
+        lease DriverLeaseId,
+        owner TaskId,
+        irq IrqNum,
+        rights UInt64,
+    ) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot || result == KernelErr.PermDenied
+    {
+        let arena = self.arena()
+        let idx = lease.index()
+        if drv_irq_state_is_live(self.irq_state(lease)) {
+            return KernelErr.InvalidSlot
+        }
+        var s Int = 0
+        while s < 8
+            invariant s >= 0 && s <= 8
+            decreases 8 - s
+        {
+            let st = drv_irq_state_from_raw(arena.load(drv_irq_word(s, 0)))
+            let parent = arena.load(drv_irq_word(s, 4))
+            if drv_irq_state_is_live(st) && parent == DRV_NO_LEASE_RAW
+                && arena.load(drv_irq_word(s, 2)) == irq.raw().as(UInt64) {
+                return KernelErr.PermDenied
+            }
+            s = s + 1
+        }
+        arena.store(drv_irq_word(idx, 0), IrqAckState.Armed.tag().as(UInt64))
+        arena.store(drv_irq_word(idx, 1), owner.raw())
+        arena.store(drv_irq_word(idx, 2), irq.raw().as(UInt64))
+        arena.store(drv_irq_word(idx, 3), rights & DRV_RIGHT_ALL)
+        arena.store(drv_irq_word(idx, 4), DRV_NO_LEASE_RAW)
+        arena.store(drv_irq_word(idx, 5), 0u64)
+        KernelErr.Ok
+    }
+
+    // Monotonically attenuates & delegates an IRQ capability from `parent_id` into empty `child_id`.
+    @mem.no_heap
+    pub fn irq_delegate(
+        self,
+        parent_id DriverLeaseId,
+        child_id DriverLeaseId,
+        caller_tid Int,
+        target_owner TaskId,
+        req_rights UInt64,
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (caller_tid >= 0 && caller_tid < 16 && parent_id == child_id) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.InvalidSlot
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.PermDenied
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        if parent_id == child_id {
+            return KernelErr.InvalidSlot
+        }
+        let arena = self.arena()
+        let pidx = parent_id.index()
+        let cidx = child_id.index()
+        let pst = drv_irq_state_from_raw(arena.load(drv_irq_word(pidx, 0)))
+        let powner = arena.load(drv_irq_word(pidx, 1))
+        let prights = arena.load(drv_irq_word(pidx, 3))
+        let eff_child_rights = driver_rights_attenuate(prights, req_rights)
+        if !driver_irq_delegate_allowed(pst, powner, caller_tid.as(UInt64), prights, eff_child_rights) {
+            return if pst == IrqAckState.Revoked { KernelErr.LeaseRevoked } else { KernelErr.PermDenied }
+        }
+        let cst = drv_irq_state_from_raw(arena.load(drv_irq_word(cidx, 0)))
+        if drv_irq_state_is_live(cst) {
+            return KernelErr.InvalidSlot
+        }
+        let pirq = arena.load(drv_irq_word(pidx, 2))
+        arena.store(drv_irq_word(cidx, 0), IrqAckState.Armed.tag().as(UInt64))
+        arena.store(drv_irq_word(cidx, 1), target_owner.raw())
+        arena.store(drv_irq_word(cidx, 2), pirq)
+        arena.store(drv_irq_word(cidx, 3), eff_child_rights)
+        arena.store(drv_irq_word(cidx, 4), parent_id.raw())
+        arena.store(drv_irq_word(cidx, 5), 0u64)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    fn irq_raise_raw(self, lease DriverLeaseId) UInt64 {
+        let arena = self.arena()
+        let idx = lease.index()
+        let st = drv_irq_state_from_raw(arena.load(drv_irq_word(idx, 0)))
+        let act = driver_irq_step(st, true, false)
+        if act == IrqLineAction.MaskAndNotify {
+            let nxt = driver_irq_next_state(st, act)
+            let prev_seq = arena.load(drv_irq_word(idx, 5))
+            let seq = if prev_seq >= 0x7FFFFFFFFFFFFFFEu64 { 1u64 } else { prev_seq + 1u64 }
+            arena.store(drv_irq_word(idx, 0), nxt.tag().as(UInt64))
+            arena.store(drv_irq_word(idx, 5), seq)
+            seq
+        } else {
+            0u64
+        }
+    }
+
+    // Raises a hardware IRQ notification on `lease`:
+    //   - If `Armed`: masks line (`Armed -> PendingAck`), increments `seq`, and returns a LIVE
+    //     `@linear IrqAckObligation` (`pending = true`) that MUST be consumed by `irq_ack_with_obligation`
+    //     or `irq_handoff_masked`!
+    //   - If `PendingAck` (`StormBlocked`) or `Unbound`/`Revoked` (`Reject`): returns inert
+    //     obligation (`pending = false`) with `out_seq = 0`, which caller discharges via `.release_unfired()`.
+    @verify.gate
+    @mem.no_heap
+    pub fn irq_raise(self, lease DriverLeaseId, inout out_seq UInt64) IrqAckObligation
+        ensures result.lease_id == lease && result.seq == out_seq
+        ensures result.pending == (out_seq > 0u64)
+    {
+        let arena = self.arena()
+        let idx = lease.index()
+        let irq_raw = (arena.load(drv_irq_word(idx, 2)) & 255u64).as(UInt32)
+        let irq = IrqNum.from(irq_raw)
+        let seq = self.irq_raise_raw(lease)
+        out_seq = seq
+        IrqAckObligation {
+            lease_id = lease,
+            irq_num = irq,
+            seq = seq,
+            pending = seq > 0u64,
+        }
+    }
+
+    // Consumes a live `@linear IrqAckObligation` when handing a masked (`PendingAck`) hardware IRQ
+    // across the privilege boundary to an unprivileged userspace driver (which later invokes `DriverIrqAck`).
+    @mem.consume
+    @mem.no_heap
+    pub fn irq_handoff_masked(
+        self,
+        lease DriverLeaseId,
+        ob IrqAckObligation,
+    ) KernelErr
+        requires ob.pending && ob.lease_id == lease
+        ensures result == KernelErr.Ok || result == KernelErr.IrqNotPending
+    {
+        ob.consume_acked_internal()
+        if self.irq_state(lease) == IrqAckState.PendingAck {
+            KernelErr.Ok
+        } else {
+            KernelErr.IrqNotPending
+        }
+    }
+
+    // Consumes a live `@linear IrqAckObligation`, verifies owner + `IrqAck` right + `PendingAck`,
+    // and unmasks the hardware IRQ line (`PendingAck -> Armed`).
+    @mem.no_heap
+    pub fn irq_ack_with_obligation(
+        self,
+        lease DriverLeaseId,
+        caller_tid Int,
+        ob IrqAckObligation,
+    ) KernelErr
+        requires ob.pending && ob.lease_id == lease
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+        || result == KernelErr.IrqNotPending
+    {
+        ob.consume_acked_internal()
+        var seq UInt64 = 0u64
+        self.irq_ack_syscall(lease, caller_tid, seq)
+    }
+
+    // Syscall-boundary IRQ acknowledgment & line unmask (`PendingAck -> Armed`).
+    // Fails closed with `LeaseRevoked` (revoked), `PermDenied` (wrong owner / missing `IrqAck`),
+    // or `IrqNotPending` (spurious ack while `Armed` / `Unbound`).
+    @mem.no_heap
+    pub fn irq_ack_syscall(
+        self,
+        lease DriverLeaseId,
+        caller_tid Int,
+        inout out_seq UInt64,
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures result == KernelErr.Ok
+        || result == KernelErr.InvalidTask
+        || result == KernelErr.LeaseRevoked
+        || result == KernelErr.InvalidCap
+        || result == KernelErr.PermDenied
+        || result == KernelErr.IrqNotPending
+        ensures result != KernelErr.Ok => out_seq == 0u64
+    {
+        out_seq = 0u64
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        let arena = self.arena()
+        let idx = lease.index()
+        let st = drv_irq_state_from_raw(arena.load(drv_irq_word(idx, 0)))
+        if st == IrqAckState.Revoked {
+            return KernelErr.LeaseRevoked
+        }
+        if st == IrqAckState.Unbound {
+            return KernelErr.InvalidCap
+        }
+        let owner = arena.load(drv_irq_word(idx, 1))
+        let rights = arena.load(drv_irq_word(idx, 3))
+        if !cap_owner_matches(owner, caller_tid.as(UInt64)) {
+            return KernelErr.PermDenied
+        }
+        let has_ack = cap_has_rights(rights, DriverCapRights.IrqAck.bit())
+        let act = driver_irq_step(st, false, has_ack)
+        if act != IrqLineAction.AckAndUnmask {
+            return if !has_ack { KernelErr.PermDenied } else { KernelErr.IrqNotPending }
+        }
+        let nxt = driver_irq_next_state(st, act)
+        let seq = arena.load(drv_irq_word(idx, 5))
+        arena.store(drv_irq_word(idx, 0), nxt.tag().as(UInt64))
+        out_seq = seq
+        KernelErr.Ok
+    }
+
+    // Revokes `lease` and transitively revokes ALL delegated child IRQ leases (bounded fixed-point sweep).
+    @mem.no_heap
+    pub fn irq_revoke(self, lease DriverLeaseId, caller_tid Int) Int
+        ensures result >= 0
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return 0
+        }
+        let arena = self.arena()
+        let root_idx = lease.index()
+        let root_st = drv_irq_state_from_raw(arena.load(drv_irq_word(root_idx, 0)))
+        if !drv_irq_state_is_live(root_st) {
+            return 0
+        }
+        let root_owner = arena.load(drv_irq_word(root_idx, 1))
+        if !cap_owner_matches(root_owner, caller_tid.as(UInt64)) {
+            return 0
+        }
+        arena.store(drv_irq_word(root_idx, 0), IrqAckState.Revoked.tag().as(UInt64))
+        arena.store(drv_irq_word(root_idx, 3), 0u64)
+        var revoked Int = 1
+        var pass Int = 0
+        while pass < 8
+            invariant pass >= 0 && pass <= 8
+            invariant revoked >= 0 && revoked <= 1 + pass * 8
+            decreases 8 - pass
+        {
+            var changed Bool = false
+            var s Int = 0
+            while s < 8
+                invariant s >= 0 && s <= 8
+                invariant revoked >= 0 && revoked <= 1 + pass * 8 + s
+                decreases 8 - s
+            {
+                let st = drv_irq_state_from_raw(arena.load(drv_irq_word(s, 0)))
+                if drv_irq_state_is_live(st) {
+                    let p = arena.load(drv_irq_word(s, 4))
+                    var drop_child Bool = false
+                    if p == lease.raw() {
+                        drop_child = true
+                    } else if p < 8u64 {
+                        let pst = drv_irq_state_from_raw(arena.load(drv_irq_word(p.as(Int), 0)))
+                        if !drv_irq_state_is_live(pst) {
+                            drop_child = true
+                        }
+                    }
+                    if drop_child {
+                        arena.store(drv_irq_word(s, 0), IrqAckState.Revoked.tag().as(UInt64))
+                        arena.store(drv_irq_word(s, 3), 0u64)
+                        revoked = revoked + 1
+                        changed = true
+                    }
+                }
+                s = s + 1
+            }
+            if !changed {
+                return revoked
+            }
+            pass = pass + 1
+        }
+        revoked
+    }
+}

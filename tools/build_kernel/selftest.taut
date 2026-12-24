@@ -435,7 +435,34 @@ fn run_mcu32_self_test() Result[Int, Text] {
         Err(_) => {}
     }
 
+    // (9) M5 fail-closed guard: `--profile mcu32 --backend kova` MUST fail closed explicitly on
+    //     both `riscv32` and `armv7em` (zero silent fallback to LLVM while Stage-0/Kova ELF32 gaps remain!).
+    match build_arch_mcu32("riscv32", "kova", "Oz", true) {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: build_arch_mcu32(riscv32, kova) did NOT fail closed!")
+        }
+        Err(msg) => {
+            if !msg.contains("FAIL-CLOSED") || !msg.contains("emit_rv32") {
+                discard fs.remove_dir_all(tmp)
+                return Err(f"selftest FAILED: unexpected rv32 kova diagnostic: {msg}")
+            }
+        }
+    }
+    match build_arch_mcu32("armv7em", "kova", "Oz", true) {
+        Ok(_) => {
+            discard fs.remove_dir_all(tmp)
+            return Err("selftest FAILED: build_arch_mcu32(armv7em, kova) did NOT fail closed!")
+        }
+        Err(msg) => {
+            if !msg.contains("FAIL-CLOSED") || !msg.contains("cortex-m4") {
+                discard fs.remove_dir_all(tmp)
+                return Err(f"selftest FAILED: unexpected armv7em kova diagnostic: {msg}")
+            }
+        }
+    }
+
     discard fs.remove_dir_all(tmp)
-    io.println("[gate] PASS mcu32 self-test: RV32 .data/.sdata live QEMU relocation + 16B stack align + RV32/M4 Flash/SRAM/orphan-.noinit MEMORY rejects + malformed-symtab/strtab/RamFS/truncation fail-closed!")
+    io.println("[gate] PASS mcu32 self-test: RV32 .data/.sdata live QEMU relocation + 16B stack align + RV32/M4 Flash/SRAM/orphan-.noinit MEMORY rejects + malformed-symtab/strtab/RamFS/truncation + kova-mcu32 fail-closed!")
     Ok(0)
 }

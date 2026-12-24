@@ -1,0 +1,947 @@
+// Keel Core (Tier 0 -> Tier 2 SMP Foundation) — Formal FIFO Ticket Spinlock & Cross-Core TLB Shootdown (`M6`)
+// Strictly zero kernel heap (`@mem.no_heap`), zero dynamic allocation, zero bloat to `keel-mcu32`/`keel-bare`:
+//   1. Bounded Nominal SMP Types: `CoreId` (`0..7`, `@layout.niche`), `SmpLockId` (`0..3`, `@layout.niche`),
+//      wrap-safe 32-bit `TicketNum`, strictly monotonic `TlbGen`, `CoreMask`, compact `@ffi.repr(UInt8)`
+//      protocol enums (`ShootdownPhase`, `IpiAckAction`, `TicketAcquireAction`), and zero-byte `@linear`
+//      `TlbShootdownToken` (`E0821` single-consumption, `E0235` package-private `pending_mask`/`active`).
+//   2. FIFO Ticket Spinlock Kernels: wrap-safe 32-bit modular arithmetic (`0xFFFFFFFF -> 0`), bounded
+//      waiter conservation, strict mutual exclusion (`my_ticket == serving`), FIFO starvation-free advance.
+//   3. Cross-Core TLB Shootdown IPI State Machine: monotonic shootdown generation, per-core IPI flush &
+//      ack tracking, and zero use-after-unmap frame reclamation (`ack_mask == target_mask && stale == 0`).
+//   4. Static `.bss` arena backing strictly inside reserved `kmem[816..840)` (0 extra `.bss` bytes!).
+
+import std.ffi
+import std.mem
+import std.verify
+
+pub const MAX_CORES Int = 8
+pub const MAX_CORES_U64 UInt64 = 8u64
+pub const CORE_ID_NONE_RAW UInt64 = 0xFFFFFFFFu64
+pub const ALL_CORES_MASK UInt64 = 255u64
+pub const SMP_MAX_LOCKS Int = 4
+
+// Exact 32-bit modular ticket counter space (`0..=0xFFFFFFFF`, mod `2^32`).
+pub const TICKET_MAX UInt64 = 0xFFFFFFFFu64
+pub const TICKET_MOD UInt64 = 0x100000000u64
+pub const TICKET_WAITERS_OVERFLOW UInt64 = 9u64
+
+// Strictly monotonic non-overflowing TLB shootdown generation space (`0..=TLB_GEN_MAX`).
+pub const TLB_GEN_MAX UInt64 = 0x7FFFFFFFFFFFFFFEu64
+pub const TLB_NO_FRAME_RAW UInt64 = 0xFFFFFFFFu64
+
+// Bounded zero-cost nominal SMP identifiers (`D-54`, `D-64`, `@layout.niche`).
+@derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
+pub type CoreId = UInt64 where self < 8u64
+
+@derive(Eq, Ord)
+pub type OptCoreId = UInt64 where self < 8u64 || self == 0xFFFFFFFFu64
+
+@derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
+pub type SmpLockId = UInt64 where self < 4u64
+
+@derive(Eq, Ord)
+pub type TicketNum = UInt64 where self <= 0xFFFFFFFFu64
+
+@derive(Eq, Ord)
+pub type TlbGen = UInt64 where self <= 0x7FFFFFFFFFFFFFFEu64
+
+@derive(Eq, Ord)
+pub type CoreMask = UInt64 where self <= 255u64
+
+// Compact 1-byte SMP & TLB shootdown state-machine enums (`D-60`).
+@ffi.repr(UInt8)
+pub enum ShootdownPhase {
+    Idle = 0,
+    PendingIpi = 1,
+    FlushedReady = 2,
+}
+
+@ffi.repr(UInt8)
+pub enum IpiAckAction {
+    Reject = 0,
+    FlushAndAck = 1,
+    AlreadyAcked = 2,
+    CompleteShootdown = 3,
+}
+
+@ffi.repr(UInt8)
+pub enum TicketAcquireAction {
+    Reject = 0,
+    EnterNow = 1,
+    SpinWait = 2,
+}
+
+// Zero-byte `@mem.no_heap`-compatible `@linear` cross-core TLB shootdown obligation (`D-62`, `D-63`):
+//   - Package-private `pending_mask` and `active` make external forgery impossible (`E0235`);
+//   - Single-consumption (`E0821`) guarantees an in-flight shootdown can NEVER be silently dropped;
+//   - `tlb_reclaim_frame` statically requires `tok.active && tok.pending_mask == 0u64` (`E0440`/`V1003`),
+//     making premature frame reuse before all remote cores ack a compile-time verification error!
+//   - Pass-5 ghost erasure compiles to 0 bytes / 0 stack / 0 `.bss` on freestanding ELF targets.
+@ffi.repr(C)
+@linear
+pub ghost record TlbShootdownToken {
+    pub gen         UInt64
+    pub frame_idx   UInt64
+    pub target_mask UInt64
+    pending_mask    UInt64
+    active          Bool
+}
+
+impl TlbShootdownToken {
+    @mem.consume
+    @mem.no_heap
+    pub pure fn release_inactive(self)
+        requires self.active == false
+        ensures self.active == false
+    {
+        return
+    }
+
+    @mem.consume
+    @mem.no_heap
+    pub(pkg) pure fn consume_completed_internal(self)
+        requires self.active == true && self.pending_mask == 0u64
+        ensures self.pending_mask == 0u64
+    {
+        return
+    }
+
+    @mem.consume
+    @mem.no_heap
+    pub(pkg) pure fn consume_aborted_internal(self)
+        requires self.active == true
+        ensures self.active == true
+    {
+        return
+    }
+}
+
+// Nominal zero-cost handle over static `.bss` SMP lock & TLB shootdown tables (`kmem[816..840)`).
+pub type SmpArena = MutPtr[UInt64]
+
+impl CoreId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 8
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn bit(self) UInt64
+        ensures result >= 1u64 && result <= 128u64
+    {
+        let id = self.raw()
+        if id == 0u64 {
+            1u64
+        } else if id == 1u64 {
+            2u64
+        } else if id == 2u64 {
+            4u64
+        } else if id == 3u64 {
+            8u64
+        } else if id == 4u64 {
+            16u64
+        } else if id == 5u64 {
+            32u64
+        } else if id == 6u64 {
+            64u64
+        } else {
+            128u64
+        }
+    }
+
+    @mem.no_heap
+    pub pure fn to_opt(self) OptCoreId {
+        OptCoreId.from(self.raw())
+    }
+}
+
+impl OptCoreId {
+    @mem.no_heap
+    pub pure fn none() OptCoreId {
+        OptCoreId.from(CORE_ID_NONE_RAW)
+    }
+
+    @mem.no_heap
+    pub pure fn some(id CoreId) OptCoreId {
+        OptCoreId.from(id.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn is_none(self) Bool {
+        self.raw() == CORE_ID_NONE_RAW
+    }
+
+    @mem.no_heap
+    pub pure fn is_some(self) Bool {
+        self.raw() < 8u64
+    }
+}
+
+impl SmpLockId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 4
+    {
+        self.raw().as(Int)
+    }
+}
+
+impl TicketNum {
+    @mem.no_heap
+    pub pure fn next(self) TicketNum {
+        TicketNum.from(ticket_next(self.raw()))
+    }
+}
+
+impl TlbGen {
+    @mem.no_heap
+    pub pure fn is_max(self) Bool {
+        self.raw() >= TLB_GEN_MAX
+    }
+}
+
+impl CoreMask {
+    @mem.no_heap
+    pub pure fn contains(self, core CoreId) Bool {
+        tlb_mask_has_core(self.raw(), core.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn without(self, core CoreId) CoreMask
+        ensures result.raw() <= 255u64
+    {
+        CoreMask.from(self.raw() & (~core.bit()))
+    }
+}
+
+@mem.no_heap
+pure fn smp_phase_from_raw(raw UInt64) ShootdownPhase {
+    if raw == 1u64 {
+        ShootdownPhase.PendingIpi
+    } else if raw == 2u64 {
+        ShootdownPhase.FlushedReady
+    } else {
+        ShootdownPhase.Idle
+    }
+}
+
+// ============================================================================
+// Pure Formally Verified FIFO Ticket Spinlock Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// Overflow-free exact 32-bit modular ticket successor `(ticket + 1) mod 2^32` (`0xFFFFFFFF -> 0`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ticket_next_wrap")
+pub pure fn ticket_next(ticket UInt64) UInt64
+    requires ticket <= TICKET_MAX
+    ensures result <= TICKET_MAX
+    ensures (ticket == TICKET_MAX && result == 0u64)
+    || (ticket < TICKET_MAX && result == (ticket + 1u64))
+{
+    if ticket == TICKET_MAX {
+        0u64
+    } else {
+        ticket + 1u64
+    }
+}
+
+// Overflow-free wrap-safe 32-bit modular waiter count `(next_ticket - serving) mod 2^32`,
+// clamped to `TICKET_WAITERS_OVERFLOW` (`9`, strictly > `MAX_CORES = 8`).
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ticket_waiters_wrap_sound")
+pub pure fn ticket_waiters_count(serving UInt64, next_ticket UInt64) UInt64
+    ensures (serving > TICKET_MAX || next_ticket > TICKET_MAX) => result == 9u64
+    ensures (serving <= TICKET_MAX && next_ticket <= TICKET_MAX && next_ticket >= serving && (next_ticket - serving) <= 8u64) => result == (next_ticket - serving)
+    ensures (serving <= TICKET_MAX && next_ticket <= TICKET_MAX && next_ticket >= serving && (next_ticket - serving) > 8u64) => result == 9u64
+    ensures (serving <= TICKET_MAX && next_ticket <= TICKET_MAX && next_ticket < serving && ((TICKET_MOD - serving) + next_ticket) <= 8u64) => result == ((TICKET_MOD - serving) + next_ticket)
+    ensures (serving <= TICKET_MAX && next_ticket <= TICKET_MAX && next_ticket < serving && ((TICKET_MOD - serving) + next_ticket) > 8u64) => result == 9u64
+{
+    if serving > TICKET_MAX {
+        9u64
+    } else if next_ticket > TICKET_MAX {
+        9u64
+    } else {
+        let rem = TICKET_MOD - serving
+        let sum = rem + next_ticket
+        let d = if sum >= TICKET_MOD { sum - TICKET_MOD } else { sum }
+        if d <= 8u64 {
+            d
+        } else {
+            9u64
+        }
+    }
+}
+
+// Classifies a ticket spinlock acquisition attempt before drawing `my_ticket = next_ticket`:
+//   - `EnterNow`:  `waiters == 0` (lock free; drawing `next_ticket` immediately grants ownership)
+//   - `SpinWait`:  `1 <= waiters < MAX_CORES` (bounded FIFO queue; core spins until `serving == my_ticket`)
+//   - `Reject`:    invalid counter or queue saturated (`waiters >= MAX_CORES`)
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ticket_acquire_step_sound")
+pub pure fn ticket_lock_acquire_step(serving UInt64, next_ticket UInt64) TicketAcquireAction
+    ensures (serving > TICKET_MAX || next_ticket > TICKET_MAX || ticket_waiters_count(serving, next_ticket) >= 8u64) => result == TicketAcquireAction.Reject
+    ensures (serving <= TICKET_MAX && next_ticket <= TICKET_MAX && ticket_waiters_count(serving, next_ticket) == 0u64) => result == TicketAcquireAction.EnterNow
+    ensures (serving <= TICKET_MAX && next_ticket <= TICKET_MAX && ticket_waiters_count(serving, next_ticket) > 0u64 && ticket_waiters_count(serving, next_ticket) < 8u64) => result == TicketAcquireAction.SpinWait
+{
+    if serving > TICKET_MAX || next_ticket > TICKET_MAX {
+        TicketAcquireAction.Reject
+    } else {
+        let w = ticket_waiters_count(serving, next_ticket)
+        if w == 0u64 {
+            TicketAcquireAction.EnterNow
+        } else if w < 8u64 {
+            TicketAcquireAction.SpinWait
+        } else {
+            TicketAcquireAction.Reject
+        }
+    }
+}
+
+// Strict mutual-exclusion entry predicate: a core holding `my_ticket` may enter the critical section
+// IF AND ONLY IF counters are valid, `1 <= waiters <= MAX_CORES`, and `my_ticket == serving`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ticket_can_enter_mutex")
+pub pure fn ticket_lock_can_enter(my_ticket UInt64, serving UInt64, next_ticket UInt64) Bool
+    ensures result == (my_ticket <= TICKET_MAX
+    && serving <= TICKET_MAX
+    && next_ticket <= TICKET_MAX
+    && my_ticket == serving
+    && ticket_waiters_count(serving, next_ticket) > 0u64
+    && ticket_waiters_count(serving, next_ticket) <= 8u64)
+{
+    let w = ticket_waiters_count(serving, next_ticket)
+    my_ticket <= TICKET_MAX
+        && serving <= TICKET_MAX
+        && next_ticket <= TICKET_MAX
+        && my_ticket == serving
+        && w > 0u64
+        && w <= 8u64
+}
+
+// FIFO lock release transition: advances `serving` by `(serving + 1) mod 2^32` iff `1 <= waiters <= MAX_CORES`;
+// otherwise leaves `serving` unchanged (fail-closed idempotence on unlocked or corrupted state).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_ticket_release_fifo_advance")
+pub pure fn ticket_lock_release(serving UInt64, next_ticket UInt64) UInt64
+    requires serving <= TICKET_MAX && next_ticket <= TICKET_MAX
+    ensures result <= TICKET_MAX
+    ensures (ticket_waiters_count(serving, next_ticket) > 0u64 && ticket_waiters_count(serving, next_ticket) <= 8u64) => result == ticket_next(serving)
+    ensures (ticket_waiters_count(serving, next_ticket) == 0u64 || ticket_waiters_count(serving, next_ticket) > 8u64) => result == serving
+{
+    let w = ticket_waiters_count(serving, next_ticket)
+    if w > 0u64 && w <= 8u64 {
+        ticket_next(serving)
+    } else {
+        serving
+    }
+}
+
+// ============================================================================
+// Pure Formally Verified Cross-Core TLB Shootdown IPI Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.unique_result
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_tlb_core_bit_bounds")
+pub pure fn tlb_core_bit(core_id UInt64) UInt64
+    ensures (core_id == 0u64) => result == 1u64
+    ensures (core_id == 1u64) => result == 2u64
+    ensures (core_id == 2u64) => result == 4u64
+    ensures (core_id == 3u64) => result == 8u64
+    ensures (core_id == 4u64) => result == 16u64
+    ensures (core_id == 5u64) => result == 32u64
+    ensures (core_id == 6u64) => result == 64u64
+    ensures (core_id == 7u64) => result == 128u64
+    ensures (core_id >= 8u64) => result == 0u64
+    ensures result <= 128u64
+{
+    if core_id == 0u64 {
+        1u64
+    } else if core_id == 1u64 {
+        2u64
+    } else if core_id == 2u64 {
+        4u64
+    } else if core_id == 3u64 {
+        8u64
+    } else if core_id == 4u64 {
+        16u64
+    } else if core_id == 5u64 {
+        32u64
+    } else if core_id == 6u64 {
+        64u64
+    } else if core_id == 7u64 {
+        128u64
+    } else {
+        0u64
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn tlb_mask_has_core(mask UInt64, core_id UInt64) Bool
+    ensures (core_id == 0u64) => result == ((mask & 1u64) != 0u64)
+    ensures (core_id == 1u64) => result == ((mask & 2u64) != 0u64)
+    ensures (core_id == 2u64) => result == ((mask & 4u64) != 0u64)
+    ensures (core_id == 3u64) => result == ((mask & 8u64) != 0u64)
+    ensures (core_id == 4u64) => result == ((mask & 16u64) != 0u64)
+    ensures (core_id == 5u64) => result == ((mask & 32u64) != 0u64)
+    ensures (core_id == 6u64) => result == ((mask & 64u64) != 0u64)
+    ensures (core_id == 7u64) => result == ((mask & 128u64) != 0u64)
+    ensures (core_id >= 8u64) => !result
+{
+    if core_id == 0u64 {
+        (mask & 1u64) != 0u64
+    } else if core_id == 1u64 {
+        (mask & 2u64) != 0u64
+    } else if core_id == 2u64 {
+        (mask & 4u64) != 0u64
+    } else if core_id == 3u64 {
+        (mask & 8u64) != 0u64
+    } else if core_id == 4u64 {
+        (mask & 16u64) != 0u64
+    } else if core_id == 5u64 {
+        (mask & 32u64) != 0u64
+    } else if core_id == 6u64 {
+        (mask & 64u64) != 0u64
+    } else if core_id == 7u64 {
+        (mask & 128u64) != 0u64
+    } else {
+        false
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn tlb_mask_with_core(mask UInt64, core_id UInt64) UInt64
+    ensures (core_id == 0u64) => result == (mask | 1u64)
+    ensures (core_id == 1u64) => result == (mask | 2u64)
+    ensures (core_id == 2u64) => result == (mask | 4u64)
+    ensures (core_id == 3u64) => result == (mask | 8u64)
+    ensures (core_id == 4u64) => result == (mask | 16u64)
+    ensures (core_id == 5u64) => result == (mask | 32u64)
+    ensures (core_id == 6u64) => result == (mask | 64u64)
+    ensures (core_id == 7u64) => result == (mask | 128u64)
+    ensures (core_id >= 8u64) => result == mask
+{
+    if core_id == 0u64 {
+        mask | 1u64
+    } else if core_id == 1u64 {
+        mask | 2u64
+    } else if core_id == 2u64 {
+        mask | 4u64
+    } else if core_id == 3u64 {
+        mask | 8u64
+    } else if core_id == 4u64 {
+        mask | 16u64
+    } else if core_id == 5u64 {
+        mask | 32u64
+    } else if core_id == 6u64 {
+        mask | 64u64
+    } else if core_id == 7u64 {
+        mask | 128u64
+    } else {
+        mask
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn tlb_mask_is_subset(sub UInt64, sup UInt64) Bool
+    ensures result == ((sub & (~sup)) == 0u64)
+{
+    (sub & (~sup)) == 0u64
+}
+
+// Initiates a cross-core TLB shootdown from `initiator_core` across `online_mask` for `frame_idx`:
+//   - Rejects non-Idle phase, exhausted generation, out-of-range core/frame, or invalid mask;
+//   - If zero remote cores are online (`online_mask == init_bit`): transitions directly to `FlushedReady`
+//     (initiator's local TLB is flushed synchronously);
+//   - Otherwise (`tlb_mask_has_core(online_mask, initiator_core) && online_mask != init_bit`):
+//     transitions to `PendingIpi` to broadcast cross-core shootdown IPIs.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_tlb_shootdown_begin_sound")
+pub pure fn tlb_shootdown_begin(
+    phase ShootdownPhase,
+    cur_gen UInt64,
+    initiator_core UInt64,
+    online_mask UInt64,
+    frame_idx UInt64,
+) ShootdownPhase
+    ensures (phase != ShootdownPhase.Idle) => result == phase
+    ensures (phase == ShootdownPhase.Idle && (cur_gen >= TLB_GEN_MAX || initiator_core >= 8u64 || frame_idx >= 256u64 || online_mask > 255u64)) => result == ShootdownPhase.Idle
+    ensures (phase == ShootdownPhase.Idle && cur_gen < TLB_GEN_MAX && initiator_core < 8u64 && frame_idx < 256u64 && online_mask <= 255u64 && !tlb_mask_has_core(online_mask, initiator_core)) => result == ShootdownPhase.Idle
+    ensures (phase == ShootdownPhase.Idle && cur_gen < TLB_GEN_MAX && initiator_core < 8u64 && frame_idx < 256u64 && online_mask <= 255u64 && tlb_mask_has_core(online_mask, initiator_core) && online_mask == tlb_core_bit(initiator_core)) => result == ShootdownPhase.FlushedReady
+    ensures (phase == ShootdownPhase.Idle && cur_gen < TLB_GEN_MAX && initiator_core < 8u64 && frame_idx < 256u64 && online_mask <= 255u64 && tlb_mask_has_core(online_mask, initiator_core) && online_mask != tlb_core_bit(initiator_core)) => result == ShootdownPhase.PendingIpi
+{
+    if phase != ShootdownPhase.Idle {
+        phase
+    } else if cur_gen >= TLB_GEN_MAX || initiator_core >= 8u64 || frame_idx >= 256u64 || online_mask > 255u64 {
+        ShootdownPhase.Idle
+    } else if !tlb_mask_has_core(online_mask, initiator_core) {
+        ShootdownPhase.Idle
+    } else if online_mask == tlb_core_bit(initiator_core) {
+        ShootdownPhase.FlushedReady
+    } else {
+        ShootdownPhase.PendingIpi
+    }
+}
+
+// Classifies an incoming per-core TLB flush acknowledgment IPI:
+//   - `Reject`: non-PendingIpi phase, invalid core/mask, `ack_mask` not subset of `target_mask`, or non-target core
+//   - `AlreadyAcked`: idempotent duplicate ack from a core already recorded in `ack_mask`
+//   - `CompleteShootdown`: final target core ack completes `ack_mask | bit == target_mask`
+//   - `FlushAndAck`: valid non-final target core ack
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_tlb_shootdown_core_ack_sound")
+pub pure fn tlb_shootdown_core_ack(
+    phase ShootdownPhase,
+    target_mask UInt64,
+    ack_mask UInt64,
+    core_id UInt64,
+) IpiAckAction
+    ensures (phase != ShootdownPhase.PendingIpi || core_id >= 8u64 || target_mask > 255u64 || !tlb_mask_is_subset(ack_mask, target_mask)) => result == IpiAckAction.Reject
+    ensures result != IpiAckAction.CompleteShootdown
+    || (phase == ShootdownPhase.PendingIpi && core_id < 8u64 && target_mask <= 255u64 && tlb_mask_is_subset(ack_mask, target_mask) && tlb_mask_has_core(target_mask, core_id) && !tlb_mask_has_core(ack_mask, core_id) && tlb_mask_with_core(ack_mask, core_id) == target_mask)
+    ensures result != IpiAckAction.FlushAndAck
+    || (phase == ShootdownPhase.PendingIpi && core_id < 8u64 && target_mask <= 255u64 && tlb_mask_is_subset(ack_mask, target_mask) && tlb_mask_has_core(target_mask, core_id) && !tlb_mask_has_core(ack_mask, core_id) && tlb_mask_with_core(ack_mask, core_id) != target_mask)
+{
+    if phase != ShootdownPhase.PendingIpi || core_id >= 8u64 || target_mask > 255u64
+        || !tlb_mask_is_subset(ack_mask, target_mask) {
+        IpiAckAction.Reject
+    } else if !tlb_mask_has_core(target_mask, core_id) {
+        IpiAckAction.Reject
+    } else if tlb_mask_has_core(ack_mask, core_id) {
+        IpiAckAction.AlreadyAcked
+    } else if tlb_mask_with_core(ack_mask, core_id) == target_mask {
+        IpiAckAction.CompleteShootdown
+    } else {
+        IpiAckAction.FlushAndAck
+    }
+}
+
+// Completion predicate: true iff shootdown is active (`PendingIpi`/`FlushedReady`), `target_mask` is valid,
+// and every targeted remote core has acknowledged (`ack_mask == target_mask`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_tlb_shootdown_complete_exact")
+pub pure fn tlb_shootdown_complete(
+    phase ShootdownPhase,
+    target_mask UInt64,
+    ack_mask UInt64,
+) Bool
+    ensures result == ((phase == ShootdownPhase.PendingIpi || phase == ShootdownPhase.FlushedReady)
+    && (target_mask & (~255u64)) == 0u64
+    && ack_mask == target_mask)
+{
+    let active = match phase {
+        ShootdownPhase.Idle => false,
+        ShootdownPhase.PendingIpi => true,
+        ShootdownPhase.FlushedReady => true,
+    }
+    active && (target_mask & (~255u64)) == 0u64 && ack_mask == target_mask
+}
+
+// Zero use-after-unmap physical frame reclamation gate:
+// a frame CANNOT transition to `Free` unless `FlushedReady`, `ack_mask == target_mask`,
+// AND zero online cores still hold a stale TLB entry for the unmapped page (`stale_tlb_mask & 255 == 0`)!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_tlb_frame_reclaim_zero_stale")
+pub pure fn tlb_frame_reclaim_allowed(
+    phase ShootdownPhase,
+    target_mask UInt64,
+    ack_mask UInt64,
+    stale_tlb_mask UInt64,
+) Bool
+    ensures result == (phase == ShootdownPhase.FlushedReady
+    && (target_mask & (~255u64)) == 0u64
+    && ack_mask == target_mask
+    && (stale_tlb_mask & 255u64) == 0u64)
+ensures !result || ((stale_tlb_mask & 255u64) == 0u64 && ack_mask == target_mask)
+{
+    phase == ShootdownPhase.FlushedReady
+        && (target_mask & (~255u64)) == 0u64
+        && ack_mask == target_mask
+        && (stale_tlb_mask & 255u64) == 0u64
+}
+
+// ============================================================================
+// Static `.bss` Arena Helpers (`kmem[816..840)`) & OOP `SmpArena` Methods
+// ============================================================================
+
+@mem.no_heap
+pure fn smp_lock_word(lock_idx Int, field Int) Int
+    requires lock_idx >= 0 && lock_idx < 4 && field >= 0 && field < 2
+    ensures result >= 816 && result < 824
+{
+    SMP_LOCK_TABLE_OFF + lock_idx * SMP_LOCK_STRIDE + field
+}
+
+@mem.no_heap
+pure fn smp_tlb_state_word(field Int) Int
+    requires field >= 0 && field < 8
+    ensures result >= 824 && result < 832
+{
+    SMP_TLB_STATE_OFF + field
+}
+
+@mem.no_heap
+pure fn smp_tlb_core_word(core_idx Int) Int
+    requires core_idx >= 0 && core_idx < 8
+    ensures result >= 832 && result < 840
+{
+    SMP_TLB_CORES_OFF + core_idx
+}
+
+impl SmpArena {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) SmpArena {
+        SmpArena.from(arena.raw())
+    }
+
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
+    }
+
+    // Zero-initializes all 4 SMP ticket spinlocks and the cross-core TLB shootdown state (`kmem[816..840)`).
+    @mem.no_heap
+    pub fn init(self) {
+        let arena = self.arena()
+        var li Int = 0
+        while li < 4
+            invariant li >= 0 && li <= 4
+            decreases 4 - li
+        {
+            arena.store(smp_lock_word(li, 0), 0u64)
+            arena.store(smp_lock_word(li, 1), 0u64)
+            li = li + 1
+        }
+        var fi Int = 0
+        while fi < 8
+            invariant fi >= 0 && fi <= 8
+            decreases 8 - fi
+        {
+            arena.store(smp_tlb_state_word(fi), 0u64)
+            arena.store(smp_tlb_core_word(fi), TLB_NO_FRAME_RAW)
+            fi = fi + 1
+        }
+        arena.store(smp_tlb_state_word(4), TLB_NO_FRAME_RAW)
+        arena.store(smp_tlb_state_word(7), CORE_ID_NONE_RAW)
+    }
+
+    // --- FIFO Ticket Spinlock Operations (kmem[816..824)) ---
+
+    @mem.no_heap
+    pub fn lock_init_at(self, lock SmpLockId, initial_ticket TicketNum) {
+        let arena = self.arena()
+        let idx = lock.index()
+        arena.store_rel(smp_lock_word(idx, 0), initial_ticket.raw())
+        arena.store_rel(smp_lock_word(idx, 1), initial_ticket.raw())
+    }
+
+    @mem.no_heap
+    pub fn lock_next_ticket(self, lock SmpLockId) UInt64
+        ensures result <= TICKET_MAX
+    {
+        self.arena().load_acq(smp_lock_word(lock.index(), 0)) & TICKET_MAX
+    }
+
+    @mem.no_heap
+    pub fn lock_serving(self, lock SmpLockId) UInt64
+        ensures result <= TICKET_MAX
+    {
+        self.arena().load_acq(smp_lock_word(lock.index(), 1)) & TICKET_MAX
+    }
+
+    @mem.no_heap
+    pub fn lock_waiters(self, lock SmpLockId) UInt64
+        ensures result <= TICKET_WAITERS_OVERFLOW
+    {
+        let idx = lock.index()
+        let arena = self.arena()
+        let serving = arena.load_acq(smp_lock_word(idx, 1))
+        let next_t = arena.load_acq(smp_lock_word(idx, 0))
+        ticket_waiters_count(serving, next_t)
+    }
+
+    // Atomically draws a FIFO ticket using `cas_acq_rel` on `next_ticket` (mod `2^32`).
+    @mem.no_heap
+    pub fn lock_acquire_ticket(self, lock SmpLockId, inout out_ticket UInt64) TicketAcquireAction
+        ensures result != TicketAcquireAction.Reject || out_ticket == 0u64
+    {
+        let idx = lock.index()
+        let arena = self.arena()
+        var tries Int = 0
+        while tries < 32
+            invariant tries >= 0 && tries <= 32
+            decreases 32 - tries
+        {
+            let serving = arena.load_acq(smp_lock_word(idx, 1))
+            let cur_next = arena.load_acq(smp_lock_word(idx, 0))
+            let act = ticket_lock_acquire_step(serving, cur_next)
+            if act == TicketAcquireAction.Reject {
+                out_ticket = 0u64
+                return TicketAcquireAction.Reject
+            }
+            let succ = ticket_next(cur_next)
+            if arena.cas_acq_rel(smp_lock_word(idx, 0), cur_next, succ) {
+                out_ticket = cur_next
+                return act
+            }
+            tries = tries + 1
+        }
+        out_ticket = 0u64
+        TicketAcquireAction.Reject
+    }
+
+    @mem.no_heap
+    pub fn lock_is_turn(self, lock SmpLockId, ticket TicketNum) Bool {
+        let idx = lock.index()
+        let arena = self.arena()
+        let serving = arena.load_acq(smp_lock_word(idx, 1))
+        let next_t = arena.load_acq(smp_lock_word(idx, 0))
+        ticket_lock_can_enter(ticket.raw(), serving, next_t)
+    }
+
+    @mem.no_heap
+    pub fn lock_release(self, lock SmpLockId) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
+        let idx = lock.index()
+        let arena = self.arena()
+        let serving = arena.load_acq(smp_lock_word(idx, 1))
+        let next_t = arena.load_acq(smp_lock_word(idx, 0))
+        if serving > TICKET_MAX || next_t > TICKET_MAX {
+            return KernelErr.InvalidSlot
+        }
+        let w = ticket_waiters_count(serving, next_t)
+        if w == 0u64 || w > 8u64 {
+            return KernelErr.InvalidSlot
+        }
+        let nxt = ticket_lock_release(serving, next_t)
+        arena.store_rel(smp_lock_word(idx, 1), nxt)
+        KernelErr.Ok
+    }
+
+    // --- Cross-Core TLB Shootdown IPI Protocol (kmem[824..840)) ---
+
+    @mem.no_heap
+    pub fn tlb_phase(self) ShootdownPhase
+        ensures result == ShootdownPhase.Idle
+        || result == ShootdownPhase.PendingIpi
+        || result == ShootdownPhase.FlushedReady
+    {
+        smp_phase_from_raw(self.arena().load_acq(smp_tlb_state_word(0)))
+    }
+
+    @mem.no_heap
+    pub fn tlb_gen(self) UInt64
+        ensures result <= TLB_GEN_MAX
+    {
+        let raw = self.arena().load_acq(smp_tlb_state_word(1))
+        if raw <= TLB_GEN_MAX { raw } else { TLB_GEN_MAX }
+    }
+
+    @mem.no_heap
+    pub fn tlb_target_mask(self) UInt64
+        ensures result <= ALL_CORES_MASK
+    {
+        self.arena().load_acq(smp_tlb_state_word(5)) & ALL_CORES_MASK
+    }
+
+    @mem.no_heap
+    pub fn tlb_ack_mask(self) UInt64
+        ensures result <= ALL_CORES_MASK
+    {
+        self.arena().load_acq(smp_tlb_state_word(6)) & ALL_CORES_MASK
+    }
+
+    // Records that `core`'s local TLB currently caches a translation backed by physical `frame_idx`.
+    @mem.no_heap
+    pub fn tlb_map_core(self, core CoreId, frame_idx UInt64) KernelErr
+        ensures (frame_idx >= 256u64) => result == KernelErr.InvalidSlot
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
+        if frame_idx >= 256u64 {
+            return KernelErr.InvalidSlot
+        }
+        self.arena().store_rel(smp_tlb_core_word(core.index()), frame_idx)
+        KernelErr.Ok
+    }
+
+    // Computes bitmask of all cores whose local TLB shadow still references `frame_idx`.
+    @mem.no_heap
+    pub fn tlb_stale_mask_for_frame(self, frame_idx UInt64) UInt64
+        ensures (result & (~255u64)) == 0u64
+    {
+        let arena = self.arena()
+        var mask UInt64 = 0u64
+        var c Int = 0
+        while c < 8
+            invariant c >= 0 && c <= 8
+            decreases 8 - c
+        {
+            if arena.load_acq(smp_tlb_core_word(c)) == frame_idx {
+                mask = mask | tlb_core_bit(c.as(UInt64))
+            }
+            c = c + 1
+        }
+        mask & 255u64
+    }
+
+    // Begins a cross-core TLB shootdown for `frame_idx`:
+    //   - Flushes `initiator`'s local TLB synchronously;
+    //   - Advances monotonic `gen` (`out_gen > 0`) and returns a LIVE `@linear TlbShootdownToken`
+    //     whose package-private `pending_mask` equals `remote_mask`;
+    //   - On rejection (`out_gen == 0`): returns inert token (`active = false`) to be discharged
+    //     via `.release_inactive()`.
+    @verify.gate
+    @mem.no_heap
+    pub fn tlb_begin_shootdown(
+        self,
+        initiator CoreId,
+        online_mask CoreMask,
+        asid Asid,
+        vpn UInt64,
+        frame_idx UInt64,
+        inout out_gen UInt64,
+    ) TlbShootdownToken
+        ensures result.gen == out_gen
+        ensures result.frame_idx == frame_idx
+        ensures result.active == (out_gen > 0u64)
+        ensures !result.active || result.pending_mask == result.target_mask
+    {
+        let arena = self.arena()
+        let cur_phase = self.tlb_phase()
+        let cur_gen = arena.load_acq(smp_tlb_state_word(1))
+        let next_phase = tlb_shootdown_begin(cur_phase, cur_gen, initiator.raw(), online_mask.raw(), frame_idx)
+        var res_gen UInt64 = 0u64
+        var res_tmask UInt64 = 0u64
+        var res_active Bool = false
+        if cur_phase == ShootdownPhase.Idle && next_phase != ShootdownPhase.Idle {
+            let next_gen = cur_gen + 1u64
+            let remote_mask = online_mask.raw() & (~initiator.bit())
+            if arena.load_acq(smp_tlb_core_word(initiator.index())) == frame_idx {
+                arena.store_rel(smp_tlb_core_word(initiator.index()), TLB_NO_FRAME_RAW)
+            }
+            arena.store_rel(smp_tlb_state_word(1), next_gen)
+            arena.store_rel(smp_tlb_state_word(2), asid.raw())
+            arena.store_rel(smp_tlb_state_word(3), vpn)
+            arena.store_rel(smp_tlb_state_word(4), frame_idx)
+            arena.store_rel(smp_tlb_state_word(5), remote_mask)
+            arena.store_rel(smp_tlb_state_word(6), 0u64)
+            arena.store_rel(smp_tlb_state_word(7), initiator.raw())
+            arena.store_rel(smp_tlb_state_word(0), next_phase.tag().as(UInt64))
+            res_gen = next_gen
+            res_tmask = remote_mask
+            res_active = true
+        }
+        out_gen = res_gen
+        TlbShootdownToken {
+            gen = res_gen,
+            frame_idx = frame_idx,
+            target_mask = res_tmask,
+            pending_mask = res_tmask,
+            active = res_active,
+        }
+    }
+
+    // Remote core flushes its local TLB entry for the shootdown frame and acknowledges the IPI,
+    // clearing its bit from `tok.pending_mask`. When the last targeted core acks, `phase` transitions
+    // to `FlushedReady` and `tok.pending_mask` becomes `0u64` (enabling `tlb_reclaim_frame`!).
+    @mem.no_heap
+    pub fn tlb_ack_core(self, core CoreId, inout tok TlbShootdownToken) IpiAckAction
+        requires tok.active
+        ensures tok.active
+        ensures result != IpiAckAction.CompleteShootdown || tok.pending_mask == 0u64
+    {
+        let arena = self.arena()
+        let cur_phase = self.tlb_phase()
+        let cur_gen = arena.load_acq(smp_tlb_state_word(1))
+        let f_idx = arena.load_acq(smp_tlb_state_word(4))
+        let t_mask = arena.load_acq(smp_tlb_state_word(5))
+        let a_mask = arena.load_acq(smp_tlb_state_word(6))
+        let act = tlb_shootdown_core_ack(cur_phase, t_mask, a_mask, core.raw())
+        var next_pend UInt64 = t_mask & (~a_mask)
+        if act == IpiAckAction.FlushAndAck || act == IpiAckAction.CompleteShootdown {
+            if arena.load_acq(smp_tlb_core_word(core.index())) == f_idx {
+                arena.store_rel(smp_tlb_core_word(core.index()), TLB_NO_FRAME_RAW)
+            }
+            let next_ack = a_mask | core.bit()
+            arena.store_rel(smp_tlb_state_word(6), next_ack)
+            if act == IpiAckAction.CompleteShootdown {
+                arena.store_rel(smp_tlb_state_word(0), ShootdownPhase.FlushedReady.tag().as(UInt64))
+                next_pend = 0u64
+            } else {
+                next_pend = t_mask & (~next_ack)
+            }
+        }
+        tok = TlbShootdownToken {
+            gen = cur_gen,
+            frame_idx = f_idx,
+            target_mask = t_mask,
+            pending_mask = next_pend,
+            active = true,
+        }
+        act
+    }
+
+    // Consumes a fully-acknowledged `@linear TlbShootdownToken` (`pending_mask == 0`), verifies
+    // `tlb_frame_reclaim_allowed` (zero stale TLB entries across all 8 cores), and returns the
+    // shootdown state machine to `Idle` so the physical frame can be safely reallocated!
+    @mem.consume
+    @mem.no_heap
+    pub fn tlb_reclaim_frame(self, tok TlbShootdownToken) KernelErr
+        requires tok.active && tok.pending_mask == 0u64
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+    {
+        let arena = self.arena()
+        let phase = self.tlb_phase()
+        let t_mask = arena.load_acq(smp_tlb_state_word(5))
+        let a_mask = arena.load_acq(smp_tlb_state_word(6))
+        let f_idx = arena.load_acq(smp_tlb_state_word(4))
+        let stale = self.tlb_stale_mask_for_frame(f_idx)
+        tok.consume_completed_internal()
+        if !tlb_shootdown_complete(phase, t_mask, a_mask)
+            || !tlb_frame_reclaim_allowed(phase, t_mask, a_mask, stale)
+        {
+            return KernelErr.WouldBlock
+        }
+        arena.store_rel(smp_tlb_state_word(0), ShootdownPhase.Idle.tag().as(UInt64))
+        arena.store_rel(smp_tlb_state_word(4), TLB_NO_FRAME_RAW)
+        arena.store_rel(smp_tlb_state_word(5), 0u64)
+        arena.store_rel(smp_tlb_state_word(6), 0u64)
+        arena.store_rel(smp_tlb_state_word(7), CORE_ID_NONE_RAW)
+        KernelErr.Ok
+    }
+
+    // Aborts an active shootdown WITHOUT reclaiming the physical frame (resets IPI state to Idle
+    // while keeping the frame pinned/non-reusable — safe fail-closed linear discharge on IPI fault).
+    @mem.consume
+    @mem.no_heap
+    pub fn tlb_abort_no_reclaim(self, tok TlbShootdownToken)
+        requires tok.active
+    {
+        tok.consume_aborted_internal()
+        let arena = self.arena()
+        arena.store_rel(smp_tlb_state_word(0), ShootdownPhase.Idle.tag().as(UInt64))
+        arena.store_rel(smp_tlb_state_word(4), TLB_NO_FRAME_RAW)
+        arena.store_rel(smp_tlb_state_word(5), 0u64)
+        arena.store_rel(smp_tlb_state_word(6), 0u64)
+        arena.store_rel(smp_tlb_state_word(7), CORE_ID_NONE_RAW)
+    }
+}

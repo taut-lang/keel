@@ -1,0 +1,79 @@
+# Keel Microkernel 1-Way Module Layering DAG Policy (`lint_style --dag-config arch_dag.txt`)
+#
+# Strict downward tiered microkernel architecture:
+#   Layer 0: core                  -> std only (zero-heap Tier-0 verified primitives)
+#   Layer 1: arch                  -> core only (70/30 Formal HAL & hardware registers)
+#   Layer 2: profiles.bare         -> core only (flat single-address-space profile)
+#            profiles.mcu32        -> core, arch only (32-bit MCU profile, 0 RamFS)
+#            kernel                -> core, arch only (Tier-2 full microkernel)
+#            user                  -> std only (strictly isolated U-mode/EL0 shell `ksh`)
+#   Layer 3: verify                -> kernel (Tier-2 exhaustive ModelCheck suites)
+#            tools.common          -> std only (shared CLI/subprocess helpers)
+#            tools                 -> tools.common, core, kernel, profiles
+#            tests                 -> core, arch, kernel, profiles (hosted unit tests)
+
+forbid_cycles
+
+# Layer 0 (`core`): zero-heap Tier-0 verified foundation
+forbid core -> arch     # Tier-0 core must remain architecture-independent
+forbid core -> kernel   # Tier-0 core must not depend on microkernel layer
+forbid core -> profiles # Tier-0 core must not depend on OS profile entrypoints
+forbid core -> user     # Tier-0 core must not depend on userspace shell
+forbid core -> verify   # Tier-0 core must not depend on verification harnesses
+forbid core -> tools    # Tier-0 core must not depend on host CLI tooling
+forbid core -> tests    # Tier-0 core must not depend on test suites
+
+# Layer 1 (`arch`): 70/30 Formal HAL (RV32/CM4/RV64/AArch64)
+forbid arch -> kernel   # HAL must not depend on microkernel policy
+forbid arch -> profiles # HAL must not depend on OS profile entrypoints
+forbid arch -> user     # HAL must not depend on userspace shell
+forbid arch -> verify   # HAL must not depend on verification harnesses
+forbid arch -> tools    # HAL must not depend on host CLI tooling
+forbid arch -> tests    # HAL must not depend on test suites
+
+# Layer 2 (`kernel`, `profiles`, `user`): strict isolation between profiles, kernel & userspace
+forbid kernel -> profiles # microkernel must not depend on profile wrappers
+forbid kernel -> user     # kernel must never depend on unprivileged userspace
+forbid kernel -> verify   # kernel production code must never depend on model-check suites
+forbid kernel -> tools    # kernel production code must never depend on host CLI tools
+forbid kernel -> tests    # kernel production code must never depend on test suites
+
+forbid profiles -> kernel # static bare/mcu32 profiles must stay decoupled from Tier-2 microkernel
+forbid profiles -> user   # static profiles must not depend on userspace shell
+forbid profiles -> verify # static profiles must not depend on verification suites
+forbid profiles -> tools  # static profiles must not depend on host CLI tools
+forbid profiles -> tests  # static profiles must not depend on test suites
+forbid profiles.bare -> arch           # flat bare profile must stay HAL-independent
+forbid profiles.bare -> profiles.mcu32 # bare profile must not depend on MCU32 profile
+forbid profiles.mcu32 -> profiles.bare # MCU32 profile must not depend on bare profile
+
+# Unprivileged userspace (`user`): strictly isolated from kernel/core/arch/tools
+forbid user -> core     # userspace must cross hardware syscall boundary only
+forbid user -> arch     # userspace must not import privileged HAL internals
+forbid user -> kernel   # userspace must not import kernel internals
+forbid user -> profiles # userspace must not import OS profile internals
+forbid user -> verify   # userspace must not import verification suites
+forbid user -> tools    # userspace must not import host CLI tools
+forbid user -> tests    # userspace must not import test suites
+
+# Layer 3 (`verify`, `tools`, `tests`): non-overlapping verification/tool/test boundaries
+forbid verify -> profiles # model-check suites verify kernel/core, not profile entrypoints
+forbid verify -> user     # model-check suites must not import userspace shell
+forbid verify -> tools    # model-check suites must not depend on host CLI tools
+forbid verify -> tests    # model-check suites must not depend on unit test harnesses
+
+forbid tools.common -> core     # leaf tool utility must stay decoupled from kernel core
+forbid tools.common -> arch     # leaf tool utility must stay decoupled from HAL
+forbid tools.common -> kernel   # leaf tool utility must stay decoupled from microkernel
+forbid tools.common -> profiles # leaf tool utility must stay decoupled from OS profiles
+forbid tools.common -> user     # leaf tool utility must stay decoupled from userspace
+forbid tools.common -> verify   # leaf tool utility must stay decoupled from verification suites
+forbid tools.common -> tests    # leaf tool utility must stay decoupled from unit tests
+
+forbid tools -> verify  # host CLI tools must not import model-check packages
+forbid tools -> tests   # host CLI tools must not import unit test harnesses
+forbid tools -> user    # host CLI tools must not import freestanding userspace
+
+forbid tests -> verify  # unit tests must not import model-check suites
+forbid tests -> tools   # unit tests must not import host CLI tools
+forbid tests -> user    # unit tests must not import freestanding userspace

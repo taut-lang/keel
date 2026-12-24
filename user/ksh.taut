@@ -18,36 +18,53 @@ extern "C" fn keel_ecall(
     a4 UInt64,
 ) UInt64
 
-// Syscall opcode constants matching `kernel/types.taut`.
-const SYS_YIELD UInt64 = 0u64
-const SYS_CONSOLE_WRITE UInt64 = 1u64
-const SYS_IPC_SEND UInt64 = 2u64
-const SYS_IPC_RECV UInt64 = 3u64
-const SYS_GET_TASK_ID UInt64 = 5u64
-const SYS_EXIT UInt64 = 6u64
-const SYS_CONSOLE_READ UInt64 = 7u64
-const SYS_MEM_STATS UInt64 = 8u64
-const SYS_PS_INFO UInt64 = 9u64
-const SYS_CAP_INFO UInt64 = 10u64
-const SYS_RAMFS_LIST UInt64 = 11u64
-const SYS_RAMFS_READ UInt64 = 12u64
-const SYS_HALT UInt64 = 13u64
-const SYS_SCHED_INFO UInt64 = 16u64
-const SYS_RING_STATS UInt64 = 17u64
-const SYS_RING_SUBMIT UInt64 = 18u64
-const SYS_RING_COMPLETE UInt64 = 19u64
+// Syscall opcode, error, and capability slot enums (`D-60`, matching `core/types.taut`).
+@ffi.repr(UInt8)
+enum KshSyscall {
+    Yield = 0,
+    ConsoleWrite = 1,
+    IpcSend = 2,
+    IpcRecv = 3,
+    GetTaskId = 5,
+    Exit = 6,
+    ConsoleRead = 7,
+    MemStats = 8,
+    PsInfo = 9,
+    CapInfo = 10,
+    RamfsList = 11,
+    RamfsRead = 12,
+    Halt = 13,
+    SchedInfo = 16,
+    RingStats = 17,
+    RingSubmit = 18,
+    RingComplete = 19,
+    DriverMmioMap = 20,
+    DriverMmioOp = 21,
+    DriverIrqDelegate = 22,
+    DriverIrqAck = 23,
+    DriverRevoke = 24,
+    RingDriverEnqueue = 25,
+    RingDriverDequeue = 26,
+    RingDriverPostCq = 27,
+}
 
-// KernelErr tags & length-returning syscall error tag.
-const ERR_OK UInt64 = 0u64
-const ERR_PERM_DENIED UInt64 = 3u64
-const ERR_WOULD_BLOCK UInt64 = 8u64
-const ERR_BAD_USER_PTR UInt64 = 11u64
-const ERR_INVALID_PATH UInt64 = 12u64
-const ERR_NOT_FOUND UInt64 = 13u64
-const ERR_LINE_TOO_LONG UInt64 = 14u64
-const ERR_RING_FULL UInt64 = 16u64
-const ERR_RING_EMPTY UInt64 = 17u64
-const ERR_RING_ENQUEUED_CQ_FULL UInt64 = 18u64
+@ffi.repr(UInt8)
+enum KshErr {
+    Ok = 0,
+    PermDenied = 3,
+    WouldBlock = 8,
+    BadUserPtr = 11,
+    InvalidPath = 12,
+    NotFound = 13,
+    LineTooLong = 14,
+    RingFull = 16,
+    RingEmpty = 17,
+    RingEnqueuedCqFull = 18,
+    MmioOverlap = 19,
+    IrqNotPending = 20,
+    LeaseRevoked = 21,
+}
+
 const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000u64
 
 // Least-privilege per-task capability slots minted for `ksh` (tid=1):
@@ -61,17 +78,41 @@ const SYSCALL_ERR_TAG UInt64 = 0xFFFF0000u64
 //   27 = Introspect   (RIGHT_READ — authorized `ps`/`mem`/`caps`/`sched`)
 //   28 = SchedContext (RIGHT_READ | RIGHT_GRANT — MCS execution budget authority)
 //   29 = SharedRing   (RIGHT_READ | RIGHT_WRITE — zero-copy async SQ/CQ channel)
+//   30 = Mmio         (RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT — userspace driver MMIO cap)
+//   31 = Irq          (RIGHT_RECV | RIGHT_GRANT — userspace driver IRQ delegation & ack cap)
+//   32 = Mmio         (RIGHT_READ only — negative control for hostile MMIO write probe)
 //   40 = Endpoint 2 owned by tid=2 (negative control for `audit` #7 cross-task CSpace isolation!)
-const CAP_CONSOLE UInt64 = 20u64
-const CAP_EP_SEND UInt64 = 21u64
-const CAP_EP_RECV UInt64 = 22u64
-const CAP_EP_READONLY UInt64 = 23u64
-const CAP_RAMFS UInt64 = 24u64
-const CAP_POWER UInt64 = 25u64
-const CAP_POWER_READONLY UInt64 = 26u64
-const CAP_INTROSPECT UInt64 = 27u64
-const CAP_SHARED_RING UInt64 = 29u64
-const CAP_FOREIGN_TID2 UInt64 = 40u64
+@ffi.repr(UInt8)
+enum KshCap {
+    Console = 20,
+    EpSend = 21,
+    EpRecv = 22,
+    EpReadOnly = 23,
+    Ramfs = 24,
+    Power = 25,
+    PowerReadOnly = 26,
+    Introspect = 27,
+    SharedRing = 29,
+    DriverMmio = 30,
+    DriverIrq = 31,
+    DriverMmioRo = 32,
+    ForeignTid2 = 40,
+}
+
+@mem.no_heap
+fn ksh_ecall_raw(op KshSyscall, a0 UInt64, a1 UInt64, a2 UInt64, a3 UInt64, a4 UInt64) UInt64 {
+    unsafe { keel_ecall(op.tag().as(UInt64), a0, a1, a2, a3, a4) }
+}
+
+@mem.no_heap
+fn ksh_ecall_cap(op KshSyscall, cap KshCap, a1 UInt64, a2 UInt64, a3 UInt64, a4 UInt64) UInt64 {
+    unsafe { keel_ecall(op.tag().as(UInt64), cap.tag().as(UInt64), a1, a2, a3, a4) }
+}
+
+@mem.no_heap
+pure fn ksh_err_u64(e KshErr) UInt64 {
+    e.tag().as(UInt64)
+}
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
@@ -161,7 +202,7 @@ fn ksh_cstr_len(s Ptr[UInt8]) UInt64
 @mem.no_heap
 fn sys_write_bytes(addr UInt64, len UInt64) UInt64 {
     if len == 0u64 {
-        return ERR_OK
+        return ksh_err_u64(KshErr.Ok)
     }
     var cur_addr UInt64 = addr
     var rem UInt64 = len
@@ -173,30 +214,26 @@ fn sys_write_bytes(addr UInt64, len UInt64) UInt64 {
     {
         steps = steps + 1
         let chunk = if rem > 512u64 { 512u64 } else { rem }
-        let rc = unsafe {
-            keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, cur_addr, chunk, 0u64, 0u64)
-        }
-        if rc == ERR_OK {
+        let rc = ksh_ecall_cap(KshSyscall.ConsoleWrite, KshCap.Console, cur_addr, chunk, 0u64, 0u64)
+        if rc == ksh_err_u64(KshErr.Ok) {
             cur_addr = wrapping { cur_addr + chunk }
             rem = rem - chunk
-        } else if (rc & 0xFFFFu64) == ERR_WOULD_BLOCK {
+        } else if (rc & 0xFFFFu64) == ksh_err_u64(KshErr.WouldBlock) {
             let sent = rc >> 16u64
             if sent > 0u64 && sent < chunk {
                 cur_addr = wrapping { cur_addr + sent }
                 rem = rem - sent
             }
-            discard unsafe {
-                keel_ecall(SYS_YIELD, 0u64, 0u64, 0u64, 0u64, 0u64)
-            }
+            discard ksh_ecall_raw(KshSyscall.Yield, 0u64, 0u64, 0u64, 0u64, 0u64)
             retries = retries + 1
         } else {
             return rc
         }
     }
     if rem == 0u64 {
-        ERR_OK
+        ksh_err_u64(KshErr.Ok)
     } else {
-        ERR_WOULD_BLOCK
+        ksh_err_u64(KshErr.WouldBlock)
     }
 }
 
@@ -207,17 +244,15 @@ fn ksh_try_puts(s Ptr[UInt8]) Bool {
     if n == 0u64 {
         return true
     }
-    sys_write_bytes(s.as(UInt64), n) == ERR_OK
+    sys_write_bytes(s.as(UInt64), n) == ksh_err_u64(KshErr.Ok)
 }
 
-// Explicit best-effort interactive shell print (retries `ERR_WOULD_BLOCK` inside `sys_write_bytes`
+// Explicit best-effort interactive shell print (retries `KshErr.WouldBlock` inside `sys_write_bytes`
 // and yields once on persistent TX backpressure so interactive output never halts the shell).
 @mem.no_heap
 fn ksh_puts(s Ptr[UInt8]) {
     if !ksh_try_puts(s) {
-        discard unsafe {
-            keel_ecall(SYS_YIELD, 0u64, 0u64, 0u64, 0u64, 0u64)
-        }
+        discard ksh_ecall_raw(KshSyscall.Yield, 0u64, 0u64, 0u64, 0u64, 0u64)
     }
 }
 
@@ -325,7 +360,8 @@ fn cmd_help() {
     ksh_puts(c"  ipc          - run 4-register zero-copy IPC ping-pong\n")
     ksh_puts(c"  sched        - inspect MCS SchedContext budgets (SYS_SCHED_INFO)\n")
     ksh_puts(c"  ring         - exercise zero-copy SharedRing SQ->CQ channel\n")
-    ksh_puts(c"  audit        - run 8 live hostile probes against kernel\n")
+    ksh_puts(c"  driver       - run Tier-3 isolated userspace driver (MMIO + IRQ + SharedRing)\n")
+    ksh_puts(c"  audit        - run 10 live hostile probes against kernel\n")
     ksh_puts(c"  halt         - power off cleanly via CAP_POWER (SYS_HALT)\n")
     ksh_puts(c"  exit         - terminate shell task only (SYS_EXIT, no halt)\n")
 }
@@ -339,10 +375,8 @@ fn cmd_ps() {
         invariant tid <= 16u64
         decreases 16 - tid.as(Int)
     {
-        let rc = unsafe {
-            keel_ecall(SYS_PS_INFO, CAP_INTROSPECT, tid, info_addr, 0u64, 0u64)
-        }
-        if rc == ERR_OK && info[0] != 0u64 {
+        let rc = ksh_ecall_cap(KshSyscall.PsInfo, KshCap.Introspect, tid, info_addr, 0u64, 0u64)
+        if rc == ksh_err_u64(KshErr.Ok) && info[0] != 0u64 {
             ksh_puts(c"tid=")
             ksh_put_dec(tid)
             if tid == 1u64 {
@@ -378,10 +412,8 @@ fn cmd_ps() {
 fn cmd_mem() {
     var stats [UInt64; 4] = [0u64; 4]
     let stats_addr = unsafe { MutPtr.of(stats).as(UInt64) }
-    let rc = unsafe {
-        keel_ecall(SYS_MEM_STATS, CAP_INTROSPECT, stats_addr, 0u64, 0u64, 0u64)
-    }
-    if rc != ERR_OK {
+    let rc = ksh_ecall_cap(KshSyscall.MemStats, KshCap.Introspect, stats_addr, 0u64, 0u64, 0u64)
+    if rc != ksh_err_u64(KshErr.Ok) {
         ksh_puts(c"[ksh] mem error\n")
         return
     }
@@ -423,6 +455,8 @@ fn print_cap_kind(kind UInt64) {
         ksh_puts(c"SchedContext")
     } else if kind == 10u64 {
         ksh_puts(c"SharedRing")
+    } else if kind == 11u64 {
+        ksh_puts(c"Mmio")
     } else {
         ksh_puts(c"Null")
     }
@@ -437,10 +471,8 @@ fn cmd_caps() {
         invariant slot <= 64u64
         decreases 64 - slot.as(Int)
     {
-        let rc = unsafe {
-            keel_ecall(SYS_CAP_INFO, CAP_INTROSPECT, slot, info_addr, 0u64, 0u64)
-        }
-        if rc == ERR_OK && info[0] == 1u64 {
+        let rc = ksh_ecall_cap(KshSyscall.CapInfo, KshCap.Introspect, slot, info_addr, 0u64, 0u64)
+        if rc == ksh_err_u64(KshErr.Ok) && info[0] == 1u64 {
             ksh_puts(c"cap=")
             ksh_put_dec(slot)
             ksh_puts(c" kind=")
@@ -459,9 +491,7 @@ fn cmd_caps() {
 
 @mem.no_heap
 fn cmd_ls(io_buf_addr UInt64) {
-    let res = unsafe {
-        keel_ecall(SYS_RAMFS_LIST, CAP_RAMFS, io_buf_addr, 512u64, 0u64, 0u64)
-    }
+    let res = ksh_ecall_cap(KshSyscall.RamfsList, KshCap.Ramfs, io_buf_addr, 512u64, 0u64, 0u64)
     if res >= SYSCALL_ERR_TAG {
         ksh_puts(c"[ksh] ls error\n")
         return
@@ -475,14 +505,12 @@ fn cmd_cat(path_addr UInt64, path_len UInt64, io_buf_addr UInt64) {
         ksh_puts(c"usage: cat <path>\n")
         return
     }
-    let res = unsafe {
-        keel_ecall(SYS_RAMFS_READ, CAP_RAMFS, path_addr, path_len, io_buf_addr, 512u64)
-    }
+    let res = ksh_ecall_cap(KshSyscall.RamfsRead, KshCap.Ramfs, path_addr, path_len, io_buf_addr, 512u64)
     if res >= SYSCALL_ERR_TAG {
         let err = res & 0xFFFFu64
-        if err == ERR_INVALID_PATH {
+        if err == ksh_err_u64(KshErr.InvalidPath) {
             ksh_puts(c"[ksh] cat error: InvalidPath (traversal rejected)\n")
-        } else if err == ERR_NOT_FOUND {
+        } else if err == ksh_err_u64(KshErr.NotFound) {
             ksh_puts(c"[ksh] cat error: NotFound\n")
         } else {
             ksh_puts(c"[ksh] cat error: code=")
@@ -500,33 +528,33 @@ fn cmd_ipc() {
     let m1 = 0xBEEF0002u64
     let m2 = 0x12340003u64
     let m3 = 0x56780004u64
-    let s_rc = unsafe { keel_ecall(SYS_IPC_SEND, CAP_EP_SEND, m0, m1, m2, m3) }
-    if s_rc != ERR_OK {
+    let s_rc = ksh_ecall_cap(KshSyscall.IpcSend, KshCap.EpSend, m0, m1, m2, m3)
+    if s_rc != ksh_err_u64(KshErr.Ok) {
         ksh_puts(c"[IPC] FAIL send\n")
         return
     }
     // P1-01 live verification: non-blocking buffered send MUST keep tid=1 runnable (`Ready=1`), NEVER `BlockedSend(3)`!
     var ps [UInt64; 4] = [0u64; 4]
     let ps_addr = unsafe { MutPtr.of(ps).as(UInt64) }
-    let ps_rc = unsafe { keel_ecall(SYS_PS_INFO, CAP_INTROSPECT, 1u64, ps_addr, 0u64, 0u64) }
-    if ps_rc != ERR_OK || ps[0] != 1u64 {
+    let ps_rc = ksh_ecall_cap(KshSyscall.PsInfo, KshCap.Introspect, 1u64, ps_addr, 0u64, 0u64)
+    if ps_rc != ksh_err_u64(KshErr.Ok) || ps[0] != 1u64 {
         ksh_puts(c"[IPC] FAIL sender blocked while running\n")
         return
     }
     // P1-01/P1-02 live verification: 2nd send to already-buffered EP 1 returns WouldBlock without overwriting msg!
-    let s2_rc = unsafe { keel_ecall(SYS_IPC_SEND, CAP_EP_SEND, 1u64, 2u64, 3u64, 4u64) }
+    let s2_rc = ksh_ecall_cap(KshSyscall.IpcSend, KshCap.EpSend, 1u64, 2u64, 3u64, 4u64)
     var rx [UInt64; 5] = [0u64; 5]
     let rx_addr = unsafe { MutPtr.of(rx).as(UInt64) }
-    let r_rc = unsafe { keel_ecall(SYS_IPC_RECV, CAP_EP_RECV, rx_addr, 0u64, 0u64, 0u64) }
-    let idle_rc = unsafe { keel_ecall(SYS_IPC_RECV, CAP_EP_RECV, rx_addr, 0u64, 0u64, 0u64) }
-    if s2_rc == ERR_WOULD_BLOCK
-        && r_rc == ERR_OK
+    let r_rc = ksh_ecall_cap(KshSyscall.IpcRecv, KshCap.EpRecv, rx_addr, 0u64, 0u64, 0u64)
+    let idle_rc = ksh_ecall_cap(KshSyscall.IpcRecv, KshCap.EpRecv, rx_addr, 0u64, 0u64, 0u64)
+    if s2_rc == ksh_err_u64(KshErr.WouldBlock)
+        && r_rc == ksh_err_u64(KshErr.Ok)
         && rx[0] == m0
         && rx[1] == m1
         && rx[2] == m2
         && rx[3] == m3
         && rx[4] == 0x1337u64
-        && idle_rc == ERR_WOULD_BLOCK
+        && idle_rc == ksh_err_u64(KshErr.WouldBlock)
     {
         ksh_puts(c"[IPC] PASS 4-reg zero-copy roundtrip badge=0x1337\n")
     } else {
@@ -543,10 +571,8 @@ fn cmd_sched() {
         invariant cid >= 1u64 && cid <= 4u64
         decreases 4 - cid.as(Int)
     {
-        let rc = unsafe {
-            keel_ecall(SYS_SCHED_INFO, CAP_INTROSPECT, cid, info_addr, 0u64, 0u64)
-        }
-        if rc == ERR_OK {
+        let rc = ksh_ecall_cap(KshSyscall.SchedInfo, KshCap.Introspect, cid, info_addr, 0u64, 0u64)
+        if rc == ksh_err_u64(KshErr.Ok) {
             ksh_puts(c"sched ctx=")
             ksh_put_dec(cid)
             if cid == 1u64 {
@@ -574,35 +600,27 @@ fn cmd_sched() {
 fn cmd_ring() {
     let tag = 0x4B33u64
     let arg = 0x1234u64
-    let s_rc = unsafe {
-        keel_ecall(SYS_RING_SUBMIT, CAP_SHARED_RING, tag, arg, 0u64, 0u64)
-    }
-    if s_rc == ERR_RING_ENQUEUED_CQ_FULL {
+    let s_rc = ksh_ecall_cap(KshSyscall.RingSubmit, KshCap.SharedRing, tag, arg, 0u64, 0u64)
+    if s_rc == ksh_err_u64(KshErr.RingEnqueuedCqFull) {
         ksh_puts(c"[RING] WARN enqueued in SQ, CQ full\n")
         return
     }
-    if s_rc != ERR_OK {
+    if s_rc != ksh_err_u64(KshErr.Ok) {
         ksh_puts(c"[RING] FAIL submit\n")
         return
     }
     var cq [UInt64; 2] = [0u64; 2]
     let cq_addr = unsafe { MutPtr.of(cq).as(UInt64) }
-    let c_rc = unsafe {
-        keel_ecall(SYS_RING_COMPLETE, CAP_SHARED_RING, cq_addr, 0u64, 0u64, 0u64)
-    }
-    let empty_rc = unsafe {
-        keel_ecall(SYS_RING_COMPLETE, CAP_SHARED_RING, cq_addr, 0u64, 0u64, 0u64)
-    }
+    let c_rc = ksh_ecall_cap(KshSyscall.RingComplete, KshCap.SharedRing, cq_addr, 0u64, 0u64, 0u64)
+    let empty_rc = ksh_ecall_cap(KshSyscall.RingComplete, KshCap.SharedRing, cq_addr, 0u64, 0u64, 0u64)
     var stats [UInt64; 4] = [0u64; 4]
     let stats_addr = unsafe { MutPtr.of(stats).as(UInt64) }
-    let st_rc = unsafe {
-        keel_ecall(SYS_RING_STATS, CAP_SHARED_RING, stats_addr, 0u64, 0u64, 0u64)
-    }
-    if c_rc == ERR_OK
+    let st_rc = ksh_ecall_cap(KshSyscall.RingStats, KshCap.SharedRing, stats_addr, 0u64, 0u64, 0u64)
+    if c_rc == ksh_err_u64(KshErr.Ok)
         && cq[0] == tag
         && cq[1] == (arg ^ 0x5A5Au64)
-        && empty_rc == ERR_RING_EMPTY
-        && st_rc == ERR_OK
+        && empty_rc == ksh_err_u64(KshErr.RingEmpty)
+        && st_rc == ksh_err_u64(KshErr.Ok)
         && stats[0] == stats[1]
         && stats[2] == stats[3]
     {
@@ -628,13 +646,9 @@ fn cmd_ring() {
 fn bench_ring_once(tag UInt64, arg UInt64) Bool {
     var cq [UInt64; 2] = [0u64; 2]
     let cq_addr = unsafe { MutPtr.of(cq).as(UInt64) }
-    let s_rc = unsafe {
-        keel_ecall(SYS_RING_SUBMIT, CAP_SHARED_RING, tag, arg, 0u64, 0u64)
-    }
-    let c_rc = unsafe {
-        keel_ecall(SYS_RING_COMPLETE, CAP_SHARED_RING, cq_addr, 0u64, 0u64, 0u64)
-    }
-    s_rc == ERR_OK && c_rc == ERR_OK && cq[0] == tag && cq[1] == (arg ^ 0x5A5Au64)
+    let s_rc = ksh_ecall_cap(KshSyscall.RingSubmit, KshCap.SharedRing, tag, arg, 0u64, 0u64)
+    let c_rc = ksh_ecall_cap(KshSyscall.RingComplete, KshCap.SharedRing, cq_addr, 0u64, 0u64, 0u64)
+    s_rc == ksh_err_u64(KshErr.Ok) && c_rc == ksh_err_u64(KshErr.Ok) && cq[0] == tag && cq[1] == (arg ^ 0x5A5Au64)
 }
 
 @mem.no_heap
@@ -661,107 +675,230 @@ fn cmd_bench() {
     }
 }
 
-// Live Formal-Verification Security Proof Demo: executes 8 real hostile probes
+// Tier-3 (`keel-server` M5) Live Unprivileged Userspace Driver Isolation Slice:
+// Exercises disjoint MMIO lease mapping, monotonic IRQ delegation, zero-copy SharedRing SQ/CQ
+// client <-> userspace-driver round-trip (zero kernel loopback!), capability-gated MMIO register
+// I/O + one-shot masked IRQ ack/unmask, and immediate post-revocation access denial!
+@mem.no_heap
+fn cmd_driver() {
+    // 1. Map disjoint 4 KiB device MMIO lease 0 @ 0x1000_2000 (RW + Delegate)
+    let map_rc = ksh_ecall_cap(
+        KshSyscall.DriverMmioMap,
+        KshCap.DriverMmio,
+        0u64,
+        0x10002000u64,
+        4096u64,
+        19u64,
+    )
+    if map_rc != ksh_err_u64(KshErr.Ok) {
+        ksh_puts(c"[DRV] FAIL mmio_map\n")
+        return
+    }
+    // 2. Monotonically delegate IRQ lease 0 -> child lease 1 (IrqRecv | IrqAck = 12)
+    let del_rc = ksh_ecall_cap(
+        KshSyscall.DriverIrqDelegate,
+        KshCap.DriverIrq,
+        0u64,
+        1u64,
+        1u64,
+        12u64,
+    )
+    if del_rc != ksh_err_u64(KshErr.Ok) {
+        ksh_puts(c"[DRV] FAIL irq_delegate\n")
+        return
+    }
+    // 3. Client enqueues request (tag=0xD001, word=0x1357) onto SharedRing SQ (no kernel loopback!)
+    let req_tag = 0xD001u64
+    let req_word = 0x1357u64
+    let enq_rc = ksh_ecall_cap(KshSyscall.RingDriverEnqueue, KshCap.SharedRing, req_tag, req_word, 0u64, 0u64)
+    if enq_rc != ksh_err_u64(KshErr.Ok) {
+        ksh_puts(c"[DRV] FAIL ring_enqueue\n")
+        return
+    }
+    // 4. Userspace driver dequeues request from SharedRing SQ
+    var sq [UInt64; 2] = [0u64; 2]
+    let sq_addr = unsafe { MutPtr.of(sq).as(UInt64) }
+    let deq_rc = ksh_ecall_cap(KshSyscall.RingDriverDequeue, KshCap.SharedRing, sq_addr, 0u64, 0u64, 0u64)
+    if deq_rc != ksh_err_u64(KshErr.Ok) || sq[0] != req_tag || sq[1] != req_word {
+        ksh_puts(c"[DRV] FAIL ring_dequeue\n")
+        return
+    }
+    // 5. Userspace driver executes isolated MMIO register writes (`CTRL=0x42`, `DATA_IN`, `CMD=1`)
+    let w_ctrl = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 0u64, 32u64, 0x42u64, 0u64)
+    let w_in = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 0u64, 8u64, sq[1], 0u64)
+    let w_cmd = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 0u64, 0u64, 1u64, 0u64)
+    var dev_out [UInt64; 1] = [0u64; 1]
+    let out_addr = unsafe { MutPtr.of(dev_out).as(UInt64) }
+    let r_out = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 0u64, 16u64, 0u64, out_addr)
+    if w_ctrl != ksh_err_u64(KshErr.Ok)
+        || w_in != ksh_err_u64(KshErr.Ok)
+        || w_cmd != ksh_err_u64(KshErr.Ok)
+        || r_out != ksh_err_u64(KshErr.Ok)
+    {
+        ksh_puts(c"[DRV] FAIL mmio_op\n")
+        return
+    }
+    // 6. Userspace driver consumes one-shot masked completion IRQ ack (seq == 1) & verifies double-ack rejected
+    var irq_seq [UInt64; 1] = [0u64; 1]
+    let seq_addr = unsafe { MutPtr.of(irq_seq).as(UInt64) }
+    let ack1 = ksh_ecall_cap(KshSyscall.DriverIrqAck, KshCap.DriverIrq, 0u64, seq_addr, 0u64, 0u64)
+    let ack2 = ksh_ecall_cap(KshSyscall.DriverIrqAck, KshCap.DriverIrq, 0u64, seq_addr, 0u64, 0u64)
+    if ack1 != ksh_err_u64(KshErr.Ok) || irq_seq[0] != 1u64 || ack2 != ksh_err_u64(KshErr.IrqNotPending) {
+        ksh_puts(c"[DRV] FAIL irq_ack\n")
+        return
+    }
+    // 7. Userspace driver posts completion to SharedRing CQ; client reaps via SYS_RING_COMPLETE
+    let post_rc = ksh_ecall_cap(KshSyscall.RingDriverPostCq, KshCap.SharedRing, sq[0], dev_out[0], 0u64, 0u64)
+    var cq [UInt64; 2] = [0u64; 2]
+    let cq_addr = unsafe { MutPtr.of(cq).as(UInt64) }
+    let comp_rc = ksh_ecall_cap(KshSyscall.RingComplete, KshCap.SharedRing, cq_addr, 0u64, 0u64, 0u64)
+    let expected = (req_word ^ 0xA5A5u64) ^ 0x42u64
+    if post_rc != ksh_err_u64(KshErr.Ok)
+        || comp_rc != ksh_err_u64(KshErr.Ok)
+        || cq[0] != req_tag
+        || cq[1] != expected
+    {
+        ksh_puts(c"[DRV] FAIL ring_cq\n")
+        return
+    }
+    // 8. Revoke MMIO lease 0 + parent IRQ lease 0 (transitively revoking child IRQ lease 1!)
+    let rev_m = ksh_ecall_cap(KshSyscall.DriverRevoke, KshCap.DriverMmio, 11u64, 0u64, 0u64, 0u64)
+    let post_rev_mmio = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 0u64, 16u64, 0u64, out_addr)
+    let rev_i = ksh_ecall_cap(KshSyscall.DriverRevoke, KshCap.DriverIrq, 4u64, 0u64, 0u64, 0u64)
+    let post_rev_child = ksh_ecall_cap(KshSyscall.DriverIrqAck, KshCap.DriverIrq, 1u64, seq_addr, 0u64, 0u64)
+    if rev_m != ksh_err_u64(KshErr.Ok)
+        || post_rev_mmio != ksh_err_u64(KshErr.LeaseRevoked)
+        || rev_i != ksh_err_u64(KshErr.Ok)
+        || post_rev_child != ksh_err_u64(KshErr.LeaseRevoked)
+    {
+        ksh_puts(c"[DRV] FAIL revoke\n")
+        return
+    }
+    ksh_puts(c"[DRV] PASS tier3_driver_iso mmio=0x10002000 irq_seq=")
+    ksh_put_dec(irq_seq[0])
+    ksh_puts(c" ring_tag=")
+    ksh_put_hex16(cq[0])
+    ksh_puts(c" res=")
+    ksh_put_hex16(cq[1])
+    ksh_puts(c" revoke=OK\n")
+}
+
+// Live Formal-Verification Security Proof Demo: executes 10 real hostile probes
 // from unprivileged U-mode/EL0 against the live kernel without crashing the OS!
 @mem.no_heap
 fn cmd_audit(line_addr UInt64, buf_addr UInt64) {
     var passed Int = 0
 
     // Probe 1: Capability privilege escalation (SYS_IPC_SEND on READ-only cap slot 23)
-    let p1 = unsafe {
-        keel_ecall(SYS_IPC_SEND, CAP_EP_READONLY, 1u64, 2u64, 3u64, 4u64)
-    }
-    if p1 == ERR_PERM_DENIED {
-        ksh_puts(c"[AUDIT] 1/8 PASS cap_escalation -> PermDenied\n")
+    let p1 = ksh_ecall_cap(KshSyscall.IpcSend, KshCap.EpReadOnly, 1u64, 2u64, 3u64, 4u64)
+    if p1 == ksh_err_u64(KshErr.PermDenied) {
+        ksh_puts(c"[AUDIT] 1/10 PASS cap_escalation -> PermDenied\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 1/8 FAIL cap_escalation\n")
+        ksh_puts(c"[AUDIT] 1/10 FAIL cap_escalation\n")
     }
 
     // Probe 2: Kernel/MMIO address forgery in SYS_CONSOLE_WRITE (0x0010_0000)
-    let p2 = unsafe {
-        keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, 0x00100000u64, 8u64, 0u64, 0u64)
-    }
-    if p2 == ERR_BAD_USER_PTR {
-        ksh_puts(c"[AUDIT] 2/8 PASS kernel_ptr_forgery -> BadUserPtr\n")
+    let p2 = ksh_ecall_cap(KshSyscall.ConsoleWrite, KshCap.Console, 0x00100000u64, 8u64, 0u64, 0u64)
+    if p2 == ksh_err_u64(KshErr.BadUserPtr) {
+        ksh_puts(c"[AUDIT] 2/10 PASS kernel_ptr_forgery -> BadUserPtr\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 2/8 FAIL kernel_ptr_forgery\n")
+        ksh_puts(c"[AUDIT] 2/10 FAIL kernel_ptr_forgery\n")
     }
 
     // Probe 3: RamFS CWE-22 path traversal (`/etc/../kernel` + single-dot `/etc/./motd` KEEL-06!)
     let bad_path = c"/etc/../kernel"
     let dot_path = c"/etc/./motd"
-    let p3a = unsafe {
-        keel_ecall(SYS_RAMFS_READ, CAP_RAMFS, bad_path.as(UInt64), 14u64, buf_addr, 512u64)
-    }
-    let p3b = unsafe {
-        keel_ecall(SYS_RAMFS_READ, CAP_RAMFS, dot_path.as(UInt64), 11u64, buf_addr, 512u64)
-    }
-    if p3a == (SYSCALL_ERR_TAG | ERR_INVALID_PATH) && p3b == (SYSCALL_ERR_TAG | ERR_INVALID_PATH) {
-        ksh_puts(c"[AUDIT] 3/8 PASS path_traversal -> InvalidPath\n")
+    let p3a = ksh_ecall_cap(KshSyscall.RamfsRead, KshCap.Ramfs, bad_path.as(UInt64), 14u64, buf_addr, 512u64)
+    let p3b = ksh_ecall_cap(KshSyscall.RamfsRead, KshCap.Ramfs, dot_path.as(UInt64), 11u64, buf_addr, 512u64)
+    if p3a == (SYSCALL_ERR_TAG | ksh_err_u64(KshErr.InvalidPath))
+        && p3b == (SYSCALL_ERR_TAG | ksh_err_u64(KshErr.InvalidPath))
+    {
+        ksh_puts(c"[AUDIT] 3/10 PASS path_traversal -> InvalidPath\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 3/8 FAIL path_traversal\n")
+        ksh_puts(c"[AUDIT] 3/10 FAIL path_traversal\n")
     }
 
     // Probe 4: Oversized / OOB user buffer slice (len = 0x100000 overflows user region)
-    let p4 = unsafe {
-        keel_ecall(SYS_CONSOLE_WRITE, CAP_CONSOLE, line_addr, 0x100000u64, 0u64, 0u64)
-    }
-    if p4 == ERR_BAD_USER_PTR {
-        ksh_puts(c"[AUDIT] 4/8 PASS oob_buffer_slice -> BadUserPtr\n")
+    let p4 = ksh_ecall_cap(KshSyscall.ConsoleWrite, KshCap.Console, line_addr, 0x100000u64, 0u64, 0u64)
+    if p4 == ksh_err_u64(KshErr.BadUserPtr) {
+        ksh_puts(c"[AUDIT] 4/10 PASS oob_buffer_slice -> BadUserPtr\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 4/8 FAIL oob_buffer_slice\n")
+        ksh_puts(c"[AUDIT] 4/10 FAIL oob_buffer_slice\n")
     }
 
     // Probe 5: Unauthorized hardware SYS_HALT via unprivileged Power slot 26 (missing RIGHT_GRANT)
-    let p5 = unsafe {
-        keel_ecall(SYS_HALT, CAP_POWER_READONLY, 1u64, 0u64, 0u64, 0u64)
-    }
-    if p5 == ERR_PERM_DENIED {
-        ksh_puts(c"[AUDIT] 5/8 PASS unauth_halt -> PermDenied\n")
+    let p5 = ksh_ecall_cap(KshSyscall.Halt, KshCap.PowerReadOnly, 1u64, 0u64, 0u64, 0u64)
+    if p5 == ksh_err_u64(KshErr.PermDenied) {
+        ksh_puts(c"[AUDIT] 5/10 PASS unauth_halt -> PermDenied\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 5/8 FAIL unauth_halt\n")
+        ksh_puts(c"[AUDIT] 5/10 FAIL unauth_halt\n")
     }
 
     // Probe 6 (KEEL-02): Unauthorized introspection (`SYS_MEM_STATS`/`SYS_PS_INFO`/`SYS_CAP_INFO`) -> PermDenied!
     var tmp_out [UInt64; 4] = [0u64; 4]
     let tmp_addr = unsafe { MutPtr.of(tmp_out).as(UInt64) }
-    let p6a = unsafe { keel_ecall(SYS_MEM_STATS, CAP_EP_READONLY, tmp_addr, 0u64, 0u64, 0u64) }
-    let p6b = unsafe { keel_ecall(SYS_PS_INFO, CAP_EP_READONLY, 1u64, tmp_addr, 0u64, 0u64) }
-    let p6c = unsafe { keel_ecall(SYS_CAP_INFO, CAP_EP_READONLY, 25u64, tmp_addr, 0u64, 0u64) }
-    if p6a == ERR_PERM_DENIED && p6b == ERR_PERM_DENIED && p6c == ERR_PERM_DENIED {
-        ksh_puts(c"[AUDIT] 6/8 PASS unauth_introspect -> PermDenied\n")
+    let p6a = ksh_ecall_cap(KshSyscall.MemStats, KshCap.EpReadOnly, tmp_addr, 0u64, 0u64, 0u64)
+    let p6b = ksh_ecall_cap(KshSyscall.PsInfo, KshCap.EpReadOnly, 1u64, tmp_addr, 0u64, 0u64)
+    let p6c = ksh_ecall_cap(KshSyscall.CapInfo, KshCap.EpReadOnly, 25u64, tmp_addr, 0u64, 0u64)
+    if p6a == ksh_err_u64(KshErr.PermDenied)
+        && p6b == ksh_err_u64(KshErr.PermDenied)
+        && p6c == ksh_err_u64(KshErr.PermDenied)
+    {
+        ksh_puts(c"[AUDIT] 6/10 PASS unauth_introspect -> PermDenied\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 6/8 FAIL unauth_introspect\n")
+        ksh_puts(c"[AUDIT] 6/10 FAIL unauth_introspect\n")
     }
 
     // Probe 7 (KEEL-02): Cross-task CSpace theft (tid=1 attempts to use tid=2's slot 40) -> PermDenied!
-    let p7 = unsafe {
-        keel_ecall(SYS_IPC_SEND, CAP_FOREIGN_TID2, 1u64, 2u64, 3u64, 4u64)
-    }
-    if p7 == ERR_PERM_DENIED {
-        ksh_puts(c"[AUDIT] 7/8 PASS cross_task_cspace -> PermDenied\n")
+    let p7 = ksh_ecall_cap(KshSyscall.IpcSend, KshCap.ForeignTid2, 1u64, 2u64, 3u64, 4u64)
+    if p7 == ksh_err_u64(KshErr.PermDenied) {
+        ksh_puts(c"[AUDIT] 7/10 PASS cross_task_cspace -> PermDenied\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 7/8 FAIL cross_task_cspace\n")
+        ksh_puts(c"[AUDIT] 7/10 FAIL cross_task_cspace\n")
     }
 
     // Probe 8 (KEEL-01): Verify `exit-probe` (tid=3) called SYS_EXIT -> Dead(5) without halting machine!
-    let p8 = unsafe { keel_ecall(SYS_PS_INFO, CAP_INTROSPECT, 3u64, tmp_addr, 0u64, 0u64) }
-    if p8 == ERR_OK && tmp_out[0] == 5u64 {
-        ksh_puts(c"[AUDIT] 8/8 PASS sys_exit_no_halt -> TaskDeadOnly\n")
+    let p8 = ksh_ecall_cap(KshSyscall.PsInfo, KshCap.Introspect, 3u64, tmp_addr, 0u64, 0u64)
+    if p8 == ksh_err_u64(KshErr.Ok) && tmp_out[0] == 5u64 {
+        ksh_puts(c"[AUDIT] 8/10 PASS sys_exit_no_halt -> TaskDeadOnly\n")
         passed = passed + 1
     } else {
-        ksh_puts(c"[AUDIT] 8/8 FAIL sys_exit_no_halt\n")
+        ksh_puts(c"[AUDIT] 8/10 FAIL sys_exit_no_halt\n")
     }
 
-    if passed == 8 {
-        ksh_puts(c"[AUDIT] 8/8 hostile probes blocked by formally verified kernel invariants\n")
+    // Probe 9 (M5): Disjoint MMIO overlap against tid=2's 0x1000_4000 + RO MMIO write escalation -> MmioOverlap/PermDenied!
+    let p9a = ksh_ecall_cap(KshSyscall.DriverMmioMap, KshCap.DriverMmio, 2u64, 0x10004000u64, 4096u64, 3u64)
+    let p9b = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmioRo, 4u64, 0u64, 1u64, 0u64)
+    if p9a == ksh_err_u64(KshErr.MmioOverlap) && p9b == ksh_err_u64(KshErr.PermDenied) {
+        ksh_puts(c"[AUDIT] 9/10 PASS driver_mmio_overlap_and_ro -> MmioOverlap/PermDenied\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 9/10 FAIL driver_mmio_overlap_and_ro\n")
+    }
+
+    // Probe 10 (M5): Revoked MMIO & IRQ lease access + cross-owner MMIO lease 4 -> LeaseRevoked/PermDenied!
+    let p10a = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 0u64, 16u64, 0u64, tmp_addr)
+    let p10b = ksh_ecall_cap(KshSyscall.DriverIrqAck, KshCap.DriverIrq, 0u64, tmp_addr, 0u64, 0u64)
+    let p10c = ksh_ecall_cap(KshSyscall.DriverMmioOp, KshCap.DriverMmio, 4u64, 16u64, 0u64, tmp_addr)
+    if p10a == ksh_err_u64(KshErr.LeaseRevoked)
+        && (p10b == ksh_err_u64(KshErr.LeaseRevoked) || p10b == ksh_err_u64(KshErr.IrqNotPending))
+        && p10c == ksh_err_u64(KshErr.PermDenied)
+    {
+        ksh_puts(c"[AUDIT] 10/10 PASS driver_revoked_and_cross_owner -> LeaseRevoked/PermDenied\n")
+        passed = passed + 1
+    } else {
+        ksh_puts(c"[AUDIT] 10/10 FAIL driver_revoked_and_cross_owner\n")
+    }
+
+    if passed == 10 {
+        ksh_puts(c"[AUDIT] 10/10 hostile probes blocked by formally verified kernel invariants\n")
     } else {
         ksh_puts(c"[AUDIT] FAIL incomplete probe rejection\n")
     }
@@ -776,15 +913,13 @@ fn cmd_audit(line_addr UInt64, buf_addr UInt64) {
 @codegen.used
 @mem.no_heap
 pub fn user_main(user_scratch UInt64) UInt64 {
-    let tid = unsafe {
-        keel_ecall(SYS_GET_TASK_ID, 0u64, 0u64, 0u64, 0u64, 0u64)
-    }
+    let tid = ksh_ecall_raw(KshSyscall.GetTaskId, 0u64, 0u64, 0u64, 0u64, 0u64)
     // KEEL-01 live U-mode/EL0 exit probe task (`tid=3`, 0 caps): invoke `SYS_EXIT(42)` and verify machine stays UP!
     if tid == 3u64 {
-        return unsafe { keel_ecall(SYS_EXIT, 42u64, 0u64, 0u64, 0u64, 0u64) }
+        return ksh_ecall_raw(KshSyscall.Exit, 42u64, 0u64, 0u64, 0u64, 0u64)
     }
     if tid != 1u64 || user_scratch == 0u64 {
-        return unsafe { keel_ecall(SYS_EXIT, 1u64, 0u64, 0u64, 0u64, 0u64) }
+        return ksh_ecall_raw(KshSyscall.Exit, 1u64, 0u64, 0u64, 0u64, 0u64)
     }
 
     ksh_puts(c"[KSH] Keel M2 interactive shell online in hardware U-mode/EL0 (tid=1, 0 heap)\n")
@@ -801,29 +936,23 @@ pub fn user_main(user_scratch UInt64) UInt64 {
     while true {
         if need_prompt {
             if !ksh_try_puts(c"keel> ") {
-                discard unsafe {
-                    keel_ecall(SYS_YIELD, 0u64, 0u64, 0u64, 0u64, 0u64)
-                }
+                discard ksh_ecall_raw(KshSyscall.Yield, 0u64, 0u64, 0u64, 0u64, 0u64)
             }
         }
         need_prompt = true
-        let raw_len = unsafe {
-            keel_ecall(SYS_CONSOLE_READ, CAP_CONSOLE, line_addr, 128u64, 0u64, 0u64)
-        }
+        let raw_len = ksh_ecall_cap(KshSyscall.ConsoleRead, KshCap.Console, line_addr, 128u64, 0u64, 0u64)
         if raw_len >= SYSCALL_ERR_TAG {
             let err = raw_len & 0xFFFFu64
-            if err == ERR_LINE_TOO_LONG {
+            if err == ksh_err_u64(KshErr.LineTooLong) {
                 ksh_puts(c"[ksh] error: line too long (max 128 chars)\n")
                 continue
             }
-            if err == ERR_WOULD_BLOCK {
-                discard unsafe {
-                    keel_ecall(SYS_YIELD, 0u64, 0u64, 0u64, 0u64, 0u64)
-                }
+            if err == ksh_err_u64(KshErr.WouldBlock) {
+                discard ksh_ecall_raw(KshSyscall.Yield, 0u64, 0u64, 0u64, 0u64, 0u64)
                 need_prompt = false
                 continue
             }
-            return unsafe { keel_ecall(SYS_EXIT, 2u64, 0u64, 0u64, 0u64, 0u64) }
+            return ksh_ecall_raw(KshSyscall.Exit, 2u64, 0u64, 0u64, 0u64, 0u64)
         }
         let n = ksh_clamp_line(raw_len)
 
@@ -909,20 +1038,18 @@ pub fn user_main(user_scratch UInt64) UInt64 {
             cmd_sched()
         } else if cmd_eq(line_addr, start, cmd_len, c"ring") {
             cmd_ring()
+        } else if cmd_eq(line_addr, start, cmd_len, c"driver") {
+            cmd_driver()
         } else if cmd_eq(line_addr, start, cmd_len, c"bench") {
             cmd_bench()
         } else if cmd_eq(line_addr, start, cmd_len, c"audit") {
             cmd_audit(line_addr, io_buf_addr)
         } else if cmd_eq(line_addr, start, cmd_len, c"halt") {
             ksh_puts(c"[KSH] halting cleanly via CAP_POWER (SYS_HALT)\n")
-            return unsafe {
-                keel_ecall(SYS_HALT, CAP_POWER, 0u64, 0u64, 0u64, 0u64)
-            }
+            return ksh_ecall_cap(KshSyscall.Halt, KshCap.Power, 0u64, 0u64, 0u64, 0u64)
         } else if cmd_eq(line_addr, start, cmd_len, c"exit") {
             ksh_puts(c"[KSH] terminating task via SYS_EXIT (no machine halt)\n")
-            return unsafe {
-                keel_ecall(SYS_EXIT, 0u64, 0u64, 0u64, 0u64, 0u64)
-            }
+            return ksh_ecall_raw(KshSyscall.Exit, 0u64, 0u64, 0u64, 0u64, 0u64)
         } else {
             ksh_puts(c"[ksh] unknown command: ")
             discard sys_write_bytes(wrapping { line_addr + start }, cmd_len)
@@ -930,7 +1057,5 @@ pub fn user_main(user_scratch UInt64) UInt64 {
         }
     }
 
-    unsafe {
-        keel_ecall(SYS_EXIT, 0u64, 0u64, 0u64, 0u64, 0u64)
-    }
+    ksh_ecall_raw(KshSyscall.Exit, 0u64, 0u64, 0u64, 0u64, 0u64)
 }

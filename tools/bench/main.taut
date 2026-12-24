@@ -518,7 +518,7 @@ fn run_bench() Result[Int, Text] {
         // Exercises live `keel_main` & `keel_mcu32_main` fail-closed guards (and keeps all
         // `@verify.lean` kernel/core/arch contracts live-reachable under `E0762`!).
         let km_rc = kernel.keel_main(0u64, 0usize, 0usize)
-        let mcu_rc = mcu32.keel_mcu32_main(mcu32.MCU32_ARCH_HOST, 0usize, 0usize, 512usize, 2560usize)
+        let mcu_rc = mcu32.keel_mcu32_main(mcu32.Mcu32Arch.Host.tag(), 0usize, 0usize, 512usize, 2560usize)
         if km_rc == 0u64 || mcu_rc != 1u32 {
             return Err(f"FAIL-CLOSED: bench --self-test unexpected guard return (km={km_rc}, mcu={mcu_rc})")
         }
