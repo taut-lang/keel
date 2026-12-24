@@ -30,12 +30,14 @@ jobs:
 
       - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3fc5adf4322d8bbd3cb5a08db688158805a6ad62
         with:
           install-lean: 'true'
+          install-taut-lean: 'true'
 
       - name: Restore Taut incremental verification & build cache
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
@@ -82,14 +84,14 @@ jobs:
           taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
 
-      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
+      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
+          TAUT_KIT_SHA="3fc5adf4322d8bbd3cb5a08db688158805a6ad62"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
@@ -105,7 +107,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
             "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
           fi
-          "$LINT_BIN" --deny-warnings .
+          "$LINT_BIN" --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
 
       - name: Tier-2 Exhaustive State-Space Model Checking (48/48 Models + Fault Injection across split verify/ suites)
         run: |
@@ -165,6 +167,14 @@ jobs:
             --max-unknown 0
           cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Save Taut incremental verification & build cache
+        if: always() && steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+
   linux-arm64:
     name: Linux AArch64 (0 Python, Hygiene Gate, Tier 1+2 Verify 48/48, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 33/33)
     runs-on: ubuntu-24.04-arm
@@ -178,10 +188,13 @@ jobs:
 
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3fc5adf4322d8bbd3cb5a08db688158805a6ad62
+        with:
+          install-taut-lean: 'true'
 
       - name: Restore Taut incremental verification & build cache
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
@@ -240,14 +253,14 @@ jobs:
           taut modelcheck verify/model_check_m5.taut
           taut modelcheck verify/model_check_m6.taut
 
-      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
+      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
+          TAUT_KIT_SHA="3fc5adf4322d8bbd3cb5a08db688158805a6ad62"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
@@ -263,7 +276,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
             "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
           fi
-          "$LINT_BIN" --deny-warnings .
+          "$LINT_BIN" --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
 
       - name: Build Freestanding ELF64 + ELF32 (Kova KIR TV) & Live QEMU Boot Matrix + Budgets (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
         run: |
@@ -287,6 +300,14 @@ jobs:
           taut test tests/mcu32_test.taut --backend kova
           taut test tests/mcu32_test.taut --backend aot
 
+      - name: Save Taut incremental verification & build cache
+        if: always() && steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+
   macos-arm64:
     name: macOS ARM64 (0 Python, Hygiene Gate, Fmt, Tier 1+2 Verify 48/48, Kova Cross-ELF64 0-Undef Gate, Unit Tests 33/33)
     runs-on: macos-latest
@@ -300,10 +321,13 @@ jobs:
 
       - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3fc5adf4322d8bbd3cb5a08db688158805a6ad62
+        with:
+          install-taut-lean: 'true'
 
       - name: Restore Taut incremental verification & build cache
-        uses: actions/cache@v4
+        id: taut_cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
@@ -349,14 +373,14 @@ jobs:
           taut modelcheck verify/model_check_m5.taut
           taut modelcheck verify/model_check_m6.taut
 
-      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048)
+      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="9703a8cbeb9bc98f25dfeb20dadbe2f2aa9d7271"
+          TAUT_KIT_SHA="3fc5adf4322d8bbd3cb5a08db688158805a6ad62"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
@@ -372,7 +396,7 @@ jobs:
             git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
             "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
           fi
-          "$LINT_BIN" --deny-warnings .
+          "$LINT_BIN" --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
 
       - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol + KIR Translation Validation Gate (Bare + Micro + Shell, RV64 + A64)
         run: |
@@ -387,3 +411,11 @@ jobs:
           taut test tests/tiered_os_test.taut --backend aot
           taut test tests/mcu32_test.taut --backend kova
           taut test tests/mcu32_test.taut --backend aot
+
+      - name: Save Taut incremental verification & build cache
+        if: always() && steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
