@@ -15,6 +15,7 @@ import TautSpecDefsMcu32
 import TautSpecDefsBare
 import TautSpecDefsKsh
 import KeelMetatheory
+import KeelX86_64Parity
 
 set_option linter.unusedVariables false
 
@@ -1888,6 +1889,138 @@ theorem keel_discharge_mcu32_x64_lapic_lvt_timer_ensures_1 :
 theorem keel_discharge_mcu32_x64_lapic_lvt_timer_ensures_2 :
     boot_mcu32.taut_obl_prop_x64_lapic_lvt_timer_ensures_2 :=
   keel_discharge_x64_lapic_lvt_timer_ensures_2
+
+-- ============================================================================
+-- M8.2 x86_64 Scheduler / CR3 / IRQ-Mask Multi-Entry Discharges (`boot_mcu32`, 10/10)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_x64_irq_lock_exit_action_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_irq_lock_exit_action_ensures_0 := by
+  intro depth saved_if
+  dsimp only [boot_mcu32.x64_irq_lock_exit_action]
+  by_cases h0 : depth = 0
+  · subst h0; cases saved_if <;> decide
+  · by_cases h1 : depth = 1
+    · subst h1; cases saved_if <;> decide
+    · have h0b : (depth == 0) = false := beq_eq_false_iff_ne.mpr h0
+      cases saved_if <;> simp [h0, h1, h0b]
+
+theorem keel_discharge_mcu32_x64_irq_lock_exit_action_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_irq_lock_exit_action_ensures_1 := by
+  intro depth saved_if
+  dsimp only [boot_mcu32.x64_irq_lock_exit_action]
+  by_cases h0 : depth = 0
+  · subst h0; cases saved_if <;> decide
+  · by_cases h1 : depth = 1
+    · subst h1; cases saved_if <;> decide
+    · have h1b : (depth == 1) = false := beq_eq_false_iff_ne.mpr h1
+      cases saved_if <;> simp [h0, h1, h1b]
+
+theorem keel_discharge_mcu32_x64_irq_lock_exit_action_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_irq_lock_exit_action_ensures_2 := by
+  intro depth saved_if
+  dsimp only [boot_mcu32.x64_irq_lock_exit_action]
+  by_cases h0 : depth = 0
+  · subst h0; cases saved_if <;> decide
+  · by_cases h1 : depth = 1
+    · subst h1; cases saved_if <;> decide
+    · have h0b : (depth != 0) = true := bne_iff_ne.mpr h0
+      have h1b : (depth == 1) = false := beq_eq_false_iff_ne.mpr h1
+      cases saved_if <;> simp [h0, h1, h0b, h1b]
+
+theorem keel_discharge_mcu32_x64_sched_preempt_decide_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_sched_preempt_decide_ensures_0 := by
+  intro in_ring0 irq_enabled lock_depth lvt_timer has_runnable
+  dsimp only [boot_mcu32.x64_sched_preempt_decide]
+  by_cases hm : boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT = 0
+  · have hmb : ((boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT) != 0) = false := by
+      simp [hm]
+    by_cases hv : boot_mcu32.tautBand lvt_timer 255 < boot_mcu32.X64_LAPIC_TIMER_VEC_MIN
+    · simp [hmb, hv]
+    · by_cases hld : lock_depth = 0
+      · cases in_ring0 <;> cases irq_enabled <;> cases has_runnable <;> simp [hmb, hv, hld]
+      · cases in_ring0 <;> cases irq_enabled <;> cases has_runnable <;> simp [hmb, hv, hld]
+  · have hmb : ((boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT) != 0) = true :=
+      bne_iff_ne.mpr hm
+    simp [hmb]
+
+theorem keel_discharge_mcu32_x64_sched_preempt_decide_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_sched_preempt_decide_ensures_1 := by
+  intro in_ring0 irq_enabled lock_depth lvt_timer has_runnable
+  dsimp only [boot_mcu32.x64_sched_preempt_decide]
+  by_cases hm : boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT = 0
+  · have hmb0 : ((boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT) == 0) = true :=
+      beq_iff_eq.mpr hm
+    have hmb1 : ((boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT) != 0) = false := by
+      simp [hm]
+    by_cases hv : boot_mcu32.tautBand lvt_timer 255 < boot_mcu32.X64_LAPIC_TIMER_VEC_MIN
+    · have hge : ¬ (boot_mcu32.tautBand lvt_timer 255 ≥ boot_mcu32.X64_LAPIC_TIMER_VEC_MIN) := by omega
+      simp [hmb0, hmb1, hv, hge]
+    · have hge : boot_mcu32.tautBand lvt_timer 255 ≥ boot_mcu32.X64_LAPIC_TIMER_VEC_MIN := by omega
+      by_cases hld : lock_depth = 0
+      · cases in_ring0 <;> cases irq_enabled <;> cases has_runnable <;> simp [hmb0, hmb1, hv, hge, hld]
+      · have hldb : (lock_depth == 0) = false := beq_eq_false_iff_ne.mpr hld
+        cases in_ring0 <;> cases irq_enabled <;> cases has_runnable <;> simp [hmb0, hmb1, hv, hge, hld, hldb]
+  · have hmb0 : ((boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT) == 0) = false :=
+      beq_eq_false_iff_ne.mpr hm
+    have hmb1 : ((boot_mcu32.tautBand lvt_timer boot_mcu32.X64_LAPIC_LVT_MASK_BIT) != 0) = true :=
+      bne_iff_ne.mpr hm
+    simp [hmb0, hmb1]
+
+theorem keel_discharge_mcu32_x64_cr3_switch_decide_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_cr3_switch_decide_ensures_0 := by
+  intro target_pml4_pa target_pcid pcid_enabled owner_valid cap_ok shootdown_pending_mask old_cr3
+  dsimp only [boot_mcu32.x64_cr3_switch_decide]
+  generalize hb_pa :
+    (((target_pml4_pa != 0) && ((boot_mcu32.tautBand target_pml4_pa 4095) == 0)) &&
+      (decide (target_pml4_pa ≤ boot_mcu32.X64_PA_MAX))) = b_pa
+  generalize hb_le : decide (target_pcid ≤ 4095) = b_le
+  generalize hb_en : (pcid_enabled || (target_pcid == 0)) = b_en
+  cases b_pa <;> cases b_le <;> cases b_en <;> cases owner_valid <;> cases cap_ok <;>
+    by_cases hsd : shootdown_pending_mask = 0
+  all_goals try (have hsdb : (shootdown_pending_mask == 0) = false := beq_eq_false_iff_ne.mpr hsd; simp [hsd, hsdb])
+  all_goals try (simp [hsd])
+  split <;> decide
+
+theorem keel_discharge_mcu32_x64_cr3_switch_decide_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_cr3_switch_decide_ensures_1 := by
+  intro target_pml4_pa target_pcid pcid_enabled owner_valid cap_ok shootdown_pending_mask old_cr3
+  dsimp only [boot_mcu32.x64_cr3_switch_decide]
+  generalize hb_pa :
+    (((target_pml4_pa != 0) && ((boot_mcu32.tautBand target_pml4_pa 4095) == 0)) &&
+      (decide (target_pml4_pa ≤ boot_mcu32.X64_PA_MAX))) = b_pa
+  generalize hb_pcid :
+    ((decide (target_pcid ≤ 4095)) && (pcid_enabled || (target_pcid == 0))) = b_pcid
+  cases b_pa <;> cases b_pcid <;> cases owner_valid <;> cases cap_ok <;>
+    by_cases hsd : shootdown_pending_mask = 0
+  all_goals try (simp [hsd])
+  by_cases hp0 : target_pcid = 0
+  · cases pcid_enabled <;> simp [hp0]
+  · have hp0b : (target_pcid != 0) = true := bne_iff_ne.mpr hp0
+    by_cases hpfn : boot_mcu32.x64_cr3_pfn old_cr3 = boot_mcu32.tautBand (boot_mcu32.tautUshr target_pml4_pa 12) boot_mcu32.X64_PFN_MAX
+    · by_cases hpc : boot_mcu32.tautBand old_cr3 4095 = target_pcid
+      · cases pcid_enabled <;> simp [hp0, hp0b, hpfn, hpc]
+      · have hpcb : ((boot_mcu32.tautBand old_cr3 4095) == target_pcid) = false := beq_eq_false_iff_ne.mpr hpc
+        cases pcid_enabled <;> simp [hp0, hp0b, hpfn, hpc, hpcb]
+    · have hpfnb : ((boot_mcu32.x64_cr3_pfn old_cr3) == (boot_mcu32.tautBand (boot_mcu32.tautUshr target_pml4_pa 12) boot_mcu32.X64_PFN_MAX)) = false :=
+        beq_eq_false_iff_ne.mpr hpfn
+      cases pcid_enabled <;> simp [hp0, hp0b, hpfn, hpfnb]
+
+theorem keel_discharge_mcu32_x64_cr3_as_isolated_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_cr3_as_isolated_ensures_0 :=
+  fun _ _ _ => rfl
+
+theorem keel_discharge_mcu32_x64_context_switch_safe_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_context_switch_safe_ensures_0 := by
+  intro irq_masked next_cr3 next_rsp0 next_rip next_cs next_rflags next_rsp next_ss
+  dsimp only [boot_mcu32.x64_context_switch_safe]
+  simp only [Bool.and_assoc]
+
+theorem keel_discharge_mcu32_x64_apic_eoi_decide_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_apic_eoi_decide_ensures_0 := by
+  intro irq_in_service vec
+  dsimp only [boot_mcu32.x64_apic_eoi_decide]
+  cases irq_in_service <;> by_cases h : vec ≥ 32 <;> simp [h]
 
 
 

@@ -360,7 +360,6 @@ pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
-    discard cause
     0u64
 }
 

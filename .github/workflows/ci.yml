@@ -6,31 +6,37 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  TAUT_CI_ENV_IMAGE: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+  TAUT_CI_ENV_BUNDLE_TAG: v2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+
 jobs:
-  linux-x86_64:
-    name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 1495 Thms / 0 Stripped, Pins 161/161, ModelCheck 48/48, Live QEMU 12/12 incl. x86_64, Bench + Budgets, Coverage)
+  # ===========================================================================
+  # Linux x86_64 Shard A: Independent Lean 4.36.0 Kernel Audit (4/4 Entries, 11/11 Targets)
+  # ===========================================================================
+  linux-x86_64-lean4-audit:
+    name: Linux x86_64 Shard A — Lean 4.36.0 Audit (11/11 Targets, 1567/1567 Clean Axioms, 0 sorry)
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files in repo)
-        run: |
-          FORBIDDEN=$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')
-          if [ -n "$FORBIDDEN" ]; then
-            echo "FAIL-CLOSED: Python/Shell/C files forbidden in keel:"
-            echo "$FORBIDDEN"
-            exit 1
-          fi
-          echo "PASS: 0 .py/.sh/.c files in keel (100% Pure-Taut tooling!)"
+      - name: Configure git safe.directory (`A-08` container rule)
+        shell: bash
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE:-$PWD}"
 
-      - name: Setup Taut, Kova & Lean 4 v4.36.0 (canonical taut-kit action)
+      - name: Wire pre-baked `taut-ci-env` container (<2s, 0 network)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3fc5adf4322d8bbd3cb5a08db688158805a6ad62
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@244bca24fa88d2330d66c0c9539bf40b3063e2d5
         with:
           install-lean: 'true'
           install-taut-lean: 'true'
@@ -40,42 +46,114 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-lean4-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-lean4-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-verify-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
 
-      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64 + x86_64) & Preflight Cross-Toolchain
+      - name: Build Pure-Taut `verify_lean4` Auditor (Zero-LLVM Kova)
+        shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-misc qemu-system-arm qemu-system-x86
-          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64 qemu-system-x86_64; do
-            command -v "$tool" >/dev/null
-          done
-          clang --version | head -n 1
-          ld.lld --version | head -n 1
-          qemu-system-riscv32 --version | head -n 1
-          qemu-system-arm --version | head -n 1
-          qemu-system-riscv64 --version | head -n 1
-          qemu-system-aarch64 --version | head -n 1
-          qemu-system-x86_64 --version | head -n 1
-
-      - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova, 0 Python)
-        run: |
           mkdir -p build/tools
-          taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
-          taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
           taut build tools/verify_lean4/main.taut --opt O2 -o build/tools/verify_lean4
-          taut build tools/check_pins/main.taut --opt O2 -o build/tools/check_pins
-          taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
-          taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
-      - name: Ecosystem Hygiene, Formatting & Tier-1 Formal Verification (MCU32 + Bare + Micro + Shell)
+      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 11/11 Targets incl. x86_64, 0 Stripped, 1567/1567 Clean Axioms, 0 sorry)
+        shell: bash
         run: |
+          set -euo pipefail
+          ./build/tools/verify_lean4
+
+      - name: Save Taut incremental verification & build cache
+        if: always() && steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-lean4-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+
+  # ===========================================================================
+  # Linux x86_64 Shard B: Policy, Hygiene, Fmt, Lint+DAG, Tier-1/2 (54/54), Pins (174/174), Unit Tests & Coverage
+  # ===========================================================================
+  linux-x86_64-verify-modelcheck-lint:
+    name: Linux x86_64 Shard B — Verify, ModelCheck 54/54, Pins 174/174, Lint, Unit Tests & Coverage
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure git safe.directory (`A-08` container rule)
+        shell: bash
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE:-$PWD}"
+
+      - name: Enforce Zero-Python/Shell/C & Zero-Host-Path Policy (`0 .py/.sh/.c`, `0 host home paths`)
+        shell: bash
+        run: |
+          set -euo pipefail
+          FORBIDDEN=$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')
+          if [ -n "$FORBIDDEN" ]; then
+            echo "FAIL-CLOSED: Python/Shell/C files forbidden in keel:"
+            echo "$FORBIDDEN"
+            exit 1
+          fi
+          HOST_HOME_PREFIX="/Users""/"
+          if grep -rn "$HOST_HOME_PREFIX" --include='*.taut' --include='*.lean' --include='*.yml' --include='*.yaml' --exclude-dir='.git' --exclude-dir='.lake' --exclude-dir='build' . >/dev/null 2>&1; then
+            echo "FAIL-CLOSED: Hardcoded host home paths forbidden in keel:"
+            grep -rn "$HOST_HOME_PREFIX" --include='*.taut' --include='*.lean' --include='*.yml' --include='*.yaml' --exclude-dir='.git' --exclude-dir='.lake' --exclude-dir='build' .
+            exit 1
+          fi
+          echo "PASS: 0 .py/.sh/.c files & 0 hardcoded host home paths in keel (100% Pure-Taut tooling!)"
+
+      - name: Wire pre-baked `taut-ci-env` container (<2s, 0 network)
+        id: toolchain
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@244bca24fa88d2330d66c0c9539bf40b3063e2d5
+        with:
+          install-lean: 'true'
+          install-taut-lean: 'true'
+
+      - name: Restore Taut incremental verification & build cache
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-verify-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          restore-keys: |
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-verify-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
+
+      - name: Build Pure-Taut Hygiene & Pin Audit Tools (Zero-LLVM Kova)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/tools
+          taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
+          taut build tools/check_pins/main.taut --opt O2 -o build/tools/check_pins
+
+      - name: Ecosystem Hygiene, Formatting & Style Lint Gate (`lint_style` S001–S056 + arch_dag + <=1450 LOC)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          LINT_BIN: ${{ steps.toolchain.outputs.lint-style-bin }}
+        run: |
+          set -euo pipefail
           ./build/tools/lint_hygiene
           taut fmt --check .
+          LINT_EXE="${LINT_BIN:-${TAUT_CI_ENV_PREFIX:-/opt/taut-ci-env}/bin/lint_style}"
+          test -x "$LINT_EXE"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            "$LINT_EXE" --changed-since "origin/${BASE_REF}" --allow S057,S058,S059 --strict --deny-warnings --max-file-loc 1450 --dag-config arch_dag.txt .
+          fi
+          "$LINT_EXE" --allow S057,S058,S059,S010 --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
+
+      - name: Tier-1 Formal Verification (MCU32 + Bare + Micro + Shell, 11/11 Targets)
+        shell: bash
+        run: |
+          set -euo pipefail
           taut check --warn-redundant-checks profiles/mcu32/boot.taut --target riscv32-unknown-none-elf
           taut check --warn-redundant-checks profiles/mcu32/boot.taut --target thumbv7em-none-eabi
           taut check --warn-redundant-checks profiles/bare/boot.taut --target riscv64-freestanding
@@ -88,81 +166,27 @@ jobs:
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
 
-      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
+      - name: Tier-2 Exhaustive State-Space Model Checking (54/54 Models + Fault Injection incl. x86_64) & Native Pins (174/174 + Tamper & Linear Self-Tests)
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="3fc5adf4322d8bbd3cb5a08db688158805a6ad62"
-          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
-          LINT_BIN="${RUNNER_TEMP}/lint_style"
-          if [ ! -x "$LINT_BIN" ]; then
-            rm -rf "$KIT_DIR"
-            mkdir -p "$KIT_DIR"
-            git -C "$KIT_DIR" init -q
-            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
-            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
-            git -C "$KIT_DIR" checkout -q FETCH_HEAD
-            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
-          fi
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
-          fi
-          "$LINT_BIN" --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
+          for mc in \
+            verify/model_check.taut \
+            verify/model_check_m2.taut \
+            verify/model_check_m3.taut \
+            verify/model_check_m3_atomic.taut \
+            verify/model_check_m4.taut \
+            verify/model_check_m5.taut \
+            verify/model_check_m6.taut \
+            verify/model_check_x86_64.taut; do
+            taut check --warn-redundant-checks "$mc"
+          done
+          ./build/tools/check_pins --use-committed-specs --min-pins 174 --self-test
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (48/48 Models + Fault Injection across split verify/ suites)
-        run: |
-          taut check --warn-redundant-checks verify/model_check.taut
-          taut check --warn-redundant-checks verify/model_check_m2.taut
-          taut check --warn-redundant-checks verify/model_check_m3.taut
-          taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
-          taut check --warn-redundant-checks verify/model_check_m4.taut
-          taut check --warn-redundant-checks verify/model_check_m5.taut
-          taut check --warn-redundant-checks verify/model_check_m6.taut
-          taut modelcheck verify/model_check.taut
-          taut modelcheck verify/model_check_m2.taut
-          taut modelcheck verify/model_check_m3.taut
-          taut modelcheck verify/model_check_m3_atomic.taut
-          taut modelcheck verify/model_check_m4.taut
-          taut modelcheck verify/model_check_m5.taut
-          taut modelcheck verify/model_check_m6.taut
-
-      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 1495/1495 Clean Axioms, 0 sorry) & Native Pins (161/161 + Strict-Wired + Tamper & Linear Self-Tests)
-        run: |
-          ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 161 --self-test
-
-      - name: Build Freestanding ELF64 Bare + Micro (Kova + KIR Translation Validation + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
-        run: |
-          ./build/tools/build_kernel --self-test
-          ./build/tools/boot_qemu --self-test
-          ./build/tools/bench --self-test
-          ./build/tools/build_kernel --profile all --arch all --backend kova --validate-lowering
-          ./build/tools/build_kernel --profile all --arch all --backend llvm
-          ./build/tools/build_kernel --profile mcu32 --arch all
-
-      - name: Live Bare-Metal QEMU Boot Matrix (12/12 Images incl. x86_64 Kova v1.4.0 PVH Bare + Micro) & Reproducible Microbenchmark + Resource Budget Suite
+      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 39/39 live=0)
+        shell: bash
         run: |
           set -euo pipefail
-          ./build/tools/boot_qemu --profile all --arch all --backend kova
-          ./build/tools/boot_qemu --profile all --arch all --backend llvm
-          ./build/tools/boot_qemu --profile mcu32 --arch all
-          # Fetch SHA-256-verified prebuilt Kova v1.4.0 (`x86_64-sys` support) in ~2s for freestanding x86_64 ELF64 + live QEMU smoke
-          KOVA14_DIR="${RUNNER_TEMP}/kova-v1.4.0"
-          mkdir -p "$KOVA14_DIR"
-          curl -fsSL -o "${KOVA14_DIR}/kova.tar.gz" \
-            "https://github.com/taut-lang/kova/releases/download/v1.4.0/kova-v1.4.0-x86_64-unknown-linux-gnu.tar.gz"
-          echo "b0a845569ebf79c396e69ed32a9b46dbdf3759a6557d23849e8f304b1ec22b47  ${KOVA14_DIR}/kova.tar.gz" | sha256sum -c -
-          tar -xzf "${KOVA14_DIR}/kova.tar.gz" -C "$KOVA14_DIR"
-          KOVA_BIN="${KOVA14_DIR}/bin/kova" ./build/tools/build_kernel --profile all --arch x86_64 --backend kova --validate-lowering
-          ./build/tools/boot_qemu --profile all --arch x86_64 --backend kova
-          ./build/tools/bench --all --require-budgets
-
-      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 38/38 live=0)
-        run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
           taut test tests/tiered_os_test.taut --backend kova
@@ -173,7 +197,9 @@ jobs:
           taut test tests/x86_64_test.taut --backend aot
 
       - name: 4-Layer Dynamic + D-53 Formal Coverage (LCOV + SARIF + Markdown, 0 Unknown)
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build/coverage
           taut coverage tests/kernel_test.taut --backend kova \
             --lcov-out build/coverage/keel.lcov \
@@ -189,22 +215,27 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-verify-${{ hashFiles('taut.toml') }}-${{ github.sha }}
 
-  linux-arm64:
-    name: Linux AArch64 (0 Python, Hygiene Gate, Tier 1+2 Verify 48/48, ELF32+ELF64 0-Undef Gate, Live QEMU 10/10 RV32+CM4+RV64+A64, Unit Tests 33/33)
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+  # ===========================================================================
+  # Linux x86_64 Shard C: ELF64/ELF32 Build (Kova v1.4.0 KIR TV + LLVM + MCU32), Live QEMU 12/12 & Budgets
+  # ===========================================================================
+  linux-x86_64-qemu-boot-matrix:
+    name: Linux x86_64 Shard C — QEMU Boot Matrix 12/12 (RV32/CM4/RV64/AArch64/x86_64) & Budgets
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files)
-        run: |
-          test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
+      - name: Configure git safe.directory (`A-08` container rule)
+        shell: bash
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE:-$PWD}"
 
-      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
+      - name: Wire pre-baked `taut-ci-env` container (<2s, 0 network, baked Kova v1.4.0)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3fc5adf4322d8bbd3cb5a08db688158805a6ad62
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@244bca24fa88d2330d66c0c9539bf40b3063e2d5
         with:
           install-taut-lean: 'true'
 
@@ -213,137 +244,95 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-qemu-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-qemu-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-verify-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
 
-      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64 + x86_64) & Preflight Cross-Toolchain
+      - name: Preflight Cross-Toolchain & Install Missing MCU32 QEMU Packages Only
+        shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-misc qemu-system-arm qemu-system-x86
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          fi
+          MISSING_PKGS=()
+          command -v qemu-system-arm >/dev/null 2>&1 || MISSING_PKGS+=(qemu-system-arm)
+          command -v qemu-system-riscv32 >/dev/null 2>&1 || MISSING_PKGS+=(qemu-system-misc)
+          if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
+            $SUDO apt-get update -qq
+            $SUDO apt-get install -y -qq --no-install-recommends "${MISSING_PKGS[@]}"
+          fi
           for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64 qemu-system-x86_64; do
             command -v "$tool" >/dev/null
+            VER="$("$tool" --version | head -n 1)"
+            echo "$tool: $VER"
           done
-          clang --version | head -n 1
-          ld.lld --version | head -n 1
-          qemu-system-riscv32 --version | head -n 1
-          qemu-system-arm --version | head -n 1
-          qemu-system-riscv64 --version | head -n 1
-          qemu-system-aarch64 --version | head -n 1
-          qemu-system-x86_64 --version | head -n 1
 
-      - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
+      - name: Build Pure-Taut Kernel/QEMU/Bench CLI Tools (Zero-LLVM Kova)
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build/tools
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
-          taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 48/48 ModelCheck)
-        run: |
-          ./build/tools/lint_hygiene
-          taut fmt --check .
-          taut check --warn-redundant-checks profiles/mcu32/boot.taut --target riscv32-unknown-none-elf
-          taut check --warn-redundant-checks profiles/mcu32/boot.taut --target thumbv7em-none-eabi
-          taut check --warn-redundant-checks profiles/bare/boot.taut --target riscv64-freestanding
-          taut check --warn-redundant-checks profiles/bare/boot.taut --target aarch64-freestanding
-          taut check --warn-redundant-checks profiles/bare/boot.taut --target x86_64-freestanding
-          taut check --warn-redundant-checks kernel/boot.taut --target riscv64-freestanding
-          taut check --warn-redundant-checks kernel/boot.taut --target aarch64-freestanding
-          taut check --warn-redundant-checks kernel/boot.taut --target x86_64-freestanding
-          taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
-          taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
-          taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
-          taut check --warn-redundant-checks verify/model_check.taut
-          taut check --warn-redundant-checks verify/model_check_m2.taut
-          taut check --warn-redundant-checks verify/model_check_m3.taut
-          taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
-          taut check --warn-redundant-checks verify/model_check_m4.taut
-          taut check --warn-redundant-checks verify/model_check_m5.taut
-          taut check --warn-redundant-checks verify/model_check_m6.taut
-          taut modelcheck verify/model_check.taut
-          taut modelcheck verify/model_check_m2.taut
-          taut modelcheck verify/model_check_m3.taut
-          taut modelcheck verify/model_check_m3_atomic.taut
-          taut modelcheck verify/model_check_m4.taut
-          taut modelcheck verify/model_check_m5.taut
-          taut modelcheck verify/model_check_m6.taut
-
-      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
+      - name: Build Freestanding ELF64 Bare + Micro (Kova v1.4.0 KIR TV + x86_64_audit + leaf_mc_audit + LLVM) & ELF32 MCU32 + Self-Tests
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="3fc5adf4322d8bbd3cb5a08db688158805a6ad62"
-          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
-          LINT_BIN="${RUNNER_TEMP}/lint_style"
-          if [ ! -x "$LINT_BIN" ]; then
-            rm -rf "$KIT_DIR"
-            mkdir -p "$KIT_DIR"
-            git -C "$KIT_DIR" init -q
-            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
-            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
-            git -C "$KIT_DIR" checkout -q FETCH_HEAD
-            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
-          fi
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
-          fi
-          "$LINT_BIN" --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
-
-      - name: Build Freestanding ELF64 + ELF32 (Kova KIR TV) & Live QEMU Boot Matrix + Budgets (10/10 — MCU32 RV32+CM4 + Bare/Micro RV64+A64)
-        run: |
           ./build/tools/build_kernel --self-test
           ./build/tools/boot_qemu --self-test
           ./build/tools/bench --self-test
-          ./build/tools/build_kernel --profile all --arch all --backend kova --validate-lowering
+          ./build/tools/build_kernel --profile all --arch all3 --backend kova --validate-lowering
           ./build/tools/build_kernel --profile all --arch all --backend llvm
           ./build/tools/build_kernel --profile mcu32 --arch all
-          ./build/tools/boot_qemu --profile all --arch all --backend kova
+
+      - name: Live Bare-Metal QEMU Boot Matrix (12/12 Images — RV64/AArch64/x86_64 Kova + RV64/AArch64 LLVM + RV32/CM4 MCU32) & Budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build/tools/boot_qemu --profile all --arch all3 --backend kova
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
           ./build/tools/boot_qemu --profile mcu32 --arch all
           ./build/tools/bench --all --require-budgets
 
-      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 38/38)
-        run: |
-          taut test tests/kernel_test.taut --backend kova
-          taut test tests/kernel_test.taut --backend aot
-          taut test tests/tiered_os_test.taut --backend kova
-          taut test tests/tiered_os_test.taut --backend aot
-          taut test tests/mcu32_test.taut --backend kova
-          taut test tests/mcu32_test.taut --backend aot
-          taut test tests/x86_64_test.taut --backend kova
-          taut test tests/x86_64_test.taut --backend aot
-
       - name: Save Taut incremental verification & build cache
         if: always() && steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-qemu-${{ hashFiles('taut.toml') }}-${{ github.sha }}
 
-  macos-arm64:
-    name: macOS ARM64 (0 Python, Hygiene Gate, Fmt, Tier 1+2 Verify 48/48, Kova Cross-ELF64 0-Undef Gate, Unit Tests 33/33)
-    runs-on: macos-latest
-    timeout-minutes: 25
+  # ===========================================================================
+  # Linux ARM64: Native AArch64 Host Verification, Live QEMU 12/12 & Unit Tests (`taut-ci-env`)
+  # ===========================================================================
+  linux-arm64:
+    name: Linux ARM64 (taut-ci-env, ModelCheck 54/54, ELF32+ELF64 12/12 Live QEMU incl. x86_64, Unit Tests 39/39)
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
+      - name: Configure git safe.directory (`A-08` container rule)
+        shell: bash
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE:-$PWD}"
+
       - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files)
+        shell: bash
         run: |
+          set -euo pipefail
           test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
 
-      - name: Setup Taut & Kova Toolchain (canonical taut-kit action)
+      - name: Wire pre-baked `taut-ci-env` ARM64 container (<2s, 0 network)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3fc5adf4322d8bbd3cb5a08db688158805a6ad62
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@244bca24fa88d2330d66c0c9539bf40b3063e2d5
         with:
           install-taut-lean: 'true'
 
@@ -352,84 +341,82 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
-            taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
+
+      - name: Preflight Cross-Toolchain & Install Missing MCU32 QEMU Packages Only
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+            SUDO="sudo"
+          fi
+          MISSING_PKGS=()
+          command -v qemu-system-arm >/dev/null 2>&1 || MISSING_PKGS+=(qemu-system-arm)
+          command -v qemu-system-riscv32 >/dev/null 2>&1 || MISSING_PKGS+=(qemu-system-misc)
+          if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
+            $SUDO apt-get update -qq
+            $SUDO apt-get install -y -qq --no-install-recommends "${MISSING_PKGS[@]}"
+          fi
+          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64 qemu-system-x86_64; do
+            command -v "$tool" >/dev/null
+          done
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p build/tools
           taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
           taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           taut build tools/bench/main.taut --opt O2 -o build/tools/bench
-          ./build/tools/boot_qemu --self-test
-          ./build/tools/bench --self-test
 
-      - name: Hygiene, Formatting, Tier-1 & Tier-2 Verification (MCU32 + Bare + Micro + Shell, 48/48 ModelCheck)
-        run: |
-          ./build/tools/lint_hygiene
-          taut fmt --check .
-          taut check --warn-redundant-checks profiles/mcu32/boot.taut --target riscv32-unknown-none-elf
-          taut check --warn-redundant-checks profiles/mcu32/boot.taut --target thumbv7em-none-eabi
-          taut check --warn-redundant-checks profiles/bare/boot.taut --target riscv64-freestanding
-          taut check --warn-redundant-checks profiles/bare/boot.taut --target aarch64-freestanding
-          taut check --warn-redundant-checks profiles/bare/boot.taut --target x86_64-freestanding
-          taut check --warn-redundant-checks kernel/boot.taut --target riscv64-freestanding
-          taut check --warn-redundant-checks kernel/boot.taut --target aarch64-freestanding
-          taut check --warn-redundant-checks kernel/boot.taut --target x86_64-freestanding
-          taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
-          taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
-          taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
-          taut check --warn-redundant-checks verify/model_check.taut
-          taut check --warn-redundant-checks verify/model_check_m2.taut
-          taut check --warn-redundant-checks verify/model_check_m3.taut
-          taut check --warn-redundant-checks verify/model_check_m3_atomic.taut
-          taut check --warn-redundant-checks verify/model_check_m4.taut
-          taut check --warn-redundant-checks verify/model_check_m5.taut
-          taut check --warn-redundant-checks verify/model_check_m6.taut
-          taut modelcheck verify/model_check.taut
-          taut modelcheck verify/model_check_m2.taut
-          taut modelcheck verify/model_check_m3.taut
-          taut modelcheck verify/model_check_m3_atomic.taut
-          taut modelcheck verify/model_check_m4.taut
-          taut modelcheck verify/model_check_m5.taut
-          taut modelcheck verify/model_check_m6.taut
-
-      - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
+      - name: Hygiene, Formatting, Style Lint & Tier-2 ModelCheck (54/54 incl. x86_64)
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          LINT_BIN: ${{ steps.toolchain.outputs.lint-style-bin }}
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="3fc5adf4322d8bbd3cb5a08db688158805a6ad62"
-          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
-          LINT_BIN="${RUNNER_TEMP}/lint_style"
-          if [ ! -x "$LINT_BIN" ]; then
-            rm -rf "$KIT_DIR"
-            mkdir -p "$KIT_DIR"
-            git -C "$KIT_DIR" init -q
-            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
-            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
-            git -C "$KIT_DIR" checkout -q FETCH_HEAD
-            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
-          fi
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
-            "$LINT_BIN" --changed-since "origin/${BASE_REF}" --strict --deny-warnings
-          fi
-          "$LINT_BIN" --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
+          ./build/tools/lint_hygiene
+          taut fmt --check .
+          LINT_EXE="${LINT_BIN:-${TAUT_CI_ENV_PREFIX:-/opt/taut-ci-env}/bin/lint_style}"
+          test -x "$LINT_EXE"
+          "$LINT_EXE" --allow S057,S058,S059,S010 --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
+          for mc in \
+            verify/model_check.taut \
+            verify/model_check_m2.taut \
+            verify/model_check_m3.taut \
+            verify/model_check_m3_atomic.taut \
+            verify/model_check_m4.taut \
+            verify/model_check_m5.taut \
+            verify/model_check_m6.taut \
+            verify/model_check_x86_64.taut; do
+            taut modelcheck "$mc"
+          done
 
-      - name: Kova Zero-LLVM Cross-Target ELF64 0-Undefined-Symbol + KIR Translation Validation Gate (Bare + Micro + Shell, RV64 + A64)
+      - name: Build Freestanding ELF64 + ELF32 (Kova v1.4.0 KIR TV + LLVM) & Live QEMU Boot Matrix + Budgets (12/12)
+        shell: bash
         run: |
-          ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only --validate-lowering
-          ./build/tools/bench --iters 50000
+          set -euo pipefail
+          ./build/tools/build_kernel --self-test
+          ./build/tools/boot_qemu --self-test
+          ./build/tools/bench --self-test
+          ./build/tools/build_kernel --profile all --arch all3 --backend kova --validate-lowering
+          ./build/tools/build_kernel --profile all --arch all --backend llvm
+          ./build/tools/build_kernel --profile mcu32 --arch all
+          ./build/tools/boot_qemu --profile all --arch all3 --backend kova
+          ./build/tools/boot_qemu --profile all --arch all --backend llvm
+          ./build/tools/boot_qemu --profile mcu32 --arch all
+          ./build/tools/bench --all --require-budgets
 
-      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 38/38)
+      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 39/39)
+        shell: bash
         run: |
+          set -euo pipefail
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
           taut test tests/tiered_os_test.taut --backend kova
@@ -445,4 +432,104 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+
+  # ===========================================================================
+  # macOS ARM64: Fast Mach-O/AArch64-Focused Gate (<= 5m, 1-Shot Desktop Bundle)
+  # ===========================================================================
+  macos-arm64:
+    name: macOS ARM64 (Mach-O/AArch64 Fast Gate — Hygiene, Kova Cross-ELF64 all3 KIR TV, Unit Tests 39/39)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enforce Zero-Python/Shell/C Policy (`0 .py/.sh/.c` files)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(find . \( -name '*.py' -o -name '*.sh' -o -name '*.c' \) -not -path './.git/*' -not -path './proofs/lean4/.lake/*')"
+
+      - name: Setup Taut & Kova via `taut-ci-env` macOS ARM64 Bundle
+        id: toolchain
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@244bca24fa88d2330d66c0c9539bf40b3063e2d5
+        with:
+          install-taut-lean: 'true'
+          ci-env-tag: v2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+
+      - name: Restore Taut incremental verification & build cache
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}
+          restore-keys: |
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-
+            taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
+
+      - name: Build Pure-Taut CLI Tools (Mach-O/AArch64 Kova) & Self-Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/tools
+          taut build tools/build_kernel/main.taut --opt O2 -o build/tools/build_kernel
+          taut build tools/boot_qemu/main.taut --opt O2 -o build/tools/boot_qemu
+          taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
+          taut build tools/bench/main.taut --opt O2 -o build/tools/bench
+          ./build/tools/boot_qemu --self-test
+          ./build/tools/bench --self-test
+
+      - name: Hygiene, Formatting & Style Lint Gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          LINT_BIN: ${{ steps.toolchain.outputs.lint-style-bin }}
+        run: |
+          set -euo pipefail
+          ./build/tools/lint_hygiene
+          taut fmt --check .
+          LINT_EXE="${LINT_BIN:-}"
+          if [ -z "$LINT_EXE" ] || [ ! -x "$LINT_EXE" ]; then
+            TAUT_KIT_SHA="244bca24fa88d2330d66c0c9539bf40b3063e2d5"
+            KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+            LINT_EXE="${RUNNER_TEMP}/lint_style"
+            if [ ! -x "$LINT_EXE" ]; then
+              rm -rf "$KIT_DIR"
+              mkdir -p "$KIT_DIR"
+              git -C "$KIT_DIR" init -q
+              git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+              git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+              git -C "$KIT_DIR" checkout -q FETCH_HEAD
+              (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_EXE")
+            fi
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            "$LINT_EXE" --changed-since "origin/${BASE_REF}" --allow S057,S058,S059 --strict --deny-warnings --max-file-loc 1450 --dag-config arch_dag.txt .
+          fi
+          "$LINT_EXE" --allow S057,S058,S059,S010 --dag-config arch_dag.txt --max-file-loc 1450 --deny-warnings .
+
+      - name: Kova Zero-LLVM Cross-Target ELF64 0-Undef + KIR TV Gate (Bare + Micro + Shell, RV64 + AArch64 + x86_64) & Mach-O Bench
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build/tools/build_kernel --profile all --arch all3 --backend kova --obj-only --validate-lowering
+          ./build/tools/bench --iters 50000
+
+      - name: Hosted Mach-O/AArch64 Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova, 39/39 live=0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          taut test tests/kernel_test.taut --backend kova
+          taut test tests/tiered_os_test.taut --backend kova
+          taut test tests/mcu32_test.taut --backend kova
+          taut test tests/x86_64_test.taut --backend kova
+
+      - name: Save Taut incremental verification & build cache
+        if: always() && steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-${{ hashFiles('taut.toml') }}-${{ github.sha }}

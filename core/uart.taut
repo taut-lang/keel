@@ -509,19 +509,21 @@ pub fn uart_hw_putc(base USize, b UInt8) Bool {
     }
     let thr = base.as(UInt16)
     let lsr = (base + 5usize).as(UInt16)
-    var spin Int = 0
-    while spin < 65536
-        invariant spin >= 0 && spin <= 65536
-        decreases 65536 - spin
-    {
-        let st = unsafe { keel_x86_inb(lsr) }
-        if (st & 0x20u8) != 0u8 {
-            unsafe { keel_x86_outb(thr, b) }
-            return true
+    unsafe {
+        var spin Int = 0
+        while spin < 65536
+            invariant spin >= 0 && spin <= 65536
+            decreases 65536 - spin
+        {
+            let st = keel_x86_inb(lsr)
+            if (st & 0x20u8) != 0u8 {
+                keel_x86_outb(thr, b)
+                return true
+            }
+            spin = spin + 1
         }
-        spin = spin + 1
+        false
     }
-    false
 }
 
 @target(os = "freestanding", arch = "x86_64")

@@ -167,6 +167,32 @@ fn run_test_arch_formal() UInt64 {
         || x64_vector_decode(X64_VEC_SYSCALL_INT80) != ArchTrapKind.Syscall
         || x64_vector_decode(14u64) != ArchTrapKind.PageFault
         || x64_pit_divisor_for_hz(1000u32) < 1u16
+        || (x64_cr4_kernel_mask(true) & X64_CR4_SMEP) == 0u64
+        || !x64_efer_has_lme_and_nxe(X64_EFER_LME | X64_EFER_NXE)
+        || (x64_lapic_lvt_timer(32u8, true, false) & 0xFFu32) != 32u32
+        || x64_rflags_if_enabled(X64_RFLAGS_MB1)
+        || !x64_rflags_if_enabled(X64_RFLAGS_MB1 | X64_RFLAGS_IF_BIT)
+        || x64_irq_lock_enter_depth(0u64) != 1u64
+        || x64_irq_lock_exit_action(1u64, true) != X64IrqMaskAction.EnableIrq
+        || x64_irq_lock_exit_action(0u64, true) != X64IrqMaskAction.RejectUnderflow
+        || x64_sched_preempt_decide(true, false, 1u64, x64_lapic_lvt_timer(32u8, true, false), true)
+    != X64SchedPreemptAction.DeferMasked
+        || !x64_trapframe_iret_safe(0x20085000u64, X64_SEL_USER_CODE, x64_rf_san, 0x2008DFF0u64, X64_SEL_USER_DATA)
+        || x64_cr3_switch_decide(0x200A0000u64, 1u64, true, true, true, 0u64, x64_cr3)
+    != X64Cr3SwitchAction.SwitchFlush
+        || !x64_cr3_as_isolated(x64_cr3_make(0x200A0000u64, 1u64), x64_cr3_make(0x200B0000u64, 2u64), true)
+        || !x64_context_switch_safe(
+        true,
+        x64_cr3_make(0x200A0000u64, 1u64),
+        0x2008AFF0u64,
+        0x20085000u64,
+        X64_SEL_USER_CODE,
+        x64_rf_san,
+        0x2008DFF0u64,
+        X64_SEL_USER_DATA,
+    )
+        || x64_apic_eoi_decide(true, 32u8) != X64ApicEoiAction.IssueEoi
+        || !x64_com1_port_in_window(X64_PORT_COM1_BASE)
     {
         return 95u64
     }

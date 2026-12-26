@@ -334,3 +334,130 @@ fn test_x86_64_build_boot_tables_wx_guard_and_negative_controls() {
     free_x64_buf(pt_raw)
     free_x64_buf(info_raw)
 }
+
+@test
+fn test_x86_64_irq_sched_cr3_iret_and_apic_negative_controls() {
+    // 1. Nested `cli`/`sti` IRQ-lock depth & underflow fail-closed guards
+    assert !kernel.x64_rflags_if_enabled(kernel.X64_RFLAGS_MB1)
+    assert kernel.x64_rflags_if_enabled(kernel.X64_RFLAGS_MB1 | kernel.X64_RFLAGS_IF_BIT)
+    assert kernel.x64_irq_lock_enter_depth(0u64) == 1u64
+    assert kernel.x64_irq_lock_enter_depth(1u64) == 2u64
+    assert kernel.x64_irq_lock_exit_action(0u64, true) == kernel.X64IrqMaskAction.RejectUnderflow
+    assert kernel.x64_irq_lock_exit_action(2u64, true) == kernel.X64IrqMaskAction.KeepMasked
+    assert kernel.x64_irq_lock_exit_action(1u64, false) == kernel.X64IrqMaskAction.KeepMasked
+    assert kernel.x64_irq_lock_exit_action(1u64, true) == kernel.X64IrqMaskAction.EnableIrq
+
+    // 2. Local APIC timer preemption gating & EOI exception rejection
+    let lvt_ok = kernel.x64_lapic_lvt_timer(32u8, true, false)
+    let lvt_masked = kernel.x64_lapic_lvt_timer(32u8, true, true)
+    assert kernel.x64_sched_preempt_decide(false, false, 0u64, lvt_ok, true) == kernel.X64SchedPreemptAction.PreemptNow
+    assert kernel.x64_sched_preempt_decide(true, false, 1u64, lvt_ok, true) == kernel.X64SchedPreemptAction.DeferMasked
+    assert kernel.x64_sched_preempt_decide(true, false, 0u64, lvt_ok, true) == kernel.X64SchedPreemptAction.DeferMasked
+    assert kernel.x64_sched_preempt_decide(false, false, 0u64, lvt_masked, true) == kernel.X64SchedPreemptAction.Reject
+    assert kernel.x64_sched_preempt_decide(false, false, 0u64, 14u32, true) == kernel.X64SchedPreemptAction.Reject
+
+    assert kernel.x64_apic_eoi_decide(true, 32u8) == kernel.X64ApicEoiAction.IssueEoi
+    assert kernel.x64_apic_eoi_decide(false, 32u8) == kernel.X64ApicEoiAction.Reject
+    assert kernel.x64_apic_eoi_decide(true, 14u8) == kernel.X64ApicEoiAction.Reject
+
+    // 3. Ring-3 `iretq` hardware-frame safety & CVE-2014-4699 negative controls
+    let rf_ok = kernel.x64_rflags_user_default()
+    assert kernel.x64_trapframe_iret_safe(
+        0x20085000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008DFF0u64,
+        kernel.X64_SEL_USER_DATA
+    )
+    assert !kernel.x64_trapframe_iret_safe(
+        0x0000800000000000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008DFF0u64,
+        kernel.X64_SEL_USER_DATA
+    )
+    assert !kernel.x64_trapframe_iret_safe(
+        0xFFFF800020085000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008DFF0u64,
+        kernel.X64_SEL_USER_DATA
+    )
+    assert !kernel.x64_trapframe_iret_safe(
+        0x20085000u64,
+        kernel.X64_SEL_KERNEL_CODE,
+        rf_ok,
+        0x2008DFF0u64,
+        kernel.X64_SEL_USER_DATA
+    )
+    assert !kernel.x64_trapframe_iret_safe(
+        0x20085000u64,
+        kernel.X64_SEL_USER_CODE,
+        0x00003002u64,
+        0x2008DFF0u64,
+        kernel.X64_SEL_USER_DATA
+    )
+    assert !kernel.x64_trapframe_iret_safe(
+        0x20085000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008DFF0u64,
+        kernel.X64_SEL_KERNEL_DATA
+    )
+
+    // 4. CR3 address-space switch, TLB shootdown gating & PCID isolation
+    let cr3_a = kernel.x64_cr3_make(0x200A0000u64, 1u64)
+    let cr3_b = kernel.x64_cr3_make(0x200B0000u64, 2u64)
+    assert kernel.x64_cr3_as_isolated(cr3_a, cr3_b, true)
+    assert !kernel.x64_cr3_as_isolated(cr3_a, cr3_a, true)
+    assert kernel.x64_cr3_switch_decide(0x200B0000u64, 2u64, true, true, true, 0u64, cr3_a)
+    == kernel.X64Cr3SwitchAction.SwitchFlush
+    assert kernel.x64_cr3_switch_decide(0x200A0000u64, 1u64, true, true, true, 0u64, cr3_a)
+    == kernel.X64Cr3SwitchAction.SwitchPcidNoFlush
+    // Pending TLB shootdown / cap mismatch / misaligned PML4 MUST fail closed!
+    assert kernel.x64_cr3_switch_decide(0x200B0000u64, 2u64, true, true, true, 4u64, cr3_a)
+    == kernel.X64Cr3SwitchAction.Reject
+    assert kernel.x64_cr3_switch_decide(0x200B0000u64, 2u64, true, true, false, 0u64, cr3_a)
+    == kernel.X64Cr3SwitchAction.Reject
+    assert kernel.x64_cr3_switch_decide(0x200B0001u64, 2u64, true, true, true, 0u64, cr3_a)
+    == kernel.X64Cr3SwitchAction.Reject
+    assert kernel.x64_cr3_switch_decide(0x200B0000u64, 2u64, false, true, true, 0u64, cr3_a)
+    == kernel.X64Cr3SwitchAction.Reject
+
+    // 5. Full context-switch safety composition & COM1 port window
+    assert kernel.x64_context_switch_safe(
+        true,
+        cr3_b,
+        0x2008BFF0u64,
+        0x20086000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008EFF0u64,
+        kernel.X64_SEL_USER_DATA,
+    )
+    // Unmasked IRQ or misaligned TSS.RSP0 MUST fail closed!
+    assert !kernel.x64_context_switch_safe(
+        false,
+        cr3_b,
+        0x2008BFF0u64,
+        0x20086000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008EFF0u64,
+        kernel.X64_SEL_USER_DATA,
+    )
+    assert !kernel.x64_context_switch_safe(
+        true,
+        cr3_b,
+        0x2008BFF8u64,
+        0x20086000u64,
+        kernel.X64_SEL_USER_CODE,
+        rf_ok,
+        0x2008EFF0u64,
+        kernel.X64_SEL_USER_DATA,
+    )
+    assert kernel.x64_com1_port_in_window(0x03F8u16)
+    assert kernel.x64_com1_port_in_window(0x03FFu16)
+    assert !kernel.x64_com1_port_in_window(0x03F7u16)
+    assert !kernel.x64_com1_port_in_window(0x0604u16)
+}

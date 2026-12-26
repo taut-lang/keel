@@ -711,6 +711,7 @@ pub pure fn x64_cr0_has_pg_and_wp(cr0 UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr4_kernel_mask_sound")
 pub pure fn x64_cr4_kernel_mask(has_smep Bool) UInt64
     ensures (result & X64_CR4_PAE) == X64_CR4_PAE
     ensures ((result & X64_CR4_SMEP) != 0u64) == has_smep
@@ -724,6 +725,7 @@ pub pure fn x64_cr4_kernel_mask(has_smep Bool) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_efer_lme_nxe_sound")
 pub pure fn x64_efer_has_lme_and_nxe(efer UInt64) Bool
     ensures result == (((efer & X64_EFER_LME) != 0u64) && ((efer & X64_EFER_NXE) != 0u64))
 {
@@ -754,6 +756,7 @@ pub pure fn x64_pit_divisor_for_hz(hz UInt32) UInt16
 // Verified Local APIC LVT Timer register encoding (`vec >= 32` non-exception vector!).
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_lapic_lvt_timer_sound")
 pub pure fn x64_lapic_lvt_timer(vec UInt8, periodic Bool, masked Bool) UInt32
     requires vec >= 32u8
     ensures (result & 0xFFu32) == (vec.as(UInt32) & 0xFFu32)
