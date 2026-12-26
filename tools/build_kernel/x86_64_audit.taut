@@ -237,7 +237,7 @@ pub fn audit_x86_64_final_elf(elf_path Text) Result[Text, Text] {
                 if st_type != 3 && st_type != 4 && st_name <= str_sz.raw() {
                     let sym_str_off = x64_try_off(str_off.raw() + st_name, "sym_name_off")?
                     let nm = x64_read_cstr_bounded(data, sym_str_off, str_end)
-                    if len(nm) > 0 {
+                    if nm.len() > 0 {
                         if st_shndx == 0u16 {
                             return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` undefined symbol `{nm}`")
                         }
