@@ -266,6 +266,283 @@ pub fn arch_write_user_u8(addr USize, val UInt8) {
     unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
 }
 
+// ============================================================================
+// x86_64 Freestanding Hardware HAL (`arch/x86_64/hal.S`)
+// ============================================================================
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_enable_mmu(
+    cr3_val UInt64,
+    cr0_mask UInt64,
+    gdt_kcode UInt64,
+    gdt_kdata UInt64,
+    gdt_udata UInt64,
+    gdt_ucode UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_enter_user(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    user_rflags UInt64,
+) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_enter_user_check_abi(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    user_rflags UInt64,
+    out_ok_ptr MutPtr[UInt64],
+) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_read_user_u8(addr Ptr[UInt8]) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_write_user_u64(addr MutPtr[UInt64], val UInt64)
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_write_user_u8(addr MutPtr[UInt8], val UInt64)
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_inb(port UInt16) UInt8
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_outb(port UInt16, val UInt8)
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_outw(port UInt16, val UInt16)
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_rdmsr(msr UInt32) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_wrmsr(msr UInt32, val UInt64)
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_read_cr0() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_read_cr2() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_read_cr3() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_read_cr4() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_invlpg(va VirtAddr)
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_cpuid_eax(leaf UInt32, subleaf UInt32) UInt32
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_cpuid_ebx(leaf UInt32, subleaf UInt32) UInt32
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_cli()
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_sti()
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_hlt()
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+    cause == X64_VEC_SYSCALL_INT80
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+    discard cause
+    0u64
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+    let root = x64_build_boot_tables(info)
+    let root_pa = root.raw().as(UInt64)
+    if root_pa == 0u64
+        || (root_pa & 4095u64) != 0u64
+        || root_pa > X64_PA_MAX
+    {
+        return 0u64
+    }
+    let cr3_req = x64_cr3_make(root_pa, 0u64)
+    let cr0_mask = x64_cr0_kernel_mask()
+    let kcode = X64GdtEntry.kernel_code64()
+    let kdata = X64GdtEntry.kernel_data64()
+    let udata = X64GdtEntry.user_data64()
+    let ucode = X64GdtEntry.user_code64()
+    let cr3_live = unsafe {
+        keel_arch_enable_mmu(cr3_req, cr0_mask, kcode, kdata, udata, ucode)
+    }
+    let cr0_live = unsafe { keel_x86_read_cr0() }
+    let efer_live = unsafe { keel_x86_rdmsr(MsrAddr.ia32_efer().raw()) }
+    if cr3_live != cr3_req
+        || !x64_cr0_has_pg_and_wp(cr0_live)
+        || !x64_efer_has_lme_and_nxe(efer_live)
+    {
+        return 0u64
+    }
+    cr3_live
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+    let rflags = X64Rflags.user_default()
+    unsafe { keel_arch_enter_user(user_entry, user_sp, user_scratch, rflags) }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_enter_user_check_abi(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    out_ok_ptr MutPtr[UInt64],
+) UInt64 {
+    let rflags = X64Rflags.user_default()
+    unsafe {
+        keel_arch_enter_user_check_abi(
+            user_entry,
+            user_sp,
+            user_scratch,
+            rflags,
+            out_ok_ptr,
+        )
+    }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+    if tf.raw() == 0usize
+        || (tf.raw() & 7usize) != 0usize
+        || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
+    {
+        return
+    }
+    let cs_off = X64_TF_CS_OFF.as(USize)
+    let rf_off = X64_TF_RFLAGS_OFF.as(USize)
+    let ss_off = X64_TF_SS_OFF.as(USize)
+    let saved_rf = tf.load_word_at(rf_off)
+    tf.store_word_at(cs_off, SegSelector.user_code().raw().as(UInt64))
+    tf.store_word_at(rf_off, x64_rflags_sanitize_user(saved_rf))
+    tf.store_word_at(ss_off, SegSelector.user_data().raw().as(UInt64))
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_read_user_u8(addr USize) UInt8 {
+    let v = unsafe { keel_arch_read_user_u8(addr.as(Ptr[UInt8])) }
+    (v & 255u64).as(UInt8)
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_write_user_u64(addr USize, val UInt64) {
+    unsafe { keel_arch_write_user_u64(addr.as(MutPtr[UInt64]), val) }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_write_user_u8(addr USize, val UInt8) {
+    unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
+}
+
+// Typed x86_64 hardware port/MSR/CR/CPUID/PIC/PIT/shutdown OOP helpers (freestanding x86_64).
+@target(os = "freestanding", arch = "x86_64")
+impl PortAddr {
+    @mem.no_heap
+    pub fn inb(self) UInt8 {
+        unsafe { keel_x86_inb(self.raw()) }
+    }
+
+    @mem.no_heap
+    pub fn outb(self, val UInt8) {
+        unsafe { keel_x86_outb(self.raw(), val) }
+    }
+
+    @mem.no_heap
+    pub fn outw(self, val UInt16) {
+        unsafe { keel_x86_outw(self.raw(), val) }
+    }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+impl MsrAddr {
+    @mem.no_heap
+    pub fn read(self) UInt64 {
+        unsafe { keel_x86_rdmsr(self.raw()) }
+    }
+
+    @mem.no_heap
+    pub fn write(self, val UInt64) {
+        unsafe { keel_x86_wrmsr(self.raw(), val) }
+    }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn x64_cr_read(cr X64CrId) UInt64 {
+    let id = cr.raw()
+    if id == 0u8 {
+        unsafe { keel_x86_read_cr0() }
+    } else if id == 2u8 {
+        unsafe { keel_x86_read_cr2() }
+    } else if id == 3u8 {
+        unsafe { keel_x86_read_cr3() }
+    } else {
+        unsafe { keel_x86_read_cr4() }
+    }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn x64_tlb_invlpg(va VirtAddr) {
+    unsafe { keel_x86_invlpg(va) }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn x64_pic_disable_legacy() {
+    PortAddr.pic1_data().outb(0xFFu8)
+    PortAddr.pic2_data().outb(0xFFu8)
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn x64_pit_program_hz(hz UInt32)
+    requires hz >= 19u32 && hz <= X64_PIT_BASE_HZ
+{
+    let div = x64_pit_divisor_for_hz(hz)
+    PortAddr.pit_cmd().outb(0x36u8)
+    PortAddr.pit_ch0().outb((div & 0xFFu16).as(UInt8))
+    PortAddr.pit_ch0().outb((div >> 8u16).as(UInt8))
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn x64_qemu_shutdown(exit_code UInt8) {
+    if exit_code == 0u8 {
+        PortAddr.acpi_pm1a_cnt().outw(X64_ACPI_POWEROFF_WORD)
+    }
+    PortAddr.isa_debug_exit().outb(exit_code)
+    unsafe {
+        keel_x86_cli()
+        keel_x86_hlt()
+    }
+}
+
 @target(os = "freestanding")
 @mem.no_heap
 pub pure fn arch_is_freestanding() Bool {
@@ -285,13 +562,13 @@ pub pure fn arch_is_freestanding() Bool {
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
-    rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause)
+    rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause)
 }
 
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
-    if a64_esr_is_svc64(cause) {
+    if a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause) {
         0u64
     } else {
         4u64
@@ -383,13 +660,13 @@ pub pure fn arch_is_freestanding() Bool {
 @target(os = "windows")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
-    rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause)
+    rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause)
 }
 
 @target(os = "windows")
 @mem.no_heap
 pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
-    if a64_esr_is_svc64(cause) {
+    if a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause) {
         0u64
     } else {
         4u64

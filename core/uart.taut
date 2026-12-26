@@ -446,13 +446,21 @@ pub fn uart_hw_getc_blocking(base USize) UInt8 {
     }
 }
 
-// Generic freestanding fallback for x86_64-freestanding (and pre-DEF-222 toolchains).
+// x86_64 QEMU `pc` (`x86_64-freestanding`): 16550A COM1 Port-I/O UART @ 0x03F8
+//   THR/RBR (+0), LSR (+5: bit 5 THRE = 0x20, bit 0 DR = 0x01).
+//   RAM window [0x2000_0000, 0x2200_0000) under QEMU `-m 640M`, frame pool @ 0x2010_0000.
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_inb(port UInt16) UInt8
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_outb(port UInt16, val UInt8)
+
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_uart_base() USize
     ensures result <= ARCH_CANONICAL_ADDR_MAX
 {
-    0x40004000usize
+    0x03F8usize
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -468,7 +476,7 @@ pub pure fn arch_ram_base() USize
 pub pure fn arch_ram_end() USize
     ensures result >= 0x20004000usize && result <= ARCH_CANONICAL_ADDR_MAX
 {
-    0x20004000usize
+    0x22000000usize
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -476,13 +484,13 @@ pub pure fn arch_ram_end() USize
 pub pure fn arch_default_frame_pool_base() USize
     ensures result >= 0x20000000usize && result <= ARCH_CANONICAL_ADDR_MAX
 {
-    0x20000000usize
+    0x20100000usize
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"freestanding"
+    c"x86_64"
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -490,17 +498,30 @@ pub pure fn arch_name_cstr() Ptr[UInt8] {
 pub pure fn arch_id_code() UInt64
     ensures result <= 255u64
 {
-    40u64
+    62u64
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub fn uart_hw_putc(base USize, b UInt8) Bool
-    ensures result == true
-{
-    discard base
-    discard b
-    true
+pub fn uart_hw_putc(base USize, b UInt8) Bool {
+    if base > 0xFFF8usize {
+        return false
+    }
+    let thr = base.as(UInt16)
+    let lsr = (base + 5usize).as(UInt16)
+    var spin Int = 0
+    while spin < 65536
+        invariant spin >= 0 && spin <= 65536
+        decreases 65536 - spin
+    {
+        let st = unsafe { keel_x86_inb(lsr) }
+        if (st & 0x20u8) != 0u8 {
+            unsafe { keel_x86_outb(thr, b) }
+            return true
+        }
+        spin = spin + 1
+    }
+    false
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -508,17 +529,36 @@ pub fn uart_hw_putc(base USize, b UInt8) Bool
 pub fn uart_hw_try_getc(base USize) Int
     ensures result >= -1 && result <= 255
 {
-    discard base
-    -1
+    if base > 0xFFF8usize {
+        return -1
+    }
+    let rbr = base.as(UInt16)
+    let lsr = (base + 5usize).as(UInt16)
+    let st = unsafe { keel_x86_inb(lsr) }
+    if (st & 0x01u8) != 0u8 {
+        let b = unsafe { keel_x86_inb(rbr) }
+        let res = b.as(Int)
+        if res >= 0 && res <= 255 { res } else { -1 }
+    } else {
+        -1
+    }
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub fn uart_hw_getc_blocking(base USize) UInt8
-    ensures result == 10u8
-{
-    discard base
-    10u8
+pub fn uart_hw_getc_blocking(base USize) UInt8 {
+    if base > 0xFFF8usize {
+        return 10u8
+    }
+    let rbr = base.as(UInt16)
+    let lsr = (base + 5usize).as(UInt16)
+    while true {
+        let st = unsafe { keel_x86_inb(lsr) }
+        if (st & 0x01u8) != 0u8 {
+            return unsafe { keel_x86_inb(rbr) }
+        }
+    }
+    0u8
 }
 
 @target(os = "unix")

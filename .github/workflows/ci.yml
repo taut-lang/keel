@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   linux-x86_64:
-    name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 1206 Thms / 0 Stripped, Pins 140/140, ModelCheck 48/48, Live QEMU 10/10, Bench + Budgets, Coverage)
+    name: Linux x86_64 (0 Python, Kova KIR TV, 4-Entry Lean 4 1495 Thms / 0 Stripped, Pins 161/161, ModelCheck 48/48, Live QEMU 12/12 incl. x86_64, Bench + Budgets, Coverage)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -46,12 +46,12 @@ jobs:
             taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
             taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
+      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64 + x86_64) & Preflight Cross-Toolchain
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
-          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64; do
+          sudo apt-get install -y -qq qemu-system-misc qemu-system-arm qemu-system-x86
+          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64 qemu-system-x86_64; do
             command -v "$tool" >/dev/null
           done
           clang --version | head -n 1
@@ -60,6 +60,7 @@ jobs:
           qemu-system-arm --version | head -n 1
           qemu-system-riscv64 --version | head -n 1
           qemu-system-aarch64 --version | head -n 1
+          qemu-system-x86_64 --version | head -n 1
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova, 0 Python)
         run: |
@@ -79,10 +80,13 @@ jobs:
           taut check --warn-redundant-checks profiles/mcu32/boot.taut --target thumbv7em-none-eabi
           taut check --warn-redundant-checks profiles/bare/boot.taut --target riscv64-freestanding
           taut check --warn-redundant-checks profiles/bare/boot.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks profiles/bare/boot.taut --target x86_64-freestanding
           taut check --warn-redundant-checks kernel/boot.taut --target riscv64-freestanding
           taut check --warn-redundant-checks kernel/boot.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks kernel/boot.taut --target x86_64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
 
       - name: Idiomatic Style Lint Gate (`lint_style` S001–S048 + arch_dag)
         shell: bash
@@ -126,10 +130,10 @@ jobs:
           taut modelcheck verify/model_check_m5.taut
           taut modelcheck verify/model_check_m6.taut
 
-      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 1206/1206 Clean Axioms, 0 sorry) & Native Pins (140/140 + Strict-Wired + Tamper & Linear Self-Tests)
+      - name: Tier-3 Direct-Production Multi-Entry Lean 4 Audit (4/4 Entries, 8/8 Targets, 0 Stripped, 1495/1495 Clean Axioms, 0 sorry) & Native Pins (161/161 + Strict-Wired + Tamper & Linear Self-Tests)
         run: |
           ./build/tools/verify_lean4
-          ./build/tools/check_pins --min-pins 140 --self-test
+          ./build/tools/check_pins --min-pins 161 --self-test
 
       - name: Build Freestanding ELF64 Bare + Micro (Kova + KIR Translation Validation + LLVM) & ELF32 MCU32 (RV32 + Cortex-M4, Flash<=6KB, SRAM<=4KiB, 0 RamFS + Self-Tests)
         run: |
@@ -140,14 +144,24 @@ jobs:
           ./build/tools/build_kernel --profile all --arch all --backend llvm
           ./build/tools/build_kernel --profile mcu32 --arch all
 
-      - name: Live Bare-Metal QEMU Boot Matrix (10/10 Images) & Reproducible Microbenchmark + Resource Budget Suite
+      - name: Live Bare-Metal QEMU Boot Matrix (12/12 Images incl. x86_64 Kova v1.4.0 PVH Bare + Micro) & Reproducible Microbenchmark + Resource Budget Suite
         run: |
+          set -euo pipefail
           ./build/tools/boot_qemu --profile all --arch all --backend kova
           ./build/tools/boot_qemu --profile all --arch all --backend llvm
           ./build/tools/boot_qemu --profile mcu32 --arch all
+          # Fetch SHA-256-verified prebuilt Kova v1.4.0 (`x86_64-sys` support) in ~2s for freestanding x86_64 ELF64 + live QEMU smoke
+          KOVA14_DIR="${RUNNER_TEMP}/kova-v1.4.0"
+          mkdir -p "$KOVA14_DIR"
+          curl -fsSL -o "${KOVA14_DIR}/kova.tar.gz" \
+            "https://github.com/taut-lang/kova/releases/download/v1.4.0/kova-v1.4.0-x86_64-unknown-linux-gnu.tar.gz"
+          echo "b0a845569ebf79c396e69ed32a9b46dbdf3759a6557d23849e8f304b1ec22b47  ${KOVA14_DIR}/kova.tar.gz" | sha256sum -c -
+          tar -xzf "${KOVA14_DIR}/kova.tar.gz" -C "$KOVA14_DIR"
+          KOVA_BIN="${KOVA14_DIR}/bin/kova" ./build/tools/build_kernel --profile all --arch x86_64 --backend kova --validate-lowering
+          ./build/tools/boot_qemu --profile all --arch x86_64 --backend kova
           ./build/tools/bench --all --require-budgets
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 33/33 live=0)
+      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 38/38 live=0)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -155,6 +169,8 @@ jobs:
           taut test tests/tiered_os_test.taut --backend aot
           taut test tests/mcu32_test.taut --backend kova
           taut test tests/mcu32_test.taut --backend aot
+          taut test tests/x86_64_test.taut --backend kova
+          taut test tests/x86_64_test.taut --backend aot
 
       - name: 4-Layer Dynamic + D-53 Formal Coverage (LCOV + SARIF + Markdown, 0 Unknown)
         run: |
@@ -203,12 +219,12 @@ jobs:
             taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-
             taut-cache-v4-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64) & Preflight Cross-Toolchain
+      - name: Install QEMU (RISC-V 32/64 + ARM Cortex-M4/AArch64 + x86_64) & Preflight Cross-Toolchain
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-system-misc qemu-system-arm
-          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64; do
+          sudo apt-get install -y -qq qemu-system-misc qemu-system-arm qemu-system-x86
+          for tool in clang ld.lld qemu-system-riscv32 qemu-system-arm qemu-system-riscv64 qemu-system-aarch64 qemu-system-x86_64; do
             command -v "$tool" >/dev/null
           done
           clang --version | head -n 1
@@ -217,6 +233,7 @@ jobs:
           qemu-system-arm --version | head -n 1
           qemu-system-riscv64 --version | head -n 1
           qemu-system-aarch64 --version | head -n 1
+          qemu-system-x86_64 --version | head -n 1
 
       - name: Build Pure-Taut CLI Tools (Zero-LLVM Kova)
         run: |
@@ -234,10 +251,13 @@ jobs:
           taut check --warn-redundant-checks profiles/mcu32/boot.taut --target thumbv7em-none-eabi
           taut check --warn-redundant-checks profiles/bare/boot.taut --target riscv64-freestanding
           taut check --warn-redundant-checks profiles/bare/boot.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks profiles/bare/boot.taut --target x86_64-freestanding
           taut check --warn-redundant-checks kernel/boot.taut --target riscv64-freestanding
           taut check --warn-redundant-checks kernel/boot.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks kernel/boot.taut --target x86_64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
           taut check --warn-redundant-checks verify/model_check_m3.taut
@@ -291,7 +311,7 @@ jobs:
           ./build/tools/boot_qemu --profile mcu32 --arch all
           ./build/tools/bench --all --require-budgets
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 33/33)
+      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 38/38)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -299,6 +319,8 @@ jobs:
           taut test tests/tiered_os_test.taut --backend aot
           taut test tests/mcu32_test.taut --backend kova
           taut test tests/mcu32_test.taut --backend aot
+          taut test tests/x86_64_test.taut --backend kova
+          taut test tests/x86_64_test.taut --backend aot
 
       - name: Save Taut incremental verification & build cache
         if: always() && steps.taut_cache.outputs.cache-hit != 'true'
@@ -354,10 +376,13 @@ jobs:
           taut check --warn-redundant-checks profiles/mcu32/boot.taut --target thumbv7em-none-eabi
           taut check --warn-redundant-checks profiles/bare/boot.taut --target riscv64-freestanding
           taut check --warn-redundant-checks profiles/bare/boot.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks profiles/bare/boot.taut --target x86_64-freestanding
           taut check --warn-redundant-checks kernel/boot.taut --target riscv64-freestanding
           taut check --warn-redundant-checks kernel/boot.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks kernel/boot.taut --target x86_64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target riscv64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
+          taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
           taut check --warn-redundant-checks verify/model_check.taut
           taut check --warn-redundant-checks verify/model_check_m2.taut
           taut check --warn-redundant-checks verify/model_check_m3.taut
@@ -403,7 +428,7 @@ jobs:
           ./build/tools/build_kernel --profile all --arch all --backend kova --obj-only --validate-lowering
           ./build/tools/bench --iters 50000
 
-      - name: Hosted Kernel, Tiered OS & MCU32 Unit Tests (Kova + LLVM AOT, 33/33)
+      - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 38/38)
         run: |
           taut test tests/kernel_test.taut --backend kova
           taut test tests/kernel_test.taut --backend aot
@@ -411,6 +436,8 @@ jobs:
           taut test tests/tiered_os_test.taut --backend aot
           taut test tests/mcu32_test.taut --backend kova
           taut test tests/mcu32_test.taut --backend aot
+          taut test tests/x86_64_test.taut --backend kova
+          taut test tests/x86_64_test.taut --backend aot
 
       - name: Save Taut incremental verification & build cache
         if: always() && steps.taut_cache.outputs.cache-hit != 'true'

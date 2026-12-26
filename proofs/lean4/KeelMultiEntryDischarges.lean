@@ -1648,4 +1648,246 @@ theorem keel_discharge_bare_hex_nibble_ascii_ensures_1 :
     boot_bare.taut_obl_prop_hex_nibble_ascii_ensures_1 :=
   keel_discharge_hex_nibble_ascii_ensures_1
 
+-- ============================================================================
+-- M8 x86_64 Multi-Entry Exact-Type Discharges for `boot_mcu32` (58/58)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_x64_va_is_canonical_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_va_is_canonical_ensures_0 :=
+  keel_discharge_x64_va_is_canonical_ensures_0
+
+theorem keel_discharge_mcu32_x64_pml4_idx_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_pml4_idx_ensures_0 :=
+  keel_discharge_x64_pml4_idx_ensures_0
+
+theorem keel_discharge_mcu32_x64_pdpt_idx_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_pdpt_idx_ensures_0 :=
+  keel_discharge_x64_pdpt_idx_ensures_0
+
+theorem keel_discharge_mcu32_x64_pd_idx_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_pd_idx_ensures_0 :=
+  keel_discharge_x64_pd_idx_ensures_0
+
+theorem keel_discharge_mcu32_x64_pt_idx_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_pt_idx_ensures_0 :=
+  keel_discharge_x64_pt_idx_ensures_0
+
+theorem keel_discharge_mcu32_x64_make_table_raw_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_make_table_raw_ensures_0 :=
+  keel_discharge_x64_make_table_raw_ensures_0
+
+theorem keel_discharge_mcu32_x64_make_table_raw_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_make_table_raw_ensures_1 :=
+  keel_discharge_x64_make_table_raw_ensures_1
+
+theorem keel_discharge_mcu32_x64_make_table_raw_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_make_table_raw_ensures_2 :=
+  keel_discharge_x64_make_table_raw_ensures_2
+
+theorem keel_discharge_mcu32_x64_make_table_raw_ensures_3 :
+    boot_mcu32.taut_obl_prop_x64_make_table_raw_ensures_3 :=
+  keel_discharge_x64_make_table_raw_ensures_3
+
+theorem keel_discharge_mcu32_x64_make_table_raw_ensures_4 :
+    boot_mcu32.taut_obl_prop_x64_make_table_raw_ensures_4 :=
+  keel_discharge_x64_make_table_raw_ensures_4
+
+theorem keel_discharge_mcu32_x64_make_leaf_raw_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_raw_ensures_0 :=
+  keel_discharge_x64_make_leaf_raw_ensures_0
+
+theorem keel_discharge_mcu32_x64_make_leaf_raw_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_raw_ensures_1 :=
+  keel_discharge_x64_make_leaf_raw_ensures_1
+
+theorem keel_discharge_mcu32_x64_make_leaf_raw_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_raw_ensures_2 :=
+  keel_discharge_x64_make_leaf_raw_ensures_2
+
+theorem keel_discharge_mcu32_x64_make_leaf_raw_ensures_3 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_raw_ensures_3 :=
+  keel_discharge_x64_make_leaf_raw_ensures_3
+
+theorem keel_discharge_mcu32_x64_make_leaf_raw_ensures_4 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_raw_ensures_4 :=
+  keel_discharge_x64_make_leaf_raw_ensures_4
+
+theorem keel_discharge_mcu32_x64_make_leaf_raw_ensures_5 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_raw_ensures_5 :=
+  keel_discharge_x64_make_leaf_raw_ensures_5
+
+theorem keel_discharge_mcu32_x64_pte_record_raw_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_pte_record_raw_ensures_0 :=
+  keel_discharge_x64_pte_record_raw_ensures_0
+
+theorem keel_discharge_mcu32_x64_pte_record_raw_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_pte_record_raw_ensures_1 :=
+  keel_discharge_x64_pte_record_raw_ensures_1
+
+theorem keel_discharge_mcu32_x64_pte_record_raw_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_pte_record_raw_ensures_2 :=
+  keel_discharge_x64_pte_record_raw_ensures_2
+
+theorem keel_discharge_mcu32_x64_pte_record_raw_ensures_3 :
+    boot_mcu32.taut_obl_prop_x64_pte_record_raw_ensures_3 :=
+  keel_discharge_x64_pte_record_raw_ensures_3
+
+theorem keel_discharge_mcu32_x64_pte_record_raw_ensures_4 :
+    boot_mcu32.taut_obl_prop_x64_pte_record_raw_ensures_4 :=
+  keel_discharge_x64_pte_record_raw_ensures_4
+
+theorem keel_discharge_mcu32_x64_pte_record_raw_ensures_5 :
+    boot_mcu32.taut_obl_prop_x64_pte_record_raw_ensures_5 :=
+  keel_discharge_x64_pte_record_raw_ensures_5
+
+theorem keel_discharge_mcu32_x64_raw_is_wx_safe_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_raw_is_wx_safe_ensures_0 :=
+  keel_discharge_x64_raw_is_wx_safe_ensures_0
+
+theorem keel_discharge_mcu32_x64_cr3_make_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_cr3_make_ensures_0 :=
+  keel_discharge_x64_cr3_make_ensures_0
+
+theorem keel_discharge_mcu32_x64_cr3_make_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_cr3_make_ensures_1 :=
+  keel_discharge_x64_cr3_make_ensures_1
+
+theorem keel_discharge_mcu32_x64_cr3_make_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_cr3_make_ensures_2 :=
+  keel_discharge_x64_cr3_make_ensures_2
+
+theorem keel_discharge_mcu32_x64_gdt_make_code64_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_code64_ensures_0 :=
+  keel_discharge_x64_gdt_make_code64_ensures_0
+
+theorem keel_discharge_mcu32_x64_gdt_make_code64_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_code64_ensures_1 :=
+  keel_discharge_x64_gdt_make_code64_ensures_1
+
+theorem keel_discharge_mcu32_x64_gdt_make_code64_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_code64_ensures_2 :=
+  keel_discharge_x64_gdt_make_code64_ensures_2
+
+theorem keel_discharge_mcu32_x64_gdt_make_data64_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_data64_ensures_0 :=
+  keel_discharge_x64_gdt_make_data64_ensures_0
+
+theorem keel_discharge_mcu32_x64_gdt_make_data64_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_data64_ensures_1 :=
+  keel_discharge_x64_gdt_make_data64_ensures_1
+
+theorem keel_discharge_mcu32_x64_gdt_make_data64_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_data64_ensures_2 :=
+  keel_discharge_x64_gdt_make_data64_ensures_2
+
+theorem keel_discharge_mcu32_x64_gdt_make_tss64_lo_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_tss64_lo_ensures_0 :=
+  keel_discharge_x64_gdt_make_tss64_lo_ensures_0
+
+theorem keel_discharge_mcu32_x64_gdt_make_tss64_lo_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_tss64_lo_ensures_1 :=
+  keel_discharge_x64_gdt_make_tss64_lo_ensures_1
+
+theorem keel_discharge_mcu32_x64_gdt_make_tss64_hi_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_gdt_make_tss64_hi_ensures_0 :=
+  keel_discharge_x64_gdt_make_tss64_hi_ensures_0
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_lo_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_ensures_0 :=
+  keel_discharge_x64_idt_make_gate_lo_ensures_0
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_lo_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_ensures_1 :=
+  keel_discharge_x64_idt_make_gate_lo_ensures_1
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_lo_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_ensures_2 :=
+  keel_discharge_x64_idt_make_gate_lo_ensures_2
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_lo_ensures_3 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_ensures_3 :=
+  keel_discharge_x64_idt_make_gate_lo_ensures_3
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_hi_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_hi_ensures_0 :=
+  keel_discharge_x64_idt_make_gate_hi_ensures_0
+
+theorem keel_discharge_mcu32_x64_rflags_user_default_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_rflags_user_default_ensures_0 :=
+  keel_discharge_x64_rflags_user_default_ensures_0
+
+theorem keel_discharge_mcu32_x64_rflags_user_default_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_rflags_user_default_ensures_1 :=
+  keel_discharge_x64_rflags_user_default_ensures_1
+
+theorem keel_discharge_mcu32_x64_rflags_sanitize_user_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_rflags_sanitize_user_ensures_0 :=
+  keel_discharge_x64_rflags_sanitize_user_ensures_0
+
+theorem keel_discharge_mcu32_x64_rflags_sanitize_user_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_rflags_sanitize_user_ensures_1 :=
+  keel_discharge_x64_rflags_sanitize_user_ensures_1
+
+theorem keel_discharge_mcu32_x64_rflags_sanitize_user_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_rflags_sanitize_user_ensures_2 :=
+  keel_discharge_x64_rflags_sanitize_user_ensures_2
+
+theorem keel_discharge_mcu32_x64_seg_selector_make_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_seg_selector_make_ensures_1 :=
+  keel_discharge_x64_seg_selector_make_ensures_1
+
+theorem keel_discharge_mcu32_x64_seg_selector_make_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_seg_selector_make_ensures_2 :=
+  keel_discharge_x64_seg_selector_make_ensures_2
+
+theorem keel_discharge_mcu32_x64_vector_decode_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_vector_decode_ensures_0 := by
+  intro vec
+  dsimp only [boot_mcu32.x64_vector_decode]
+  by_cases hsys : vec = boot_mcu32.X64_VEC_SYSCALL_INT80
+  · simp [hsys]
+  · simp only [hsys, ite_false, beq_eq_false_iff_ne.mpr hsys]
+    repeat (first | decide | split)
+
+theorem keel_discharge_mcu32_x64_vector_is_syscall_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_vector_is_syscall_ensures_0 :=
+  keel_discharge_mcu32_x64_vector_decode_ensures_0
+
+theorem keel_discharge_mcu32_x64_cr0_kernel_mask_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_cr0_kernel_mask_ensures_0 :=
+  keel_discharge_x64_cr0_kernel_mask_ensures_0
+
+theorem keel_discharge_mcu32_x64_cr0_kernel_mask_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_cr0_kernel_mask_ensures_1 :=
+  keel_discharge_x64_cr0_kernel_mask_ensures_1
+
+theorem keel_discharge_mcu32_x64_cr0_kernel_mask_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_cr0_kernel_mask_ensures_2 :=
+  keel_discharge_x64_cr0_kernel_mask_ensures_2
+
+theorem keel_discharge_mcu32_x64_cr4_kernel_mask_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_cr4_kernel_mask_ensures_0 :=
+  keel_discharge_x64_cr4_kernel_mask_ensures_0
+
+theorem keel_discharge_mcu32_x64_cr4_kernel_mask_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_cr4_kernel_mask_ensures_1 :=
+  keel_discharge_x64_cr4_kernel_mask_ensures_1
+
+theorem keel_discharge_mcu32_x64_pit_divisor_for_hz_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_pit_divisor_for_hz_ensures_0 :=
+  keel_discharge_x64_pit_divisor_for_hz_ensures_0
+
+theorem keel_discharge_mcu32_x64_lapic_lvt_timer_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_lapic_lvt_timer_ensures_0 :=
+  keel_discharge_x64_lapic_lvt_timer_ensures_0
+
+theorem keel_discharge_mcu32_x64_lapic_lvt_timer_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_lapic_lvt_timer_ensures_1 :=
+  keel_discharge_x64_lapic_lvt_timer_ensures_1
+
+theorem keel_discharge_mcu32_x64_lapic_lvt_timer_ensures_2 :
+    boot_mcu32.taut_obl_prop_x64_lapic_lvt_timer_ensures_2 :=
+  keel_discharge_x64_lapic_lvt_timer_ensures_2
+
+
 

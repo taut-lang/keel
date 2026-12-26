@@ -3046,10 +3046,23 @@ theorem keel_arch_abi_layouts_sound :
     A64_TF_ABI_SIZE = 832 ∧
     A64_TF_SPSR_OFF = 288 ∧
     ARMV7M_EXC_ABI_SIZE = 32 ∧
-    RV32_TF_ABI_SIZE = 64 :=
+    RV32_TF_ABI_SIZE = 64 ∧
+    X64_HW_IRET_ABI_SIZE = 40 ∧
+    X64_TSS64_ABI_SIZE = 104 ∧
+    X64_TSS64_RSP0_OFF = 4 ∧
+    X64_TSS64_IOMAP_OFF = 102 ∧
+    X64_IDT_GATE_ABI_SIZE = 16 ∧
+    X64_KSAVE_ABI_SIZE = 64 ∧
+    X64_TF_ABI_SIZE = 208 ∧
+    X64_TF_IRET_OFF = 168 ∧
+    X64_TF_CS_OFF = 176 ∧
+    X64_TF_RFLAGS_OFF = 184 ∧
+    X64_TF_SS_OFF = 200 :=
   ⟨taut_obl_arch_abi_layouts_valid_ensures_0,
    by decide, by decide, by decide, by decide,
-   by decide, by decide, by decide, by decide, by decide⟩
+   by decide, by decide, by decide, by decide, by decide,
+   by decide, by decide, by decide, by decide, by decide,
+   by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 -- 17.2 RISC-V 64 Formal CSR & Trap Proofs (`arch/riscv64.taut`)
 
@@ -12205,6 +12218,1134 @@ theorem keel_discharge_hex_nibble_ascii_ensures_1 :
   dsimp only [hex_nibble_ascii]
   have hd := tautBand_nonneg_mask_le n 15 (by omega)
   split <;> omega
+
+-- ============================================================================
+-- M8 x86_64 4-Level Page Table W^X, Canonical VA, GDT/IDT/TSS64, RFLAGS & Trap
+-- Formal Proofs & Exact-Type Discharges (`arch/x86_64.taut`, 58 discharges + 23 theorems)
+-- ============================================================================
+
+private theorem bv64_getLsbD_of_ge (x : BitVec 64) (j : Nat) (h : 64 ≤ j) :
+    x.getLsbD j = false := by
+  rw [BitVec.getLsbD]
+  exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by omega) h))
+
+private theorem bv64_or_and_right (a b c : BitVec 64) :
+    (a ||| b) &&& c = (a &&& c) ||| (b &&& c) := by
+  apply BitVec.eq_of_getLsbD_eq; intro i _
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+  cases a.getLsbD i <;> cases b.getLsbD i <;> cases c.getLsbD i <;> rfl
+
+private theorem tautUshr_band_u32_32_zero (x : Int) :
+    tautUshr (tautBand x 4294967295) 32 = 0 := by
+  dsimp only [tautUshr]
+  suffices hbv : (BitVec.ofInt 64 (tautBand x 4294967295)).ushiftRight (Int.toNat 32) = 0#64 by
+    rw [hbv]; rfl
+  rw [taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_and, BitVec.getLsbD_zero]
+  by_cases hlt : Int.toNat 32 + i < 64
+  · have hm : (BitVec.ofInt 64 4294967295).getLsbD (Int.toNat 32 + i) = decide (Int.toNat 32 + i < 32) :=
+      taut_bv_mask_getLsbD 32 (Int.toNat 32 + i) (by omega)
+    rw [hm, decide_eq_false (by omega), Bool.and_false]
+  · have hge : (BitVec.ofInt 64 4294967295).getLsbD (Int.toNat 32 + i) = false :=
+      bv64_getLsbD_of_ge _ _ (by omega)
+    rw [hge, Bool.and_false]
+
+-- 1. Canonical 48-Bit VA & 4-Level Index Discharges + Pinned Theorems
+theorem keel_discharge_x64_va_is_canonical_ensures_0 :
+    boot.taut_obl_prop_x64_va_is_canonical_ensures_0 :=
+  fun _ => rfl
+
+-- Pinned to `arch/x86_64.taut::x64_va_is_canonical`
+theorem keel_x64_va_canonical_sound (va : Int) :
+    x64_va_is_canonical va =
+    (((tautUshr va 47) == 0) || ((tautUshr va 47) == X64_CANONICAL_HIGH_TOP17)) :=
+  rfl
+
+-- Pinned to `arch/x86_64.taut::x64_va_is_user_canonical`
+-- User-half (`top17 == 0`) and Kernel-half (`top17 == 0x1FFFF`) canonical ranges are strictly disjoint!
+theorem keel_x64_va_user_kernel_disjoint (va : Int) :
+    ¬ (x64_va_is_user_canonical va = true ∧ x64_va_is_kernel_canonical va = true) := by
+  rintro ⟨hu, hk⟩
+  dsimp only [x64_va_is_user_canonical, x64_va_is_kernel_canonical, X64_CANONICAL_HIGH_TOP17] at hu hk
+  simp only [beq_iff_eq] at hu hk
+  omega
+
+-- Compositional Metatheorem: Non-canonical hole endpoints are strictly rejected by `x64_va_is_canonical`.
+theorem keel_x64_noncanonical_gap_rejected :
+    x64_va_is_canonical 0 = true ∧
+    x64_va_is_canonical X64_CANONICAL_LOW_MAX = true ∧
+    x64_va_is_canonical (X64_CANONICAL_LOW_MAX + 1) = false ∧
+    x64_va_is_canonical (X64_CANONICAL_HIGH_MIN - 1) = false ∧
+    x64_va_is_canonical X64_CANONICAL_HIGH_MIN = true ∧
+    x64_va_is_canonical (-1) = true := by
+  decide
+
+theorem keel_discharge_x64_pml4_idx_ensures_0 :
+    boot.taut_obl_prop_x64_pml4_idx_ensures_0 :=
+  fun va => (tautBand_nonneg_mask_le (tautUshr va 39) 511 (by omega)).2
+
+theorem keel_discharge_x64_pdpt_idx_ensures_0 :
+    boot.taut_obl_prop_x64_pdpt_idx_ensures_0 :=
+  fun va => (tautBand_nonneg_mask_le (tautUshr va 30) 511 (by omega)).2
+
+theorem keel_discharge_x64_pd_idx_ensures_0 :
+    boot.taut_obl_prop_x64_pd_idx_ensures_0 :=
+  fun va => (tautBand_nonneg_mask_le (tautUshr va 21) 511 (by omega)).2
+
+theorem keel_discharge_x64_pt_idx_ensures_0 :
+    boot.taut_obl_prop_x64_pt_idx_ensures_0 :=
+  fun va => (tautBand_nonneg_mask_le (tautUshr va 12) 511 (by omega)).2
+
+-- Pinned to `arch/x86_64.taut::x64_{pml4,pdpt,pd,pt}_idx`
+theorem keel_x64_pml4_idx_bounds (va : Int) : x64_pml4_idx va ≤ 511 :=
+  keel_discharge_x64_pml4_idx_ensures_0 va
+
+theorem keel_x64_pdpt_idx_bounds (va : Int) : x64_pdpt_idx va ≤ 511 :=
+  keel_discharge_x64_pdpt_idx_ensures_0 va
+
+theorem keel_x64_pd_idx_bounds (va : Int) : x64_pd_idx va ≤ 511 :=
+  keel_discharge_x64_pd_idx_ensures_0 va
+
+theorem keel_x64_pt_idx_bounds (va : Int) : x64_pt_idx va ≤ 511 :=
+  keel_discharge_x64_pt_idx_ensures_0 va
+
+-- 2. 4-Level Table Directory Descriptor Proofs (`x64_make_table_raw`)
+theorem keel_discharge_x64_make_table_raw_ensures_0 :
+    boot.taut_obl_prop_x64_make_table_raw_ensures_0 := by
+  intro next_table_pa allow_user _ _
+  dsimp only [x64_make_table_raw, X64_PTE_PRESENT, X64_PTE_WRITABLE, X64_PTE_USER, X64_PFN_MAX]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm3 : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) := taut_bv_mask_getLsbD 2 i (by omega)
+  by_cases hi2 : i < 2
+  · have h01 : i = 0 ∨ i = 1 := by omega
+    rcases h01 with rfl | rfl <;> cases allow_user <;> rfl
+  · rw [hm3, decide_eq_false hi2, Bool.and_false]
+
+private theorem x64_table_bit2 (next_table_pa : Int) (allow_user : Bool) :
+    tautBand (x64_make_table_raw next_table_pa allow_user) X64_PTE_USER =
+    (if allow_user then 4 else 0) := by
+  dsimp only [x64_make_table_raw, X64_PTE_PRESENT, X64_PTE_WRITABLE, X64_PTE_USER, X64_PFN_MAX]
+  rw [show tautShl 1 1 = 2 from rfl, show tautShl 1 2 = 4 from rfl]
+  apply tautBand_eq_of_bv _ _ _ (by cases allow_user <;> omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h2 : i = 2
+  · subst h2; cases allow_user <;> rfl
+  · have hm : (BitVec.ofInt 64 4).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 2 i (by omega)
+      have hne : ¬ (2 = i) := fun h => h2 h.symm
+      simpa [hne] using this
+    have hrhs : (BitVec.ofInt 64 (if allow_user then 4 else 0)).getLsbD i = false := by
+      cases allow_user
+      · exact bv_ofInt_zero_getLsbD i
+      · exact hm
+    rw [hm, hrhs, Bool.and_false]
+
+theorem keel_discharge_x64_make_table_raw_ensures_1 :
+    boot.taut_obl_prop_x64_make_table_raw_ensures_1 := by
+  intro next_table_pa allow_user _ _
+  dsimp only
+  rw [x64_table_bit2]
+  cases allow_user <;> decide
+
+theorem keel_discharge_x64_make_table_raw_ensures_2 :
+    boot.taut_obl_prop_x64_make_table_raw_ensures_2 := by
+  intro next_table_pa allow_user _ _
+  dsimp only [x64_make_table_raw, X64_PTE_PRESENT, X64_PTE_WRITABLE, X64_PTE_USER, X64_PTE_PS, X64_PFN_MAX]
+  rw [show tautShl 1 1 = 2 from rfl, show tautShl 1 2 = 4 from rfl, show tautShl 1 7 = 128 from rfl]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h7 : i = 7
+  · subst h7; cases allow_user <;> rfl
+  · have hm : (BitVec.ofInt 64 128).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 7 i (by omega)
+      have hne : ¬ (7 = i) := fun h => h7 h.symm
+      simpa [hne] using this
+    rw [hm, bv_ofInt_zero_getLsbD i, Bool.and_false]
+
+theorem keel_discharge_x64_make_table_raw_ensures_3 :
+    boot.taut_obl_prop_x64_make_table_raw_ensures_3 := by
+  intro next_table_pa allow_user _ _
+  dsimp only [x64_make_table_raw, X64_PTE_PRESENT, X64_PTE_WRITABLE, X64_PTE_USER, X64_PFN_MAX]
+  rw [show tautShl 1 1 = 2 from rfl, show tautShl 1 2 = 4 from rfl]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h0 : i = 0
+  · subst h0
+    have hm40 : (BitVec.ofInt 64 1099511627775).getLsbD 51 = false := by
+      have h : (BitVec.ofInt 64 1099511627775).getLsbD 51 = decide (51 < 40) :=
+        taut_bv_mask_getLsbD 40 51 (by omega)
+      rw [h]; decide
+    cases allow_user <;>
+      simp only [show (63 : Int).toNat = 63 from rfl, show (12 : Int).toNat = 12 from rfl,
+                 show (63 + 0) = 63 from rfl, show (63 - 12) = 51 from rfl, hm40,
+                 Bool.and_false, Bool.or_false] <;> rfl
+  · have hm1 : (BitVec.ofInt 64 1).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+      have hne : ¬ (0 = i) := fun h => h0 h.symm
+      simpa [hne] using this
+    rw [hm1, bv_ofInt_zero_getLsbD i, Bool.and_false]
+
+theorem keel_discharge_x64_make_table_raw_ensures_4 :
+    boot.taut_obl_prop_x64_make_table_raw_ensures_4 := by
+  intro next_table_pa allow_user _ _
+  dsimp only [x64_make_table_raw, X64_PTE_PRESENT, X64_PTE_WRITABLE, X64_PTE_USER, X64_PFN_MAX]
+  rw [show tautShl 1 1 = 2 from rfl, show tautShl 1 2 = 4 from rfl]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hmask : (BitVec.ofInt 64 1099511627775).getLsbD i = decide (i < 40) :=
+    taut_bv_mask_getLsbD 40 i (by omega)
+  by_cases hi40 : i < 40
+  · have hlt64 : (12 : Int).toNat + i < 64 := by omega
+    have hz1 : (BitVec.ofInt 64 1).getLsbD (12 + i) = false :=
+      taut_bv_getLsbD_ofInt_zero 1 1 (12 + i) (by omega) (by omega) (by omega)
+    have hz2 : (BitVec.ofInt 64 2).getLsbD (12 + i) = false :=
+      taut_bv_getLsbD_ofInt_zero 2 2 (12 + i) (by omega) (by omega) (by omega)
+    have hzu : (BitVec.ofInt 64 (if allow_user then 4 else 0)).getLsbD (12 + i) = false := by
+      cases allow_user
+      · exact bv_ofInt_zero_getLsbD (12 + i)
+      · exact taut_bv_getLsbD_ofInt_zero 4 3 (12 + i) (by omega) (by omega) (by omega)
+    have h12 : (12 : Int).toNat + i = 12 + i := by omega
+    simp only [hlt64, hmask, hi40, decide_true, decide_false,
+               show ¬ ((12 : Int).toNat + i < (12 : Int).toNat) by omega,
+               show (12 : Int).toNat + i - (12 : Int).toNat = i by omega,
+               Bool.not_false, Bool.true_and, Bool.and_true]
+    rw [h12, hz1, hz2, hzu]
+    simp only [Bool.false_or]
+  · simp only [hmask, hi40, decide_false, Bool.and_false]
+
+-- Pinned to `arch/x86_64.taut::x64_make_table_raw`
+theorem keel_x64_table_desc_valid (next_table_pa : Int) (allow_user : Bool)
+    (h_align : tautBand next_table_pa 4095 = 0) (h_max : next_table_pa ≤ X64_PA_MAX) :
+    let result := x64_make_table_raw next_table_pa allow_user
+    tautBand result 3 = 3 ∧
+    ((tautBand result X64_PTE_USER != 0) = allow_user) ∧
+    tautBand result X64_PTE_PS = 0 ∧
+    tautBand (tautUshr result 63) 1 = 0 ∧
+    tautBand (tautUshr result 12) X64_PFN_MAX = tautBand (tautUshr next_table_pa 12) X64_PFN_MAX :=
+  ⟨keel_discharge_x64_make_table_raw_ensures_0 next_table_pa allow_user h_align h_max,
+   keel_discharge_x64_make_table_raw_ensures_1 next_table_pa allow_user h_align h_max,
+   keel_discharge_x64_make_table_raw_ensures_2 next_table_pa allow_user h_align h_max,
+   keel_discharge_x64_make_table_raw_ensures_3 next_table_pa allow_user h_align h_max,
+   keel_discharge_x64_make_table_raw_ensures_4 next_table_pa allow_user h_align h_max⟩
+
+-- 3. 4 KiB Leaf PTE W^X + NX + PFN Round-Trip + Bitfield Equivalence (`x64_make_leaf_raw`, `x64_pte_record_raw`)
+private theorem x64_leaf_bit0 (pfn : Int) (writable executable user : Bool) :
+    tautBand (x64_make_leaf_raw pfn writable executable user) 1 = 1 := by
+  dsimp only [x64_make_leaf_raw, X64_PFN_MAX]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h0 : i = 0
+  · subst h0; cases writable <;> cases executable <;> cases user <;> rfl
+  · have hm : (BitVec.ofInt 64 1).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+      have hne : ¬ (0 = i) := fun h => h0 h.symm
+      simpa [hne] using this
+    rw [hm, Bool.and_false]
+
+private theorem x64_leaf_bit1 (pfn : Int) (writable executable user : Bool) :
+    tautBand (x64_make_leaf_raw pfn writable executable user) 2 = (if writable then 2 else 0) := by
+  dsimp only [x64_make_leaf_raw, X64_PFN_MAX]
+  apply tautBand_eq_of_bv _ _ _ (by cases writable <;> omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h1 : i = 1
+  · subst h1; cases writable <;> cases executable <;> cases user <;> rfl
+  · have hm : (BitVec.ofInt 64 2).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 1 i (by omega)
+      have hne : ¬ (1 = i) := fun h => h1 h.symm
+      simpa [hne] using this
+    have hrhs : (BitVec.ofInt 64 (if writable then 2 else 0)).getLsbD i = false := by
+      cases writable
+      · exact bv_ofInt_zero_getLsbD i
+      · exact hm
+    rw [hm, hrhs, Bool.and_false]
+
+private theorem x64_leaf_bit2 (pfn : Int) (writable executable user : Bool) :
+    tautBand (x64_make_leaf_raw pfn writable executable user) 4 = (if user then 4 else 0) := by
+  dsimp only [x64_make_leaf_raw, X64_PFN_MAX]
+  apply tautBand_eq_of_bv _ _ _ (by cases user <;> omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h2 : i = 2
+  · subst h2; cases writable <;> cases executable <;> cases user <;> rfl
+  · have hm : (BitVec.ofInt 64 4).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 2 i (by omega)
+      have hne : ¬ (2 = i) := fun h => h2 h.symm
+      simpa [hne] using this
+    have hrhs : (BitVec.ofInt 64 (if user then 4 else 0)).getLsbD i = false := by
+      cases user
+      · exact bv_ofInt_zero_getLsbD i
+      · exact hm
+    rw [hm, hrhs, Bool.and_false]
+
+private theorem x64_leaf_bit63 (pfn : Int) (writable executable user : Bool) :
+    tautBand (tautUshr (x64_make_leaf_raw pfn writable executable user) 63) 1 =
+    (if executable then 0 else 1) := by
+  dsimp only [x64_make_leaf_raw, X64_PFN_MAX]
+  apply tautBand_eq_of_bv _ _ _ (by cases executable <;> omega)
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h0 : i = 0
+  · subst h0
+    have hm40 : (BitVec.ofInt 64 1099511627775).getLsbD 51 = false := by
+      have h : (BitVec.ofInt 64 1099511627775).getLsbD 51 = decide (51 < 40) :=
+        taut_bv_mask_getLsbD 40 51 (by omega)
+      rw [h]; decide
+    cases writable <;> cases executable <;> cases user <;>
+      simp only [show (63 : Int).toNat = 63 from rfl, show (12 : Int).toNat = 12 from rfl,
+                 show (63 + 0) = 63 from rfl, show (63 - 12) = 51 from rfl, hm40,
+                 Bool.and_false, Bool.or_false] <;> rfl
+  · have hm1 : (BitVec.ofInt 64 1).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+      have hne : ¬ (0 = i) := fun h => h0 h.symm
+      simpa [hne] using this
+    have hrhs : (BitVec.ofInt 64 (if executable then 0 else 1)).getLsbD i = false := by
+      cases executable
+      · exact hm1
+      · exact bv_ofInt_zero_getLsbD i
+    rw [hm1, hrhs, Bool.and_false]
+
+theorem keel_discharge_x64_make_leaf_raw_ensures_0 :
+    boot.taut_obl_prop_x64_make_leaf_raw_ensures_0 :=
+  fun pfn w x u _ _ => x64_leaf_bit0 pfn w x u
+
+theorem keel_discharge_x64_make_leaf_raw_ensures_1 :
+    boot.taut_obl_prop_x64_make_leaf_raw_ensures_1 := by
+  intro pfn w x u _ _
+  dsimp only
+  rw [x64_leaf_bit1]
+  cases w <;> decide
+
+theorem keel_discharge_x64_make_leaf_raw_ensures_2 :
+    boot.taut_obl_prop_x64_make_leaf_raw_ensures_2 := by
+  intro pfn w x u _ _
+  dsimp only
+  rw [x64_leaf_bit2]
+  cases u <;> decide
+
+theorem keel_discharge_x64_make_leaf_raw_ensures_3 :
+    boot.taut_obl_prop_x64_make_leaf_raw_ensures_3 := by
+  intro pfn w x u _ _
+  dsimp only
+  rw [x64_leaf_bit63]
+  cases x <;> decide
+
+theorem keel_discharge_x64_make_leaf_raw_ensures_4 :
+    boot.taut_obl_prop_x64_make_leaf_raw_ensures_4 := by
+  intro pfn w x u _ hwx
+  dsimp only
+  rw [x64_leaf_bit1, x64_leaf_bit63]
+  cases w <;> cases x
+  · left; rfl
+  · left; rfl
+  · right; rfl
+  · exfalso; exact hwx ⟨rfl, rfl⟩
+
+theorem keel_discharge_x64_make_leaf_raw_ensures_5 :
+    boot.taut_obl_prop_x64_make_leaf_raw_ensures_5 := by
+  intro pfn writable executable user _ _
+  dsimp only [x64_make_leaf_raw, X64_PFN_MAX]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hmask : (BitVec.ofInt 64 1099511627775).getLsbD i = decide (i < 40) :=
+    taut_bv_mask_getLsbD 40 i (by omega)
+  by_cases hi40 : i < 40
+  · have hlt64 : (12 : Int).toNat + i < 64 := by omega
+    have hz1 : (BitVec.ofInt 64 1).getLsbD (12 + i) = false :=
+      taut_bv_getLsbD_ofInt_zero 1 1 (12 + i) (by omega) (by omega) (by omega)
+    have hzw1 : (BitVec.ofInt 64 (if writable then 1 else 0)).getLsbD (11 + i) = false := by
+      cases writable
+      · exact bv_ofInt_zero_getLsbD _
+      · exact taut_bv_getLsbD_ofInt_zero 1 1 _ (by omega) (by omega) (by omega)
+    have hzu2 : (BitVec.ofInt 64 (if user then 1 else 0)).getLsbD (10 + i) = false := by
+      cases user
+      · exact bv_ofInt_zero_getLsbD _
+      · exact taut_bv_getLsbD_ofInt_zero 1 1 _ (by omega) (by omega) (by omega)
+    have hza5 : (BitVec.ofInt 64 1).getLsbD (7 + i) = false :=
+      taut_bv_getLsbD_ofInt_zero 1 1 (7 + i) (by omega) (by omega) (by omega)
+    have hzw6 : (BitVec.ofInt 64 (if writable then 1 else 0)).getLsbD (6 + i) = false := by
+      cases writable
+      · exact bv_ofInt_zero_getLsbD _
+      · exact taut_bv_getLsbD_ofInt_zero 1 1 _ (by omega) (by omega) (by omega)
+    have h12 : (12 : Int).toNat + i = 12 + i := by omega
+    simp only [hlt64, hmask, hi40, decide_true, decide_false,
+               show ¬ ((12 : Int).toNat + i < (1 : Int).toNat) by omega,
+               show ¬ ((12 : Int).toNat + i < (2 : Int).toNat) by omega,
+               show ¬ ((12 : Int).toNat + i < (5 : Int).toNat) by omega,
+               show ¬ ((12 : Int).toNat + i < (6 : Int).toNat) by omega,
+               show ¬ ((12 : Int).toNat + i < (12 : Int).toNat) by omega,
+               show (12 : Int).toNat + i < (63 : Int).toNat by omega,
+               show (12 : Int).toNat + i - (1 : Int).toNat = 11 + i by omega,
+               show (12 : Int).toNat + i - (2 : Int).toNat = 10 + i by omega,
+               show (12 : Int).toNat + i - (5 : Int).toNat = 7 + i by omega,
+               show (12 : Int).toNat + i - (6 : Int).toNat = 6 + i by omega,
+               show (12 : Int).toNat + i - (12 : Int).toNat = i by omega,
+               Bool.not_false, Bool.not_true, Bool.false_and, Bool.true_and,
+               Bool.and_true, Bool.or_false]
+    rw [h12, hz1, hzw1, hzu2, hza5, hzw6]
+    simp only [Bool.false_or]
+  · simp only [hmask, hi40, decide_false, Bool.and_false]
+
+-- Pinned to `arch/x86_64.taut::x64_make_leaf_raw`
+theorem keel_x64_make_leaf_wx (pfn : Int) (writable executable user : Bool)
+    (h_pfn : pfn ≤ X64_PFN_MAX) (hwx : ¬ (writable ∧ executable)) :
+    tautBand (x64_make_leaf_raw pfn writable executable user) 2 = 0 ∨
+    tautBand (tautUshr (x64_make_leaf_raw pfn writable executable user) 63) 1 = 1 :=
+  keel_discharge_x64_make_leaf_raw_ensures_4 pfn writable executable user h_pfn hwx
+
+-- Pinned to `arch/x86_64.taut::x64_pte_record_raw` (bitfield `X64Pte.raw()` == `x64_make_leaf_raw`!)
+theorem keel_x64_record_raw_eq_leaf (pfn : Int) (writable executable user : Bool) :
+    x64_pte_record_raw pfn writable executable user = x64_make_leaf_raw pfn writable executable user := by
+  dsimp only [x64_pte_record_raw, x64_make_leaf_raw, X64Pte.raw, X64_PFN_MAX]
+  change (BitVec.ofInt 64 _ ||| BitVec.ofInt 64 _).toInt =
+         (BitVec.ofInt 64 _ ||| BitVec.ofInt 64 _).toInt
+  congr 1
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  rw [bv_and_mask_twice]
+  generalize ((BitVec.ofInt 64 pfn &&& BitVec.ofInt 64 1099511627775) <<< (12 : Int).toNat) = p
+  rw [bv_or_pull_l _ p, BitVec.or_assoc p, bv_or_pull_l _ p]
+  cases writable <;> cases executable <;> cases user <;> exact congrArg (p ||| ·) rfl
+
+theorem keel_discharge_x64_pte_record_raw_ensures_0 :
+    boot.taut_obl_prop_x64_pte_record_raw_ensures_0 := by
+  intro pfn w x u hp hwx; dsimp only; rw [keel_x64_record_raw_eq_leaf]
+  exact keel_discharge_x64_make_leaf_raw_ensures_0 pfn w x u hp hwx
+
+theorem keel_discharge_x64_pte_record_raw_ensures_1 :
+    boot.taut_obl_prop_x64_pte_record_raw_ensures_1 := by
+  intro pfn w x u hp hwx; dsimp only; rw [keel_x64_record_raw_eq_leaf]
+  exact keel_discharge_x64_make_leaf_raw_ensures_1 pfn w x u hp hwx
+
+theorem keel_discharge_x64_pte_record_raw_ensures_2 :
+    boot.taut_obl_prop_x64_pte_record_raw_ensures_2 := by
+  intro pfn w x u hp hwx; dsimp only; rw [keel_x64_record_raw_eq_leaf]
+  exact keel_discharge_x64_make_leaf_raw_ensures_2 pfn w x u hp hwx
+
+theorem keel_discharge_x64_pte_record_raw_ensures_3 :
+    boot.taut_obl_prop_x64_pte_record_raw_ensures_3 := by
+  intro pfn w x u hp hwx; dsimp only; rw [keel_x64_record_raw_eq_leaf]
+  exact keel_discharge_x64_make_leaf_raw_ensures_3 pfn w x u hp hwx
+
+theorem keel_discharge_x64_pte_record_raw_ensures_4 :
+    boot.taut_obl_prop_x64_pte_record_raw_ensures_4 := by
+  intro pfn w x u hp hwx; dsimp only; rw [keel_x64_record_raw_eq_leaf]
+  exact keel_discharge_x64_make_leaf_raw_ensures_4 pfn w x u hp hwx
+
+theorem keel_discharge_x64_pte_record_raw_ensures_5 :
+    boot.taut_obl_prop_x64_pte_record_raw_ensures_5 := by
+  intro pfn w x u hp hwx; dsimp only; rw [keel_x64_record_raw_eq_leaf]
+  exact keel_discharge_x64_make_leaf_raw_ensures_5 pfn w x u hp hwx
+
+theorem keel_discharge_x64_raw_is_wx_safe_ensures_0 :
+    boot.taut_obl_prop_x64_raw_is_wx_safe_ensures_0 :=
+  fun _ => rfl
+
+-- Pinned to `arch/x86_64.taut::x64_raw_is_wx_safe`
+theorem keel_x64_raw_wx_check (raw : Int) :
+    x64_raw_is_wx_safe raw = (((tautBand raw 2) == 0) || ((tautBand (tautUshr raw 63) 1) == 1)) :=
+  rfl
+
+-- Compositional Metatheorem: Every W^X-compliant x86_64 leaf passes `x64_raw_is_wx_safe` AND preserves PFN!
+theorem keel_x64_make_leaf_passes_wx_check (pfn : Int) (writable executable user : Bool)
+    (h_pfn : pfn ≤ X64_PFN_MAX) (hwx : ¬ (writable ∧ executable)) :
+    x64_raw_is_wx_safe (x64_make_leaf_raw pfn writable executable user) = true ∧
+    x64_raw_pfn (x64_make_leaf_raw pfn writable executable user) = tautBand pfn X64_PFN_MAX := by
+  constructor
+  · rw [keel_x64_raw_wx_check]
+    rcases keel_x64_make_leaf_wx pfn writable executable user h_pfn hwx with hro | hnx
+    · simp [hro]
+    · simp [hnx]
+  · exact keel_discharge_x64_make_leaf_raw_ensures_5 pfn writable executable user h_pfn hwx
+
+-- 4. CR3 Proofs (`x64_cr3_make`)
+theorem keel_discharge_x64_cr3_make_ensures_0 :
+    boot.taut_obl_prop_x64_cr3_make_ensures_0 := by
+  intro root_pml4_pa pcid _ _ _
+  dsimp only [x64_cr3_make, X64Cr3.raw, X64_PFN_MAX]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm12 : (BitVec.ofInt 64 4095).getLsbD i = decide (i < 12) := taut_bv_mask_getLsbD 12 i (by omega)
+  by_cases hi12 : i < 12
+  · simp only [hm12, hi12, decide_true,
+               show i < (12 : Int).toNat by omega, show i < (52 : Int).toNat by omega,
+               Bool.not_true, Bool.false_and, Bool.and_false, Bool.or_false, Bool.and_true]
+  · simp only [hm12, hi12, decide_false, Bool.and_false]
+
+theorem keel_discharge_x64_cr3_make_ensures_1 :
+    boot.taut_obl_prop_x64_cr3_make_ensures_1 := by
+  intro root_pml4_pa pcid _ _ _
+  dsimp only [x64_cr3_make, X64Cr3.raw, X64_PFN_MAX]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm40 : (BitVec.ofInt 64 1099511627775).getLsbD i = decide (i < 40) :=
+    taut_bv_mask_getLsbD 40 i (by omega)
+  by_cases hi40 : i < 40
+  · have hm12_hi : (BitVec.ofInt 64 4095).getLsbD ((12 : Int).toNat + i) = false := by
+      have h : (BitVec.ofInt 64 4095).getLsbD ((12 : Int).toNat + i) = decide ((12 : Int).toNat + i < 12) :=
+        taut_bv_mask_getLsbD 12 ((12 : Int).toNat + i) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    simp only [hm40, hi40, decide_true, decide_false, hm12_hi,
+               show (12 : Int).toNat + i < 64 by omega,
+               show ¬ ((12 : Int).toNat + i < (12 : Int).toNat) by omega,
+               show (12 : Int).toNat + i < (52 : Int).toNat by omega,
+               show (12 : Int).toNat + i - (12 : Int).toNat = i by omega,
+               Bool.not_false, Bool.not_true, Bool.false_and, Bool.true_and,
+               Bool.and_false, Bool.and_true, Bool.or_false, Bool.false_or]
+  · simp only [hm40, hi40, decide_false, Bool.and_false]
+
+theorem keel_discharge_x64_cr3_make_ensures_2 :
+    boot.taut_obl_prop_x64_cr3_make_ensures_2 := by
+  intro root_pml4_pa pcid _ _ _
+  dsimp only [x64_cr3_make, X64Cr3.raw, X64_PFN_MAX, tautUshr]
+  suffices hbv : (BitVec.ofInt 64 _).ushiftRight (Int.toNat 52) = 0#64 by
+    rw [hbv]; rfl
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_or,
+             BitVec.getLsbD_shiftLeft, BitVec.getLsbD_and, BitVec.getLsbD_zero]
+  by_cases hlt : Int.toNat 52 + i < 64
+  · have hm12 : (BitVec.ofInt 64 4095).getLsbD (Int.toNat 52 + i) = false := by
+      have h : (BitVec.ofInt 64 4095).getLsbD (Int.toNat 52 + i) = decide (Int.toNat 52 + i < 12) :=
+        taut_bv_mask_getLsbD 12 (Int.toNat 52 + i) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hm40 : (BitVec.ofInt 64 1099511627775).getLsbD (Int.toNat 52 + i - Int.toNat 12) = false := by
+      have h : (BitVec.ofInt 64 1099511627775).getLsbD (Int.toNat 52 + i - Int.toNat 12) =
+          decide (Int.toNat 52 + i - Int.toNat 12 < 40) :=
+        taut_bv_mask_getLsbD 40 (Int.toNat 52 + i - Int.toNat 12) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hz0 : (BitVec.ofInt 64 0).getLsbD (Int.toNat 52 + i - Int.toNat 52) = false :=
+      bv_ofInt_zero_getLsbD _
+    simp only [hlt, decide_true, hm12, hm40, hz0,
+               show ¬ (Int.toNat 52 + i < Int.toNat 12) by omega,
+               show ¬ (Int.toNat 52 + i < Int.toNat 52) by omega,
+               decide_false, Bool.not_false, Bool.true_and, Bool.false_and,
+               Bool.and_false, Bool.or_false]
+  · have hge1 : (BitVec.ofInt 64 4095).getLsbD (Int.toNat 52 + i) = false :=
+      bv64_getLsbD_of_ge _ _ (by omega)
+    simp only [hlt, decide_false, hge1, Bool.false_and, Bool.and_false, Bool.or_false]
+
+-- Pinned to `arch/x86_64.taut::x64_cr3_make`
+theorem keel_x64_cr3_make_sound (root_pml4_pa pcid : Int)
+    (h_align : tautBand root_pml4_pa 4095 = 0) (h_pa : root_pml4_pa ≤ X64_PA_MAX) (h_pcid : pcid ≤ 4095) :
+    let cr3 := x64_cr3_make root_pml4_pa pcid
+    tautBand cr3 4095 = tautBand pcid 4095 ∧
+    x64_cr3_pfn cr3 = tautBand (tautUshr root_pml4_pa 12) X64_PFN_MAX ∧
+    tautUshr cr3 52 = 0 :=
+  ⟨keel_discharge_x64_cr3_make_ensures_0 root_pml4_pa pcid h_align h_pa h_pcid,
+   keel_discharge_x64_cr3_make_ensures_1 root_pml4_pa pcid h_align h_pa h_pcid,
+   keel_discharge_x64_cr3_make_ensures_2 root_pml4_pa pcid h_align h_pa h_pcid⟩
+
+-- 5. GDT / TSS64 / IDT64 Proofs (`x64_gdt_make_*`, `x64_idt_make_*`)
+theorem keel_discharge_x64_gdt_make_code64_ensures_0 :
+    boot.taut_obl_prop_x64_gdt_make_code64_ensures_0 := by
+  intro user; cases user <;> decide
+
+theorem keel_discharge_x64_gdt_make_code64_ensures_1 :
+    boot.taut_obl_prop_x64_gdt_make_code64_ensures_1 := by
+  intro user; cases user <;> decide
+
+theorem keel_discharge_x64_gdt_make_code64_ensures_2 :
+    boot.taut_obl_prop_x64_gdt_make_code64_ensures_2 := by
+  intro user; cases user <;> decide
+
+-- Pinned to `arch/x86_64.taut::x64_gdt_make_code64`
+theorem keel_x64_gdt_code64_sound (user : Bool) :
+    let desc := x64_gdt_make_code64 user
+    ((¬ user ∧ desc = X64_GDT_KERNEL_CODE64) ∨ (user ∧ desc = X64_GDT_USER_CODE64)) ∧
+    tautBand (tautUshr desc 53) 3 = 1 ∧
+    tautBand (tautUshr desc 45) 3 = (if user then 3 else 0) :=
+  ⟨keel_discharge_x64_gdt_make_code64_ensures_0 user,
+   keel_discharge_x64_gdt_make_code64_ensures_1 user,
+   keel_discharge_x64_gdt_make_code64_ensures_2 user⟩
+
+theorem keel_discharge_x64_gdt_make_data64_ensures_0 :
+    boot.taut_obl_prop_x64_gdt_make_data64_ensures_0 := by
+  intro user; cases user <;> decide
+
+theorem keel_discharge_x64_gdt_make_data64_ensures_1 :
+    boot.taut_obl_prop_x64_gdt_make_data64_ensures_1 := by
+  intro user; cases user <;> decide
+
+theorem keel_discharge_x64_gdt_make_data64_ensures_2 :
+    boot.taut_obl_prop_x64_gdt_make_data64_ensures_2 := by
+  intro user; cases user <;> decide
+
+-- Pinned to `arch/x86_64.taut::x64_gdt_make_data64`
+theorem keel_x64_gdt_data64_sound (user : Bool) :
+    let desc := x64_gdt_make_data64 user
+    ((¬ user ∧ desc = X64_GDT_KERNEL_DATA64) ∨ (user ∧ desc = X64_GDT_USER_DATA64)) ∧
+    tautBand (tautUshr desc 43) 1 = 0 ∧
+    tautBand (tautUshr desc 45) 3 = (if user then 3 else 0) :=
+  ⟨keel_discharge_x64_gdt_make_data64_ensures_0 user,
+   keel_discharge_x64_gdt_make_data64_ensures_1 user,
+   keel_discharge_x64_gdt_make_data64_ensures_2 user⟩
+
+theorem keel_discharge_x64_gdt_make_tss64_lo_ensures_0 :
+    boot.taut_obl_prop_x64_gdt_make_tss64_lo_ensures_0 := by
+  intro base limit _ _
+  dsimp only [x64_gdt_make_tss64_lo, X64GdtEntry.raw]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm16 : (BitVec.ofInt 64 65535).getLsbD i = decide (i < 16) := taut_bv_mask_getLsbD 16 i (by omega)
+  by_cases hi16 : i < 16
+  · simp only [hm16, hi16, decide_true,
+               show i < (16 : Int).toNat by omega, show i < (40 : Int).toNat by omega,
+               show i < (41 : Int).toNat by omega, show i < (42 : Int).toNat by omega,
+               show i < (43 : Int).toNat by omega, show i < (44 : Int).toNat by omega,
+               show i < (45 : Int).toNat by omega, show i < (47 : Int).toNat by omega,
+               show i < (48 : Int).toNat by omega, show i < (52 : Int).toNat by omega,
+               show i < (53 : Int).toNat by omega, show i < (54 : Int).toNat by omega,
+               show i < (55 : Int).toNat by omega, show i < (56 : Int).toNat by omega,
+               Bool.not_true, Bool.false_and, Bool.and_false, Bool.or_false, Bool.and_true]
+  · simp only [hm16, hi16, decide_false, Bool.and_false]
+
+theorem keel_discharge_x64_gdt_make_tss64_lo_ensures_1 :
+    boot.taut_obl_prop_x64_gdt_make_tss64_lo_ensures_1 := by
+  intro base limit _ _
+  dsimp only [x64_gdt_make_tss64_lo, X64GdtEntry.raw]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm8 : (BitVec.ofInt 64 255).getLsbD i = decide (i < 8) := taut_bv_mask_getLsbD 8 i (by omega)
+  by_cases hi8 : i < 8
+  · have hm16 : (BitVec.ofInt 64 65535).getLsbD ((40 : Int).toNat + i) = false := by
+      have h : (BitVec.ofInt 64 65535).getLsbD ((40 : Int).toNat + i) = decide ((40 : Int).toNat + i < 16) :=
+        taut_bv_mask_getLsbD 16 ((40 : Int).toNat + i) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hm24 : (BitVec.ofInt 64 16777215).getLsbD ((40 : Int).toNat + i - (16 : Int).toNat) = false := by
+      have h : (BitVec.ofInt 64 16777215).getLsbD ((40 : Int).toNat + i - (16 : Int).toNat) =
+          decide ((40 : Int).toNat + i - (16 : Int).toNat < 24) :=
+        taut_bv_mask_getLsbD 24 ((40 : Int).toNat + i - (16 : Int).toNat) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
+    rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      simp only [hm16, hm24, Bool.and_false, Bool.or_false, Bool.false_or] <;> rfl
+  · have hrhs : (BitVec.ofInt 64 137).getLsbD i = false :=
+      taut_bv_getLsbD_ofInt_zero 137 8 i (by decide) (by omega) (by omega)
+    rw [hm8, decide_eq_false hi8, hrhs, Bool.and_false]
+
+-- Pinned to `arch/x86_64.taut::x64_gdt_make_tss64_lo`
+theorem keel_x64_gdt_tss64_lo_sound (base limit : Int)
+    (h_can : x64_va_is_canonical base = true) (h_lim : limit ≥ 103 ∧ limit ≤ 1048575) :
+    let lo := x64_gdt_make_tss64_lo base limit
+    tautBand lo 65535 = tautBand limit 65535 ∧
+    tautBand (tautUshr lo 40) 255 = 137 :=
+  ⟨keel_discharge_x64_gdt_make_tss64_lo_ensures_0 base limit h_can h_lim,
+   keel_discharge_x64_gdt_make_tss64_lo_ensures_1 base limit h_can h_lim⟩
+
+theorem keel_discharge_x64_gdt_make_tss64_hi_ensures_0 :
+    boot.taut_obl_prop_x64_gdt_make_tss64_hi_ensures_0 :=
+  fun base _ => tautUshr_band_u32_32_zero (tautUshr base 32)
+
+theorem keel_discharge_x64_idt_make_gate_lo_ensures_0 :
+    boot.taut_obl_prop_x64_idt_make_gate_lo_ensures_0 := by
+  intro handler cs_sel ist dpl is_trap _ _ _ _
+  dsimp only [x64_idt_make_gate_lo]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm16 : (BitVec.ofInt 64 65535).getLsbD i = decide (i < 16) := taut_bv_mask_getLsbD 16 i (by omega)
+  by_cases hi16 : i < 16
+  · have hm16_hi : (BitVec.ofInt 64 65535).getLsbD ((16 : Int).toNat + i) = false := by
+      have h : (BitVec.ofInt 64 65535).getLsbD ((16 : Int).toNat + i) = decide ((16 : Int).toNat + i < 16) :=
+        taut_bv_mask_getLsbD 16 ((16 : Int).toNat + i) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    simp only [hm16, hi16, decide_true, decide_false, hm16_hi,
+               show (16 : Int).toNat + i < 64 by omega,
+               show ¬ ((16 : Int).toNat + i < (16 : Int).toNat) by omega,
+               show (16 : Int).toNat + i < (32 : Int).toNat by omega,
+               show (16 : Int).toNat + i < (40 : Int).toNat by omega,
+               show (16 : Int).toNat + i < (48 : Int).toNat by omega,
+               show (16 : Int).toNat + i - (16 : Int).toNat = i by omega,
+               Bool.not_false, Bool.not_true, Bool.false_and, Bool.true_and,
+               Bool.and_false, Bool.and_true, Bool.or_false, Bool.false_or]
+  · simp only [hm16, hi16, decide_false, Bool.and_false]
+
+theorem keel_discharge_x64_idt_make_gate_lo_ensures_1 :
+    boot.taut_obl_prop_x64_idt_make_gate_lo_ensures_1 := by
+  intro handler cs_sel ist dpl is_trap _ _ _ _
+  dsimp only [x64_idt_make_gate_lo]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  by_cases h0 : i = 0
+  · subst h0
+    cases is_trap <;>
+      simp only [show (47 : Int).toNat = 47 from rfl, show (40 : Int).toNat = 40 from rfl,
+                 show (7 : Int).toNat = 7 from rfl, show 47 + 0 = 47 from rfl,
+                 show 47 - 40 = 7 from rfl, show 7 - 7 = 0 from rfl,
+                 show (47 < 64) = True from eq_true (by omega),
+                 show (47 < 40) = False from eq_false (by omega),
+                 show (7 < 64) = True from eq_true (by omega),
+                 show (7 < 7) = False from eq_false (by omega),
+                 show (BitVec.ofInt 64 1).getLsbD 0 = true from rfl,
+                 decide_true, decide_false, Bool.not_false, Bool.true_and,
+                 Bool.and_true, Bool.or_true, Bool.true_or]
+  · have hm1 : (BitVec.ofInt 64 1).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 0 i (by omega)
+      have hne : ¬ (0 = i) := fun h => h0 h.symm
+      simpa [hne] using this
+    rw [hm1, Bool.and_false]
+
+theorem keel_discharge_x64_idt_make_gate_lo_ensures_2 :
+    boot.taut_obl_prop_x64_idt_make_gate_lo_ensures_2 := by
+  intro handler cs_sel ist dpl is_trap _ _ _ _
+  dsimp only [x64_idt_make_gate_lo]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm3 : (BitVec.ofInt 64 3).getLsbD i = decide (i < 2) := taut_bv_mask_getLsbD 2 i (by omega)
+  by_cases hi2 : i < 2
+  · have h01 : i = 0 ∨ i = 1 := by omega
+    rcases h01 with rfl | rfl
+    · have hm16 : (BitVec.ofInt 64 65535).getLsbD 45 = false := by decide
+      have hm16b : (BitVec.ofInt 64 65535).getLsbD 29 = false := by decide
+      have hm7 : (BitVec.ofInt 64 7).getLsbD 13 = false := by decide
+      cases is_trap <;>
+        simp only [Bool.false_eq_true, ite_true, ite_false,
+                   show (45 : Int).toNat = 45 from rfl, show (16 : Int).toNat = 16 from rfl,
+                   show (32 : Int).toNat = 32 from rfl, show (40 : Int).toNat = 40 from rfl,
+                   show (48 : Int).toNat = 48 from rfl, show (7 : Int).toNat = 7 from rfl,
+                   show (5 : Int).toNat = 5 from rfl, show 45 + 0 = 45 from rfl,
+                   show 45 - 16 = 29 from rfl, show 45 - 32 = 13 from rfl, show 45 - 40 = 5 from rfl,
+                   show 5 - 5 = 0 from rfl, hm16, hm16b, hm7,
+                   show (BitVec.ofInt 64 3).getLsbD 0 = true from rfl,
+                   show (BitVec.ofInt 64 14).getLsbD 5 = false from rfl,
+                   show (BitVec.ofInt 64 15).getLsbD 5 = false from rfl,
+                   show (45 < 64) = True from eq_true (by omega),
+                   show (45 < 16) = False from eq_false (by omega),
+                   show (45 < 32) = False from eq_false (by omega),
+                   show (45 < 40) = False from eq_false (by omega),
+                   show (45 < 48) = True from eq_true (by omega),
+                   show (5 < 64) = True from eq_true (by omega),
+                   show (5 < 7) = True from eq_true (by omega),
+                   show (5 < 5) = False from eq_false (by omega),
+                   decide_true, decide_false, Bool.not_false, Bool.not_true,
+                   Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false,
+                   Bool.or_false, Bool.false_or]
+    · have hm16 : (BitVec.ofInt 64 65535).getLsbD 46 = false := by decide
+      have hm16b : (BitVec.ofInt 64 65535).getLsbD 30 = false := by decide
+      have hm7 : (BitVec.ofInt 64 7).getLsbD 14 = false := by decide
+      cases is_trap <;>
+        simp only [Bool.false_eq_true, ite_true, ite_false,
+                   show (45 : Int).toNat = 45 from rfl, show (16 : Int).toNat = 16 from rfl,
+                   show (32 : Int).toNat = 32 from rfl, show (40 : Int).toNat = 40 from rfl,
+                   show (48 : Int).toNat = 48 from rfl, show (7 : Int).toNat = 7 from rfl,
+                   show (5 : Int).toNat = 5 from rfl, show 45 + 1 = 46 from rfl,
+                   show 46 - 16 = 30 from rfl, show 46 - 32 = 14 from rfl, show 46 - 40 = 6 from rfl,
+                   show 6 - 5 = 1 from rfl, hm16, hm16b, hm7,
+                   show (BitVec.ofInt 64 3).getLsbD 1 = true from rfl,
+                   show (BitVec.ofInt 64 14).getLsbD 6 = false from rfl,
+                   show (BitVec.ofInt 64 15).getLsbD 6 = false from rfl,
+                   show (46 < 64) = True from eq_true (by omega),
+                   show (46 < 16) = False from eq_false (by omega),
+                   show (46 < 32) = False from eq_false (by omega),
+                   show (46 < 40) = False from eq_false (by omega),
+                   show (46 < 48) = True from eq_true (by omega),
+                   show (6 < 64) = True from eq_true (by omega),
+                   show (6 < 7) = True from eq_true (by omega),
+                   show (6 < 5) = False from eq_false (by omega),
+                   decide_true, decide_false, Bool.not_false, Bool.not_true,
+                   Bool.true_and, Bool.false_and, Bool.and_true, Bool.and_false,
+                   Bool.or_false, Bool.false_or]
+  · simp only [hm3, hi2, decide_false, Bool.and_false]
+
+theorem keel_discharge_x64_idt_make_gate_lo_ensures_3 :
+    boot.taut_obl_prop_x64_idt_make_gate_lo_ensures_3 := by
+  intro handler cs_sel ist dpl is_trap _ _ _ _
+  dsimp only [x64_idt_make_gate_lo]
+  apply tautBand_eq_of_bv _ _ _ (by cases is_trap <;> omega)
+  simp only [taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight,
+             BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft]
+  have hm15 : (BitVec.ofInt 64 15).getLsbD i = decide (i < 4) := taut_bv_mask_getLsbD 4 i (by omega)
+  by_cases hi4 : i < 4
+  · have hm16 : (BitVec.ofInt 64 65535).getLsbD ((40 : Int).toNat + i) = false := by
+      have h : (BitVec.ofInt 64 65535).getLsbD ((40 : Int).toNat + i) = decide ((40 : Int).toNat + i < 16) :=
+        taut_bv_mask_getLsbD 16 ((40 : Int).toNat + i) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hm16b : (BitVec.ofInt 64 65535).getLsbD ((40 : Int).toNat + i - (16 : Int).toNat) = false := by
+      have h : (BitVec.ofInt 64 65535).getLsbD ((40 : Int).toNat + i - (16 : Int).toNat) =
+          decide ((40 : Int).toNat + i - (16 : Int).toNat < 16) :=
+        taut_bv_mask_getLsbD 16 ((40 : Int).toNat + i - (16 : Int).toNat) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hm7 : (BitVec.ofInt 64 7).getLsbD ((40 : Int).toNat + i - (32 : Int).toNat) = false := by
+      have h : (BitVec.ofInt 64 7).getLsbD ((40 : Int).toNat + i - (32 : Int).toNat) =
+          decide ((40 : Int).toNat + i - (32 : Int).toNat < 3) :=
+        taut_bv_mask_getLsbD 3 ((40 : Int).toNat + i - (32 : Int).toNat) (by omega)
+      rw [h]; exact decide_eq_false (by omega)
+    have hcases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+    rcases hcases with rfl | rfl | rfl | rfl <;> cases is_trap <;>
+      simp only [hm16, hm16b, hm7, Bool.and_false, Bool.or_false, Bool.false_or] <;> rfl
+  · have hrhs : (BitVec.ofInt 64 (if is_trap then 15 else 14)).getLsbD i = false := by
+      cases is_trap
+      · exact taut_bv_getLsbD_ofInt_zero 14 4 i (by decide) (by omega) (by omega)
+      · exact taut_bv_getLsbD_ofInt_zero 15 4 i (by decide) (by omega) (by omega)
+    rw [hm15, decide_eq_false hi4, hrhs, Bool.and_false]
+
+-- Pinned to `arch/x86_64.taut::x64_idt_make_gate_lo`
+theorem keel_x64_idt_gate_lo_sound (handler cs_sel ist dpl : Int) (is_trap : Bool)
+    (h_can : x64_va_is_canonical handler = true)
+    (h_cs : cs_sel ≠ 0 ∧ tautBand cs_sel 3 = 0)
+    (h_ist : ist ≤ 7) (h_dpl : dpl ≤ 3) :
+    let lo := x64_idt_make_gate_lo handler cs_sel ist dpl is_trap
+    tautBand (tautUshr lo 16) 65535 = tautBand cs_sel 65535 ∧
+    tautBand (tautUshr lo 47) 1 = 1 ∧
+    tautBand (tautUshr lo 45) 3 = tautBand dpl 3 ∧
+    tautBand (tautUshr lo 40) 15 = (if is_trap then 15 else 14) :=
+  ⟨keel_discharge_x64_idt_make_gate_lo_ensures_0 handler cs_sel ist dpl is_trap h_can h_cs h_ist h_dpl,
+   keel_discharge_x64_idt_make_gate_lo_ensures_1 handler cs_sel ist dpl is_trap h_can h_cs h_ist h_dpl,
+   keel_discharge_x64_idt_make_gate_lo_ensures_2 handler cs_sel ist dpl is_trap h_can h_cs h_ist h_dpl,
+   keel_discharge_x64_idt_make_gate_lo_ensures_3 handler cs_sel ist dpl is_trap h_can h_cs h_ist h_dpl⟩
+
+theorem keel_discharge_x64_idt_make_gate_hi_ensures_0 :
+    boot.taut_obl_prop_x64_idt_make_gate_hi_ensures_0 :=
+  fun handler _ => tautUshr_band_u32_32_zero (tautUshr handler 32)
+
+-- 6. Ring-3 RFLAGS & Segment Selector Isolation Proofs
+private theorem x64_rflags_user_default_eq_2 : x64_rflags_user_default = 2 := by
+  dsimp only [x64_rflags_user_default, X64Rflags.raw]
+  have hsh0 : ∀ k : Int, tautShl 0 k = 0 := fun k => by
+    dsimp only [tautShl]; simp
+  simp only [show tautBand 0 1 = 0 from rfl, show tautBand 0 3 = 0 from rfl,
+             show tautBand 0 4398046511103 = 0 from rfl, show tautBand 1 1 = 1 from rfl,
+             hsh0, show tautShl 1 1 = 2 from rfl,
+             show tautBor 0 2 = 2 from rfl, show tautBor 2 0 = 2 from rfl]
+
+theorem keel_discharge_x64_rflags_user_default_ensures_0 :
+    boot.taut_obl_prop_x64_rflags_user_default_ensures_0 :=
+  x64_rflags_user_default_eq_2
+
+theorem keel_discharge_x64_rflags_user_default_ensures_1 :
+    boot.taut_obl_prop_x64_rflags_user_default_ensures_1 := by
+  dsimp only [boot.taut_obl_prop_x64_rflags_user_default_ensures_1]
+  rw [x64_rflags_user_default_eq_2]
+  decide
+
+-- Pinned to `arch/x86_64.taut::x64_rflags_user_default`
+theorem keel_x64_rflags_user_default_exact :
+    x64_rflags_user_default = X64_RFLAGS_MB1 ∧
+    x64_rflags_is_user_safe x64_rflags_user_default = true :=
+  ⟨keel_discharge_x64_rflags_user_default_ensures_0,
+   keel_discharge_x64_rflags_user_default_ensures_1⟩
+
+theorem keel_discharge_x64_rflags_sanitize_user_ensures_0 :
+    boot.taut_obl_prop_x64_rflags_sanitize_user_ensures_0 := by
+  intro saved
+  dsimp only [x64_rflags_sanitize_user, X64_RFLAGS_MB1, X64_RFLAGS_USER_ALLOWED_MASK]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  rw [taut_bv_ofInt_bor, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+  by_cases h1 : i = 1
+  · subst h1
+    simp only [show (BitVec.ofInt 64 2).getLsbD 1 = true from rfl, Bool.or_true, Bool.and_true]
+  · have hm : (BitVec.ofInt 64 2).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 1 i (by omega)
+      have hne : ¬ (1 = i) := fun h => h1 h.symm
+      simpa [hne] using this
+    rw [hm, Bool.and_false]
+
+theorem keel_discharge_x64_rflags_sanitize_user_ensures_1 :
+    boot.taut_obl_prop_x64_rflags_sanitize_user_ensures_1 := by
+  intro saved
+  dsimp only [x64_rflags_sanitize_user, X64_RFLAGS_MB1, X64_RFLAGS_USER_ALLOWED_MASK, X64_RFLAGS_PRIV_CLEAR_MASK]
+  apply tautBand_eq_of_bv _ _ _ (by omega)
+  rw [taut_bv_ofInt_bor, taut_bv_ofInt_band, bv64_or_and_right, BitVec.and_assoc]
+  rw [show BitVec.ofInt 64 2100439 &&& BitVec.ofInt 64 1995520 = 0#64 from rfl,
+      show BitVec.ofInt 64 2 &&& BitVec.ofInt 64 1995520 = 0#64 from rfl,
+      BitVec.and_zero, BitVec.or_zero]
+  rfl
+
+theorem keel_discharge_x64_rflags_sanitize_user_ensures_2 :
+    boot.taut_obl_prop_x64_rflags_sanitize_user_ensures_2 := by
+  intro saved
+  dsimp only [x64_rflags_is_user_safe]
+  rw [keel_discharge_x64_rflags_sanitize_user_ensures_0 saved,
+      keel_discharge_x64_rflags_sanitize_user_ensures_1 saved]
+  simp
+
+-- Pinned to `arch/x86_64.taut::x64_rflags_sanitize_user`
+theorem keel_x64_rflags_sanitize_user_safe (saved : Int) :
+    tautBand (x64_rflags_sanitize_user saved) X64_RFLAGS_MB1 = X64_RFLAGS_MB1 ∧
+    tautBand (x64_rflags_sanitize_user saved) X64_RFLAGS_PRIV_CLEAR_MASK = 0 ∧
+    x64_rflags_is_user_safe (x64_rflags_sanitize_user saved) = true :=
+  ⟨keel_discharge_x64_rflags_sanitize_user_ensures_0 saved,
+   keel_discharge_x64_rflags_sanitize_user_ensures_1 saved,
+   keel_discharge_x64_rflags_sanitize_user_ensures_2 saved⟩
+
+theorem keel_discharge_x64_seg_selector_make_ensures_1 :
+    boot.taut_obl_prop_x64_seg_selector_make_ensures_1 := by
+  intro index rpl h_idx _
+  dsimp only [x64_seg_selector_make, tautUshr]
+  have hbv : (BitVec.ofInt 64 (tautBor (tautShl (tautBand index 8191) 3) (tautBand rpl 3))).ushiftRight (Int.toNat 3) =
+             BitVec.ofInt 64 index := by
+    simp only [taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_ofInt_band]
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    simp only [BitVec.ushiftRight_eq, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_or,
+               BitVec.getLsbD_shiftLeft, BitVec.getLsbD_and]
+    by_cases hi13 : i < 13
+    · have hm13 : (BitVec.ofInt 64 8191).getLsbD i = true := by
+        have h : (BitVec.ofInt 64 8191).getLsbD i = decide (i < 13) := taut_bv_mask_getLsbD 13 i (by omega)
+        rw [h]; exact decide_eq_true hi13
+      have hm2 : (BitVec.ofInt 64 3).getLsbD ((3 : Int).toNat + i) = false := by
+        have h : (BitVec.ofInt 64 3).getLsbD ((3 : Int).toNat + i) = decide ((3 : Int).toNat + i < 2) :=
+          taut_bv_mask_getLsbD 2 ((3 : Int).toNat + i) (by omega)
+        rw [h]; exact decide_eq_false (by omega)
+      simp only [show (3 : Int).toNat + i < 64 by omega,
+                 show ¬ ((3 : Int).toNat + i < (3 : Int).toNat) by omega,
+                 show (3 : Int).toNat + i - (3 : Int).toNat = i by omega,
+                 decide_true, decide_false, Bool.not_false, Bool.true_and, hm13, hm2,
+                 Bool.and_true, Bool.and_false, Bool.or_false]
+    · have hidx_hi : (BitVec.ofInt 64 index).getLsbD i = false :=
+        taut_bv_getLsbD_ofInt_zero index 13 i (by omega) (by omega) (by omega)
+      rw [hidx_hi]
+      by_cases hlt : (3 : Int).toNat + i < 64
+      · have hm13 : (BitVec.ofInt 64 8191).getLsbD i = false := by
+          have h : (BitVec.ofInt 64 8191).getLsbD i = decide (i < 13) := taut_bv_mask_getLsbD 13 i (by omega)
+          rw [h]; exact decide_eq_false hi13
+        have hm2 : (BitVec.ofInt 64 3).getLsbD ((3 : Int).toNat + i) = false := by
+          have h : (BitVec.ofInt 64 3).getLsbD ((3 : Int).toNat + i) = decide ((3 : Int).toNat + i < 2) :=
+            taut_bv_mask_getLsbD 2 ((3 : Int).toNat + i) (by omega)
+          rw [h]; exact decide_eq_false (by omega)
+        simp only [hlt, show ¬ ((3 : Int).toNat + i < (3 : Int).toNat) by omega,
+                   show (3 : Int).toNat + i - (3 : Int).toNat = i by omega,
+                   decide_true, decide_false, Bool.not_false, Bool.true_and, hm13, hm2,
+                   Bool.and_false, Bool.or_false]
+      · have hge2 : (BitVec.ofInt 64 3).getLsbD ((3 : Int).toNat + i) = false :=
+          bv64_getLsbD_of_ge _ _ (by omega)
+        simp only [hlt, decide_false, hge2, Bool.false_and, Bool.and_false, Bool.or_false]
+  rw [hbv, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofInt]
+  have hmod : index % ((2 ^ 64 : Nat) : Int) = index := Int.emod_eq_of_lt (by omega) (by omega)
+  rw [hmod]
+  have h2 : 2 * index.toNat < 2 ^ 64 := by omega
+  simp only [h2, ite_true]
+  omega
+
+theorem keel_discharge_x64_seg_selector_make_ensures_2 :
+    boot.taut_obl_prop_x64_seg_selector_make_ensures_2 := by
+  intro index rpl h_idx h_rpl
+  dsimp only
+  intro hzero
+  have h1 := keel_discharge_x64_seg_selector_make_ensures_1 index rpl h_idx h_rpl
+  dsimp only at h1
+  rw [hzero] at h1
+  have hz : tautUshr 0 3 = 0 := by decide
+  rw [hz] at h1
+  omega
+
+-- Pinned to `arch/x86_64.taut::x64_seg_selector_make`
+theorem keel_x64_seg_selector_sound (index rpl : Int)
+    (h_idx : index > 0 ∧ index < 8192) (h_rpl : rpl ≤ 3) :
+    let sel := x64_seg_selector_make index rpl
+    tautBand sel 3 = tautBand rpl 3 ∧
+    tautUshr sel 3 = index ∧
+    sel ≠ 0 :=
+  ⟨taut_obl_x64_seg_selector_make_ensures_0 index rpl h_idx h_rpl,
+   keel_discharge_x64_seg_selector_make_ensures_1 index rpl h_idx h_rpl,
+   keel_discharge_x64_seg_selector_make_ensures_2 index rpl h_idx h_rpl⟩
+
+-- 7. Vector Classifier, CR0/CR4, PIT & LAPIC Proofs
+theorem keel_discharge_x64_vector_decode_ensures_0 :
+    boot.taut_obl_prop_x64_vector_decode_ensures_0 := by
+  intro vec
+  dsimp only [x64_vector_decode]
+  by_cases hsys : vec = X64_VEC_SYSCALL_INT80
+  · simp [hsys]
+  · simp only [hsys, ite_false, beq_eq_false_iff_ne.mpr hsys]
+    repeat (first | decide | split)
+
+theorem keel_discharge_x64_vector_is_syscall_ensures_0 :
+    boot.taut_obl_prop_x64_vector_is_syscall_ensures_0 :=
+  keel_discharge_x64_vector_decode_ensures_0
+
+-- Pinned to `arch/x86_64.taut::x64_vector_decode`
+theorem keel_x64_vector_decode_sound (vec : Int) :
+    ((x64_vector_decode vec == ArchTrapKind.Syscall) = (vec == X64_VEC_SYSCALL_INT80)) ∧
+    (x64_vector_is_syscall vec = (vec == X64_VEC_SYSCALL_INT80)) :=
+  ⟨keel_discharge_x64_vector_decode_ensures_0 vec,
+   keel_discharge_x64_vector_is_syscall_ensures_0 vec⟩
+
+theorem keel_discharge_x64_cr0_kernel_mask_ensures_0 :
+    boot.taut_obl_prop_x64_cr0_kernel_mask_ensures_0 := by
+  dsimp only [boot.taut_obl_prop_x64_cr0_kernel_mask_ensures_0]
+  decide
+
+theorem keel_discharge_x64_cr0_kernel_mask_ensures_1 :
+    boot.taut_obl_prop_x64_cr0_kernel_mask_ensures_1 := by
+  dsimp only [boot.taut_obl_prop_x64_cr0_kernel_mask_ensures_1]
+  decide
+
+theorem keel_discharge_x64_cr0_kernel_mask_ensures_2 :
+    boot.taut_obl_prop_x64_cr0_kernel_mask_ensures_2 := by
+  dsimp only [boot.taut_obl_prop_x64_cr0_kernel_mask_ensures_2]
+  decide
+
+-- Pinned to `arch/x86_64.taut::x64_cr0_kernel_mask`
+theorem keel_x64_cr0_kernel_mask_exact :
+    x64_cr0_kernel_mask = X64_CR0_KERNEL_MASK ∧
+    tautBand x64_cr0_kernel_mask X64_CR0_PG = X64_CR0_PG ∧
+    tautBand x64_cr0_kernel_mask X64_CR0_WP = X64_CR0_WP ∧
+    x64_cr0_has_pg_and_wp x64_cr0_kernel_mask = true :=
+  ⟨keel_discharge_x64_cr0_kernel_mask_ensures_0,
+   keel_discharge_x64_cr0_kernel_mask_ensures_1,
+   keel_discharge_x64_cr0_kernel_mask_ensures_2,
+   by decide⟩
+
+theorem keel_discharge_x64_cr4_kernel_mask_ensures_0 :
+    boot.taut_obl_prop_x64_cr4_kernel_mask_ensures_0 := by
+  intro has_smep; cases has_smep <;> decide
+
+theorem keel_discharge_x64_cr4_kernel_mask_ensures_1 :
+    boot.taut_obl_prop_x64_cr4_kernel_mask_ensures_1 := by
+  intro has_smep; cases has_smep <;> decide
+
+theorem keel_discharge_x64_pit_divisor_for_hz_ensures_0 :
+    boot.taut_obl_prop_x64_pit_divisor_for_hz_ensures_0 := by
+  intro hz h_req
+  dsimp only [x64_pit_divisor_for_hz, X64_PIT_BASE_HZ] at h_req ⊢
+  have h1 : (1 : Int) ≤ 1193182 / hz := by
+    have hself : (1 : Int) = hz / hz := (Int.ediv_self (by omega)).symm
+    rw [hself]
+    exact Int.ediv_le_ediv (by omega) h_req.2
+  by_cases hgt : 1193182 / hz > 65535
+  · simp only [hgt, ite_true]; omega
+  · simp only [hgt, ite_false]; omega
+
+-- Pinned to `arch/x86_64.taut::x64_pit_divisor_for_hz`
+theorem keel_x64_pit_divisor_bounds (hz : Int) (h_req : hz ≥ 19 ∧ hz ≤ X64_PIT_BASE_HZ) :
+    x64_pit_divisor_for_hz hz ≥ 1 ∧ x64_pit_divisor_for_hz hz ≤ 65535 := by
+  refine ⟨keel_discharge_x64_pit_divisor_for_hz_ensures_0 hz h_req, ?_⟩
+  dsimp only [x64_pit_divisor_for_hz]
+  by_cases hgt : X64_PIT_BASE_HZ / hz > 65535
+  · simp only [hgt, ite_true]; omega
+  · simp only [hgt, ite_false]; omega
+
+theorem keel_discharge_x64_lapic_lvt_timer_ensures_0 :
+    boot.taut_obl_prop_x64_lapic_lvt_timer_ensures_0 := by
+  intro vec periodic masked _
+  dsimp only [x64_lapic_lvt_timer, X64_LAPIC_LVT_MASK_BIT, X64_LAPIC_LVT_PERIODIC_BIT]
+  rw [show tautShl 1 16 = 65536 from rfl, show tautShl 1 17 = 131072 from rfl]
+  apply taut_bv_band_eq_band
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+  have hm8 : (BitVec.ofInt 64 255).getLsbD i = decide (i < 8) := taut_bv_mask_getLsbD 8 i (by omega)
+  by_cases hi8 : i < 8
+  · have hm : (BitVec.ofInt 64 (if masked then 65536 else 0)).getLsbD i = false := by
+      cases masked
+      · exact bv_ofInt_zero_getLsbD i
+      · have h := bv_ofInt_pow2_getLsbD 16 i (by omega)
+        have hne : ¬ (16 = i) := by omega
+        simpa [hne] using h
+    have hp : (BitVec.ofInt 64 (if periodic then 131072 else 0)).getLsbD i = false := by
+      cases periodic
+      · exact bv_ofInt_zero_getLsbD i
+      · have h := bv_ofInt_pow2_getLsbD 17 i (by omega)
+        have hne : ¬ (17 = i) := by omega
+        simpa [hne] using h
+    simp only [hm8, hi8, decide_true, hm, hp, Bool.or_false, Bool.and_true]
+  · simp only [hm8, hi8, decide_false, Bool.and_false]
+
+private theorem x64_lapic_bit16 (vec : Int) (periodic masked : Bool) :
+    tautBand (x64_lapic_lvt_timer vec periodic masked) X64_LAPIC_LVT_MASK_BIT =
+    (if masked then 65536 else 0) := by
+  dsimp only [x64_lapic_lvt_timer, X64_LAPIC_LVT_MASK_BIT, X64_LAPIC_LVT_PERIODIC_BIT]
+  rw [show tautShl 1 16 = 65536 from rfl, show tautShl 1 17 = 131072 from rfl]
+  apply tautBand_eq_of_bv _ _ _ (by cases masked <;> omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+  by_cases h16 : i = 16
+  · subst h16
+    have hm8 : (BitVec.ofInt 64 255).getLsbD 16 = false := by decide
+    cases periodic <;> cases masked <;> simp only [hm8, Bool.and_false, Bool.false_or] <;> rfl
+  · have hm : (BitVec.ofInt 64 65536).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 16 i (by omega)
+      have hne : ¬ (16 = i) := fun h => h16 h.symm
+      simpa [hne] using this
+    have hrhs : (BitVec.ofInt 64 (if masked then 65536 else 0)).getLsbD i = false := by
+      cases masked
+      · exact bv_ofInt_zero_getLsbD i
+      · exact hm
+    rw [hm, hrhs, Bool.and_false]
+
+private theorem x64_lapic_bit17 (vec : Int) (periodic masked : Bool) :
+    tautBand (x64_lapic_lvt_timer vec periodic masked) X64_LAPIC_LVT_PERIODIC_BIT =
+    (if periodic then 131072 else 0) := by
+  dsimp only [x64_lapic_lvt_timer, X64_LAPIC_LVT_MASK_BIT, X64_LAPIC_LVT_PERIODIC_BIT]
+  rw [show tautShl 1 16 = 65536 from rfl, show tautShl 1 17 = 131072 from rfl]
+  apply tautBand_eq_of_bv _ _ _ (by cases periodic <;> omega)
+  simp only [taut_bv_ofInt_bor, taut_bv_ofInt_band]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or]
+  by_cases h17 : i = 17
+  · subst h17
+    have hm8 : (BitVec.ofInt 64 255).getLsbD 17 = false := by decide
+    cases periodic <;> cases masked <;> simp only [hm8, Bool.and_false, Bool.false_or] <;> rfl
+  · have hm : (BitVec.ofInt 64 131072).getLsbD i = false := by
+      have := bv_ofInt_pow2_getLsbD 17 i (by omega)
+      have hne : ¬ (17 = i) := fun h => h17 h.symm
+      simpa [hne] using this
+    have hrhs : (BitVec.ofInt 64 (if periodic then 131072 else 0)).getLsbD i = false := by
+      cases periodic
+      · exact bv_ofInt_zero_getLsbD i
+      · exact hm
+    rw [hm, hrhs, Bool.and_false]
+
+theorem keel_discharge_x64_lapic_lvt_timer_ensures_1 :
+    boot.taut_obl_prop_x64_lapic_lvt_timer_ensures_1 := by
+  intro vec periodic masked _
+  dsimp only
+  rw [x64_lapic_bit16]
+  cases masked <;> decide
+
+theorem keel_discharge_x64_lapic_lvt_timer_ensures_2 :
+    boot.taut_obl_prop_x64_lapic_lvt_timer_ensures_2 := by
+  intro vec periodic masked _
+  dsimp only
+  rw [x64_lapic_bit17]
+  cases periodic <;> decide
+
 
 
 

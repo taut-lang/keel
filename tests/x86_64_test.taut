@@ -1,0 +1,336 @@
+// Keel Arch (x86_64) — Hosted Unit & Negative-Control Test Suite (`taut test`)
+// Exercises production `@mem.no_heap` `arch/x86_64.taut` & `arch/layout.taut` on both
+// `--backend kova` and `--backend aot` (LLVM) with zero Perceus leaks (`live=0`).
+
+import kernel
+import std.mem
+
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(ptr MutPtr[CVoid])
+
+fn alloc_x64_words(n USize) USize
+    ensures result != 0usize
+    ensures (result & 7usize) == 0usize
+    ensures result <= kernel.ARCH_CANONICAL_ADDR_MAX - 4096usize
+{
+    let p = unsafe { calloc(n, 8usize) }.as(USize)
+    assert p != 0usize && (p & 7usize) == 0usize && p <= kernel.ARCH_CANONICAL_ADDR_MAX - 4096usize
+    p
+}
+
+fn free_x64_buf(base USize) {
+    unsafe {
+        free(base.as(MutPtr[CVoid]))
+    }
+}
+
+fn align_up_4k_x64(addr USize) USize {
+    wrapping { (addr + 4095usize) & (~4095usize) }
+}
+
+fn read_u64_at(addr USize) UInt64 {
+    unsafe {
+        let p = addr.as(Ptr[UInt64])
+        p.read()
+    }
+}
+
+@test
+fn test_x86_64_canonical_va_and_4level_indices() {
+    // Positive: 48-bit canonical lower-half [0, 2^47 - 1] and upper-half [-2^47, -1]
+    assert kernel.x64_va_is_canonical(0u64)
+    assert kernel.x64_va_is_canonical(0x0000000020080000u64)
+    assert kernel.x64_va_is_canonical(kernel.X64_CANONICAL_LOW_MAX)
+    assert kernel.x64_va_is_user_canonical(kernel.X64_CANONICAL_LOW_MAX)
+    assert !kernel.x64_va_is_kernel_canonical(kernel.X64_CANONICAL_LOW_MAX)
+
+    assert kernel.x64_va_is_canonical(kernel.X64_CANONICAL_HIGH_MIN)
+    assert kernel.x64_va_is_canonical(0xFFFFFFFFFFFFFFFFu64)
+    assert kernel.x64_va_is_kernel_canonical(kernel.X64_CANONICAL_HIGH_MIN)
+    assert !kernel.x64_va_is_user_canonical(kernel.X64_CANONICAL_HIGH_MIN)
+
+    // Negative controls: non-canonical virtual address hole MUST be rejected!
+    assert !kernel.x64_va_is_canonical(0x0000800000000000u64)
+    assert !kernel.x64_va_is_canonical(0x0001000000000000u64)
+    assert !kernel.x64_va_is_canonical(0x7FFFFFFFFFFFFFFFu64)
+    assert !kernel.x64_va_is_canonical(0x8000000000000000u64)
+    assert !kernel.x64_va_is_canonical(0xFFFF7FFFFFFFFFFFu64)
+    assert !kernel.x64_va_is_user_canonical(0x0000800000000000u64)
+    assert !kernel.x64_va_is_kernel_canonical(0xFFFF7FFFFFFFFFFFu64)
+
+    // 4-level page-table indices (`PML4`, `PDPT`, `PD`, `PT`)
+    let va_boot = 0x0000000020080000u64
+    assert kernel.x64_pml4_idx(va_boot) == 0u64
+    assert kernel.x64_pdpt_idx(va_boot) == 0u64
+    assert kernel.x64_pd_idx(va_boot) == 256u64
+    assert kernel.x64_pt_idx(va_boot) == 128u64
+
+    let va_hi = 0xFFFF800000201000u64
+    assert kernel.x64_pml4_idx(va_hi) == 256u64
+    assert kernel.x64_pdpt_idx(va_hi) == 0u64
+    assert kernel.x64_pd_idx(va_hi) == 1u64
+    assert kernel.x64_pt_idx(va_hi) == 1u64
+}
+
+@test
+fn test_x86_64_4level_pte_wx_nx_and_bitfield_equivalence() {
+    let pfn = 0x20080u64
+    let ppn = kernel.Ppn.from(0x20080usize)
+
+    // Kernel RX (P=1, RW=0, US=0, NX=0)
+    let krx = kernel.x64_make_leaf_raw(pfn, false, true, false)
+    let krx_rec = kernel.x64_pte_record_raw(pfn, false, true, false)
+    let krx_obj = kernel.X64Pte.leaf(ppn, false, true, false)
+    assert krx == krx_rec && krx == krx_obj.raw()
+    assert krx_obj.is_wx_safe() && !krx_obj.is_user()
+    assert (krx & kernel.X64_PTE_PRESENT) == 1u64
+    assert (krx & kernel.X64_PTE_WRITABLE) == 0u64
+    assert (krx & kernel.X64_PTE_NX) == 0u64
+    assert kernel.x64_raw_pfn(krx) == pfn
+
+    // Kernel RW NX (P=1, RW=1, US=0, NX=1)
+    let krw = kernel.x64_make_leaf_raw(pfn, true, false, false)
+    let krw_rec = kernel.x64_pte_record_raw(pfn, true, false, false)
+    assert krw == krw_rec
+    assert kernel.x64_raw_is_wx_safe(krw)
+    assert !kernel.x64_raw_is_user(krw)
+    assert (krw & kernel.X64_PTE_WRITABLE) != 0u64
+    assert ((krw >> 63u64) & 1u64) == 1u64
+
+    // User RX (P=1, RW=0, US=1, NX=0) and User RW NX (P=1, RW=1, US=1, NX=1)
+    let urx = kernel.x64_make_leaf_raw(pfn, false, true, true)
+    let urx_rec = kernel.x64_pte_record_raw(pfn, false, true, true)
+    assert urx == urx_rec && kernel.x64_raw_is_wx_safe(urx) && kernel.x64_raw_is_user(urx)
+
+    let urw = kernel.x64_make_leaf_raw(pfn, true, false, true)
+    let urw_rec = kernel.x64_pte_record_raw(pfn, true, false, true)
+    assert urw == urw_rec && kernel.x64_raw_is_wx_safe(urw) && kernel.x64_raw_is_user(urw)
+
+    // Non-leaf table descriptor & CR3 encoding
+    let tbl_u = kernel.x64_make_table_raw(0x2009D000u64, true)
+    let tbl_k = kernel.x64_make_table_raw(0x2009E000u64, false)
+    assert (tbl_u & 7u64) == 7u64 && (tbl_u & kernel.X64_PTE_PS) == 0u64
+    assert (tbl_k & 7u64) == 3u64 && kernel.x64_raw_pfn(tbl_k) == 0x2009Eu64
+
+    let cr3 = kernel.x64_cr3_make(0x2009C000u64, 7u64)
+    let cr3_obj = kernel.X64Cr3.from_root(kernel.PhysAddr.from(0x2009C000usize), 7u64)
+    assert cr3 == cr3_obj.raw()
+    assert kernel.x64_cr3_pfn(cr3) == 0x2009Cu64
+    assert (cr3 & 4095u64) == 7u64
+
+    // Negative controls: W+X forged PTEs MUST be rejected fail-closed!
+    assert !kernel.x64_raw_is_wx_safe(krx | kernel.X64_PTE_WRITABLE)
+    assert !kernel.x64_raw_is_wx_safe(urw & (~kernel.X64_PTE_NX))
+    assert !kernel.x64_raw_is_wx_safe(krw & (~kernel.X64_PTE_NX))
+}
+
+@test
+fn test_x86_64_gdt_idt_tss64_rflags_and_privilege_negative_controls() {
+    // 1. Verified ABI frame sizes & offsets (`arch/layout.taut`)
+    assert kernel.arch_abi_layouts_valid()
+    assert kernel.X64_HW_IRET_ABI_SIZE == 40
+    assert kernel.X64_TSS64_ABI_SIZE == 104
+    assert kernel.X64_TSS64_RSP0_OFF == 4
+    assert kernel.X64_TSS64_IOMAP_OFF == 102
+    assert kernel.X64_IDT_GATE_ABI_SIZE == 16
+    assert kernel.X64_KSAVE_ABI_SIZE == 64
+    assert kernel.X64_TF_ABI_SIZE == 208
+    assert kernel.X64_TF_IRET_OFF == 168
+    assert kernel.X64_TF_CS_OFF == 176
+    assert kernel.X64_TF_RFLAGS_OFF == 184
+    assert kernel.X64_TF_SS_OFF == 200
+
+    // 2. GDT 64-bit code/data & TSS64 descriptors
+    assert kernel.X64GdtEntry.kernel_code64() == 0x00AF9A000000FFFFu64
+    assert kernel.X64GdtEntry.kernel_data64() == 0x00CF92000000FFFFu64
+    assert kernel.X64GdtEntry.user_data64() == 0x00CFF2000000FFFFu64
+    assert kernel.X64GdtEntry.user_code64() == 0x00AFFA000000FFFFu64
+
+    let tss_lo = kernel.x64_gdt_make_tss64_lo(0xFFFF8000200A4040u64, 103u64)
+    let tss_hi = kernel.x64_gdt_make_tss64_hi(0xFFFF8000200A4040u64)
+    assert (tss_lo & 0xFFFFu64) == 103u64
+    assert ((tss_lo >> 40u64) & 0xFFu64) == 0x89u64
+    assert tss_hi == 0xFFFF8000u64
+
+    // 3. IDT 64-bit Interrupt & Trap gates
+    let gate_int80_lo = kernel.x64_idt_make_gate_lo(0xFFFF800020080500u64, kernel.X64_SEL_KERNEL_CODE, 0u8, 3u8, false)
+    let gate_int80_hi = kernel.x64_idt_make_gate_hi(0xFFFF800020080500u64)
+    assert ((gate_int80_lo >> 16u64) & 0xFFFFu64) == 0x0008u64
+    assert ((gate_int80_lo >> 40u64) & 0xFFu64) == 0xEEu64
+    assert gate_int80_hi == 0xFFFF8000u64
+
+    let gate_pf_lo = kernel.x64_idt_make_gate_lo(0x0000000020080600u64, kernel.X64_SEL_KERNEL_CODE, 1u8, 0u8, true)
+    assert ((gate_pf_lo >> 32u64) & 7u64) == 1u64
+    assert ((gate_pf_lo >> 40u64) & 0xFFu64) == 0x8Fu64
+
+    // 4. Negative controls: RFLAGS privilege escalation (IOPL=3, IF=1, TF=1, NT=1, VM=1, AC=1, VIP/VIF, MB1=0)
+    assert kernel.x64_rflags_is_user_safe(kernel.X64Rflags.user_default())
+    assert !kernel.x64_rflags_is_user_safe(0u64)
+    assert !kernel.x64_rflags_is_user_safe(0x00003002u64)
+    assert !kernel.x64_rflags_is_user_safe(0x00000202u64)
+    assert !kernel.x64_rflags_is_user_safe(0x00000102u64)
+    assert !kernel.x64_rflags_is_user_safe(0x00004002u64)
+    assert !kernel.x64_rflags_is_user_safe(0x00040002u64)
+    assert !kernel.x64_rflags_is_user_safe(0x00180002u64)
+    let sanitized = kernel.x64_rflags_sanitize_user(0xFFFFFFFFFFFFFFFFu64)
+    assert kernel.x64_rflags_is_user_safe(sanitized)
+    assert (sanitized & kernel.X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64
+    assert (sanitized & kernel.X64_RFLAGS_MB1) == kernel.X64_RFLAGS_MB1
+
+    // 5. Negative controls: segment selector privilege transitions
+    assert kernel.SegSelector.kernel_code().is_ring0()
+    assert !kernel.SegSelector.kernel_code().is_ring3()
+    assert kernel.SegSelector.user_code().is_ring3()
+    assert kernel.SegSelector.user_data().is_ring3()
+    assert !kernel.SegSelector.user_code().is_ring0()
+    assert !kernel.x64_seg_selector_is_ring3(0u16)
+    assert !kernel.x64_seg_selector_is_ring3(0x0003u16)
+    assert !kernel.x64_seg_selector_is_ring0(0u16)
+    assert !kernel.x64_seg_selector_is_ring3(0x0009u16)
+    assert kernel.SegSelector.make(4u16, kernel.X64Cpl.Ring3).raw() == kernel.X64_SEL_USER_CODE
+
+    // 6. Vector classification
+    assert kernel.x64_vector_decode(128u64) == kernel.ArchTrapKind.Syscall
+    assert kernel.x64_vector_is_syscall(128u64)
+    assert !kernel.x64_vector_is_syscall(14u64)
+    assert kernel.x64_vector_decode(14u64) == kernel.ArchTrapKind.PageFault
+    assert kernel.x64_vector_decode(13u64) == kernel.ArchTrapKind.AccessFault
+    assert kernel.x64_vector_decode(6u64) == kernel.ArchTrapKind.IllegalInst
+    assert kernel.x64_vector_decode(8u64) == kernel.ArchTrapKind.HardFault
+    assert kernel.x64_vector_decode(32u64) == kernel.ArchTrapKind.Interrupt
+    assert kernel.x64_vector_decode(0u64) == kernel.ArchTrapKind.Other
+}
+
+@test
+fn test_x86_64_ports_msrs_cr_pit_lapic_and_negative_controls() {
+    // Typed PortAddr & MsrAddr
+    assert kernel.PortAddr.com1().raw() == 0x03F8u16
+    assert kernel.PortAddr.com1_reg(kernel.Com1Reg.LineStatus).raw() == 0x03FDu16
+    assert kernel.PortAddr.com1().is_com1()
+    assert kernel.PortAddr.com1_reg(kernel.Com1Reg.Scratch).is_com1()
+    assert kernel.PortAddr.isa_debug_exit().raw() == 0x00F4u16
+    assert kernel.PortAddr.acpi_pm1a_cnt().raw() == 0x0604u16
+    assert kernel.PortAddr.pic1_data().raw() == 0x0021u16
+    assert kernel.PortAddr.pic2_data().raw() == 0x00A1u16
+    assert kernel.PortAddr.pit_ch0().raw() == 0x0040u16
+    assert kernel.PortAddr.pit_cmd().raw() == 0x0043u16
+
+    // Negative controls: non-COM1 ports MUST fail `is_com1()`
+    assert !kernel.PortAddr.isa_debug_exit().is_com1()
+    assert !kernel.PortAddr.acpi_pm1a_cnt().is_com1()
+    assert !kernel.PortAddr.from(0x03F7u16).is_com1()
+    assert !kernel.PortAddr.from(0x0400u16).is_com1()
+
+    assert kernel.MsrAddr.ia32_efer().raw() == 0xC0000080u32
+    assert kernel.MsrAddr.ia32_star().raw() == 0xC0000081u32
+    assert kernel.MsrAddr.ia32_lstar().raw() == 0xC0000082u32
+    assert kernel.MsrAddr.ia32_fmask().raw() == 0xC0000084u32
+    assert kernel.MsrAddr.ia32_apic_base().raw() == 0x0000001Bu32
+
+    // CR0 / CR4 / EFER positive & negative controls
+    let cr0 = kernel.x64_cr0_kernel_mask()
+    assert kernel.x64_cr0_has_pg_and_wp(cr0)
+    assert !kernel.x64_cr0_has_pg_and_wp(kernel.X64_CR0_PG)
+    assert !kernel.x64_cr0_has_pg_and_wp(kernel.X64_CR0_WP)
+    assert (kernel.x64_cr4_kernel_mask(true) & kernel.X64_CR4_SMEP) != 0u64
+    assert (kernel.x64_cr4_kernel_mask(false) & kernel.X64_CR4_SMEP) == 0u64
+    assert kernel.x64_efer_has_lme_and_nxe(kernel.X64_EFER_LME | kernel.X64_EFER_NXE)
+    assert !kernel.x64_efer_has_lme_and_nxe(kernel.X64_EFER_LME)
+    assert !kernel.x64_efer_has_lme_and_nxe(kernel.X64_EFER_NXE)
+
+    // PIT & LAPIC timer
+    assert kernel.x64_pit_divisor_for_hz(1000u32) == 1193u16
+    assert kernel.x64_pit_divisor_for_hz(100u32) == 11931u16
+    let lvt = kernel.x64_lapic_lvt_timer(32u8, true, false)
+    assert (lvt & 0xFFu32) == 32u32
+    assert (lvt & kernel.X64_LAPIC_LVT_PERIODIC_BIT) != 0u32
+    assert (lvt & kernel.X64_LAPIC_LVT_MASK_BIT) == 0u32
+}
+
+@test
+fn test_x86_64_build_boot_tables_wx_guard_and_negative_controls() {
+    let info_raw = alloc_x64_words(32usize)
+    let pt_raw = alloc_x64_words(3072usize)
+    let pt_aligned = align_up_4k_x64(pt_raw)
+    let info = kernel.BootInfoPtr.from(info_raw)
+
+    // Populate a valid 4 KiB-aligned, strictly isolated x86_64 boot layout inside [0x2000_0000, 0x2020_0000)
+    info.store_addr(kernel.BOOT_PT_BASE, pt_aligned)
+    info.store(kernel.BOOT_KTEXT_START, 0x20080000u64)
+    info.store(kernel.BOOT_KTEXT_END, 0x20084000u64)
+    info.store(kernel.BOOT_KRO_START, 0x20084000u64)
+    info.store(kernel.BOOT_KRO_END, 0x20085000u64)
+    info.store(kernel.BOOT_UTEXT_START, 0x20085000u64)
+    info.store(kernel.BOOT_UTEXT_END, 0x20086000u64)
+    info.store(kernel.BOOT_URO_START, 0x20086000u64)
+    info.store(kernel.BOOT_URO_END, 0x20087000u64)
+    info.store(kernel.BOOT_KDATA_START, 0x20087000u64)
+    info.store(kernel.BOOT_KDATA_END, 0x2008B000u64)
+    info.store(kernel.BOOT_UDATA_START, 0x2008B000u64)
+    info.store(kernel.BOOT_UDATA_END, 0x2008E000u64)
+    info.store(kernel.BOOT_KSTACK_GUARD, 0x20089000u64)
+    info.store(kernel.BOOT_USTACK_GUARD, 0x2008C000u64)
+    info.store(kernel.BOOT_FRAME_POOL_START, 0x20100000u64)
+    info.store(kernel.BOOT_FRAME_POOL_END, 0x20200000u64)
+
+    let root = kernel.x64_build_boot_tables(info)
+    assert root.raw() == pt_aligned
+
+    // Walk PML4[0] -> PDPT[0] -> PD[256] -> PT and verify exact 4 KiB W^X + NX + U/S + unmapped guards!
+    let pml4e0 = read_u64_at(pt_aligned)
+    let pdpte0 = read_u64_at(wrapping { pt_aligned + 4096usize })
+    let pde256 = read_u64_at(wrapping { pt_aligned + 8192usize + (256usize * 8usize) })
+    assert (pml4e0 & 7u64) == 7u64
+    assert (pdpte0 & 7u64) == 7u64
+    assert (pde256 & 7u64) == 7u64
+
+    let pt_base = wrapping { pt_aligned + 12288usize }
+    // Kernel .text @ 0x20080000 (idx 128): P=1, RW=0, US=0, NX=0
+    let pte_kt = read_u64_at(wrapping { pt_base + (128usize * 8usize) })
+    assert kernel.x64_raw_is_wx_safe(pte_kt) && !kernel.x64_raw_is_user(pte_kt)
+    assert (pte_kt & kernel.X64_PTE_PRESENT) == 1u64 && (pte_kt & kernel.X64_PTE_WRITABLE) == 0u64
+    assert (pte_kt & kernel.X64_PTE_NX) == 0u64
+
+    // Kernel .rodata @ 0x20084000 (idx 132): P=1, RW=0, US=0, NX=1
+    let pte_kr = read_u64_at(wrapping { pt_base + (132usize * 8usize) })
+    assert kernel.x64_raw_is_wx_safe(pte_kr) && !kernel.x64_raw_is_user(pte_kr)
+    assert (pte_kr & kernel.X64_PTE_WRITABLE) == 0u64 && (pte_kr & kernel.X64_PTE_NX) != 0u64
+
+    // User .user.text @ 0x20085000 (idx 133): P=1, RW=0, US=1, NX=0
+    let pte_ut = read_u64_at(wrapping { pt_base + (133usize * 8usize) })
+    assert kernel.x64_raw_is_wx_safe(pte_ut) && kernel.x64_raw_is_user(pte_ut)
+    assert (pte_ut & kernel.X64_PTE_WRITABLE) == 0u64 && (pte_ut & kernel.X64_PTE_NX) == 0u64
+
+    // User .user.data @ 0x2008B000 (idx 139): P=1, RW=1, US=1, NX=1
+    let pte_ud = read_u64_at(wrapping { pt_base + (139usize * 8usize) })
+    assert kernel.x64_raw_is_wx_safe(pte_ud) && kernel.x64_raw_is_user(pte_ud)
+    assert (pte_ud & kernel.X64_PTE_WRITABLE) != 0u64 && (pte_ud & kernel.X64_PTE_NX) != 0u64
+
+    // Kernel & User 4 KiB stack guard pages MUST be unmapped (`0u64`)!
+    let pte_kguard = read_u64_at(wrapping { pt_base + (137usize * 8usize) })
+    let pte_uguard = read_u64_at(wrapping { pt_base + (140usize * 8usize) })
+    assert pte_kguard == 0u64
+    assert pte_uguard == 0u64
+
+    // Frame pool @ 0x20100000 (idx 256): Ring-0-only RW NX
+    let pte_fp = read_u64_at(wrapping { pt_base + (256usize * 8usize) })
+    assert kernel.x64_raw_is_wx_safe(pte_fp) && !kernel.x64_raw_is_user(pte_fp)
+    assert (pte_fp & kernel.X64_PTE_WRITABLE) != 0u64 && (pte_fp & kernel.X64_PTE_NX) != 0u64
+
+    // Negative control 1: Misaligned PT base MUST fail closed (`PhysAddr(0)`)
+    info.store_addr(kernel.BOOT_PT_BASE, wrapping { pt_aligned + 1usize })
+    assert kernel.x64_build_boot_tables(info).raw() == 0usize
+    info.store_addr(kernel.BOOT_PT_BASE, pt_aligned)
+
+    // Negative control 2: Overlapping kernel/user section MUST fail closed
+    info.store(kernel.BOOT_UTEXT_START, 0x20084000u64)
+    assert kernel.x64_build_boot_tables(info).raw() == 0usize
+    info.store(kernel.BOOT_UTEXT_START, 0x20085000u64)
+
+    // Negative control 3: Missing frame pool MUST fail closed
+    info.store(kernel.BOOT_FRAME_POOL_START, 0u64)
+    assert kernel.x64_build_boot_tables(info).raw() == 0usize
+
+    free_x64_buf(pt_raw)
+    free_x64_buf(info_raw)
+}

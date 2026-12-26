@@ -393,6 +393,86 @@ pub record Rv32TrapFrameAbi {
     mstatus UInt32
 }
 
+// x86_64 hardware-pushed `iretq` interrupt frame (40 bytes, Intel SDM Vol. 3A Figure 6-4).
+@ffi.repr(C)
+pub record X64HwIretFrameAbi {
+    rip UInt64
+    cs UInt64
+    rflags UInt64
+    rsp UInt64
+    ss UInt64
+}
+
+// x86_64 64-bit Task State Segment (104 bytes, Intel SDM Vol. 3A Figure 7-11; split u32 avoids padding).
+@ffi.repr(C)
+pub record X64Tss64Abi {
+    rsv0 UInt32
+    rsp0_lo UInt32
+    rsp0_hi UInt32
+    rsp1_lo UInt32
+    rsp1_hi UInt32
+    rsp2_lo UInt32
+    rsp2_hi UInt32
+    rsv1 UInt32
+    rsv2 UInt32
+    ist1_lo UInt32
+    ist1_hi UInt32
+    ist2_lo UInt32
+    ist2_hi UInt32
+    ist3_lo UInt32
+    ist3_hi UInt32
+    ist4_lo UInt32
+    ist4_hi UInt32
+    ist5_lo UInt32
+    ist5_hi UInt32
+    ist6_lo UInt32
+    ist6_hi UInt32
+    ist7_lo UInt32
+    ist7_hi UInt32
+    rsv3 UInt32
+    rsv4 UInt32
+    rsv5 UInt16
+    iomap_base UInt16
+}
+
+// x86_64 16-byte 64-bit IDT Gate Descriptor (Intel SDM Vol. 3A Figure 6-8).
+@ffi.repr(C)
+pub record X64IdtGateAbi {
+    lo UInt64
+    hi UInt64
+}
+
+// x86_64 SysV64 callee-saved kernel register frame across `keel_arch_enter_user` (`subq $64, %rsp`).
+@ffi.repr(C)
+pub record X64KernelSaveAbi {
+    rbx UInt64
+    rbp UInt64
+    r12 UInt64
+    r13 UInt64
+    r14 UInt64
+    r15 UInt64
+    rflags UInt64
+    pad UInt64
+}
+
+// x86_64 Ring-3 `int $0x80` trap frame (`subq $168, %rsp` over 40B HW iret frame = 208B, 16B aligned).
+@ffi.repr(C)
+pub record X64TrapFrameAbi {
+    hdr TrapFrameHeaderAbi
+    rax UInt64
+    rbx UInt64
+    rbp UInt64
+    r10 UInt64
+    r11 UInt64
+    r12 UInt64
+    r13 UInt64
+    r14 UInt64
+    r15 UInt64
+    pad0 UInt64
+    pad1 UInt64
+    iret X64HwIretFrameAbi
+}
+
 // Compile-time layout constants verified against `arch/{riscv64,aarch64,riscv32,armv7em}/*.S`.
 pub const BOOT_INFO_ABI_SIZE Int = comptime BootInfoAbi.type.size
 pub const BOOT_INFO_ABI_ALIGN Int = comptime BootInfoAbi.type.align
@@ -425,6 +505,18 @@ pub const ARMV7M_EXC_XPSR_OFF Int = comptime Armv7mHwExcFrameAbi.type.offset_of(
 pub const RV32_TF_ABI_SIZE Int = comptime Rv32TrapFrameAbi.type.size
 pub const RV32_TF_MEPC_OFF Int = comptime Rv32TrapFrameAbi.type.offset_of(mepc)
 pub const RV32_TF_MCAUSE_OFF Int = comptime Rv32TrapFrameAbi.type.offset_of(mcause)
+
+pub const X64_HW_IRET_ABI_SIZE Int = comptime X64HwIretFrameAbi.type.size
+pub const X64_TSS64_ABI_SIZE Int = comptime X64Tss64Abi.type.size
+pub const X64_TSS64_RSP0_OFF Int = comptime X64Tss64Abi.type.offset_of(rsp0_lo)
+pub const X64_TSS64_IOMAP_OFF Int = comptime X64Tss64Abi.type.offset_of(iomap_base)
+pub const X64_IDT_GATE_ABI_SIZE Int = comptime X64IdtGateAbi.type.size
+pub const X64_KSAVE_ABI_SIZE Int = comptime X64KernelSaveAbi.type.size
+pub const X64_TF_ABI_SIZE Int = comptime X64TrapFrameAbi.type.size
+pub const X64_TF_IRET_OFF Int = comptime X64TrapFrameAbi.type.offset_of(iret)
+pub const X64_TF_CS_OFF Int = X64_TF_IRET_OFF + 8
+pub const X64_TF_RFLAGS_OFF Int = X64_TF_IRET_OFF + 16
+pub const X64_TF_SS_OFF Int = X64_TF_IRET_OFF + 32
 
 // Formally verified compile-time + runtime ABI layout contracts (0 magic drift vs `.S`!).
 @mem.no_heap
@@ -465,5 +557,18 @@ pub pure fn arch_abi_layouts_valid() Bool
         && (RV32_TF_ABI_SIZE % 16) == 0
         && RV32_TF_MEPC_OFF == 48
         && RV32_TF_MCAUSE_OFF == 52
-    boot_ok && hdr_ok && rv64_ok && a64_ok && mcu_ok
+    let x64_ok = X64_HW_IRET_ABI_SIZE == 40
+        && X64_TSS64_ABI_SIZE == 104
+        && X64_TSS64_RSP0_OFF == 4
+        && X64_TSS64_IOMAP_OFF == 102
+        && X64_IDT_GATE_ABI_SIZE == 16
+        && X64_KSAVE_ABI_SIZE == 64
+        && (X64_KSAVE_ABI_SIZE % 16) == 0
+        && X64_TF_ABI_SIZE == 208
+        && (X64_TF_ABI_SIZE % 16) == 0
+        && X64_TF_IRET_OFF == 168
+        && X64_TF_CS_OFF == 176
+        && X64_TF_RFLAGS_OFF == 184
+        && X64_TF_SS_OFF == 200
+    boot_ok && hdr_ok && rv64_ok && a64_ok && mcu_ok && x64_ok
 }
