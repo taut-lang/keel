@@ -631,6 +631,7 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
         ("TautSpecDefsX64.lean", "TautSpecDefsX64.olean"),
         ("KeelMetatheory.lean", "KeelMetatheory.olean"),
         ("KeelX86_64Parity.lean", "KeelX86_64Parity.olean"),
+        ("KeelIsolationSafety.lean", "KeelIsolationSafety.olean"),
     ] {
         let out_path = f"{export_dir}/{item.1}"
         if !fs.is_file(out_path) {
@@ -652,9 +653,9 @@ fn run_main() Result[Int, Text] {
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
     let use_committed_specs = parsed.has_flag("use-committed-specs")
-    let min_pins = match parsed.get_int_opt("min-pins", 174) {
+    let min_pins = match parsed.get_int_opt("min-pins", 219) {
         Ok(v) => v
-        Err(_) => 174
+        Err(_) => 219
     }
 
     let cwd = env.Env.cwd()
@@ -683,6 +684,7 @@ fn run_main() Result[Int, Text] {
                 || !fs.is_file(f"{export_dir}/TautSpecDefsX64.olean")
                 || !fs.is_file(f"{export_dir}/KeelMetatheory.olean")
                 || !fs.is_file(f"{export_dir}/KeelX86_64Parity.olean")
+                || !fs.is_file(f"{export_dir}/KeelIsolationSafety.olean")
             {
                 if use_committed_specs {
                     discard prepare_committed_lean_oleans(lean_bin, cwd, export_dir)?

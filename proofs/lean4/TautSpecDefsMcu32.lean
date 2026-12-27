@@ -789,6 +789,11 @@ def X64_MSR_FMASK : Int := 3221225604
 def X64_MSR_FS_BASE : Int := 3221225728
 def X64_MSR_GS_BASE : Int := 3221225729
 def X64_MSR_KERNEL_GS_BASE : Int := 3221225730
+def X64_CANONICAL_SIGN_EXT_MASK : Int := (-281474976710656)
+def X64_GDT_MIN_ENTRIES : Int := 6
+def X64_GDT_MAX_ENTRIES : Int := 8192
+def X64_IDT_MIN_GATES : Int := 129
+def X64_IDT_MAX_GATES : Int := 256
 def X64_RFLAGS_IF_BIT : Int := (tautShl 1 9)
 def X64_MAX_IRQ_LOCK_DEPTH : Int := 16
 def X64_LAPIC_TIMER_VEC_MIN : Int := 32
@@ -4974,6 +4979,68 @@ def X64Rflags_user_default  : Int :=
   x64_rflags_user_default
 
 -- Loop-invariant VC for `x64_map_pt_range` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+def x64_page_offset (va : Int) : Int :=
+  (tautBand va 4095)
+
+-- Taut Obligation: x64_page_offset::ensures_0 [ensures] sha256=e5ea6328545242d9
+def taut_obl_prop_x64_page_offset_ensures_0 : Prop :=
+  ∀ (va : Int), (let result := (x64_page_offset va); (result ≤ 4095))
+
+def x64_compose_canonical_va (pml4 : Int) (pdpt : Int) (pd : Int) (pt : Int) (offset : Int) : Int :=
+  (let sign_hi := (if (pml4 ≥ 256) then X64_CANONICAL_SIGN_EXT_MASK else 0); let p4 := (tautShl (tautBand pml4 511) 39); let p3 := (tautShl (tautBand pdpt 511) 30); let p2 := (tautShl (tautBand pd 511) 21); let p1 := (tautShl (tautBand pt 511) 12); let p0 := (tautBand offset 4095); (tautBor (tautBor (tautBor (tautBor (tautBor sign_hi p4) p3) p2) p1) p0))
+
+def x64_walk_effective_user (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); let all_user := (((((tautBand pml4e X64_PTE_USER) != 0) && ((tautBand pdpte X64_PTE_USER) != 0)) && ((tautBand pde X64_PTE_USER) != 0)) && ((tautBand pte X64_PTE_USER) != 0)); (all_present && all_user))
+
+def x64_walk_effective_writable (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); let all_rw := (((((tautBand pml4e X64_PTE_WRITABLE) != 0) && ((tautBand pdpte X64_PTE_WRITABLE) != 0)) && ((tautBand pde X64_PTE_WRITABLE) != 0)) && ((tautBand pte X64_PTE_WRITABLE) != 0)); (all_present && all_rw))
+
+def x64_walk_effective_exec (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); let all_exec := (((((tautBand (tautUshr pml4e 63) 1) == 0) && ((tautBand (tautUshr pdpte 63) 1) == 0)) && ((tautBand (tautUshr pde 63) 1) == 0)) && ((tautBand (tautUshr pte 63) 1) == 0)); (all_present && all_exec))
+
+def x64_walk_is_wx_safe (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (!((x64_walk_effective_writable pml4e pdpte pde pte) && (x64_walk_effective_exec pml4e pdpte pde pte)))
+
+-- Taut Obligation: x64_walk_is_wx_safe::ensures_0 [ensures] sha256=7e15e51899e84e95
+theorem taut_obl_x64_walk_is_wx_safe_ensures_0 (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : (let result := (x64_walk_is_wx_safe pml4e pdpte pde pte); (result = (!((x64_walk_effective_writable pml4e pdpte pde pte) && (x64_walk_effective_exec pml4e pdpte pde pte))))) := by
+  first | rfl | (dsimp only [x64_walk_is_wx_safe]; rfl)
+
+def x64_ring3_access_allowed (cpl : X64Cpl) (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) (is_write : Bool) (is_exec : Bool) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); (if (¬ all_present) then false else (let eff_user := (x64_walk_effective_user pml4e pdpte pde pte); let priv_ok := (match cpl with | X64Cpl.Ring0 => ((!is_exec) || (!eff_user)) | X64Cpl.Ring1 => false | X64Cpl.Ring2 => false | X64Cpl.Ring3 => eff_user); let write_ok := ((!is_write) || (x64_walk_effective_writable pml4e pdpte pde pte)); let exec_ok := ((!is_exec) || (x64_walk_effective_exec pml4e pdpte pde pte)); ((priv_ok && write_ok) && exec_ok))))
+
+def x64_kernel_mapping_isolated (va : Int) (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (((x64_va_is_canonical va) && (!(x64_walk_effective_user pml4e pdpte pde pte))) && (x64_walk_is_wx_safe pml4e pdpte pde pte))
+
+-- Taut Obligation: x64_kernel_mapping_isolated::ensures_0 [ensures] sha256=f61deda434f87ce9
+theorem taut_obl_x64_kernel_mapping_isolated_ensures_0 (va : Int) (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : (let result := (x64_kernel_mapping_isolated va pml4e pdpte pde pte); (result = (((x64_va_is_canonical va) && (!(x64_walk_effective_user pml4e pdpte pde pte))) && (x64_walk_is_wx_safe pml4e pdpte pde pte)))) := by
+  first | rfl | (dsimp only [x64_kernel_mapping_isolated]; rfl)
+
+def x64_gdt_table_valid (base : Int) (limit : Int) (num_entries : Int) : Bool :=
+  (if (((((base = 0) ∨ ((tautBand base 7) ≠ 0)) ∨ (¬ (x64_va_is_canonical base))) ∨ (num_entries < X64_GDT_MIN_ENTRIES)) ∨ (num_entries > X64_GDT_MAX_ENTRIES)) then false else (let expected_limit := ((num_entries * 8) - 1); (limit == expected_limit)))
+
+-- Taut Obligation: x64_gdt_table_valid::ensures_0 [ensures] sha256=207e37b0213235e8
+def taut_obl_prop_x64_gdt_table_valid_ensures_0 : Prop :=
+  ∀ (base : Int) (limit : Int) (num_entries : Int), (let result := (x64_gdt_table_valid base limit num_entries); ((¬ result) ∨ (((((base ≠ 0) ∧ ((tautBand base 7) = 0)) ∧ (x64_va_is_canonical base)) ∧ (num_entries ≥ X64_GDT_MIN_ENTRIES)) ∧ (num_entries ≤ X64_GDT_MAX_ENTRIES))))
+
+def x64_idt_table_valid (base : Int) (limit : Int) (num_gates : Int) : Bool :=
+  (if (((((base = 0) ∨ ((tautBand base 15) ≠ 0)) ∨ (¬ (x64_va_is_canonical base))) ∨ (num_gates < X64_IDT_MIN_GATES)) ∨ (num_gates > X64_IDT_MAX_GATES)) then false else (let expected_limit := ((num_gates * 16) - 1); (limit == expected_limit)))
+
+-- Taut Obligation: x64_idt_table_valid::ensures_0 [ensures] sha256=77cc89fbaea320dc
+def taut_obl_prop_x64_idt_table_valid_ensures_0 : Prop :=
+  ∀ (base : Int) (limit : Int) (num_gates : Int), (let result := (x64_idt_table_valid base limit num_gates); ((¬ result) ∨ (((((base ≠ 0) ∧ ((tautBand base 15) = 0)) ∧ (x64_va_is_canonical base)) ∧ (num_gates ≥ X64_IDT_MIN_GATES)) ∧ (num_gates ≤ X64_IDT_MAX_GATES))))
+
+def x64_gdt_desc_dpl_matches_sel (desc : Int) (sel : Int) : Bool :=
+  (let present := ((tautBand (tautUshr desc 47) 1) == 1); let dpl := (tautBand (tautUshr desc 45) 3); let rpl := (tautBand sel 3); ((present && (decide (sel ≥ 8))) && (dpl == rpl)))
+
+def x64_idt_gate_entry_safe (gate_lo : Int) (gate_hi : Int) (vec : Int) : Bool :=
+  (let cs := (tautBand (tautUshr gate_lo 16) 65535); let gate_ty := (tautBand (tautUshr gate_lo 40) 15); let dpl := (tautBand (tautUshr gate_lo 45) 3); let present := ((tautBand (tautUshr gate_lo 47) 1) == 1); let cs_ring0 := ((decide (cs ≥ 8)) && ((tautBand cs 3) == 0)); let ty_ok := ((gate_ty == 14) || (gate_ty == 15)); let hi_rsv_ok := ((tautUshr gate_hi 32) == 0); let h_lo := (tautBand gate_lo 65535); let h_mid := (tautShl (tautBand (tautUshr gate_lo 48) 65535) 16); let h_hi := (tautShl (tautBand gate_hi 4294967295) 32); let handler := (tautBor (tautBor h_lo h_mid) h_hi); let dpl_ok := (if (vec = 128) then (dpl == 3) else (dpl == 0)); (((((present && cs_ring0) && ty_ok) && hi_rsv_ok) && (x64_va_is_canonical handler)) && dpl_ok))
+
+def x64_tss_rsp0_valid (rsp0 : Int) (kstack_lo : Int) (kstack_hi : Int) : Bool :=
+  (if (((kstack_lo > (X64_CANONICAL_LOW_MAX - 4096)) ∨ (kstack_hi > X64_CANONICAL_LOW_MAX)) ∨ ((kstack_lo + 4096) > kstack_hi)) then false else (((((rsp0 != 0) && ((tautBand rsp0 15) == 0)) && (x64_va_is_canonical rsp0)) && (decide (rsp0 ≥ (kstack_lo + 4096)))) && (decide (rsp0 ≤ kstack_hi))))
+
+def x64_trapframe_bounds_valid (tf_addr : Int) (kstack_lo : Int) (kstack_hi : Int) : Bool :=
+  (if ((((kstack_lo > (X64_CANONICAL_LOW_MAX - 4096)) ∨ (kstack_hi > X64_CANONICAL_LOW_MAX)) ∨ ((kstack_lo + 4096) > kstack_hi)) ∨ (tf_addr > (X64_CANONICAL_LOW_MAX - 208))) then false else (((((tf_addr != 0) && ((tautBand tf_addr 15) == 0)) && (x64_va_is_canonical tf_addr)) && (decide (tf_addr ≥ (kstack_lo + 4096)))) && (decide ((tf_addr + 208) ≤ kstack_hi))))
 
 def x64_rflags_if_enabled (rflags : Int) : Bool :=
   ((tautBand rflags X64_RFLAGS_IF_BIT) != 0)

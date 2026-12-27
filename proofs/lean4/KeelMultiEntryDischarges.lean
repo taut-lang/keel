@@ -2022,5 +2022,40 @@ theorem keel_discharge_mcu32_x64_apic_eoi_decide_ensures_0 :
   dsimp only [boot_mcu32.x64_apic_eoi_decide]
   cases irq_in_service <;> by_cases h : vec ≥ 32 <;> simp [h]
 
+theorem keel_discharge_mcu32_x64_page_offset_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_page_offset_ensures_0 :=
+  keel_discharge_x64_page_offset_ensures_0
+
+theorem keel_discharge_mcu32_x64_gdt_table_valid_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_gdt_table_valid_ensures_0 := by
+  intro base limit num_entries
+  dsimp only [boot_mcu32.x64_gdt_table_valid]
+  split
+  · left; simp
+  · next h =>
+    right
+    refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+    · intro h0; exact h (Or.inl (Or.inl (Or.inl (Or.inl h0))))
+    · exact Classical.byContradiction fun hne => h (Or.inl (Or.inl (Or.inl (Or.inr hne))))
+    · exact Classical.byContradiction fun hnc => h (Or.inl (Or.inl (Or.inr hnc)))
+    · exact Classical.byContradiction fun hlt => h (Or.inl (Or.inr (by omega)))
+    · exact Classical.byContradiction fun hgt => h (Or.inr (by omega))
+
+theorem keel_discharge_mcu32_x64_idt_table_valid_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_idt_table_valid_ensures_0 := by
+  intro base limit num_gates
+  dsimp only [boot_mcu32.x64_idt_table_valid]
+  split
+  · left; simp
+  · next h =>
+    right
+    refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+    · intro h0; exact h (Or.inl (Or.inl (Or.inl (Or.inl h0))))
+    · exact Classical.byContradiction fun hne => h (Or.inl (Or.inl (Or.inl (Or.inr hne))))
+    · exact Classical.byContradiction fun hnc => h (Or.inl (Or.inl (Or.inr hnc)))
+    · exact Classical.byContradiction fun hlt => h (Or.inl (Or.inr (by omega)))
+    · exact Classical.byContradiction fun hgt => h (Or.inr (by omega))
+
+
 
 

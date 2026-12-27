@@ -1,0 +1,335 @@
+// Keel Arch (70/30 Formal Architecture) — x86_64 4-Level Paging Bijection, Hierarchical W^X,
+// Ring-3 Privilege Boundary, GDT/IDT Table Invariants & Kernel Trap-Frame Guard Kernels (`@mem.no_heap`)
+//
+// Extends `arch/x86_64.taut` & `arch/x86_64_sched.taut` with pure, checkfree formal kernels pinned to
+// `proofs/lean4/KeelX86_64Parity.lean`:
+//   1. Exact 48-bit canonical VA <-> (PML4, PDPT, PD, PT, PageOffset) index-extraction bijection
+//   2. Full 4-level hierarchical page-table walk (`PML4E -> PDPTE -> PDE -> PTE`) effective U/S, R/W,
+//      NX, W^X non-interference, SMEP, and Ring-3 (`CPL=3`) supervisor-page isolation
+//   3. GDT/IDT descriptor-table alignment, Intel SDM limit invariants, DPL/RPL congruence, and
+//      IDT vector privilege shielding (`DPL=3` strictly restricted to `int $0x80` syscall vector 128)
+//   4. `TSS.RSP0` & 208-byte `X64TrapFrameAbi` kernel-stack guard-page containment bounds
+
+import std.ffi
+import std.mem
+import std.verify
+
+// 48-bit canonical upper-half sign-extension mask (bits [63:48] all 1).
+pub const X64_CANONICAL_SIGN_EXT_MASK UInt64 = 0xFFFF000000000000u64
+
+// Minimum/maximum architectural GDT & IDT descriptor counts and byte limits.
+pub const X64_GDT_MIN_ENTRIES UInt16 = 6u16
+pub const X64_GDT_MAX_ENTRIES UInt16 = 8192u16
+pub const X64_IDT_MIN_GATES UInt16 = 129u16
+pub const X64_IDT_MAX_GATES UInt16 = 256u16
+
+// ============================================================================
+// 1. 48-Bit Canonical Virtual Address <-> 4-Level Index Bijection Kernels
+// ============================================================================
+
+// Extracts the 12-bit in-page byte offset `[11:0]` of a virtual address (`0..=4095`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_page_offset_sound")
+pub pure fn x64_page_offset(va UInt64) UInt64
+    ensures result <= 4095u64
+{
+    va & 4095u64
+}
+
+// Composes a canonical 48-bit x86_64 virtual address from its exact 4-level page-table indices
+// `(pml4, pdpt, pd, pt) in [0..=511]^4` and 12-bit `offset in [0..=4095]`, sign-extending bit 47
+// (`pml4 >= 256` -> bits `[63:48] = 0xFFFF`, `pml4 < 256` -> bits `[63:48] = 0x0000`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_compose_canonical_va_sound")
+pub pure fn x64_compose_canonical_va(
+    pml4 UInt64,
+    pdpt UInt64,
+    pd UInt64,
+    pt UInt64,
+    offset UInt64,
+) UInt64
+    requires pml4 <= 511u64
+    requires pdpt <= 511u64
+    requires pd <= 511u64
+    requires pt <= 511u64
+    requires offset <= 4095u64
+{
+    let sign_hi UInt64 = if pml4 >= 256u64 { X64_CANONICAL_SIGN_EXT_MASK } else { 0u64 }
+    let p4 = (pml4 & 511u64) << 39u64
+    let p3 = (pdpt & 511u64) << 30u64
+    let p2 = (pd & 511u64) << 21u64
+    let p1 = (pt & 511u64) << 12u64
+    let p0 = offset & 4095u64
+    sign_hi | p4 | p3 | p2 | p1 | p0
+}
+
+// ============================================================================
+// 2. Hierarchical 4-Level Page-Table Walk W^X & Ring-3 Privilege Boundary Kernels
+// ============================================================================
+
+// Effective 4-level translation User/Supervisor bit (Intel SDM Vol. 3A §4.6):
+// accessible from Ring-3 (`CPL=3`) iff ALL 4 levels have `P=1` AND `US=1`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_walk_effective_user_sound")
+pub pure fn x64_walk_effective_user(
+    pml4e UInt64,
+    pdpte UInt64,
+    pde UInt64,
+    pte UInt64,
+) Bool {
+    let all_present = ((pml4e & X64_PTE_PRESENT) != 0u64)
+        && ((pdpte & X64_PTE_PRESENT) != 0u64)
+        && ((pde & X64_PTE_PRESENT) != 0u64)
+        && ((pte & X64_PTE_PRESENT) != 0u64)
+    let all_user = ((pml4e & X64_PTE_USER) != 0u64)
+        && ((pdpte & X64_PTE_USER) != 0u64)
+        && ((pde & X64_PTE_USER) != 0u64)
+        && ((pte & X64_PTE_USER) != 0u64)
+    all_present && all_user
+}
+
+// Effective 4-level translation Read/Write bit (Intel SDM Vol. 3A §4.6, `CR0.WP=1`):
+// writable iff ALL 4 levels have `P=1` AND `RW=1`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_walk_effective_writable_sound")
+pub pure fn x64_walk_effective_writable(
+    pml4e UInt64,
+    pdpte UInt64,
+    pde UInt64,
+    pte UInt64,
+) Bool {
+    let all_present = ((pml4e & X64_PTE_PRESENT) != 0u64)
+        && ((pdpte & X64_PTE_PRESENT) != 0u64)
+        && ((pde & X64_PTE_PRESENT) != 0u64)
+        && ((pte & X64_PTE_PRESENT) != 0u64)
+    let all_rw = ((pml4e & X64_PTE_WRITABLE) != 0u64)
+        && ((pdpte & X64_PTE_WRITABLE) != 0u64)
+        && ((pde & X64_PTE_WRITABLE) != 0u64)
+        && ((pte & X64_PTE_WRITABLE) != 0u64)
+    all_present && all_rw
+}
+
+// Effective 4-level translation Execute permission (Intel SDM Vol. 3A §4.6, `IA32_EFER.NXE=1`):
+// executable iff ALL 4 levels have `P=1` AND `NX=0` (bit 63 clear).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_walk_effective_exec_sound")
+pub pure fn x64_walk_effective_exec(
+    pml4e UInt64,
+    pdpte UInt64,
+    pde UInt64,
+    pte UInt64,
+) Bool {
+    let all_present = ((pml4e & X64_PTE_PRESENT) != 0u64)
+        && ((pdpte & X64_PTE_PRESENT) != 0u64)
+        && ((pde & X64_PTE_PRESENT) != 0u64)
+        && ((pte & X64_PTE_PRESENT) != 0u64)
+    let all_exec = (((pml4e >> 63u64) & 1u64) == 0u64)
+        && (((pdpte >> 63u64) & 1u64) == 0u64)
+        && (((pde >> 63u64) & 1u64) == 0u64)
+        && (((pte >> 63u64) & 1u64) == 0u64)
+    all_present && all_exec
+}
+
+// Full 4-level walk W^X non-interference predicate: NEVER simultaneously writable AND executable!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_walk_wx_safe_sound")
+pub pure fn x64_walk_is_wx_safe(
+    pml4e UInt64,
+    pdpte UInt64,
+    pde UInt64,
+    pte UInt64,
+) Bool
+    ensures result == !(x64_walk_effective_writable(pml4e, pdpte, pde, pte) && x64_walk_effective_exec(pml4e, pdpte, pde, pte))
+{
+    !(x64_walk_effective_writable(pml4e, pdpte, pde, pte)
+        && x64_walk_effective_exec(pml4e, pdpte, pde, pte))
+}
+
+// Complete hardware access-control decision across Ring-0..3 under `CR0.WP=1`, `CR4.SMEP=1`, `EFER.NXE=1`:
+//   - Requires all 4 translation levels Present (`P=1`)
+//   - Ring-3 (`CPL=3`) strictly requires `x64_walk_effective_user` (NEVER accesses supervisor pages!)
+//   - Ring-0 (`CPL=0`) instruction fetch strictly denies `x64_walk_effective_user` (SMEP)
+//   - Write requires `x64_walk_effective_writable`; Exec requires `x64_walk_effective_exec`.
+@deny(wildcard_match)
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_ring3_access_allowed_sound")
+pub pure fn x64_ring3_access_allowed(
+    cpl X64Cpl,
+    pml4e UInt64,
+    pdpte UInt64,
+    pde UInt64,
+    pte UInt64,
+    is_write Bool,
+    is_exec Bool,
+) Bool {
+    let all_present = ((pml4e & X64_PTE_PRESENT) != 0u64)
+        && ((pdpte & X64_PTE_PRESENT) != 0u64)
+        && ((pde & X64_PTE_PRESENT) != 0u64)
+        && ((pte & X64_PTE_PRESENT) != 0u64)
+    if !all_present {
+        return false
+    }
+    let eff_user = x64_walk_effective_user(pml4e, pdpte, pde, pte)
+    let priv_ok = match cpl {
+        X64Cpl.Ring0 => !is_exec || !eff_user,
+        X64Cpl.Ring1 => false,
+        X64Cpl.Ring2 => false,
+        X64Cpl.Ring3 => eff_user,
+    }
+    let write_ok = !is_write || x64_walk_effective_writable(pml4e, pdpte, pde, pte)
+    let exec_ok = !is_exec || x64_walk_effective_exec(pml4e, pdpte, pde, pte)
+    priv_ok && write_ok && exec_ok
+}
+
+// Kernel mapping isolation invariant: canonical VA + supervisor-only (`!walk_effective_user`) + W^X-safe!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_kernel_mapping_isolated_sound")
+pub pure fn x64_kernel_mapping_isolated(
+    va UInt64,
+    pml4e UInt64,
+    pdpte UInt64,
+    pde UInt64,
+    pte UInt64,
+) Bool
+    ensures result == (x64_va_is_canonical(va) && !x64_walk_effective_user(pml4e, pdpte, pde, pte) && x64_walk_is_wx_safe(pml4e, pdpte, pde, pte))
+{
+    x64_va_is_canonical(va)
+        && !x64_walk_effective_user(pml4e, pdpte, pde, pte)
+        && x64_walk_is_wx_safe(pml4e, pdpte, pde, pte)
+}
+
+// ============================================================================
+// 3. GDT/IDT Descriptor Alignment, Limit & Privilege Invariants
+// ============================================================================
+
+// Verifies 64-bit GDT descriptor table alignment (8-byte), canonical base, non-zero base,
+// entry count `[6..=8192]`, and exact Intel SDM `LGDT` byte limit (`num_entries * 8 - 1`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_gdt_table_valid_sound")
+pub pure fn x64_gdt_table_valid(base UInt64, limit UInt16, num_entries UInt16) Bool
+    ensures !result
+    || ((base != 0u64) && ((base & 7u64) == 0u64) && x64_va_is_canonical(base) && (num_entries >= X64_GDT_MIN_ENTRIES) && (num_entries <= X64_GDT_MAX_ENTRIES))
+{
+    if base == 0u64
+        || (base & 7u64) != 0u64
+        || !x64_va_is_canonical(base)
+        || num_entries < X64_GDT_MIN_ENTRIES
+        || num_entries > X64_GDT_MAX_ENTRIES
+    {
+        false
+    } else {
+        let expected_limit = (num_entries.as(UInt64) * 8u64) - 1u64
+        limit.as(UInt64) == expected_limit
+    }
+}
+
+// Verifies 64-bit IDT descriptor table alignment (16-byte), canonical base, non-zero base,
+// gate count `[129..=256]` (covering `int $0x80`), and exact Intel SDM `LIDT` limit (`num_gates * 16 - 1`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_idt_table_valid_sound")
+pub pure fn x64_idt_table_valid(base UInt64, limit UInt16, num_gates UInt16) Bool
+    ensures !result
+    || ((base != 0u64) && ((base & 15u64) == 0u64) && x64_va_is_canonical(base) && (num_gates >= X64_IDT_MIN_GATES) && (num_gates <= X64_IDT_MAX_GATES))
+{
+    if base == 0u64
+        || (base & 15u64) != 0u64
+        || !x64_va_is_canonical(base)
+        || num_gates < X64_IDT_MIN_GATES
+        || num_gates > X64_IDT_MAX_GATES
+    {
+        false
+    } else {
+        let expected_limit = (num_gates.as(UInt64) * 16u64) - 1u64
+        limit.as(UInt64) == expected_limit
+    }
+}
+
+// Verifies GDT segment descriptor `Present=1`, non-null selector (`>= 8`), and exact DPL == RPL congruence.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_gdt_desc_dpl_matches_sel_sound")
+pub pure fn x64_gdt_desc_dpl_matches_sel(desc UInt64, sel UInt16) Bool {
+    let present = ((desc >> 47u64) & 1u64) == 1u64
+    let dpl = (desc >> 45u64) & 3u64
+    let rpl = (sel & 3u16).as(UInt64)
+    present && sel >= 8u16 && dpl == rpl
+}
+
+// Verifies a 16-byte 64-bit IDT gate entry (`gate_lo`, `gate_hi`) for vector `vec`:
+//   - `P=1`, valid 64-bit Interrupt (`14`) or Trap (`15`) gate type, reserved high 32 bits of `gate_hi == 0`
+//   - Ring-0 kernel `CS` selector (`cs >= 8 && (cs & 3) == 0`)
+//   - Canonical reconstructed 64-bit handler virtual address
+//   - Strict vector privilege boundary: `DPL=3` ONLY on `vec == 128` (`int $0x80`); all others MUST have `DPL=0`!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_idt_gate_entry_safe_sound")
+pub pure fn x64_idt_gate_entry_safe(gate_lo UInt64, gate_hi UInt64, vec UInt8) Bool {
+    let cs = (gate_lo >> 16u64) & 0xFFFFu64
+    let gate_ty = (gate_lo >> 40u64) & 15u64
+    let dpl = (gate_lo >> 45u64) & 3u64
+    let present = ((gate_lo >> 47u64) & 1u64) == 1u64
+    let cs_ring0 = cs >= 8u64 && (cs & 3u64) == 0u64
+    let ty_ok = gate_ty == 14u64 || gate_ty == 15u64
+    let hi_rsv_ok = (gate_hi >> 32u64) == 0u64
+    let h_lo = gate_lo & 0xFFFFu64
+    let h_mid = ((gate_lo >> 48u64) & 0xFFFFu64) << 16u64
+    let h_hi = (gate_hi & 0xFFFFFFFFu64) << 32u64
+    let handler = h_lo | h_mid | h_hi
+    let dpl_ok = if vec == 128u8 { dpl == 3u64 } else { dpl == 0u64 }
+    present && cs_ring0 && ty_ok && hi_rsv_ok && x64_va_is_canonical(handler) && dpl_ok
+}
+
+// ============================================================================
+// 4. TSS.RSP0 & 208-Byte `X64TrapFrameAbi` Kernel-Stack Guard Containment Kernels
+// ============================================================================
+
+// Verifies `TSS.RSP0` is canonical, 16-byte aligned, and strictly above the 4 KiB stack guard page
+// `[kstack_lo, kstack_lo + 4096)` within `[kstack_lo + 4096, kstack_hi]`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_tss_rsp0_valid_sound")
+pub pure fn x64_tss_rsp0_valid(rsp0 UInt64, kstack_lo UInt64, kstack_hi UInt64) Bool {
+    if kstack_lo > X64_CANONICAL_LOW_MAX - 4096u64
+        || kstack_hi > X64_CANONICAL_LOW_MAX
+        || kstack_lo + 4096u64 > kstack_hi
+    {
+        false
+    } else {
+        rsp0 != 0u64
+            && (rsp0 & 15u64) == 0u64
+            && x64_va_is_canonical(rsp0)
+            && rsp0 >= kstack_lo + 4096u64
+            && rsp0 <= kstack_hi
+    }
+}
+
+// Verifies a 208-byte `X64TrapFrameAbi` frame pointer is 16-byte aligned, canonical, and fits
+// completely above the 4 KiB kernel stack guard page within `[kstack_lo + 4096, kstack_hi]`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_trapframe_bounds_valid_sound")
+pub pure fn x64_trapframe_bounds_valid(tf_addr UInt64, kstack_lo UInt64, kstack_hi UInt64) Bool {
+    if kstack_lo > X64_CANONICAL_LOW_MAX - 4096u64
+        || kstack_hi > X64_CANONICAL_LOW_MAX
+        || kstack_lo + 4096u64 > kstack_hi
+        || tf_addr > X64_CANONICAL_LOW_MAX - 208u64
+    {
+        false
+    } else {
+        tf_addr != 0u64
+            && (tf_addr & 15u64) == 0u64
+            && x64_va_is_canonical(tf_addr)
+            && tf_addr >= kstack_lo + 4096u64
+            && (tf_addr + 208u64) <= kstack_hi
+    }
+}

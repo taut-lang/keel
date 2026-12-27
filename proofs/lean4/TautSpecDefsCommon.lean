@@ -790,10 +790,20 @@ def X64_MSR_FMASK : Int := 3221225604
 def X64_MSR_FS_BASE : Int := 3221225728
 def X64_MSR_GS_BASE : Int := 3221225729
 def X64_MSR_KERNEL_GS_BASE : Int := 3221225730
+def X64_CANONICAL_SIGN_EXT_MASK : Int := (-281474976710656)
+def X64_GDT_MIN_ENTRIES : Int := 6
+def X64_GDT_MAX_ENTRIES : Int := 8192
+def X64_IDT_MIN_GATES : Int := 129
+def X64_IDT_MAX_GATES : Int := 256
 def X64_RFLAGS_IF_BIT : Int := (tautShl 1 9)
 def X64_MAX_IRQ_LOCK_DEPTH : Int := 16
 def X64_LAPIC_TIMER_VEC_MIN : Int := 32
 def FRAME_MAX_PHYS_END : Int := 281474976710655
+def ELF_PF_X : Int := 1
+def ELF_PF_W : Int := 2
+def ELF_PF_R : Int := 4
+def SCHED_MAX_PRIO : Int := 255
+def SCHED_MAX_WAIT_EPOCHS : Int := 1024
 abbrev CSpace := Int
 def CdtNodeId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 32)) }
 def OptCdtNodeId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ ((value < 32) ∨ (value = 4294967295))) }
@@ -849,6 +859,7 @@ abbrev SegSelector := Int
 def X64CrId := { value : Int // (((0 ≤ value) ∧ (value ≤ 255)) ∧ (((((value = 0) ∨ (value = 2)) ∨ (value = 3)) ∨ (value = 4)) ∨ (value = 8))) }
 abbrev FrameAllocator := Int
 abbrev IpcTable := Int
+abbrev ElfAddr := Int
 
 inductive CdtNodeState where
   | Free
@@ -4990,6 +5001,68 @@ def X64Rflags_user_default  : Int :=
 
 -- Loop-invariant VC for `x64_map_pt_range` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
+def x64_page_offset (va : Int) : Int :=
+  (tautBand va 4095)
+
+-- Taut Obligation: x64_page_offset::ensures_0 [ensures] sha256=e5ea6328545242d9
+def taut_obl_prop_x64_page_offset_ensures_0 : Prop :=
+  ∀ (va : Int), (let result := (x64_page_offset va); (result ≤ 4095))
+
+def x64_compose_canonical_va (pml4 : Int) (pdpt : Int) (pd : Int) (pt : Int) (offset : Int) : Int :=
+  (let sign_hi := (if (pml4 ≥ 256) then X64_CANONICAL_SIGN_EXT_MASK else 0); let p4 := (tautShl (tautBand pml4 511) 39); let p3 := (tautShl (tautBand pdpt 511) 30); let p2 := (tautShl (tautBand pd 511) 21); let p1 := (tautShl (tautBand pt 511) 12); let p0 := (tautBand offset 4095); (tautBor (tautBor (tautBor (tautBor (tautBor sign_hi p4) p3) p2) p1) p0))
+
+def x64_walk_effective_user (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); let all_user := (((((tautBand pml4e X64_PTE_USER) != 0) && ((tautBand pdpte X64_PTE_USER) != 0)) && ((tautBand pde X64_PTE_USER) != 0)) && ((tautBand pte X64_PTE_USER) != 0)); (all_present && all_user))
+
+def x64_walk_effective_writable (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); let all_rw := (((((tautBand pml4e X64_PTE_WRITABLE) != 0) && ((tautBand pdpte X64_PTE_WRITABLE) != 0)) && ((tautBand pde X64_PTE_WRITABLE) != 0)) && ((tautBand pte X64_PTE_WRITABLE) != 0)); (all_present && all_rw))
+
+def x64_walk_effective_exec (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); let all_exec := (((((tautBand (tautUshr pml4e 63) 1) == 0) && ((tautBand (tautUshr pdpte 63) 1) == 0)) && ((tautBand (tautUshr pde 63) 1) == 0)) && ((tautBand (tautUshr pte 63) 1) == 0)); (all_present && all_exec))
+
+def x64_walk_is_wx_safe (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (!((x64_walk_effective_writable pml4e pdpte pde pte) && (x64_walk_effective_exec pml4e pdpte pde pte)))
+
+-- Taut Obligation: x64_walk_is_wx_safe::ensures_0 [ensures] sha256=7e15e51899e84e95
+theorem taut_obl_x64_walk_is_wx_safe_ensures_0 (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : (let result := (x64_walk_is_wx_safe pml4e pdpte pde pte); (result = (!((x64_walk_effective_writable pml4e pdpte pde pte) && (x64_walk_effective_exec pml4e pdpte pde pte))))) := by
+  first | rfl | (dsimp only [x64_walk_is_wx_safe]; rfl)
+
+def x64_ring3_access_allowed (cpl : X64Cpl) (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) (is_write : Bool) (is_exec : Bool) : Bool :=
+  (let all_present := (((((tautBand pml4e X64_PTE_PRESENT) != 0) && ((tautBand pdpte X64_PTE_PRESENT) != 0)) && ((tautBand pde X64_PTE_PRESENT) != 0)) && ((tautBand pte X64_PTE_PRESENT) != 0)); (if (¬ all_present) then false else (let eff_user := (x64_walk_effective_user pml4e pdpte pde pte); let priv_ok := (match cpl with | X64Cpl.Ring0 => ((!is_exec) || (!eff_user)) | X64Cpl.Ring1 => false | X64Cpl.Ring2 => false | X64Cpl.Ring3 => eff_user); let write_ok := ((!is_write) || (x64_walk_effective_writable pml4e pdpte pde pte)); let exec_ok := ((!is_exec) || (x64_walk_effective_exec pml4e pdpte pde pte)); ((priv_ok && write_ok) && exec_ok))))
+
+def x64_kernel_mapping_isolated (va : Int) (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : Bool :=
+  (((x64_va_is_canonical va) && (!(x64_walk_effective_user pml4e pdpte pde pte))) && (x64_walk_is_wx_safe pml4e pdpte pde pte))
+
+-- Taut Obligation: x64_kernel_mapping_isolated::ensures_0 [ensures] sha256=f61deda434f87ce9
+theorem taut_obl_x64_kernel_mapping_isolated_ensures_0 (va : Int) (pml4e : Int) (pdpte : Int) (pde : Int) (pte : Int) : (let result := (x64_kernel_mapping_isolated va pml4e pdpte pde pte); (result = (((x64_va_is_canonical va) && (!(x64_walk_effective_user pml4e pdpte pde pte))) && (x64_walk_is_wx_safe pml4e pdpte pde pte)))) := by
+  first | rfl | (dsimp only [x64_kernel_mapping_isolated]; rfl)
+
+def x64_gdt_table_valid (base : Int) (limit : Int) (num_entries : Int) : Bool :=
+  (if (((((base = 0) ∨ ((tautBand base 7) ≠ 0)) ∨ (¬ (x64_va_is_canonical base))) ∨ (num_entries < X64_GDT_MIN_ENTRIES)) ∨ (num_entries > X64_GDT_MAX_ENTRIES)) then false else (let expected_limit := ((num_entries * 8) - 1); (limit == expected_limit)))
+
+-- Taut Obligation: x64_gdt_table_valid::ensures_0 [ensures] sha256=207e37b0213235e8
+def taut_obl_prop_x64_gdt_table_valid_ensures_0 : Prop :=
+  ∀ (base : Int) (limit : Int) (num_entries : Int), (let result := (x64_gdt_table_valid base limit num_entries); ((¬ result) ∨ (((((base ≠ 0) ∧ ((tautBand base 7) = 0)) ∧ (x64_va_is_canonical base)) ∧ (num_entries ≥ X64_GDT_MIN_ENTRIES)) ∧ (num_entries ≤ X64_GDT_MAX_ENTRIES))))
+
+def x64_idt_table_valid (base : Int) (limit : Int) (num_gates : Int) : Bool :=
+  (if (((((base = 0) ∨ ((tautBand base 15) ≠ 0)) ∨ (¬ (x64_va_is_canonical base))) ∨ (num_gates < X64_IDT_MIN_GATES)) ∨ (num_gates > X64_IDT_MAX_GATES)) then false else (let expected_limit := ((num_gates * 16) - 1); (limit == expected_limit)))
+
+-- Taut Obligation: x64_idt_table_valid::ensures_0 [ensures] sha256=77cc89fbaea320dc
+def taut_obl_prop_x64_idt_table_valid_ensures_0 : Prop :=
+  ∀ (base : Int) (limit : Int) (num_gates : Int), (let result := (x64_idt_table_valid base limit num_gates); ((¬ result) ∨ (((((base ≠ 0) ∧ ((tautBand base 15) = 0)) ∧ (x64_va_is_canonical base)) ∧ (num_gates ≥ X64_IDT_MIN_GATES)) ∧ (num_gates ≤ X64_IDT_MAX_GATES))))
+
+def x64_gdt_desc_dpl_matches_sel (desc : Int) (sel : Int) : Bool :=
+  (let present := ((tautBand (tautUshr desc 47) 1) == 1); let dpl := (tautBand (tautUshr desc 45) 3); let rpl := (tautBand sel 3); ((present && (decide (sel ≥ 8))) && (dpl == rpl)))
+
+def x64_idt_gate_entry_safe (gate_lo : Int) (gate_hi : Int) (vec : Int) : Bool :=
+  (let cs := (tautBand (tautUshr gate_lo 16) 65535); let gate_ty := (tautBand (tautUshr gate_lo 40) 15); let dpl := (tautBand (tautUshr gate_lo 45) 3); let present := ((tautBand (tautUshr gate_lo 47) 1) == 1); let cs_ring0 := ((decide (cs ≥ 8)) && ((tautBand cs 3) == 0)); let ty_ok := ((gate_ty == 14) || (gate_ty == 15)); let hi_rsv_ok := ((tautUshr gate_hi 32) == 0); let h_lo := (tautBand gate_lo 65535); let h_mid := (tautShl (tautBand (tautUshr gate_lo 48) 65535) 16); let h_hi := (tautShl (tautBand gate_hi 4294967295) 32); let handler := (tautBor (tautBor h_lo h_mid) h_hi); let dpl_ok := (if (vec = 128) then (dpl == 3) else (dpl == 0)); (((((present && cs_ring0) && ty_ok) && hi_rsv_ok) && (x64_va_is_canonical handler)) && dpl_ok))
+
+def x64_tss_rsp0_valid (rsp0 : Int) (kstack_lo : Int) (kstack_hi : Int) : Bool :=
+  (if (((kstack_lo > (X64_CANONICAL_LOW_MAX - 4096)) ∨ (kstack_hi > X64_CANONICAL_LOW_MAX)) ∨ ((kstack_lo + 4096) > kstack_hi)) then false else (((((rsp0 != 0) && ((tautBand rsp0 15) == 0)) && (x64_va_is_canonical rsp0)) && (decide (rsp0 ≥ (kstack_lo + 4096)))) && (decide (rsp0 ≤ kstack_hi))))
+
+def x64_trapframe_bounds_valid (tf_addr : Int) (kstack_lo : Int) (kstack_hi : Int) : Bool :=
+  (if ((((kstack_lo > (X64_CANONICAL_LOW_MAX - 4096)) ∨ (kstack_hi > X64_CANONICAL_LOW_MAX)) ∨ ((kstack_lo + 4096) > kstack_hi)) ∨ (tf_addr > (X64_CANONICAL_LOW_MAX - 208))) then false else (((((tf_addr != 0) && ((tautBand tf_addr 15) == 0)) && (x64_va_is_canonical tf_addr)) && (decide (tf_addr ≥ (kstack_lo + 4096)))) && (decide ((tf_addr + 208) ≤ kstack_hi))))
+
 def x64_rflags_if_enabled (rflags : Int) : Bool :=
   ((tautBand rflags X64_RFLAGS_IF_BIT) != 0)
 
@@ -5343,6 +5416,133 @@ def IpcTable_arena (self : Int) : Int :=
 
 def IpcTable_cspace (self : Int) : Int :=
   self
+
+def cap_ipc_grant_rights (ep_rights : Int) (cap_rights : Int) (grant_mask : Int) : Int :=
+  (let ep_can_grant := (cap_has_rights ep_rights (tautBor RIGHT_SEND RIGHT_GRANT)); let cap_can_grant := (cap_has_rights cap_rights RIGHT_GRANT); (if ((¬ ep_can_grant) ∨ (¬ cap_can_grant)) then 0 else (cap_attenuate_rights cap_rights grant_mask)))
+
+-- Taut Obligation: cap_ipc_grant_rights::ensures_0 [ensures] sha256=0044fefb3c674057
+def taut_obl_prop_cap_ipc_grant_rights_ensures_0 : Prop :=
+  ∀ (ep_rights : Int) (cap_rights : Int) (grant_mask : Int), (let result := (cap_ipc_grant_rights ep_rights cap_rights grant_mask); ((tautBand result (-cap_rights - 1)) = 0))
+
+-- Taut Obligation: cap_ipc_grant_rights::ensures_1 [ensures] sha256=c78ace378e134a21
+def taut_obl_prop_cap_ipc_grant_rights_ensures_1 : Prop :=
+  ∀ (ep_rights : Int) (cap_rights : Int) (grant_mask : Int), (let result := (cap_ipc_grant_rights ep_rights cap_rights grant_mask); ((tautBand result (-63 - 1)) = 0))
+
+def cap_ipc_grant_allowed (ep_valid : Bool) (ep_owner : Int) (sender_tid : Int) (ep_rights : Int) (cap_valid : Bool) (cap_owner : Int) (cap_rights : Int) (dst_free : Bool) : Bool :=
+  ((((((ep_valid && (cap_owner_matches ep_owner sender_tid)) && (cap_has_rights ep_rights (tautBor RIGHT_SEND RIGHT_GRANT))) && cap_valid) && (cap_owner_matches cap_owner sender_tid)) && (cap_has_rights cap_rights RIGHT_GRANT)) && dst_free)
+
+-- Taut Obligation: cap_ipc_grant_allowed::ensures_0 [ensures] sha256=e17b7f1ea3ceed1c
+theorem taut_obl_cap_ipc_grant_allowed_ensures_0 (ep_valid : Bool) (ep_owner : Int) (sender_tid : Int) (ep_rights : Int) (cap_valid : Bool) (cap_owner : Int) (cap_rights : Int) (dst_free : Bool) : (let result := (cap_ipc_grant_allowed ep_valid ep_owner sender_tid ep_rights cap_valid cap_owner cap_rights dst_free); (result = ((((((ep_valid && (cap_owner_matches ep_owner sender_tid)) && (cap_has_rights ep_rights (tautBor RIGHT_SEND RIGHT_GRANT))) && cap_valid) && (cap_owner_matches cap_owner sender_tid)) && (cap_has_rights cap_rights RIGHT_GRANT)) && dst_free))) := by
+  first | rfl | (dsimp only [cap_ipc_grant_allowed]; rfl)
+
+def cap_ipc_revoke_invalidates (cap_valid : Bool) (cap_gen : Int) (revoked_gen : Int) : Bool :=
+  (cap_valid && (decide (cap_gen > revoked_gen)))
+
+-- Taut Obligation: cap_ipc_revoke_invalidates::ensures_0 [ensures] sha256=cd64e3b4fcd250e3
+theorem taut_obl_cap_ipc_revoke_invalidates_ensures_0 (cap_valid : Bool) (cap_gen : Int) (revoked_gen : Int) : (let result := (cap_ipc_revoke_invalidates cap_valid cap_gen revoked_gen); (result = (cap_valid && (decide (cap_gen > revoked_gen))))) := by
+  first | rfl | (dsimp only [cap_ipc_revoke_invalidates]; rfl)
+
+def sched_epoch_prio_key (prio : Int) (wait_epochs : Int) (max_boost : Int) : Int :=
+  (let boost := (if (wait_epochs ≤ max_boost) then wait_epochs else max_boost); (prio + boost))
+
+-- Taut Obligation: sched_epoch_prio_key::ensures_0 [ensures] sha256=84cb1017eb90ef2a
+theorem taut_obl_sched_epoch_prio_key_ensures_0 (prio : Int) (wait_epochs : Int) (max_boost : Int) (h_req_0 : (prio ≤ SCHED_MAX_PRIO)) (h_req_1 : (max_boost ≤ SCHED_MAX_PRIO)) (h_req_2 : (wait_epochs ≤ SCHED_MAX_WAIT_EPOCHS)) : (let result := (sched_epoch_prio_key prio wait_epochs max_boost); (result ≤ 510)) := by
+  dsimp only [sched_epoch_prio_key] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [SCHED_MAX_PRIO, SCHED_MAX_WAIT_EPOCHS] at * | intro _h | trivial)
+
+def sched_epoch_starvation_bound (prio : Int) (max_prio : Int) : Int :=
+  ((max_prio - prio) + 1)
+
+-- Taut Obligation: sched_epoch_starvation_bound::ensures_0 [ensures] sha256=0e764ae4d302966c
+theorem taut_obl_sched_epoch_starvation_bound_ensures_0 (prio : Int) (max_prio : Int) (h_req_0 : ((prio ≤ max_prio) ∧ (max_prio ≤ SCHED_MAX_PRIO))) : (let result := (sched_epoch_starvation_bound prio max_prio); (result = ((max_prio - prio) + 1))) := by
+  first | rfl | (dsimp only [sched_epoch_starvation_bound]; rfl)
+
+-- Taut Obligation: sched_epoch_starvation_bound::ensures_1 [ensures] sha256=2a789a326db8fb41
+theorem taut_obl_sched_epoch_starvation_bound_ensures_1 (prio : Int) (max_prio : Int) (h_req_0 : ((prio ≤ max_prio) ∧ (max_prio ≤ SCHED_MAX_PRIO))) : (let result := (sched_epoch_starvation_bound prio max_prio); (result ≥ 1)) := by
+  dsimp only [sched_epoch_starvation_bound] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [SCHED_MAX_PRIO] at * | intro _h | trivial)
+
+def sched_epoch_beats (prio_a : Int) (wait_a : Int) (prio_b : Int) (wait_b : Int) : Bool :=
+  (let ka := (sched_epoch_prio_key prio_a wait_a SCHED_MAX_PRIO); let kb := (sched_epoch_prio_key prio_b wait_b SCHED_MAX_PRIO); ((decide (ka > kb)) || ((ka == kb) && (decide (wait_a > wait_b)))))
+
+def sched_rr_fair_turn_distance (cur : Int) (target : Int) (count : Int) : Int :=
+  (if (target ≥ cur) then (target - cur) else ((count - cur) + target))
+
+-- Taut Obligation: sched_rr_fair_turn_distance::ensures_0 [ensures] sha256=f2cc2e32486ede1b
+theorem taut_obl_sched_rr_fair_turn_distance_ensures_0 (cur : Int) (target : Int) (count : Int) (h_req_0 : ((count > 0) ∧ (count ≤ 16))) (h_req_1 : ((cur ≥ 0) ∧ (cur < count))) (h_req_2 : ((target ≥ 0) ∧ (target < count))) : (let result := (sched_rr_fair_turn_distance cur target count); ((result ≥ 0) ∧ (result < count))) := by
+  dsimp only [sched_rr_fair_turn_distance] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def elf_addr_range_valid (vaddr : Int) (memsz : Int) : Bool :=
+  ((((decide (memsz > 0)) && (decide (vaddr ≤ X64_CANONICAL_LOW_MAX))) && (decide (memsz ≤ X64_CANONICAL_LOW_MAX))) && (decide ((vaddr + memsz) ≤ X64_CANONICAL_LOW_MAX)))
+
+-- Taut Obligation: elf_addr_range_valid::ensures_0 [ensures] sha256=c00d8d70550340d3
+theorem taut_obl_elf_addr_range_valid_ensures_0 (vaddr : Int) (memsz : Int) : (let result := (elf_addr_range_valid vaddr memsz); (result = ((((decide (memsz > 0)) && (decide (vaddr ≤ X64_CANONICAL_LOW_MAX))) && (decide (memsz ≤ X64_CANONICAL_LOW_MAX))) && (decide ((vaddr + memsz) ≤ X64_CANONICAL_LOW_MAX))))) := by
+  first | rfl | (dsimp only [elf_addr_range_valid]; rfl)
+
+def elf_seg_maps_wx_safe (flags : Int) : Bool :=
+  (wx_policy_ok ((tautBand flags ELF_PF_W) != 0) ((tautBand flags ELF_PF_X) != 0))
+
+-- Taut Obligation: elf_seg_maps_wx_safe::ensures_0 [ensures] sha256=da899949a6d84197
+theorem taut_obl_elf_seg_maps_wx_safe_ensures_0 (flags : Int) : (let result := (elf_seg_maps_wx_safe flags); (result = (wx_policy_ok ((tautBand flags ELF_PF_W) != 0) ((tautBand flags ELF_PF_X) != 0)))) := by
+  first | rfl | (dsimp only [elf_seg_maps_wx_safe]; rfl)
+
+def elf_load_seg_valid (vaddr : Int) (paddr : Int) (filesz : Int) (memsz : Int) (align : Int) (flags : Int) : Bool :=
+  (((((((decide (filesz ≤ memsz)) && (elf_addr_range_valid vaddr memsz)) && (elf_addr_range_valid paddr memsz)) && (decide (align ≥ 4096))) && (is_page_aligned vaddr)) && (is_page_aligned paddr)) && (elf_seg_maps_wx_safe flags))
+
+def elf_load_segs_disjoint (va_a : Int) (memsz_a : Int) (va_b : Int) (memsz_b : Int) : Bool :=
+  (if ((¬ (elf_addr_range_valid va_a memsz_a)) ∨ (¬ (elf_addr_range_valid va_b memsz_b))) then false else (addr_ranges_disjoint va_a (va_a + memsz_a) va_b (va_b + memsz_b)))
+
+def elf_bss_range_start (vaddr : Int) (filesz : Int) (memsz : Int) : Int :=
+  (vaddr + filesz)
+
+-- Taut Obligation: elf_bss_range_start::ensures_0 [ensures] sha256=8c173e78fadc6f1c
+theorem taut_obl_elf_bss_range_start_ensures_0 (vaddr : Int) (filesz : Int) (memsz : Int) (h_req_0 : (elf_addr_range_valid vaddr memsz)) (h_req_1 : (filesz ≤ memsz)) : (let result := (elf_bss_range_start vaddr filesz memsz); (result = (vaddr + filesz))) := by
+  first | rfl | (dsimp only [elf_bss_range_start]; rfl)
+
+-- Taut Obligation: elf_bss_range_start::ensures_1 [ensures] sha256=fdb07d77dfa9108d
+theorem taut_obl_elf_bss_range_start_ensures_1 (vaddr : Int) (filesz : Int) (memsz : Int) (h_req_0 : (elf_addr_range_valid vaddr memsz)) (h_req_1 : (filesz ≤ memsz)) : (let result := (elf_bss_range_start vaddr filesz memsz); (result ≤ (vaddr + memsz))) := by
+  dsimp only [elf_bss_range_start] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [elf_addr_range_valid] at * | dsimp only [X64_CANONICAL_LOW_MAX] at * | intro _h | trivial)
+
+def elf_bss_range_len (filesz : Int) (memsz : Int) : Int :=
+  (memsz - filesz)
+
+-- Taut Obligation: elf_bss_range_len::ensures_0 [ensures] sha256=4cbbf224946d4ded
+theorem taut_obl_elf_bss_range_len_ensures_0 (filesz : Int) (memsz : Int) (h_req_0 : (filesz ≤ memsz)) : (let result := (elf_bss_range_len filesz memsz); (result = (memsz - filesz))) := by
+  first | rfl | (dsimp only [elf_bss_range_len]; rfl)
+
+-- Taut Obligation: elf_bss_range_len::ensures_1 [ensures] sha256=7212c06d7d4d4b70
+theorem taut_obl_elf_bss_range_len_ensures_1 (filesz : Int) (memsz : Int) (h_req_0 : (filesz ≤ memsz)) : (let result := (elf_bss_range_len filesz memsz); ((filesz + result) = memsz)) := by
+  dsimp only [elf_bss_range_len] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def elf_bss_zero_fill_safe (vaddr : Int) (filesz : Int) (memsz : Int) (write_addr : Int) (write_len : Int) : Bool :=
+  (if ((((¬ (elf_addr_range_valid vaddr memsz)) ∨ (filesz > memsz)) ∨ (write_addr > X64_CANONICAL_LOW_MAX)) ∨ (write_len > X64_CANONICAL_LOW_MAX)) then false else (let bss_start := (vaddr + filesz); let seg_end := (vaddr + memsz); ((decide (write_addr ≥ bss_start)) && (decide ((write_addr + write_len) ≤ seg_end)))))
+
+def ElfAddr_zero  : Int :=
+  0
+
+def ElfAddr_is_page_aligned (self : Int) : Bool :=
+  (is_page_aligned self)
+
+def ElfAddr_is_canonical_low (self : Int) : Bool :=
+  (decide (self ≤ X64_CANONICAL_LOW_MAX))
+
+def ElfAddr_range_valid (self : Int) (memsz : Int) : Bool :=
+  (elf_addr_range_valid self memsz)
+
+def ElfAddr_load_seg_valid (self : Int) (paddr : Int) (filesz : Int) (memsz : Int) (align : Int) (flags : Int) : Bool :=
+  (elf_load_seg_valid self paddr filesz memsz align flags)
+
+def ElfAddr_segs_disjoint (self : Int) (memsz_a : Int) (other : Int) (memsz_b : Int) : Bool :=
+  (elf_load_segs_disjoint self memsz_a other memsz_b)
+
+def ElfAddr_bss_start (self : Int) (filesz : Int) (memsz : Int) : Int :=
+  (elf_bss_range_start self filesz memsz)
+
+def ElfAddr_bss_zero_fill_safe (self : Int) (filesz : Int) (memsz : Int) (write_addr : Int) (write_len : Int) : Bool :=
+  (elf_bss_zero_fill_safe self filesz memsz write_addr write_len)
 
 def user_buf_in_range (ptr : Int) (len : Int) (lo : Int) (hi : Int) : Bool :=
   (((((((decide (lo ≤ hi)) && (decide (hi ≤ 281474976710655))) && (decide (ptr ≥ lo))) && (decide (ptr ≤ hi))) && (decide (ptr ≤ 281474976710655))) && (decide (len ≤ 281474976710655))) && (decide ((ptr + len) ≤ hi)))

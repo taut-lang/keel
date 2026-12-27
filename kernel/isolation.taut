@@ -1,0 +1,469 @@
+// Keel Microkernel — Capability IPC Grant/Revoke, Priority/Epoch Scheduler Fairness &
+// `ElfAddr` (`UInt64`) Load-Segment Non-Overlap / BSS Zero-Fill Formal Safety Kernels (`@mem.no_heap`)
+//
+// All pure decision kernels are L0/L1 verified (`@verify.checkfree`) and strict-wired via SHA-256
+// token pins to `proofs/lean4/KeelIsolationSafety.lean` (0 sorry, standard axioms only).
+
+import arch.*
+import core.*
+import std.ffi
+import std.mem
+import std.verify
+
+/// Zero-cost nominal unsigned 64-bit ELF segment / section virtual or physical address (`D-54`).
+@derive(Eq, Ord)
+pub type ElfAddr = UInt64
+
+// ELF64 program-header permission flags (PF_X = 1, PF_W = 2, PF_R = 4).
+// @allow(prefer_ffi_repr_enum: combinable ELF64 p_flags bitmask constants)
+pub const ELF_PF_X UInt32 = 1u32
+pub const ELF_PF_W UInt32 = 2u32
+pub const ELF_PF_R UInt32 = 4u32
+
+// Priority/epoch aging scheduler bounds (256 priority levels, bounded 255-epoch aging boost).
+pub const SCHED_MAX_PRIO UInt64 = 255u64
+pub const SCHED_MAX_WAIT_EPOCHS UInt64 = 1024u64
+
+// ============================================================================
+// 1. Capability IPC Grant Attenuation & Generation-Tagged Revocation Kernels
+// ============================================================================
+
+// Computes the exact capability rights transferred across an IPC grant:
+//   - Fails closed (`0`) unless the sender's endpoint cap carries BOTH `RIGHT_SEND | RIGHT_GRANT`
+//     AND the transferred payload cap carries `RIGHT_GRANT`.
+//   - Otherwise strictly attenuates `cap_rights` by `grant_mask` (`derive(c, mask) ⊆ c`, `<= 63`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_ipc_grant_rights_sound")
+pub pure fn cap_ipc_grant_rights(
+    ep_rights UInt64,
+    cap_rights UInt64,
+    grant_mask UInt64,
+) UInt64
+    ensures (result & (~cap_rights)) == 0u64
+    ensures (result & (~63u64)) == 0u64
+{
+    let ep_can_grant = cap_has_rights(ep_rights, RIGHT_SEND | RIGHT_GRANT)
+    let cap_can_grant = cap_has_rights(cap_rights, RIGHT_GRANT)
+    if !ep_can_grant || !cap_can_grant {
+        0u64
+    } else {
+        cap_attenuate_rights(cap_rights, grant_mask)
+    }
+}
+
+// Complete fail-closed IPC capability grant admission gate:
+// enforces active sender-owned endpoint cap (`SEND|GRANT`), active sender-owned payload cap (`GRANT`),
+// and empty destination slot in the receiver's CSpace.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_ipc_grant_allowed_sound")
+pub pure fn cap_ipc_grant_allowed(
+    ep_valid Bool,
+    ep_owner UInt64,
+    sender_tid UInt64,
+    ep_rights UInt64,
+    cap_valid Bool,
+    cap_owner UInt64,
+    cap_rights UInt64,
+    dst_free Bool,
+) Bool
+    ensures result == (ep_valid
+    && cap_owner_matches(ep_owner, sender_tid)
+    && cap_has_rights(ep_rights, RIGHT_SEND | RIGHT_GRANT)
+    && cap_valid
+    && cap_owner_matches(cap_owner, sender_tid)
+    && cap_has_rights(cap_rights, RIGHT_GRANT)
+    && dst_free)
+{
+    ep_valid
+        && cap_owner_matches(ep_owner, sender_tid)
+        && cap_has_rights(ep_rights, RIGHT_SEND | RIGHT_GRANT)
+        && cap_valid
+        && cap_owner_matches(cap_owner, sender_tid)
+        && cap_has_rights(cap_rights, RIGHT_GRANT)
+        && dst_free
+}
+
+// Monotonic generation-epoch revocation check: once revoked at generation `revoked_gen`,
+// ANY granted capability minted at generation `cap_gen <= revoked_gen` is permanently invalid!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_ipc_revoke_invalidates_sound")
+pub pure fn cap_ipc_revoke_invalidates(
+    cap_valid Bool,
+    cap_gen UInt64,
+    revoked_gen UInt64,
+) Bool
+    ensures result == (cap_valid && cap_gen > revoked_gen)
+{
+    cap_valid && cap_gen > revoked_gen
+}
+
+// ============================================================================
+// 2. Priority/Epoch Aging Scheduler Fairness & Bounded-Starvation Kernels
+// ============================================================================
+
+// Effective priority with bounded linear epoch aging (`prio + min(wait_epochs, max_boost)`):
+// overflow-free (`<= 510`), monotone in both base priority and waiting epochs.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sched_epoch_prio_key_sound")
+pub pure fn sched_epoch_prio_key(
+    prio UInt64,
+    wait_epochs UInt64,
+    max_boost UInt64,
+) UInt64
+    requires prio <= SCHED_MAX_PRIO
+    requires max_boost <= SCHED_MAX_PRIO
+    requires wait_epochs <= SCHED_MAX_WAIT_EPOCHS
+    ensures result <= 510u64
+{
+    let boost = if wait_epochs <= max_boost { wait_epochs } else { max_boost }
+    prio + boost
+}
+
+// Exact worst-case epoch wait bound until a runnable task at `prio` strictly beats a freshly
+// scheduled higher-priority peer at `max_prio`: `(max_prio - prio) + 1 <= 256` epochs!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sched_epoch_starvation_bound_sound")
+pub pure fn sched_epoch_starvation_bound(prio UInt64, max_prio UInt64) UInt64
+    requires prio <= max_prio && max_prio <= SCHED_MAX_PRIO
+    ensures result == (max_prio - prio) + 1u64
+    ensures result >= 1u64
+{
+    (max_prio - prio) + 1u64
+}
+
+// Strict deterministic dominance comparator for the aged priority/epoch scheduler:
+// higher effective key wins; ties break strictly by larger `wait_epochs` (irreflexive & asymmetric!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sched_epoch_beats_sound")
+pub pure fn sched_epoch_beats(
+    prio_a UInt64,
+    wait_a UInt64,
+    prio_b UInt64,
+    wait_b UInt64,
+) Bool
+    requires prio_a <= SCHED_MAX_PRIO && prio_b <= SCHED_MAX_PRIO
+    requires wait_a <= SCHED_MAX_WAIT_EPOCHS && wait_b <= SCHED_MAX_WAIT_EPOCHS
+{
+    let ka = sched_epoch_prio_key(prio_a, wait_a, SCHED_MAX_PRIO)
+    let kb = sched_epoch_prio_key(prio_b, wait_b, SCHED_MAX_PRIO)
+    (ka > kb) || (ka == kb && wait_a > wait_b)
+}
+
+// Exact round-robin turn distance from `cur` to `target` in a ring of `count in [1..=16]` tasks:
+// strictly decreases by 1 per `sched_advance_rr` step, guaranteeing execution within `< count` ticks!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sched_rr_fair_turn_distance_sound")
+pub pure fn sched_rr_fair_turn_distance(cur Int, target Int, count Int) Int
+    requires count > 0 && count <= 16
+    requires cur >= 0 && cur < count
+    requires target >= 0 && target < count
+    ensures result >= 0 && result < count
+{
+    if target >= cur {
+        target - cur
+    } else {
+        (count - cur) + target
+    }
+}
+
+// ============================================================================
+// 3. `ElfAddr` (`UInt64`) Load-Segment Non-Overlap & BSS Zero-Fill Safety Kernels
+// ============================================================================
+
+// Verifies an `ElfAddr` (`UInt64`) non-empty virtual/physical address range `[vaddr, vaddr + memsz)`
+// stays strictly within canonical lower-half user/identity bounds without 64-bit wraparound.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_addr_range_valid_sound")
+pub pure fn elf_addr_range_valid(vaddr UInt64, memsz UInt64) Bool
+    ensures result == (memsz > 0u64 && vaddr <= X64_CANONICAL_LOW_MAX && memsz <= X64_CANONICAL_LOW_MAX && (vaddr + memsz) <= X64_CANONICAL_LOW_MAX)
+{
+    memsz > 0u64
+        && vaddr <= X64_CANONICAL_LOW_MAX
+        && memsz <= X64_CANONICAL_LOW_MAX
+        && (vaddr + memsz) <= X64_CANONICAL_LOW_MAX
+}
+
+// Verifies ELF `p_flags` satisfy hardware W^X policy (`!(PF_W && PF_X)`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_seg_maps_wx_safe_sound")
+pub pure fn elf_seg_maps_wx_safe(flags UInt32) Bool
+    ensures result == wx_policy_ok((flags & ELF_PF_W) != 0u32, (flags & ELF_PF_X) != 0u32)
+{
+    wx_policy_ok((flags & ELF_PF_W) != 0u32, (flags & ELF_PF_X) != 0u32)
+}
+
+// Complete `PT_LOAD` segment safety gate over `ElfAddr` (`UInt64`):
+// enforces `filesz <= memsz`, non-overflowing canonical `vaddr` & `paddr` ranges, 4 KiB alignment,
+// and strict W^X (`!(PF_W && PF_X)`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_load_seg_valid_sound")
+pub pure fn elf_load_seg_valid(
+    vaddr UInt64,
+    paddr UInt64,
+    filesz UInt64,
+    memsz UInt64,
+    align UInt64,
+    flags UInt32,
+) Bool {
+    filesz <= memsz
+        && elf_addr_range_valid(vaddr, memsz)
+        && elf_addr_range_valid(paddr, memsz)
+        && align >= 4096u64
+        && is_page_aligned(vaddr)
+        && is_page_aligned(paddr)
+        && elf_seg_maps_wx_safe(flags)
+}
+
+// Overflow-safe pairwise non-overlap validator for two `ElfAddr` `PT_LOAD` segments:
+// both ranges valid AND `[va_a, va_a + memsz_a) ∩ [va_b, va_b + memsz_b) = ∅`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_load_segs_disjoint_sound")
+pub pure fn elf_load_segs_disjoint(
+    va_a UInt64,
+    memsz_a UInt64,
+    va_b UInt64,
+    memsz_b UInt64,
+) Bool {
+    if !elf_addr_range_valid(va_a, memsz_a) || !elf_addr_range_valid(va_b, memsz_b) {
+        false
+    } else {
+        addr_ranges_disjoint(
+            va_a,
+            va_a + memsz_a,
+            va_b,
+            va_b + memsz_b,
+        )
+    }
+}
+
+// Exact `ElfAddr` start address of a `PT_LOAD` segment's zero-initialized BSS tail (`vaddr + filesz`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_bss_range_start_sound")
+pub pure fn elf_bss_range_start(vaddr UInt64, filesz UInt64, memsz UInt64) UInt64
+    requires elf_addr_range_valid(vaddr, memsz)
+    requires filesz <= memsz
+    ensures result == vaddr + filesz
+    ensures result <= vaddr + memsz
+{
+    vaddr + filesz
+}
+
+// Exact byte length of a `PT_LOAD` segment's zero-initialized BSS tail (`memsz - filesz`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_bss_range_len_sound")
+pub pure fn elf_bss_range_len(filesz UInt64, memsz UInt64) UInt64
+    requires filesz <= memsz
+    ensures result == memsz - filesz
+    ensures filesz + result == memsz
+{
+    memsz - filesz
+}
+
+// Fail-closed BSS zero-fill range safety validator: guarantees `[write_addr, write_addr + write_len)`
+// lies strictly inside the BSS tail `[vaddr + filesz, vaddr + memsz)` — NEVER corrupting initialized
+// file bytes `[vaddr, vaddr + filesz)` AND NEVER overflowing past `vaddr + memsz`!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_bss_zero_fill_safe_sound")
+pub pure fn elf_bss_zero_fill_safe(
+    vaddr UInt64,
+    filesz UInt64,
+    memsz UInt64,
+    write_addr UInt64,
+    write_len UInt64,
+) Bool {
+    if !elf_addr_range_valid(vaddr, memsz)
+        || filesz > memsz
+        || write_addr > X64_CANONICAL_LOW_MAX
+        || write_len > X64_CANONICAL_LOW_MAX
+    {
+        false
+    } else {
+        let bss_start = vaddr + filesz
+        let seg_end = vaddr + memsz
+        write_addr >= bss_start && (write_addr + write_len) <= seg_end
+    }
+}
+
+// Canonical OOP methods on nominal `ElfAddr` (`D-54`) delegating to the verified pure kernels above.
+impl ElfAddr {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn zero() ElfAddr {
+        ElfAddr.from(0u64)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_page_aligned(self) Bool {
+        is_page_aligned(self.raw())
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_canonical_low(self) Bool {
+        self.raw() <= X64_CANONICAL_LOW_MAX
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn range_valid(self, memsz UInt64) Bool {
+        elf_addr_range_valid(self.raw(), memsz)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn load_seg_valid(
+        self,
+        paddr ElfAddr,
+        filesz UInt64,
+        memsz UInt64,
+        align UInt64,
+        flags UInt32,
+    ) Bool {
+        elf_load_seg_valid(self.raw(), paddr.raw(), filesz, memsz, align, flags)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn segs_disjoint(self, memsz_a UInt64, other ElfAddr, memsz_b UInt64) Bool {
+        elf_load_segs_disjoint(self.raw(), memsz_a, other.raw(), memsz_b)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn bss_start(self, filesz UInt64, memsz UInt64) ElfAddr
+        requires elf_addr_range_valid(self.raw(), memsz)
+        requires filesz <= memsz
+    {
+        ElfAddr.from(elf_bss_range_start(self.raw(), filesz, memsz))
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn bss_zero_fill_safe(
+        self,
+        filesz UInt64,
+        memsz UInt64,
+        write_addr ElfAddr,
+        write_len UInt64,
+    ) Bool {
+        elf_bss_zero_fill_safe(self.raw(), filesz, memsz, write_addr.raw(), write_len)
+    }
+}
+
+// ============================================================================
+// 4. Bare-Metal Boot Self-Test Wiring (D-67 Strict-Wired Formal Verification)
+// ============================================================================
+
+@mem.no_heap
+pub fn run_test_paging_and_isolation_formal() UInt64 {
+    // 1. x86_64 4-level canonical VA bijection, walk W^X & Ring-3 isolation
+    let va_hi = x64_compose_canonical_va(256u64, 1u64, 2u64, 3u64, 0x123u64)
+    if !x64_va_is_kernel_canonical(va_hi)
+        || x64_pml4_idx(va_hi) != 256u64
+        || x64_pdpt_idx(va_hi) != 1u64
+        || x64_pd_idx(va_hi) != 2u64
+        || x64_pt_idx(va_hi) != 3u64
+        || x64_page_offset(va_hi) != 0x123u64
+    {
+        return 96u64
+    }
+    let tbl_u = x64_make_table_raw(0x2009C000u64, true)
+    let leaf_urx = x64_make_leaf_raw(0x20085u64, false, true, true)
+    let leaf_krw = x64_make_leaf_raw(0x20087u64, true, false, false)
+    let leaf_rwx = leaf_urx | X64_PTE_WRITABLE
+    if !x64_walk_effective_user(tbl_u, tbl_u, tbl_u, leaf_urx)
+        || x64_walk_effective_writable(tbl_u, tbl_u, tbl_u, leaf_urx)
+        || !x64_walk_effective_exec(tbl_u, tbl_u, tbl_u, leaf_urx)
+        || !x64_walk_is_wx_safe(tbl_u, tbl_u, tbl_u, leaf_urx)
+        || x64_walk_is_wx_safe(tbl_u, tbl_u, tbl_u, leaf_rwx)
+        || !x64_ring3_access_allowed(X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_urx, false, true)
+        || x64_ring3_access_allowed(X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_krw, false, false)
+        || x64_ring3_access_allowed(X64Cpl.Ring0, tbl_u, tbl_u, tbl_u, leaf_urx, false, true)
+        || !x64_kernel_mapping_isolated(va_hi, tbl_u, tbl_u, tbl_u, leaf_krw)
+        || x64_kernel_mapping_isolated(va_hi, tbl_u, tbl_u, tbl_u, leaf_urx)
+    {
+        return 96u64
+    }
+
+    // 2. GDT/IDT alignment, limits, DPL/RPL congruence, IDT vector shielding & TSS/TrapFrame bounds
+    let tss_addr = 0xFFFF8000200A4040u64
+    let idt_addr = 0x0000000020080500u64
+    if !x64_va_is_canonical(tss_addr) || !x64_va_is_canonical(idt_addr) {
+        return 97u64
+    }
+    let tss_hi = x64_gdt_make_tss64_hi(tss_addr)
+    let idt_lo = x64_idt_make_gate_lo(idt_addr, X64_SEL_KERNEL_CODE, 0u8, 3u8, false)
+    let idt_hi = x64_idt_make_gate_hi(idt_addr)
+    if tss_hi != 0xFFFF8000u64
+        || idt_hi != 0u64
+        || !x64_gdt_table_valid(0x200A4000u64, 55u16, 7u16)
+        || x64_gdt_table_valid(0x200A4001u64, 55u16, 7u16)
+        || !x64_idt_table_valid(0x200A5000u64, 4095u16, 256u16)
+        || x64_idt_table_valid(0x200A5008u64, 4095u16, 256u16)
+        || !x64_gdt_desc_dpl_matches_sel(X64_GDT_USER_CODE64, X64_SEL_USER_CODE)
+        || x64_gdt_desc_dpl_matches_sel(X64_GDT_KERNEL_CODE64, X64_SEL_USER_CODE)
+        || !x64_idt_gate_entry_safe(idt_lo, idt_hi, 128u8)
+        || x64_idt_gate_entry_safe(idt_lo, idt_hi, 14u8)
+        || !x64_tss_rsp0_valid(0x2008BFF0u64, 0x20089000u64, 0x2008C000u64)
+        || x64_tss_rsp0_valid(0x20089800u64, 0x20089000u64, 0x2008C000u64)
+        || !x64_trapframe_bounds_valid(0x2008BF00u64, 0x20089000u64, 0x2008C000u64)
+        || x64_trapframe_bounds_valid(0x2008BF80u64, 0x20089000u64, 0x2008C000u64)
+    {
+        return 97u64
+    }
+
+    // 3. Capability IPC grant attenuation, revocation & priority/epoch scheduler fairness
+    let ep_r = RIGHT_SEND | RIGHT_GRANT
+    let cap_r = RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT
+    let granted = cap_ipc_grant_rights(ep_r, cap_r, RIGHT_READ | RIGHT_EXEC)
+    if granted != RIGHT_READ
+        || cap_ipc_grant_rights(RIGHT_SEND, cap_r, RIGHT_READ) != 0u64
+        || !cap_ipc_grant_allowed(true, 1u64, 1u64, ep_r, true, 1u64, cap_r, true)
+        || cap_ipc_grant_allowed(true, 2u64, 1u64, ep_r, true, 1u64, cap_r, true)
+        || !cap_ipc_revoke_invalidates(true, 5u64, 4u64)
+        || cap_ipc_revoke_invalidates(true, 4u64, 4u64)
+        || sched_epoch_prio_key(10u64, 5u64, 32u64) != 15u64
+        || sched_epoch_starvation_bound(10u64, 20u64) != 11u64
+        || !sched_epoch_beats(10u64, 11u64, 20u64, 0u64)
+        || sched_rr_fair_turn_distance(2, 1, 4) != 3
+    {
+        return 98u64
+    }
+
+    // 4. `ElfAddr` (`UInt64`) load-segment non-overlap, W^X & BSS zero-fill range safety
+    let seg_a = ElfAddr.from(0x20080000u64)
+    let seg_b = ElfAddr.from(0x20084000u64)
+    let seg_pa = ElfAddr.from(0x20080000u64)
+    if !elf_addr_range_valid(seg_a.raw(), 8192u64)
+        || !elf_seg_maps_wx_safe(ELF_PF_R | ELF_PF_X)
+        || elf_seg_maps_wx_safe(ELF_PF_R | ELF_PF_W | ELF_PF_X)
+        || !elf_load_seg_valid(seg_a.raw(), seg_pa.raw(), 4096u64, 8192u64, 4096u64, ELF_PF_R | ELF_PF_W)
+        || !seg_a.load_seg_valid(seg_pa, 4096u64, 8192u64, 4096u64, ELF_PF_R | ELF_PF_W)
+        || !elf_load_segs_disjoint(seg_a.raw(), 8192u64, seg_b.raw(), 4096u64)
+        || !seg_a.segs_disjoint(8192u64, seg_b, 4096u64)
+        || elf_bss_range_len(4096u64, 8192u64) != 4096u64
+        || !elf_bss_zero_fill_safe(seg_a.raw(), 4096u64, 8192u64, 0x20081000u64, 4096u64)
+        || elf_bss_zero_fill_safe(seg_a.raw(), 4096u64, 8192u64, 0x20080000u64, 4096u64)
+    {
+        return 99u64
+    }
+    if elf_bss_range_start(seg_a.raw(), 4096u64, 8192u64) != 0x20081000u64 {
+        return 99u64
+    }
+    0u64
+}

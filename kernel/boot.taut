@@ -196,7 +196,7 @@ fn run_test_arch_formal() UInt64 {
     {
         return 95u64
     }
-    0u64
+    run_test_paging_and_isolation_formal()
 }
 
 @mem.no_heap

@@ -39,6 +39,7 @@ pub pure fn cap_pack_meta(valid Bool, kind UInt8, rights UInt64) UInt64 {
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_meta_valid_sound")
 pub pure fn cap_meta_valid(meta UInt64) Bool
     ensures result == ((meta & 1u64) != 0u64)
 {
@@ -47,6 +48,7 @@ pub pure fn cap_meta_valid(meta UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_meta_kind_sound")
 pub pure fn cap_meta_kind(meta UInt64) UInt8
     ensures result == ((meta >> 8u64) & 255u64).as(UInt8)
 {
@@ -55,6 +57,7 @@ pub pure fn cap_meta_kind(meta UInt64) UInt8
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_meta_rights_sound")
 pub pure fn cap_meta_rights(meta UInt64) UInt64
     ensures result <= 63u64
     ensures result == ((meta >> 16u64) & 63u64)
@@ -70,12 +73,14 @@ pub const CAP_NO_OWNER UInt64 = 0xFFFFFFFFu64
 //   [63:32] owner_tid   (`0..15` or `CAP_NO_OWNER`)
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_pack_link_sound")
 pub pure fn cap_pack_link(owner_tid UInt64, parent_slot UInt64) UInt64 {
     ((owner_tid & 0xFFFFFFFFu64) << 32u64) | (parent_slot & 0xFFFFFFFFu64)
 }
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_link_owner_sound")
 pub pure fn cap_link_owner(link UInt64) UInt64
     ensures result <= CAP_NO_OWNER
 {
@@ -84,6 +89,7 @@ pub pure fn cap_link_owner(link UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_link_parent_sound")
 pub pure fn cap_link_parent(link UInt64) UInt64
     ensures result <= CAP_NO_PARENT
 {

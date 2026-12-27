@@ -247,6 +247,7 @@ pub pure fn x64_va_is_user_canonical(va UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_va_kernel_canonical_sound")
 pub pure fn x64_va_is_kernel_canonical(va UInt64) Bool
     ensures result == ((va >> 47u64) == X64_CANONICAL_HIGH_TOP17)
 {
@@ -295,12 +296,14 @@ pub pure fn x64_pt_idx(va UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_raw_pfn_sound")
 pub pure fn x64_raw_pfn(raw UInt64) UInt64 {
     (raw >> 12u64) & X64_PFN_MAX
 }
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_raw_is_user_sound")
 pub pure fn x64_raw_is_user(raw UInt64) Bool {
     (raw & X64_PTE_USER) != 0u64
 }
@@ -417,6 +420,7 @@ pub pure fn x64_cr3_make(root_pml4_pa UInt64, pcid UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr3_pfn_sound")
 pub pure fn x64_cr3_pfn(cr3 UInt64) UInt64 {
     (cr3 >> 12u64) & X64_PFN_MAX
 }
@@ -516,6 +520,7 @@ pub pure fn x64_gdt_make_tss64_lo(base UInt64, limit UInt64) UInt64
 // Constructs the high 64-bit word of a 16-byte 64-bit TSS descriptor (`base[63:32]` in `[31:0]`, `[63:32] = 0`).
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_gdt_tss64_hi_sound")
 pub pure fn x64_gdt_make_tss64_hi(base UInt64) UInt64
     requires x64_va_is_canonical(base)
     ensures (result >> 32u64) == 0u64
@@ -558,6 +563,7 @@ pub pure fn x64_idt_make_gate_lo(
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_idt_gate_hi_sound")
 pub pure fn x64_idt_make_gate_hi(handler UInt64) UInt64
     requires x64_va_is_canonical(handler)
     ensures (result >> 32u64) == 0u64
@@ -615,6 +621,7 @@ pub pure fn x64_rflags_sanitize_user(saved UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_rflags_is_user_safe_sound")
 pub pure fn x64_rflags_is_user_safe(rflags UInt64) Bool
     ensures result == (((rflags & X64_RFLAGS_MB1) == X64_RFLAGS_MB1) && ((rflags & X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64))
 {
@@ -640,6 +647,7 @@ pub pure fn x64_seg_selector_make(index UInt16, rpl UInt8) UInt16
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_seg_selector_is_ring3_sound")
 pub pure fn x64_seg_selector_is_ring3(sel UInt16) Bool
     ensures result == (sel >= 8u16 && (sel & 3u16) == 3u16)
 {
@@ -648,6 +656,7 @@ pub pure fn x64_seg_selector_is_ring3(sel UInt16) Bool
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_seg_selector_is_ring0_sound")
 pub pure fn x64_seg_selector_is_ring0(sel UInt16) Bool
     ensures result == (sel >= 8u16 && (sel & 3u16) == 0u16)
 {
@@ -680,6 +689,7 @@ pub pure fn x64_vector_decode(vec UInt64) ArchTrapKind
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_vector_is_syscall_sound")
 pub pure fn x64_vector_is_syscall(vec UInt64) Bool
     ensures result == (vec == X64_VEC_SYSCALL_INT80)
 {
@@ -703,6 +713,7 @@ pub pure fn x64_cr0_kernel_mask() UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr0_has_pg_and_wp_sound")
 pub pure fn x64_cr0_has_pg_and_wp(cr0 UInt64) Bool
     ensures result == (((cr0 & X64_CR0_PG) != 0u64) && ((cr0 & X64_CR0_WP) != 0u64))
 {

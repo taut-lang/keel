@@ -9,6 +9,7 @@ defaultTargets = [
   "TautSpecDefsKsh",
   "KeelMetatheory",
   "KeelX86_64Parity",
+  "KeelIsolationSafety",
   "KeelMultiEntryDischarges",
 ]
 
@@ -46,6 +47,10 @@ srcDir = "."
 
 [[lean_lib]]
 name = "KeelX86_64Parity"
+srcDir = "."
+
+[[lean_lib]]
+name = "KeelIsolationSafety"
 srcDir = "."
 
 [[lean_lib]]

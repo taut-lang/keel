@@ -19,20 +19,21 @@ import taut_kit.verifykit as vk
 import tools.common
 
 // Independent expected obligation & theorem inventory floors across all 4 Keel entries (11 targets).
-const KERNEL_MIN_OBLS Int = 497
-const KERNEL_MIN_RV64_AUTO Int = 226
-const KERNEL_MIN_A64_AUTO Int = 226
-const KERNEL_MIN_X64_AUTO Int = 226
-const MCU32_MIN_OBLS Int = 462
-const MCU32_MIN_AUTO Int = 210
+const KERNEL_MIN_OBLS Int = 520
+const KERNEL_MIN_RV64_AUTO Int = 244
+const KERNEL_MIN_A64_AUTO Int = 244
+const KERNEL_MIN_X64_AUTO Int = 244
+const MCU32_MIN_OBLS Int = 471
+const MCU32_MIN_AUTO Int = 216
 const BARE_MIN_OBLS Int = 264
 const BARE_MIN_AUTO Int = 172
 const KSH_MIN_OBLS Int = 5
 const KSH_MIN_AUTO Int = 5
 const METATHEORY_MIN_THMS Int = 550
-const X64_PARITY_MIN_THMS Int = 35
-const MULTI_ENTRY_MIN_THMS Int = 346
-const TOTAL_AUDITED_MIN_THMS Int = 1550
+const X64_PARITY_MIN_THMS Int = 144
+const ISOLATION_SAFETY_MIN_THMS Int = 98
+const MULTI_ENTRY_MIN_THMS Int = 349
+const TOTAL_AUDITED_MIN_THMS Int = 1790
 
 record ManifestObl {
     obligation_id Text
@@ -844,6 +845,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     let export_dir = f"{cwd}/build/lean4_export"
     let metatheory = f"{cwd}/proofs/lean4/KeelMetatheory.lean"
     let x64_parity = f"{cwd}/proofs/lean4/KeelX86_64Parity.lean"
+    let iso_safety = f"{cwd}/proofs/lean4/KeelIsolationSafety.lean"
     let multi_discharges = f"{cwd}/proofs/lean4/KeelMultiEntryDischarges.lean"
     let home = env.Env.get("HOME").unwrap_or("")
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
@@ -1068,12 +1070,14 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
 
     let meta_src = read_text(metatheory)?
     let x64_parity_src = read_text(x64_parity)?
+    let iso_src = read_text(iso_safety)?
     let multi_src = read_text(multi_discharges)?
     discard check_forbidden_source(metatheory, meta_src)?
     discard check_forbidden_source(x64_parity, x64_parity_src)?
+    discard check_forbidden_source(iso_safety, iso_src)?
     discard check_forbidden_source(multi_discharges, multi_src)?
 
-    // 1. Compile all 13 Lean modules (`0 sorry`).
+    // 1. Compile all 14 Lean modules (`0 sorry`).
     discard env.Env.set("LEAN_PATH", export_dir)
     for _, item in [
         (defs_common_lean, f"{export_dir}/TautSpecDefsCommon.olean", "TautSpecDefsCommon.lean"),
@@ -1088,6 +1092,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         (defs_ksh_lean, f"{export_dir}/TautSpecDefsKsh.olean", "TautSpecDefsKsh.lean"),
         (metatheory, f"{export_dir}/KeelMetatheory.olean", "KeelMetatheory.lean"),
         (x64_parity, f"{export_dir}/KeelX86_64Parity.olean", "KeelX86_64Parity.lean"),
+        (iso_safety, f"{export_dir}/KeelIsolationSafety.olean", "KeelIsolationSafety.lean"),
         (multi_discharges, f"{export_dir}/KeelMultiEntryDischarges.olean", "KeelMultiEntryDischarges.lean"),
     ] {
         let out = common.run_spawn_checked(lean, ["-o", item.1, item.0], f"lean compile {item.2}", false)?
@@ -1108,7 +1113,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
                 lake,
                 true,
             )?
-            for _, proof_root in ["KeelMetatheory.lean", "KeelX86_64Parity.lean", "KeelMultiEntryDischarges.lean"] {
+            for _, proof_root in ["KeelMetatheory.lean", "KeelX86_64Parity.lean", "KeelIsolationSafety.lean", "KeelMultiEntryDischarges.lean"] {
                 discard common.run_spawn_checked(
                     lake,
                     ["-d", lake_dir, "setup-file", f"{lake_dir}/{proof_root}"],
@@ -1116,7 +1121,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
                     false,
                 )?
             }
-            lake_status = "verified (`verifykit` + `lake build` + `lake setup-file` for KeelMetatheory, KeelX86_64Parity & KeelMultiEntryDischarges OK)"
+            lake_status = "verified (`verifykit` + `lake build` + `lake setup-file` for KeelMetatheory, KeelX86_64Parity, KeelIsolationSafety & KeelMultiEntryDischarges OK)"
         }
         None => {}
     }
@@ -1124,13 +1129,15 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     // 3. Machine-checked exact-type discharge check + `#print axioms` exact-set audit via `verifykit`.
     let meta_thms = extract_public_theorems(meta_src)
     let x64_parity_thms = extract_public_theorems(x64_parity_src)
+    let iso_thms = extract_public_theorems(iso_src)
     let multi_thms = extract_public_theorems(multi_src)
     if meta_thms.len() < METATHEORY_MIN_THMS
         || x64_parity_thms.len() < X64_PARITY_MIN_THMS
+        || iso_thms.len() < ISOLATION_SAFETY_MIN_THMS
         || multi_thms.len() < MULTI_ENTRY_MIN_THMS
     {
         return Err(
-            f"FAIL-CLOSED: theorem floor violated (meta={meta_thms.len()}/{METATHEORY_MIN_THMS}, x64_parity={x64_parity_thms.len()}/{X64_PARITY_MIN_THMS}, multi={multi_thms.len()}/{MULTI_ENTRY_MIN_THMS})"
+            f"FAIL-CLOSED: theorem floor violated (meta={meta_thms.len()}/{METATHEORY_MIN_THMS}, x64_parity={x64_parity_thms.len()}/{X64_PARITY_MIN_THMS}, iso={iso_thms.len()}/{ISOLATION_SAFETY_MIN_THMS}, multi={multi_thms.len()}/{MULTI_ENTRY_MIN_THMS})"
         )
     }
     var audit_lines List[Text] = [
@@ -1143,6 +1150,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         "import TautSpecDefsKsh",
         "import KeelMetatheory",
         "import KeelX86_64Parity",
+        "import KeelIsolationSafety",
         "import KeelMultiEntryDischarges",
         "",
     ]
@@ -1164,6 +1172,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     append_axiom_checks(audit_lines, expected, ksh_res.auto_proved, "ksh")
     append_axiom_checks(audit_lines, expected, meta_thms, "")
     append_axiom_checks(audit_lines, expected, x64_parity_thms, "")
+    append_axiom_checks(audit_lines, expected, iso_thms, "")
     append_axiom_checks(audit_lines, expected, multi_thms, "")
 
     let audit_lean = f"{export_dir}/AxiomAudit.lean"
@@ -1188,7 +1197,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     + mcu_res.auto_proved.len()
     + bare_res.auto_proved.len()
     + ksh_res.auto_proved.len()
-    let meta_total = meta_thms.len() + x64_parity_thms.len()
+    let meta_total = meta_thms.len() + x64_parity_thms.len() + iso_thms.len()
     let expected_sum = direct_auto_sum + meta_total + multi_thms.len()
     if total != expected_sum || total < TOTAL_AUDITED_MIN_THMS {
         return Err(f"FAIL-CLOSED: total audited unique theorems mismatch (audited={total}, sum={expected_sum}, floor={TOTAL_AUDITED_MIN_THMS})")
@@ -1225,6 +1234,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         ++ "  \"total_stripped_stubs\": 0,\n"
         ++ f"  \"metatheory_theorems\": {len(meta_thms)},\n"
         ++ f"  \"x86_64_parity_theorems\": {len(x64_parity_thms)},\n"
+        ++ f"  \"isolation_safety_theorems\": {len(iso_thms)},\n"
         ++ f"  \"multi_entry_discharge_theorems\": {len(multi_thms)},\n"
         ++ f"  \"total_audited_unique_theorems\": {total}\n"
         ++ "}\n"
@@ -1237,7 +1247,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     }
     discard write_text(f"{cwd}/build/keel_verifykit_receipt.json", d53_receipt.to_json())?
 
-    let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0 (4/4 entries, 11/11 targets, 0 stripped): {total}/{total} clean ({len(meta_thms)} metatheory + {len(x64_parity_thms)} x86_64 parity + {len(multi_thms)} multi-entry)"
+    let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0 (4/4 entries, 11/11 targets, 0 stripped): {total}/{total} clean ({len(meta_thms)} metatheory + {len(x64_parity_thms)} x86_64 parity + {len(iso_thms)} isolation + {len(multi_thms)} multi-entry)"
     if !sync_mode {
         let ramfs_src = read_text(f"{cwd}/core/ramfs.taut")?
         if !ramfs_src.contains(expected_proc_line) {
@@ -1255,7 +1265,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     io.println(f"        2. profiles/mcu32/boot (RV32+CM4):  {mcu_manifest_n}/{mcu_manifest_n} ({len(mcu_res.auto_proved)} auto + {len(mcu_res.deferred_obls)} exact-type Lean discharges; {mcu_arch_diffs} arch-only diffs, ADDR_WIDTH=4)")
     io.println(f"        3. profiles/bare/boot (RV64+A64+x64): {bare_manifest_n}/{bare_manifest_n} ({len(bare_res.auto_proved)} auto + {len(bare_res.deferred_obls)} exact-type Lean discharges; a64={bare_arch_diffs}/x64={bare_x64_diffs} arch-only diffs)")
     io.println(f"        4. user/ksh.taut (RV64+A64+x64):    {ksh_manifest_n}/{ksh_manifest_n} (100% auto-proved, 0 deferred, RV64==A64==x64 exact)")
-    io.println(f"        KeelMetatheory + X86_64Parity + MultiEntry: {len(meta_thms)} + {len(x64_parity_thms)} + {len(multi_thms)} theorems")
+    io.println(f"        KeelMetatheory + X86_64Parity + Isolation + MultiEntry: {len(meta_thms)} + {len(x64_parity_thms)} + {len(iso_thms)} + {len(multi_thms)} theorems")
     io.println("        Committed spec drift check:         PASS (exact match across all 7 committed TautSpecDefs*.lean incl. deduplicated Common + RV64/A64/x64 deltas)")
     io.println(f"        Lake IDE/LSP workspace:             {lake_status}")
     io.println(f"        Axiom audit (exact unique set):     {total}/{total} CLEAN via taut_kit.verifykit (0 sorryAx, 0 custom axioms)")

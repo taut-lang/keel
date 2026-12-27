@@ -461,3 +461,215 @@ fn test_x86_64_irq_sched_cr3_iret_and_apic_negative_controls() {
     assert !kernel.x64_com1_port_in_window(0x03F7u16)
     assert !kernel.x64_com1_port_in_window(0x0604u16)
 }
+
+@test
+fn test_x86_64_4level_paging_bijection_walk_gdt_idt_tss_and_negative_controls() {
+    // 1. Canonical 48-bit VA <-> (PML4, PDPT, PD, PT, PageOffset) exact roundtrip bijection
+    let lo_va = kernel.x64_compose_canonical_va(0u64, 0u64, 256u64, 128u64, 0x345u64)
+    assert lo_va == 0x0000000020080345u64
+    assert kernel.x64_va_is_canonical(lo_va) && kernel.x64_va_is_user_canonical(lo_va)
+    assert !kernel.x64_va_is_kernel_canonical(lo_va)
+    assert kernel.x64_pml4_idx(lo_va) == 0u64
+    assert kernel.x64_pdpt_idx(lo_va) == 0u64
+    assert kernel.x64_pd_idx(lo_va) == 256u64
+    assert kernel.x64_pt_idx(lo_va) == 128u64
+    assert kernel.x64_page_offset(lo_va) == 0x345u64
+
+    let hi_va = kernel.x64_compose_canonical_va(511u64, 510u64, 123u64, 456u64, 0xFFFu64)
+    assert kernel.x64_va_is_canonical(hi_va) && kernel.x64_va_is_kernel_canonical(hi_va)
+    assert !kernel.x64_va_is_user_canonical(hi_va)
+    assert kernel.x64_pml4_idx(hi_va) == 511u64
+    assert kernel.x64_pdpt_idx(hi_va) == 510u64
+    assert kernel.x64_pd_idx(hi_va) == 123u64
+    assert kernel.x64_pt_idx(hi_va) == 456u64
+    assert kernel.x64_page_offset(hi_va) == 0xFFFu64
+
+    // Lower/upper canonical boundary decomposition -> recomposition exact identity
+    let b_lo = kernel.X64_CANONICAL_LOW_MAX
+    assert kernel.x64_compose_canonical_va(
+        kernel.x64_pml4_idx(b_lo),
+        kernel.x64_pdpt_idx(b_lo),
+        kernel.x64_pd_idx(b_lo),
+        kernel.x64_pt_idx(b_lo),
+        kernel.x64_page_offset(b_lo),
+    ) == b_lo
+    let b_hi = kernel.X64_CANONICAL_HIGH_MIN
+    assert kernel.x64_compose_canonical_va(
+        kernel.x64_pml4_idx(b_hi),
+        kernel.x64_pdpt_idx(b_hi),
+        kernel.x64_pd_idx(b_hi),
+        kernel.x64_pt_idx(b_hi),
+        kernel.x64_page_offset(b_hi),
+    ) == b_hi
+
+    // 2. Full 4-level page-table walk effective U/S, R/W, NX, W^X & Ring-3/SMEP isolation
+    let tbl_u = kernel.x64_make_table_raw(0x2009C000u64, true)
+    let tbl_k = kernel.x64_make_table_raw(0x2009D000u64, false)
+    let leaf_urx = kernel.x64_make_leaf_raw(0x20085u64, false, true, true)
+    let leaf_urw = kernel.x64_make_leaf_raw(0x2008Bu64, true, false, true)
+    let leaf_krx = kernel.x64_make_leaf_raw(0x20080u64, false, true, false)
+    let leaf_krw = kernel.x64_make_leaf_raw(0x20087u64, true, false, false)
+
+    assert kernel.x64_walk_effective_user(tbl_u, tbl_u, tbl_u, leaf_urx)
+    assert !kernel.x64_walk_effective_user(tbl_k, tbl_u, tbl_u, leaf_urx)
+    assert !kernel.x64_walk_effective_user(tbl_u, tbl_k, tbl_u, leaf_urx)
+    assert !kernel.x64_walk_effective_user(tbl_u, tbl_u, tbl_k, leaf_urx)
+    assert !kernel.x64_walk_effective_user(tbl_u, tbl_u, tbl_u, leaf_krx)
+    assert !kernel.x64_walk_effective_user(0u64, tbl_u, tbl_u, leaf_urx)
+
+    assert kernel.x64_walk_is_wx_safe(tbl_u, tbl_u, tbl_u, leaf_urx)
+    assert kernel.x64_walk_is_wx_safe(tbl_u, tbl_u, tbl_u, leaf_urw)
+    assert kernel.x64_walk_is_wx_safe(tbl_k, tbl_k, tbl_k, leaf_krx)
+    assert kernel.x64_walk_is_wx_safe(tbl_k, tbl_k, tbl_k, leaf_krw)
+    // Negative control: forged RWX leaf MUST be rejected!
+    let leaf_rwx = leaf_urx | kernel.X64_PTE_WRITABLE
+    assert !kernel.x64_walk_is_wx_safe(tbl_u, tbl_u, tbl_u, leaf_rwx)
+    // Even if an intermediate table sets NX=1, walk becomes non-executable -> W^X safe
+    assert kernel.x64_walk_is_wx_safe(tbl_u | kernel.X64_PTE_NX, tbl_u, tbl_u, leaf_rwx)
+
+    // Ring-3 positive & negative controls (`CPL=3` NEVER accesses supervisor pages; SMEP blocks Ring-0 exec on user pages!)
+    assert kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_urx, false, true)
+    assert kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_urw, true, false)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_urx, true, false)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_urw, false, true)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring3, tbl_u, tbl_u, tbl_u, leaf_krw, false, false)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring3, tbl_k, tbl_u, tbl_u, leaf_urw, false, false)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring0, tbl_u, tbl_u, tbl_u, leaf_urx, false, true)
+    assert kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring0, tbl_k, tbl_k, tbl_k, leaf_krx, false, true)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring1, tbl_u, tbl_u, tbl_u, leaf_urx, false, false)
+    assert !kernel.x64_ring3_access_allowed(kernel.X64Cpl.Ring2, tbl_u, tbl_u, tbl_u, leaf_urx, false, false)
+
+    // Kernel mapping isolation positive & negative controls
+    assert kernel.x64_kernel_mapping_isolated(hi_va, tbl_k, tbl_k, tbl_k, leaf_krw)
+    assert !kernel.x64_kernel_mapping_isolated(0x0000800000000000u64, tbl_k, tbl_k, tbl_k, leaf_krw)
+    assert !kernel.x64_kernel_mapping_isolated(hi_va, tbl_u, tbl_u, tbl_u, leaf_urw)
+    assert !kernel.x64_kernel_mapping_isolated(hi_va, tbl_k, tbl_k, tbl_k, leaf_krx | kernel.X64_PTE_WRITABLE)
+
+    // 3. GDT/IDT table alignment, Intel SDM limits, DPL==RPL & IDT vector shielding negative controls
+    assert kernel.x64_gdt_table_valid(0x200A4000u64, 55u16, 7u16)
+    assert !kernel.x64_gdt_table_valid(0u64, 55u16, 7u16)
+    assert !kernel.x64_gdt_table_valid(0x200A4004u64, 55u16, 7u16)
+    assert !kernel.x64_gdt_table_valid(0x0000800000000000u64, 55u16, 7u16)
+    assert !kernel.x64_gdt_table_valid(0x200A4000u64, 39u16, 5u16)
+    assert !kernel.x64_gdt_table_valid(0x200A4000u64, 54u16, 7u16)
+
+    assert kernel.x64_idt_table_valid(0x200A5000u64, 4095u16, 256u16)
+    assert !kernel.x64_idt_table_valid(0u64, 4095u16, 256u16)
+    assert !kernel.x64_idt_table_valid(0x200A5008u64, 4095u16, 256u16)
+    assert !kernel.x64_idt_table_valid(0x200A5000u64, 2047u16, 128u16)
+    assert !kernel.x64_idt_table_valid(0x200A5000u64, 4094u16, 256u16)
+
+    assert kernel.x64_gdt_desc_dpl_matches_sel(kernel.X64_GDT_KERNEL_CODE64, kernel.X64_SEL_KERNEL_CODE)
+    assert kernel.x64_gdt_desc_dpl_matches_sel(kernel.X64_GDT_USER_CODE64, kernel.X64_SEL_USER_CODE)
+    assert !kernel.x64_gdt_desc_dpl_matches_sel(kernel.X64_GDT_KERNEL_CODE64, kernel.X64_SEL_USER_CODE)
+    assert !kernel.x64_gdt_desc_dpl_matches_sel(kernel.X64_GDT_USER_CODE64, kernel.X64_SEL_KERNEL_CODE)
+    assert !kernel.x64_gdt_desc_dpl_matches_sel(0u64, kernel.X64_SEL_KERNEL_CODE)
+
+    let sys_h = 0xFFFF800020080500u64
+    let pf_h = 0x0000000020080600u64
+    assert kernel.x64_va_is_canonical(sys_h) && kernel.x64_va_is_canonical(pf_h)
+    let idt_sys_lo = kernel.x64_idt_make_gate_lo(sys_h, kernel.X64_SEL_KERNEL_CODE, 0u8, 3u8, false)
+    let idt_sys_hi = kernel.x64_idt_make_gate_hi(sys_h)
+    let idt_pf_lo = kernel.x64_idt_make_gate_lo(pf_h, kernel.X64_SEL_KERNEL_CODE, 1u8, 0u8, true)
+    let idt_pf_hi = kernel.x64_idt_make_gate_hi(pf_h)
+    assert kernel.x64_idt_gate_entry_safe(idt_sys_lo, idt_sys_hi, 128u8)
+    assert kernel.x64_idt_gate_entry_safe(idt_pf_lo, idt_pf_hi, 14u8)
+    // Negative controls: DPL=3 on `#PF` (14) / `#GP` (13), DPL=0 on `int $0x80` (128), non-zero high reserved bits, non-canonical handler!
+    assert !kernel.x64_idt_gate_entry_safe(idt_sys_lo, idt_sys_hi, 14u8)
+    assert !kernel.x64_idt_gate_entry_safe(idt_sys_lo, idt_sys_hi, 13u8)
+    assert !kernel.x64_idt_gate_entry_safe(idt_pf_lo, idt_pf_hi, 128u8)
+    assert !kernel.x64_idt_gate_entry_safe(idt_sys_lo, idt_sys_hi | (1u64 << 32u64), 128u8)
+    assert !kernel.x64_idt_gate_entry_safe(idt_pf_lo, 0x00008000u64, 14u8)
+
+    // 4. `TSS.RSP0` & 208-byte `X64TrapFrameAbi` kernel-stack guard-page containment
+    assert kernel.x64_tss_rsp0_valid(0x2008BFF0u64, 0x20089000u64, 0x2008C000u64)
+    assert !kernel.x64_tss_rsp0_valid(0x20089FF0u64, 0x20089000u64, 0x2008C000u64)
+    assert !kernel.x64_tss_rsp0_valid(0x2008BFF8u64, 0x20089000u64, 0x2008C000u64)
+    assert !kernel.x64_tss_rsp0_valid(0x2008C010u64, 0x20089000u64, 0x2008C000u64)
+
+    assert kernel.x64_trapframe_bounds_valid(0x2008BF00u64, 0x20089000u64, 0x2008C000u64)
+    assert !kernel.x64_trapframe_bounds_valid(0x20089F00u64, 0x20089000u64, 0x2008C000u64)
+    assert !kernel.x64_trapframe_bounds_valid(0x2008BF80u64, 0x20089000u64, 0x2008C000u64)
+    assert !kernel.x64_trapframe_bounds_valid(0x2008BF08u64, 0x20089000u64, 0x2008C000u64)
+}
+
+@test
+fn test_cap_ipc_grant_revoke_sched_epoch_fairness_and_elfaddr_isolation() {
+    // 1. Packed capability metadata & link roundtrip (`core/cap.taut`)
+    let packed_meta = kernel.cap_pack_meta(
+        true,
+        kernel.CapKind.Endpoint.tag(),
+        kernel.RIGHT_SEND | kernel.RIGHT_GRANT
+    )
+    assert kernel.cap_meta_valid(packed_meta)
+    assert kernel.cap_meta_kind(packed_meta) == kernel.CapKind.Endpoint.tag()
+    assert kernel.cap_meta_rights(packed_meta) == (kernel.RIGHT_SEND | kernel.RIGHT_GRANT)
+    let packed_link = kernel.cap_pack_link(3u64, 12u64)
+    assert kernel.cap_link_owner(packed_link) == 3u64
+    assert kernel.cap_link_parent(packed_link) == 12u64
+
+    // 2. Capability IPC grant attenuation & zero-privilege-escalation negative controls
+    let ep_ok = kernel.RIGHT_SEND | kernel.RIGHT_GRANT
+    let cap_rwg = kernel.RIGHT_READ | kernel.RIGHT_WRITE | kernel.RIGHT_GRANT
+    let granted = kernel.cap_ipc_grant_rights(ep_ok, cap_rwg, kernel.RIGHT_READ | kernel.RIGHT_EXEC | 0xFF00u64)
+    assert granted == kernel.RIGHT_READ
+    assert (granted & (~cap_rwg)) == 0u64
+    // Negative controls: missing GRANT/SEND on endpoint or missing GRANT on payload cap -> 0!
+    assert kernel.cap_ipc_grant_rights(kernel.RIGHT_SEND, cap_rwg, kernel.RIGHT_READ) == 0u64
+    assert kernel.cap_ipc_grant_rights(kernel.RIGHT_GRANT, cap_rwg, kernel.RIGHT_READ) == 0u64
+    assert kernel.cap_ipc_grant_rights(ep_ok, kernel.RIGHT_READ | kernel.RIGHT_WRITE, kernel.RIGHT_READ) == 0u64
+    assert kernel.cap_ipc_grant_rights(ep_ok, cap_rwg, 0u64) == 0u64
+
+    assert kernel.cap_ipc_grant_allowed(true, 1u64, 1u64, ep_ok, true, 1u64, cap_rwg, true)
+    assert !kernel.cap_ipc_grant_allowed(false, 1u64, 1u64, ep_ok, true, 1u64, cap_rwg, true)
+    assert !kernel.cap_ipc_grant_allowed(true, 2u64, 1u64, ep_ok, true, 1u64, cap_rwg, true)
+    assert !kernel.cap_ipc_grant_allowed(true, 1u64, 1u64, ep_ok, true, 2u64, cap_rwg, true)
+    assert !kernel.cap_ipc_grant_allowed(true, 1u64, 1u64, kernel.RIGHT_SEND, true, 1u64, cap_rwg, true)
+    assert !kernel.cap_ipc_grant_allowed(true, 1u64, 1u64, ep_ok, true, 1u64, kernel.RIGHT_READ, true)
+    assert !kernel.cap_ipc_grant_allowed(true, 1u64, 1u64, ep_ok, true, 1u64, cap_rwg, false)
+
+    // Monotonic generation revocation
+    assert kernel.cap_ipc_revoke_invalidates(true, 10u64, 9u64)
+    assert !kernel.cap_ipc_revoke_invalidates(true, 9u64, 9u64)
+    assert !kernel.cap_ipc_revoke_invalidates(true, 4u64, 9u64)
+    assert !kernel.cap_ipc_revoke_invalidates(false, 99u64, 0u64)
+
+    // 3. Priority/epoch aging scheduler fairness, bounded starvation & round-robin turn distance
+    assert kernel.sched_epoch_prio_key(10u64, 0u64, 64u64) == 10u64
+    assert kernel.sched_epoch_prio_key(10u64, 15u64, 64u64) == 25u64
+    assert kernel.sched_epoch_prio_key(10u64, 500u64, 64u64) == 74u64
+    let bound = kernel.sched_epoch_starvation_bound(0u64, 255u64)
+    assert bound == 256u64
+    assert kernel.sched_epoch_beats(0u64, bound, 255u64, 0u64)
+    assert !kernel.sched_epoch_beats(255u64, 0u64, 0u64, bound)
+    assert !kernel.sched_epoch_beats(10u64, 5u64, 10u64, 5u64)
+    assert kernel.sched_epoch_beats(10u64, 6u64, 11u64, 5u64)
+    assert kernel.sched_rr_fair_turn_distance(0, 0, 8) == 0
+    assert kernel.sched_rr_fair_turn_distance(3, 7, 8) == 4
+    assert kernel.sched_rr_fair_turn_distance(6, 2, 8) == 4
+
+    // 4. Nominal `ElfAddr` (`UInt64`) load-segment non-overlap, W^X & BSS zero-fill range safety
+    let seg_text = kernel.ElfAddr.from(0x20080000u64)
+    let seg_data = kernel.ElfAddr.from(0x20084000u64)
+    let seg_pa = kernel.ElfAddr.from(0x20080000u64)
+    assert seg_text.is_page_aligned() && seg_text.is_canonical_low() && seg_text.range_valid(0x4000u64)
+    assert seg_text.load_seg_valid(seg_pa, 0x4000u64, 0x4000u64, 4096u64, kernel.ELF_PF_R | kernel.ELF_PF_X)
+    assert seg_data.load_seg_valid(seg_data, 0x1000u64, 0x3000u64, 4096u64, kernel.ELF_PF_R | kernel.ELF_PF_W)
+    assert seg_text.segs_disjoint(0x4000u64, seg_data, 0x3000u64)
+    assert seg_data.segs_disjoint(0x3000u64, seg_text, 0x4000u64)
+    assert seg_data.bss_start(0x1000u64, 0x3000u64).raw() == 0x20085000u64
+    assert kernel.elf_bss_range_len(0x1000u64, 0x3000u64) == 0x2000u64
+    assert seg_data.bss_zero_fill_safe(0x1000u64, 0x3000u64, kernel.ElfAddr.from(0x20085000u64), 0x2000u64)
+
+    // Negative controls: RWX segment, filesz > memsz, bad align, overlapping segments, BSS write into file bytes or past memsz!
+    assert !seg_text.load_seg_valid(seg_pa, 0x4000u64, 0x4000u64, 4096u64, kernel.ELF_PF_R | kernel.ELF_PF_W |
+        kernel.ELF_PF_X)
+    assert !seg_text.load_seg_valid(seg_pa, 0x5000u64, 0x4000u64, 4096u64, kernel.ELF_PF_R | kernel.ELF_PF_X)
+    assert !seg_text.load_seg_valid(seg_pa, 0x4000u64, 0x4000u64, 128u64, kernel.ELF_PF_R | kernel.ELF_PF_X)
+    assert !seg_text.load_seg_valid(seg_pa, 0u64, 0u64, 4096u64, kernel.ELF_PF_R)
+    assert !seg_text.segs_disjoint(0x4001u64, seg_data, 0x3000u64)
+    assert !seg_text.segs_disjoint(0x4000u64, seg_text, 0x4000u64)
+    assert !seg_data.bss_zero_fill_safe(0x1000u64, 0x3000u64, kernel.ElfAddr.from(0x20084800u64), 0x800u64)
+    assert !seg_data.bss_zero_fill_safe(0x1000u64, 0x3000u64, kernel.ElfAddr.from(0x20085000u64), 0x2001u64)
+    assert !kernel.ElfAddr.from(0x0000800000000000u64).range_valid(4096u64)
+}
