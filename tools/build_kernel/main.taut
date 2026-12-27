@@ -78,8 +78,8 @@ pub fn main() Int {
         return 0
     }
 
-    if arch != "riscv64" && arch != "aarch64" && arch != "all" {
-        io.eprintln(f"ERROR: invalid --arch `{arch}` (expected riscv64|aarch64|all)")
+    if arch != "riscv64" && arch != "aarch64" && arch != "x86_64" && arch != "all" && arch != "all3" {
+        io.eprintln(f"ERROR: invalid --arch `{arch}` (expected riscv64|aarch64|x86_64|all|all3)")
         return 1
     }
     if backend != "kova" && backend != "llvm" {
@@ -88,7 +88,11 @@ pub fn main() Int {
     }
 
     var arches List[Text] = []
-    if arch == "all" {
+    if arch == "all3" {
+        arches.push("riscv64")
+        arches.push("aarch64")
+        arches.push("x86_64")
+    } else if arch == "all" {
         arches.push("riscv64")
         arches.push("aarch64")
     } else {

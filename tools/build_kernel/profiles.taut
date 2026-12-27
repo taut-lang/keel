@@ -146,10 +146,23 @@ fn build_arch(
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
 
     let is_rv64 = arch == "riscv64"
-    let taut_target = if is_rv64 { "riscv64-freestanding" } else { "aarch64-freestanding" }
-    let kova_asm_target = if is_rv64 { "riscv64-elf" } else { "aarch64-elf" }
-    let e_machine = if is_rv64 { 243 } else { 183 }
-    let e_machine_name = if is_rv64 { "EM_RISCV" } else { "EM_AARCH64" }
+    let is_x64 = arch == "x86_64"
+    let taut_target = if is_rv64 {
+        "riscv64-freestanding"
+    } else if is_x64 {
+        "x86_64-freestanding"
+    } else {
+        "aarch64-freestanding"
+    }
+    let kova_asm_target = if is_rv64 {
+        "riscv64-elf"
+    } else if is_x64 {
+        "x86_64-elf"
+    } else {
+        "aarch64-elf"
+    }
+    let e_machine = if is_rv64 { 243 } else if is_x64 { 62 } else { 183 }
+    let e_machine_name = if is_rv64 { "EM_RISCV" } else if is_x64 { "EM_X86_64" } else { "EM_AARCH64" }
     let hal_s = f"{cwd}/arch/{arch}/hal.S"
     let linker_ld = f"{cwd}/arch/{arch}/linker.ld"
 
@@ -186,6 +199,30 @@ fn build_arch(
             "keel_arch_write_user_u64",
             "keel_arch_write_user_u8",
         ]
+    } else if is_x64 {
+        [
+            "keel_arch_enable_mmu",
+            "keel_arch_enter_user",
+            "keel_arch_enter_user_check_abi",
+            "keel_arch_read_user_u8",
+            "keel_arch_write_user_u64",
+            "keel_arch_write_user_u8",
+            "keel_x86_inb",
+            "keel_x86_outb",
+            "keel_x86_outw",
+            "keel_x86_rdmsr",
+            "keel_x86_wrmsr",
+            "keel_x86_read_cr0",
+            "keel_x86_read_cr2",
+            "keel_x86_read_cr3",
+            "keel_x86_read_cr4",
+            "keel_x86_invlpg",
+            "keel_x86_cpuid_eax",
+            "keel_x86_cpuid_ebx",
+            "keel_x86_cli",
+            "keel_x86_sti",
+            "keel_x86_hlt",
+        ]
     } else {
         [
             "keel_arch_read_mmfr0",
@@ -206,7 +243,7 @@ fn build_arch(
         hal_allowed,
     )?
     io.println(f"[gate] PASS kernel ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {k_audit.obj_bytes} B, {k_audit.defined_count} defined, hal_imports={len(k_audit.hal_undef)}, .text.boot={k_audit.req_sec_bytes} B")
-    if run_kova_tv || verify_rv64_leaf {
+    if !is_x64 && (run_kova_tv || verify_rv64_leaf) {
         let obj_leaf_summary = audit_dual_arch_ipc_ring_leaves(kern_obj, e_machine)?
         io.println(f"[gate] PASS D-81 ELF64 leaf MC obj ({arch}/{backend}): {obj_leaf_summary}")
     }
@@ -277,12 +314,22 @@ fn build_arch(
             return Err(msg)
         }
     }
+    if is_x64 {
+        let x64_audit = match audit_x86_64_final_elf(tmp_elf) {
+            Ok(s) => s
+            Err(msg) => {
+                discard fs.remove_file(tmp_elf)
+                return Err(msg)
+            }
+        }
+        io.println(f"[gate] PASS x86_64 ELF64 security audit (micro/{backend}): {x64_audit}")
+    }
     if !fs.rename(tmp_elf, elf_path) {
         discard fs.remove_file(tmp_elf)
         return Err(f"FAIL-CLOSED: failed to atomically publish `{elf_path}`")
     }
     io.println(f"[elf]  build/keel-{arch}{suffix}.elf: {summary}")
-    if run_kova_tv || verify_rv64_leaf {
+    if !is_x64 && (run_kova_tv || verify_rv64_leaf) {
         let elf_leaf_summary = audit_dual_arch_ipc_ring_leaves(elf_path, e_machine)?
         io.println(f"[gate] PASS D-81 ELF64 leaf MC linked ({arch}/{backend}): {elf_leaf_summary}")
     }
@@ -308,10 +355,23 @@ fn build_arch_bare(
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
 
     let is_rv64 = arch == "riscv64"
-    let taut_target = if is_rv64 { "riscv64-freestanding" } else { "aarch64-freestanding" }
-    let kova_asm_target = if is_rv64 { "riscv64-elf" } else { "aarch64-elf" }
-    let e_machine = if is_rv64 { 243 } else { 183 }
-    let e_machine_name = if is_rv64 { "EM_RISCV" } else { "EM_AARCH64" }
+    let is_x64 = arch == "x86_64"
+    let taut_target = if is_rv64 {
+        "riscv64-freestanding"
+    } else if is_x64 {
+        "x86_64-freestanding"
+    } else {
+        "aarch64-freestanding"
+    }
+    let kova_asm_target = if is_rv64 {
+        "riscv64-elf"
+    } else if is_x64 {
+        "x86_64-elf"
+    } else {
+        "aarch64-elf"
+    }
+    let e_machine = if is_rv64 { 243 } else if is_x64 { 62 } else { 183 }
+    let e_machine_name = if is_rv64 { "EM_RISCV" } else if is_x64 { "EM_X86_64" } else { "EM_AARCH64" }
     let hal_s = f"{cwd}/arch/{arch}/hal_bare.S"
     let linker_ld = f"{cwd}/arch/{arch}/linker_bare.ld"
 
@@ -338,13 +398,18 @@ fn build_arch_bare(
             f"[gate] PASS Kova KIR TV (bare/{arch}): proved={tv.proved}, skipped={tv.skipped}, failed=0 (floor>={MIN_TV_PROVED_BARE})"
         )
     }
+    let bare_hal_allowed = if is_x64 {
+        ["keel_x86_inb", "keel_x86_outb"]
+    } else {
+        []
+    }
     let b_audit = audit_freestanding_object(
         bare_obj,
         e_machine,
         e_machine_name,
         ["keel_bare_main", "keel_bare_magic"],
         ".text.boot",
-        [],
+        bare_hal_allowed,
     )?
     io.println(f"[gate] PASS bare   ELF64 0-undef-rt ({arch}/{backend}): {e_machine_name}({e_machine}), {b_audit.obj_bytes} B, {b_audit.defined_count} defined, hal_imports={len(b_audit.hal_undef)}, .text.boot={b_audit.req_sec_bytes} B")
 
@@ -381,6 +446,16 @@ fn build_arch_bare(
             discard fs.remove_file(tmp_elf)
             return Err(msg)
         }
+    }
+    if is_x64 {
+        let x64_audit = match audit_x86_64_final_elf(tmp_elf) {
+            Ok(s) => s
+            Err(msg) => {
+                discard fs.remove_file(tmp_elf)
+                return Err(msg)
+            }
+        }
+        io.println(f"[gate] PASS x86_64 ELF64 security audit (bare/{backend}): {x64_audit}")
     }
     if !fs.rename(tmp_elf, elf_path) {
         discard fs.remove_file(tmp_elf)

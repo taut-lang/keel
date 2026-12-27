@@ -126,6 +126,12 @@ pure fn ksh_uname_cstr() Ptr[UInt8] {
     c"Keel OS M2 (aarch64 EL1-Stage1 EL0) Zero-Heap Verified Microkernel\n"
 }
 
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pure fn ksh_uname_cstr() Ptr[UInt8] {
+    c"Keel OS M2 (x86_64 4-Level-PT Ring3) Zero-Heap Verified Microkernel\n"
+}
+
 @target(os = "unix")
 @mem.no_heap
 pure fn ksh_uname_cstr() Ptr[UInt8] {

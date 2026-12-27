@@ -1,0 +1,1217 @@
+// Keel Arch (70/30 Formal Architecture) — x86_64 (AMD64 / IA-32e) Formal Register, Descriptor & 4-Level PTE IR
+// Lifts 4-level page-table (PML4/PDPT/PD/PT) W^X + NX + 48-bit canonical VA validation, `CR3`/`CR0`/`CR4`/`IA32_EFER`,
+// GDT/IDT/TSS64 descriptor encoding, Ring-3 `RFLAGS`/selector return sanitization, vector decoding, and
+// COM1/PIC/PIT/LAPIC/shutdown pure helpers into L0/L1 + Lean 4 verified Pure Taut (`@mem.no_heap`).
+
+import core.*
+import std.ffi
+import std.mem
+import std.verify
+
+// ============================================================================
+// Typed Nominal x86_64 Hardware Domain Types & `@ffi.repr` Enums (`D-54`, `D-60`)
+// ============================================================================
+
+@derive(Eq, Ord)
+pub type PortAddr = UInt16
+
+@derive(Eq, Ord)
+pub type MsrAddr = UInt32
+
+@derive(Eq, Ord)
+pub type SegSelector = UInt16
+
+@derive(Eq, Ord)
+pub type X64CrId = UInt8 where self == 0u8 || self == 2u8 || self == 3u8 || self == 4u8 || self == 8u8
+
+@ffi.repr(UInt8)
+pub enum X64Cpl {
+    Ring0 = 0,
+    Ring1 = 1,
+    Ring2 = 2,
+    Ring3 = 3,
+}
+
+@ffi.repr(UInt8)
+pub enum X64ExceptionVec {
+    DivideError = 0,
+    Debug = 1,
+    Nmi = 2,
+    Breakpoint = 3,
+    Overflow = 4,
+    BoundRange = 5,
+    InvalidOpcode = 6,
+    DeviceNotAvail = 7,
+    DoubleFault = 8,
+    InvalidTss = 10,
+    SegmentNotPresent = 11,
+    StackFault = 12,
+    GeneralProtection = 13,
+    PageFault = 14,
+    MachineCheck = 18,
+    SyscallInt80 = 128,
+}
+
+@ffi.repr(UInt16)
+pub enum Com1Reg {
+    Data = 0,
+    IntEnable = 1,
+    FifoCtrl = 2,
+    LineCtrl = 3,
+    ModemCtrl = 4,
+    LineStatus = 5,
+    ModemStatus = 6,
+    Scratch = 7,
+}
+
+@ffi.repr(UInt8)
+pub enum X64GateType {
+    Interrupt64 = 14,
+    Trap64 = 15,
+}
+
+// ============================================================================
+// x86_64 Architectural Page-Table, Control-Register & GDT Bitfields (`@ffi.repr(UInt64)`)
+// ============================================================================
+
+// x86_64 4-Level 4 KiB Page Table Entry (Intel SDM Vol. 3A Table 4-19):
+//   [0] P, [1] RW, [2] US, [3] PWT, [4] PCD, [5] A, [6] D, [7] PAT/PS, [8] G,
+//   [11:9] AvailLo, [51:12] PFN (40-bit => 52-bit PA), [62:52] AvailHi, [63] NX (XD)
+@ffi.repr(UInt64)
+pub record X64Pte {
+    present UInt64: 1
+    writable UInt64: 1
+    user UInt64: 1
+    pwt UInt64: 1
+    pcd UInt64: 1
+    accessed UInt64: 1
+    dirty UInt64: 1
+    pat_ps UInt64: 1
+    global UInt64: 1
+    avail_lo UInt64: 3
+    pfn UInt64: 40
+    avail_hi UInt64: 11
+    nx UInt64: 1
+}
+
+// x86_64 `CR3` Control Register (4-level paging root PML4 physical address + 12-bit PCID):
+//   [11:0] PCID (0 when PCIDE=0), [51:12] PML4 PFN (40-bit), [63:52] MBZ
+@ffi.repr(UInt64)
+pub record X64Cr3 {
+    pcid UInt64: 12
+    pfn UInt64: 40
+    rsv UInt64: 12
+}
+
+// x86_64 GDT 8-Byte Code/Data Segment Descriptor (Intel SDM Vol. 3A Figure 3-8):
+//   [15:0] LimitLo, [39:16] BaseLo, [40] A, [41] RW, [42] DC, [43] E, [44] S,
+//   [46:45] DPL, [47] P, [51:48] LimitHi, [52] AVL, [53] L, [54] DB, [55] G, [63:56] BaseHi
+@ffi.repr(UInt64)
+pub record X64GdtEntry {
+    limit_lo UInt64: 16
+    base_lo UInt64: 24
+    accessed UInt64: 1
+    rw UInt64: 1
+    dc UInt64: 1
+    exec UInt64: 1
+    desc_type UInt64: 1
+    dpl UInt64: 2
+    present UInt64: 1
+    limit_hi UInt64: 4
+    avl UInt64: 1
+    long_mode UInt64: 1
+    db UInt64: 1
+    gran UInt64: 1
+    base_hi UInt64: 8
+}
+
+// x86_64 `RFLAGS` Register (low 22 architectural flag bits + reserved high bits):
+//   [0] CF, [1] MB1 (always 1), [2] PF, [4] AF, [6] ZF, [7] SF, [8] TF, [9] IF,
+//   [10] DF, [11] OF, [13:12] IOPL, [14] NT, [16] RF, [17] VM, [18] AC, [19] VIF, [20] VIP, [21] ID
+@ffi.repr(UInt64)
+pub record X64Rflags {
+    cf UInt64: 1
+    mb1 UInt64: 1
+    pf UInt64: 1
+    rsv0 UInt64: 1
+    af UInt64: 1
+    rsv1 UInt64: 1
+    zf UInt64: 1
+    sf UInt64: 1
+    tf UInt64: 1
+    ifl UInt64: 1
+    df UInt64: 1
+    of UInt64: 1
+    iopl UInt64: 2
+    nt UInt64: 1
+    rsv2 UInt64: 1
+    rf UInt64: 1
+    vm UInt64: 1
+    ac UInt64: 1
+    vif UInt64: 1
+    vip UInt64: 1
+    id UInt64: 1
+    rsv_hi UInt64: 42
+}
+
+// ============================================================================
+// Canonical x86_64 Architectural Constants (Matching `arch/x86_64/hal*.S`)
+// ============================================================================
+
+// 48-bit canonical virtual address boundaries (`[-2^47, 2^47 - 1]` sign-extended into bits [63:48]):
+//   - Lower half (`[0, 2^47 - 1]`): `(va >> 47) == 0` (`va <= 0x0000_7FFF_FFFF_FFFF`)
+//   - Upper half (`[-2^47, -1]`):   `(va >> 47) == 0x1FFFF` (`va >= 0xFFFF_8000_0000_0000`)
+pub const X64_CANONICAL_LOW_MAX UInt64 = 0x00007FFFFFFFFFFFu64
+pub const X64_CANONICAL_HIGH_TOP17 UInt64 = 0x000000000001FFFFu64
+pub const X64_CANONICAL_HIGH_MIN UInt64 = 0xFFFF800000000000u64
+
+// 52-bit physical address & 40-bit PFN architectural ceilings.
+pub const X64_PFN_MAX UInt64 = 0x000000FFFFFFFFFFu64
+pub const X64_PA_MAX UInt64 = 0x000FFFFFFFFFFFFFu64
+
+// x86_64 PTE flag bit masks.
+// @allow(prefer_ffi_repr_enum: combinable hardware PTE, CR0, CR4, EFER, and RFLAGS bitmasks)
+pub const X64_PTE_PRESENT UInt64 = 1u64
+pub const X64_PTE_WRITABLE UInt64 = 1u64 << 1u64
+pub const X64_PTE_USER UInt64 = 1u64 << 2u64
+pub const X64_PTE_ACCESSED UInt64 = 1u64 << 5u64
+pub const X64_PTE_DIRTY UInt64 = 1u64 << 6u64
+pub const X64_PTE_PS UInt64 = 1u64 << 7u64
+pub const X64_PTE_NX UInt64 = 1u64 << 63u64
+
+// Control register & MSR bits.
+pub const X64_CR0_PE UInt64 = 1u64
+pub const X64_CR0_MP UInt64 = 1u64 << 1u64
+pub const X64_CR0_NE UInt64 = 1u64 << 5u64
+pub const X64_CR0_WP UInt64 = 1u64 << 16u64
+pub const X64_CR0_PG UInt64 = 1u64 << 31u64
+pub const X64_CR0_KERNEL_MASK UInt64 = 0x80010023u64
+
+pub const X64_CR4_PAE UInt64 = 1u64 << 5u64
+pub const X64_CR4_OSFXSR UInt64 = 1u64 << 9u64
+pub const X64_CR4_OSXMMEXCPT UInt64 = 1u64 << 10u64
+pub const X64_CR4_SMEP UInt64 = 1u64 << 20u64
+pub const X64_CR4_BASE_MASK UInt64 = 0x00000620u64
+
+pub const X64_EFER_SCE UInt64 = 1u64
+pub const X64_EFER_LME UInt64 = 1u64 << 8u64
+pub const X64_EFER_LMA UInt64 = 1u64 << 10u64
+pub const X64_EFER_NXE UInt64 = 1u64 << 11u64
+
+// Canonical GDT segment selectors (matching `arch/x86_64/hal.S` and `IA32_STAR` ordering).
+// @allow(prefer_ffi_repr_enum: hardware GDT selector, MSR, I/O port, and RFLAGS bitfield constants)
+pub const X64_SEL_KERNEL_CODE UInt16 = 0x0008u16
+pub const X64_SEL_KERNEL_DATA UInt16 = 0x0010u16
+pub const X64_SEL_USER_DATA UInt16 = 0x001Bu16
+pub const X64_SEL_USER_CODE UInt16 = 0x0023u16
+pub const X64_SEL_TSS64 UInt16 = 0x0028u16
+
+// Canonical GDT 64-bit code/data descriptor words.
+pub const X64_GDT_KERNEL_CODE64 UInt64 = 0x00AF9A000000FFFFu64
+pub const X64_GDT_KERNEL_DATA64 UInt64 = 0x00CF92000000FFFFu64
+pub const X64_GDT_USER_DATA64 UInt64 = 0x00CFF2000000FFFFu64
+pub const X64_GDT_USER_CODE64 UInt64 = 0x00AFFA000000FFFFu64
+
+// RFLAGS masks for Ring-3 sanitization (`MB1=1`, `TF=0, IF=0, IOPL=0, NT=0, VM=0, AC=0, VIF=0, VIP=0`).
+pub const X64_RFLAGS_MB1 UInt64 = 0x00000002u64
+pub const X64_RFLAGS_PRIV_CLEAR_MASK UInt64 = 0x001E7300u64
+pub const X64_RFLAGS_USER_ALLOWED_MASK UInt64 = 0x00200CD7u64
+
+// Hardware exception & syscall vectors.
+pub const X64_VEC_SYSCALL_INT80 UInt64 = 128u64
+
+// ============================================================================
+// Pure Formally Verified 48-Bit Canonical VA & 4-Level Index Kernels
+// ============================================================================
+
+// Verifies 48-bit canonical virtual address invariant (`[-2^47, 2^47 - 1]` sign-extended):
+// bits [63:47] MUST be all 0 (`(va >> 47) == 0`) or all 1 (`(va >> 47) == 0x1FFFF`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_va_canonical_sound")
+pub pure fn x64_va_is_canonical(va UInt64) Bool
+    ensures result == (((va >> 47u64) == 0u64) || ((va >> 47u64) == X64_CANONICAL_HIGH_TOP17))
+{
+    let top17 = va >> 47u64
+    top17 == 0u64 || top17 == X64_CANONICAL_HIGH_TOP17
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_va_user_kernel_disjoint")
+pub pure fn x64_va_is_user_canonical(va UInt64) Bool
+    ensures result == ((va >> 47u64) == 0u64)
+{
+    (va >> 47u64) == 0u64
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_va_is_kernel_canonical(va UInt64) Bool
+    ensures result == ((va >> 47u64) == X64_CANONICAL_HIGH_TOP17)
+{
+    (va >> 47u64) == X64_CANONICAL_HIGH_TOP17
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_pml4_idx_bounds")
+pub pure fn x64_pml4_idx(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 39u64) & 511u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_pdpt_idx_bounds")
+pub pure fn x64_pdpt_idx(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 30u64) & 511u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_pd_idx_bounds")
+pub pure fn x64_pd_idx(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 21u64) & 511u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_pt_idx_bounds")
+pub pure fn x64_pt_idx(va UInt64) UInt64
+    ensures result <= 511u64
+{
+    (va >> 12u64) & 511u64
+}
+
+// ============================================================================
+// Pure Formally Verified x86_64 4-Level PTE & CR3 Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_raw_pfn(raw UInt64) UInt64 {
+    (raw >> 12u64) & X64_PFN_MAX
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_raw_is_user(raw UInt64) Bool {
+    (raw & X64_PTE_USER) != 0u64
+}
+
+// Non-leaf x86_64 PML4E/PDPTE/PDE directory descriptor pointing to next-level 4 KiB table.
+// Sets `P=1`, `RW=1`, `US=allow_user`, `PS=0`, `NX=0` so leaf 4 KiB PTEs enforce exact W^X + U/S!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_table_desc_valid")
+pub pure fn x64_make_table_raw(next_table_pa UInt64, allow_user Bool) UInt64
+    requires (next_table_pa & 4095u64) == 0u64
+    requires next_table_pa <= X64_PA_MAX
+    ensures (result & 3u64) == 3u64
+    ensures ((result & X64_PTE_USER) != 0u64) == allow_user
+    ensures (result & X64_PTE_PS) == 0u64
+    ensures ((result >> 63u64) & 1u64) == 0u64
+    ensures ((result >> 12u64) & X64_PFN_MAX) == ((next_table_pa >> 12u64) & X64_PFN_MAX)
+{
+    let ub UInt64 = if allow_user { X64_PTE_USER } else { 0u64 }
+    let pfn = (next_table_pa >> 12u64) & X64_PFN_MAX
+    X64_PTE_PRESENT | X64_PTE_WRITABLE | ub | (pfn << 12u64)
+}
+
+// Pure bit-level x86_64 4 KiB leaf PTE builder with exact 40-bit PFN + hardware W^X (RW vs NX) + U/S isolation!
+//   - Requires `pfn <= X64_PFN_MAX` (52-bit PA ceiling) and `!(writable && executable)`.
+//   - Sets `P=1`, `A=1`, `D=writable`, `RW=writable`, `US=user`, `NX=!executable`.
+//   - Guarantees `((result & 2) == 0) || ((result >> 63) == 1)` (hardware W^X under EFER.NXE=1 & CR0.WP=1!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_make_leaf_wx")
+pub pure fn x64_make_leaf_raw(pfn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires pfn <= X64_PFN_MAX
+    requires !(writable && executable)
+    ensures (result & 1u64) == 1u64
+    ensures ((result & 2u64) != 0u64) == writable
+    ensures ((result & 4u64) != 0u64) == user
+    ensures (((result >> 63u64) & 1u64) == 1u64) == !executable
+    ensures ((result & 2u64) == 0u64) || (((result >> 63u64) & 1u64) == 1u64)
+    ensures ((result >> 12u64) & X64_PFN_MAX) == (pfn & X64_PFN_MAX)
+{
+    let wb UInt64 = if writable { 1u64 } else { 0u64 }
+    let ub UInt64 = if user { 1u64 } else { 0u64 }
+    let nxb UInt64 = if executable { 0u64 } else { 1u64 }
+    let masked_pfn = pfn & X64_PFN_MAX
+    let lo = 1u64 | (wb << 1u64) | (ub << 2u64) | (1u64 << 5u64) | (wb << 6u64)
+    lo | (masked_pfn << 12u64) | (nxb << 63u64)
+}
+
+// Register-packed `: N` `X64Pte` bitfield constructor proved bit-identical to `x64_make_leaf_raw`!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_record_raw_eq_leaf")
+pub pure fn x64_pte_record_raw(pfn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires pfn <= X64_PFN_MAX
+    requires !(writable && executable)
+    ensures (result & 1u64) == 1u64
+    ensures ((result & 2u64) != 0u64) == writable
+    ensures ((result & 4u64) != 0u64) == user
+    ensures (((result >> 63u64) & 1u64) == 1u64) == !executable
+    ensures ((result & 2u64) == 0u64) || (((result >> 63u64) & 1u64) == 1u64)
+    ensures ((result >> 12u64) & X64_PFN_MAX) == (pfn & X64_PFN_MAX)
+{
+    let wb UInt64 = if writable { 1u64 } else { 0u64 }
+    let ub UInt64 = if user { 1u64 } else { 0u64 }
+    let nxb UInt64 = if executable { 0u64 } else { 1u64 }
+    let pte = X64Pte {
+        present = 1u64,
+        writable = wb,
+        user = ub,
+        pwt = 0u64,
+        pcd = 0u64,
+        accessed = 1u64,
+        dirty = wb,
+        pat_ps = 0u64,
+        global = 0u64,
+        avail_lo = 0u64,
+        pfn = pfn & X64_PFN_MAX,
+        avail_hi = 0u64,
+        nx = nxb,
+    }
+    pte.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_raw_wx_check")
+pub pure fn x64_raw_is_wx_safe(raw UInt64) Bool
+    ensures result == (((raw & 2u64) == 0u64) || (((raw >> 63u64) & 1u64) == 1u64))
+{
+    let is_ro = (raw & 2u64) == 0u64
+    let is_nx = ((raw >> 63u64) & 1u64) == 1u64
+    is_ro || is_nx
+}
+
+// Encodes `CR3` from a 4 KiB-aligned 52-bit PML4 physical address and 12-bit PCID.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_cr3_make_sound")
+pub pure fn x64_cr3_make(root_pml4_pa UInt64, pcid UInt64) UInt64
+    requires (root_pml4_pa & 4095u64) == 0u64
+    requires root_pml4_pa <= X64_PA_MAX
+    requires pcid <= 4095u64
+    ensures (result & 4095u64) == (pcid & 4095u64)
+    ensures ((result >> 12u64) & X64_PFN_MAX) == ((root_pml4_pa >> 12u64) & X64_PFN_MAX)
+    ensures (result >> 52u64) == 0u64
+{
+    let reg = X64Cr3 {
+        pcid = pcid & 4095u64,
+        pfn = (root_pml4_pa >> 12u64) & X64_PFN_MAX,
+        rsv = 0u64,
+    }
+    reg.raw()
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_cr3_pfn(cr3 UInt64) UInt64 {
+    (cr3 >> 12u64) & X64_PFN_MAX
+}
+
+// ============================================================================
+// Pure Formally Verified GDT / IDT / TSS64 / RFLAGS / Selector & Trap Kernels
+// ============================================================================
+
+// Constructs a 64-bit GDT code segment descriptor (`L=1`, `DB=0`, `P=1`, `S=1`, `E=1`, `RW=1`, `G=1`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_gdt_code64_sound")
+pub pure fn x64_gdt_make_code64(user Bool) UInt64
+    ensures (!user && result == X64_GDT_KERNEL_CODE64) || (user && result == X64_GDT_USER_CODE64)
+    ensures ((result >> 53u64) & 3u64) == 1u64
+    ensures ((result >> 45u64) & 3u64) == (if user { 3u64 } else { 0u64 })
+{
+    let reg = X64GdtEntry {
+        limit_lo = 0xFFFFu64,
+        base_lo = 0u64,
+        accessed = 0u64,
+        rw = 1u64,
+        dc = 0u64,
+        exec = 1u64,
+        desc_type = 1u64,
+        dpl = if user { 3u64 } else { 0u64 },
+        present = 1u64,
+        limit_hi = 0xFu64,
+        avl = 0u64,
+        long_mode = 1u64,
+        db = 0u64,
+        gran = 1u64,
+        base_hi = 0u64,
+    }
+    reg.raw()
+}
+
+// Constructs a 64-bit GDT data segment descriptor (`P=1`, `S=1`, `E=0`, `RW=1`, `L=0`, `DB=1`, `G=1`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_gdt_data64_sound")
+pub pure fn x64_gdt_make_data64(user Bool) UInt64
+    ensures (!user && result == X64_GDT_KERNEL_DATA64) || (user && result == X64_GDT_USER_DATA64)
+    ensures ((result >> 43u64) & 1u64) == 0u64
+    ensures ((result >> 45u64) & 3u64) == (if user { 3u64 } else { 0u64 })
+{
+    let reg = X64GdtEntry {
+        limit_lo = 0xFFFFu64,
+        base_lo = 0u64,
+        accessed = 0u64,
+        rw = 1u64,
+        dc = 0u64,
+        exec = 0u64,
+        desc_type = 1u64,
+        dpl = if user { 3u64 } else { 0u64 },
+        present = 1u64,
+        limit_hi = 0xFu64,
+        avl = 0u64,
+        long_mode = 0u64,
+        db = 1u64,
+        gran = 1u64,
+        base_hi = 0u64,
+    }
+    reg.raw()
+}
+
+// Constructs the low 64-bit word of a 16-byte 64-bit Available TSS GDT descriptor (type=0x9, S=0, DPL=0, P=1).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_gdt_tss64_lo_sound")
+pub pure fn x64_gdt_make_tss64_lo(base UInt64, limit UInt64) UInt64
+    requires x64_va_is_canonical(base)
+    requires limit >= 103u64 && limit <= 0xFFFFFu64
+    ensures (result & 0xFFFFu64) == (limit & 0xFFFFu64)
+    ensures ((result >> 40u64) & 0xFFu64) == 0x89u64
+{
+    let reg = X64GdtEntry {
+        limit_lo = limit & 0xFFFFu64,
+        base_lo = base & 0xFFFFFFu64,
+        accessed = 1u64,
+        rw = 0u64,
+        dc = 0u64,
+        exec = 1u64,
+        desc_type = 0u64,
+        dpl = 0u64,
+        present = 1u64,
+        limit_hi = (limit >> 16u64) & 0xFu64,
+        avl = 0u64,
+        long_mode = 0u64,
+        db = 0u64,
+        gran = 0u64,
+        base_hi = (base >> 24u64) & 0xFFu64,
+    }
+    reg.raw()
+}
+
+// Constructs the high 64-bit word of a 16-byte 64-bit TSS descriptor (`base[63:32]` in `[31:0]`, `[63:32] = 0`).
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_gdt_make_tss64_hi(base UInt64) UInt64
+    requires x64_va_is_canonical(base)
+    ensures (result >> 32u64) == 0u64
+{
+    (base >> 32u64) & 0xFFFFFFFFu64
+}
+
+// Constructs the low 64-bit word of a 16-byte 64-bit IDT Interrupt/Trap Gate descriptor.
+// Enforces canonical handler VA, Ring-0 kernel CS selector (`(cs_sel & 3) == 0 && cs_sel != 0`),
+// bounded IST (`<= 7`), bounded DPL (`<= 3`), and valid 64-bit gate type (`0xE` Interrupt / `0xF` Trap).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_idt_gate_lo_sound")
+pub pure fn x64_idt_make_gate_lo(
+    handler UInt64,
+    cs_sel UInt16,
+    ist UInt8,
+    dpl UInt8,
+    is_trap Bool,
+) UInt64
+    requires x64_va_is_canonical(handler)
+    requires cs_sel != 0u16 && (cs_sel & 3u16) == 0u16
+    requires ist <= 7u8
+    requires dpl <= 3u8
+    ensures ((result >> 16u64) & 0xFFFFu64) == (cs_sel.as(UInt64) & 0xFFFFu64)
+    ensures ((result >> 47u64) & 1u64) == 1u64
+    ensures ((result >> 45u64) & 3u64) == (dpl.as(UInt64) & 3u64)
+    ensures ((result >> 40u64) & 15u64) == (if is_trap { 15u64 } else { 14u64 })
+{
+    let off_lo = handler & 0xFFFFu64
+    let off_mid = (handler >> 16u64) & 0xFFFFu64
+    let cs_m = cs_sel.as(UInt64) & 0xFFFFu64
+    let ist_m = ist.as(UInt64) & 7u64
+    let dpl_m = dpl.as(UInt64) & 3u64
+    let gate_ty UInt64 = if is_trap { 15u64 } else { 14u64 }
+    let type_attr = (1u64 << 7u64) | (dpl_m << 5u64) | gate_ty
+    let w0 = off_lo | (cs_m << 16u64) | (ist_m << 32u64)
+    w0 | (type_attr << 40u64) | (off_mid << 48u64)
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_idt_make_gate_hi(handler UInt64) UInt64
+    requires x64_va_is_canonical(handler)
+    ensures (result >> 32u64) == 0u64
+{
+    (handler >> 32u64) & 0xFFFFFFFFu64
+}
+
+// Constructs canonical Ring-3 `RFLAGS` (`0x0002`: MB1=1, IOPL=0, IF=0, TF=0, NT=0, zero privilege!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_rflags_user_default_exact")
+pub pure fn x64_rflags_user_default() UInt64
+    ensures result == X64_RFLAGS_MB1
+    ensures x64_rflags_is_user_safe(result)
+{
+    let reg = X64Rflags {
+        cf = 0u64,
+        mb1 = 1u64,
+        pf = 0u64,
+        rsv0 = 0u64,
+        af = 0u64,
+        rsv1 = 0u64,
+        zf = 0u64,
+        sf = 0u64,
+        tf = 0u64,
+        ifl = 0u64,
+        df = 0u64,
+        of = 0u64,
+        iopl = 0u64,
+        nt = 0u64,
+        rsv2 = 0u64,
+        rf = 0u64,
+        vm = 0u64,
+        ac = 0u64,
+        vif = 0u64,
+        vip = 0u64,
+        id = 0u64,
+        rsv_hi = 0u64,
+    }
+    reg.raw()
+}
+
+// Sanitizes saved `RFLAGS` in TrapFrame before `iretq`: strictly clears IOPL, IF, TF, NT, VM, AC, VIF, VIP,
+// preserves safe user arithmetic flags (`CF/PF/AF/ZF/SF/DF/OF/ID`), and enforces `MB1 == 1`!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_rflags_sanitize_user_safe")
+pub pure fn x64_rflags_sanitize_user(saved UInt64) UInt64
+    ensures (result & X64_RFLAGS_MB1) == X64_RFLAGS_MB1
+    ensures (result & X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64
+    ensures x64_rflags_is_user_safe(result)
+{
+    (saved & X64_RFLAGS_USER_ALLOWED_MASK) | X64_RFLAGS_MB1
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_rflags_is_user_safe(rflags UInt64) Bool
+    ensures result == (((rflags & X64_RFLAGS_MB1) == X64_RFLAGS_MB1) && ((rflags & X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64))
+{
+    ((rflags & X64_RFLAGS_MB1) == X64_RFLAGS_MB1)
+        && ((rflags & X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64)
+}
+
+// Segment selector constructor & privilege validators (preventing null or Ring-0 selector leakage to user!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_seg_selector_sound")
+pub pure fn x64_seg_selector_make(index UInt16, rpl UInt8) UInt16
+    requires index > 0u16 && index < 8192u16
+    requires rpl <= 3u8
+    ensures (result & 3u16) == (rpl.as(UInt16) & 3u16)
+    ensures (result >> 3u16) == index
+    ensures result != 0u16
+{
+    let hi = (index & 8191u16) << 3u16
+    let lo = rpl.as(UInt16) & 3u16
+    hi | lo
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_seg_selector_is_ring3(sel UInt16) Bool
+    ensures result == (sel >= 8u16 && (sel & 3u16) == 3u16)
+{
+    sel >= 8u16 && (sel & 3u16) == 3u16
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_seg_selector_is_ring0(sel UInt16) Bool
+    ensures result == (sel >= 8u16 && (sel & 3u16) == 0u16)
+{
+    sel >= 8u16 && (sel & 3u16) == 0u16
+}
+
+// Formally verified x86_64 IDT vector classifier.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_vector_decode_sound")
+pub pure fn x64_vector_decode(vec UInt64) ArchTrapKind
+    ensures (result == ArchTrapKind.Syscall) == (vec == X64_VEC_SYSCALL_INT80)
+{
+    if vec == X64_VEC_SYSCALL_INT80 {
+        ArchTrapKind.Syscall
+    } else if vec == 14u64 {
+        ArchTrapKind.PageFault
+    } else if vec.match(10u64 | 11u64 | 12u64 | 13u64) {
+        ArchTrapKind.AccessFault
+    } else if vec == 6u64 {
+        ArchTrapKind.IllegalInst
+    } else if vec == 8u64 || vec == 18u64 {
+        ArchTrapKind.HardFault
+    } else if vec >= 32u64 && vec < 256u64 {
+        ArchTrapKind.Interrupt
+    } else {
+        ArchTrapKind.Other
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_vector_is_syscall(vec UInt64) Bool
+    ensures result == (vec == X64_VEC_SYSCALL_INT80)
+{
+    x64_vector_decode(vec) == ArchTrapKind.Syscall
+}
+
+// ============================================================================
+// Pure Formally Verified CR0/CR4/EFER, PIT/LAPIC/PIC & Port-I/O Kernels
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_cr0_kernel_mask_exact")
+pub pure fn x64_cr0_kernel_mask() UInt64
+    ensures result == X64_CR0_KERNEL_MASK
+    ensures (result & X64_CR0_PG) == X64_CR0_PG
+    ensures (result & X64_CR0_WP) == X64_CR0_WP
+{
+    X64_CR0_PE | X64_CR0_MP | X64_CR0_NE | X64_CR0_WP | X64_CR0_PG
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_cr0_has_pg_and_wp(cr0 UInt64) Bool
+    ensures result == (((cr0 & X64_CR0_PG) != 0u64) && ((cr0 & X64_CR0_WP) != 0u64))
+{
+    ((cr0 & X64_CR0_PG) != 0u64) && ((cr0 & X64_CR0_WP) != 0u64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr4_kernel_mask_sound")
+pub pure fn x64_cr4_kernel_mask(has_smep Bool) UInt64
+    ensures (result & X64_CR4_PAE) == X64_CR4_PAE
+    ensures ((result & X64_CR4_SMEP) != 0u64) == has_smep
+{
+    if has_smep {
+        X64_CR4_BASE_MASK | X64_CR4_SMEP
+    } else {
+        X64_CR4_BASE_MASK
+    }
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_efer_lme_nxe_sound")
+pub pure fn x64_efer_has_lme_and_nxe(efer UInt64) Bool
+    ensures result == (((efer & X64_EFER_LME) != 0u64) && ((efer & X64_EFER_NXE) != 0u64))
+{
+    ((efer & X64_EFER_LME) != 0u64) && ((efer & X64_EFER_NXE) != 0u64)
+}
+
+// PIT & Local APIC timer constants.
+pub const X64_PIT_BASE_HZ UInt32 = 1193182u32
+pub const X64_LAPIC_LVT_MASK_BIT UInt32 = 1u32 << 16u32
+pub const X64_LAPIC_LVT_PERIODIC_BIT UInt32 = 1u32 << 17u32
+
+// Verified 8254 PIT reload divisor for frequency `hz in [19, 1193182]` (zero div-by-0, fits UInt16 >= 1!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelMetatheory.lean#keel_x64_pit_divisor_bounds")
+pub pure fn x64_pit_divisor_for_hz(hz UInt32) UInt16
+    requires hz >= 19u32 && hz <= X64_PIT_BASE_HZ
+    ensures result >= 1u16
+{
+    let d = X64_PIT_BASE_HZ / hz
+    if d > 65535u32 {
+        65535u16
+    } else {
+        d.as(UInt16)
+    }
+}
+
+// Verified Local APIC LVT Timer register encoding (`vec >= 32` non-exception vector!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_lapic_lvt_timer_sound")
+pub pure fn x64_lapic_lvt_timer(vec UInt8, periodic Bool, masked Bool) UInt32
+    requires vec >= 32u8
+    ensures (result & 0xFFu32) == (vec.as(UInt32) & 0xFFu32)
+    ensures ((result & X64_LAPIC_LVT_MASK_BIT) != 0u32) == masked
+    ensures ((result & X64_LAPIC_LVT_PERIODIC_BIT) != 0u32) == periodic
+{
+    let v = vec.as(UInt32) & 0xFFu32
+    let m UInt32 = if masked { X64_LAPIC_LVT_MASK_BIT } else { 0u32 }
+    let p UInt32 = if periodic { X64_LAPIC_LVT_PERIODIC_BIT } else { 0u32 }
+    v | m | p
+}
+
+// ============================================================================
+// Canonical OOP Methods on x86_64 Hardware Types
+// ============================================================================
+
+// Hardware I/O port base addresses & ACPI poweroff word.
+// @allow(prefer_ffi_repr_enum: hardware I/O port addresses wrapped by nominal PortAddr)
+pub const X64_PORT_COM1_BASE UInt16 = 0x03F8u16
+pub const X64_PORT_ISA_DEBUG_EXIT UInt16 = 0x00F4u16
+pub const X64_PORT_ACPI_PM1A_CNT UInt16 = 0x0604u16
+pub const X64_PORT_PIC1_CMD UInt16 = 0x0020u16
+pub const X64_PORT_PIC1_DATA UInt16 = 0x0021u16
+pub const X64_PORT_PIC2_CMD UInt16 = 0x00A0u16
+pub const X64_PORT_PIC2_DATA UInt16 = 0x00A1u16
+pub const X64_PORT_PIT_CH0 UInt16 = 0x0040u16
+pub const X64_PORT_PIT_CMD UInt16 = 0x0043u16
+pub const X64_ACPI_POWEROFF_WORD UInt16 = 0x2000u16
+
+impl PortAddr {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn com1() PortAddr {
+        PortAddr.from(X64_PORT_COM1_BASE)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn com1_reg(reg Com1Reg) PortAddr {
+        PortAddr.from(X64_PORT_COM1_BASE + reg.tag())
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn isa_debug_exit() PortAddr {
+        PortAddr.from(X64_PORT_ISA_DEBUG_EXIT)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn acpi_pm1a_cnt() PortAddr {
+        PortAddr.from(X64_PORT_ACPI_PM1A_CNT)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn pic1_cmd() PortAddr {
+        PortAddr.from(X64_PORT_PIC1_CMD)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn pic1_data() PortAddr {
+        PortAddr.from(X64_PORT_PIC1_DATA)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn pic2_cmd() PortAddr {
+        PortAddr.from(X64_PORT_PIC2_CMD)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn pic2_data() PortAddr {
+        PortAddr.from(X64_PORT_PIC2_DATA)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn pit_ch0() PortAddr {
+        PortAddr.from(X64_PORT_PIT_CH0)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn pit_cmd() PortAddr {
+        PortAddr.from(X64_PORT_PIT_CMD)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn offset(self, delta UInt16) PortAddr
+        requires delta <= 65535u16 - self.raw()
+    {
+        PortAddr.from(self.raw() + delta)
+    }
+
+    // Validates COM1 serial port register window `[0x3F8..=0x3FF]`.
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_com1(self) Bool
+        ensures result == (self.raw() >= 0x03F8u16 && self.raw() <= 0x03FFu16)
+    {
+        self.raw() >= 0x03F8u16 && self.raw() <= 0x03FFu16
+    }
+}
+
+// Architectural x86_64 Model-Specific Register (MSR) indices.
+// @allow(prefer_ffi_repr_enum: architectural x86_64 MSR indices wrapped by nominal MsrAddr)
+pub const X64_MSR_APIC_BASE UInt32 = 0x0000001Bu32
+pub const X64_MSR_EFER UInt32 = 0xC0000080u32
+pub const X64_MSR_STAR UInt32 = 0xC0000081u32
+pub const X64_MSR_LSTAR UInt32 = 0xC0000082u32
+pub const X64_MSR_FMASK UInt32 = 0xC0000084u32
+pub const X64_MSR_FS_BASE UInt32 = 0xC0000100u32
+pub const X64_MSR_GS_BASE UInt32 = 0xC0000101u32
+pub const X64_MSR_KERNEL_GS_BASE UInt32 = 0xC0000102u32
+
+impl MsrAddr {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn ia32_efer() MsrAddr {
+        MsrAddr.from(X64_MSR_EFER)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn ia32_star() MsrAddr {
+        MsrAddr.from(X64_MSR_STAR)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn ia32_lstar() MsrAddr {
+        MsrAddr.from(X64_MSR_LSTAR)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn ia32_fmask() MsrAddr {
+        MsrAddr.from(X64_MSR_FMASK)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn ia32_apic_base() MsrAddr {
+        MsrAddr.from(X64_MSR_APIC_BASE)
+    }
+}
+
+impl SegSelector {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn kernel_code() SegSelector {
+        SegSelector.from(X64_SEL_KERNEL_CODE)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn kernel_data() SegSelector {
+        SegSelector.from(X64_SEL_KERNEL_DATA)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn user_data() SegSelector {
+        SegSelector.from(X64_SEL_USER_DATA)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn user_code() SegSelector {
+        SegSelector.from(X64_SEL_USER_CODE)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn tss64() SegSelector {
+        SegSelector.from(X64_SEL_TSS64)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn make(index UInt16, cpl X64Cpl) SegSelector
+        requires index > 0u16 && index < 8192u16
+    {
+        SegSelector.from(x64_seg_selector_make(index, cpl.tag()))
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_ring3(self) Bool {
+        x64_seg_selector_is_ring3(self.raw())
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_ring0(self) Bool {
+        x64_seg_selector_is_ring0(self.raw())
+    }
+}
+
+impl X64Pte {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn leaf(ppn Ppn, writable Bool, executable Bool, user Bool) X64Pte
+        requires ppn.raw().as(UInt64) <= X64_PFN_MAX
+        requires !(writable && executable)
+    {
+        let wb UInt64 = if writable { 1u64 } else { 0u64 }
+        let ub UInt64 = if user { 1u64 } else { 0u64 }
+        let nxb UInt64 = if executable { 0u64 } else { 1u64 }
+        X64Pte {
+            present = 1u64,
+            writable = wb,
+            user = ub,
+            pwt = 0u64,
+            pcd = 0u64,
+            accessed = 1u64,
+            dirty = wb,
+            pat_ps = 0u64,
+            global = 0u64,
+            avail_lo = 0u64,
+            pfn = ppn.raw().as(UInt64),
+            avail_hi = 0u64,
+            nx = nxb,
+        }
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_wx_safe(self) Bool {
+        x64_raw_is_wx_safe(self.raw())
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn is_user(self) Bool {
+        x64_raw_is_user(self.raw())
+    }
+}
+
+impl X64Cr3 {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn from_root(root_pml4 PhysAddr, pcid UInt64) X64Cr3
+        requires (root_pml4.raw().as(UInt64) & 4095u64) == 0u64
+        requires root_pml4.raw().as(UInt64) <= X64_PA_MAX
+        requires pcid <= 4095u64
+    {
+        X64Cr3 {
+            pcid = pcid & 4095u64,
+            pfn = (root_pml4.raw().as(UInt64) >> 12u64) & X64_PFN_MAX,
+            rsv = 0u64,
+        }
+    }
+}
+
+impl X64GdtEntry {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn kernel_code64() UInt64 {
+        x64_gdt_make_code64(false)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn kernel_data64() UInt64 {
+        x64_gdt_make_data64(false)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn user_code64() UInt64 {
+        x64_gdt_make_code64(true)
+    }
+
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn user_data64() UInt64 {
+        x64_gdt_make_data64(true)
+    }
+}
+
+impl X64Rflags {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn user_default() UInt64 {
+        x64_rflags_user_default()
+    }
+}
+
+// ============================================================================
+// Zero-Heap Live Hardware 4-Level 4 KiB x86_64 Boot Page-Table Builder
+// ============================================================================
+// Maps the 2 MiB identity window `[0x2000_0000, 0x2020_0000)` (`PML4[0] -> PDPT[0] -> PD[256] -> PT[0..511]`)
+// at exact 4 KiB W^X + NX + Ring-0/Ring-3 granularity with unmapped 4 KiB kernel & user stack guard pages!
+
+@mem.no_heap
+fn x64_map_pt_range(
+    pt_pa PhysAddr,
+    start UInt64,
+    end UInt64,
+    w Bool,
+    x Bool,
+    u Bool,
+) Bool
+    requires pt_pa.raw() != 0usize
+    requires (pt_pa.raw() & 4095usize) == 0usize
+    requires pt_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
+    requires !(w && x)
+{
+    if start > end || !is_page_aligned(start) || !is_page_aligned(end) || !wx_policy_ok(w, x) {
+        return false
+    }
+    var cur UInt64 = start
+    var guard Int = 0
+    while cur < end && guard < 512
+        invariant guard >= 0 && guard <= 512
+        decreases 512 - guard
+    {
+        if !x64_va_is_user_canonical(cur)
+            || x64_pml4_idx(cur) != 0u64
+            || x64_pdpt_idx(cur) != 0u64
+            || x64_pd_idx(cur) != 256u64
+        {
+            return false
+        }
+        let idx = x64_pt_idx(cur)
+        let pte = x64_make_leaf_raw(cur >> 12u64, w, x, u)
+        if !x64_raw_is_wx_safe(pte) {
+            return false
+        }
+        pt_write_entry(pt_pa, idx, pte)
+        cur = wrapping { cur + 4096u64 }
+        guard = guard + 1
+    }
+    cur == end
+}
+
+// Builds 4-page (16 KiB) 4-level x86_64 CR3 page tables in static `.bss` pool (`__pt_pool_start`).
+// Returns 4 KiB-aligned PML4 root physical address, or `PhysAddr(0)` on any layout/W^X violation.
+@mem.no_heap
+pub fn x64_build_boot_tables(info BootInfoPtr) PhysAddr {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
+        return PhysAddr.from(0usize)
+    }
+    let pt_base_raw = info.load(BOOT_PT_BASE)
+    if pt_base_raw == 0u64
+        || !is_page_aligned(pt_base_raw)
+        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 16384u64
+        || pt_base_raw > X64_PA_MAX - 16384u64
+        || !boot_layout_isolated(info)
+    {
+        return PhysAddr.from(0usize)
+    }
+    let pt_base = PhysAddr.from(pt_base_raw.as(USize))
+    pt_zero_pages(pt_base, 4)
+    let pml4 = pt_base
+    let pdpt = pt_base.add_bytes(4096usize)
+    let pd = pt_base.add_bytes(8192usize)
+    let pt_ram = pt_base.add_bytes(12288usize)
+
+    // Wire 4-level tree: PML4[0] -> PDPT[0] -> PD[256] -> PT[0..511] (covering 0x2000_0000..0x201F_FFFF).
+    // Intermediate entries carry P|RW|US (`allow_user=true`) so each 4 KiB leaf PTE strictly enforces W^X + U/S!
+    pt_write_entry(pml4, 0u64, x64_make_table_raw(pdpt.raw().as(UInt64), true))
+    pt_write_entry(pdpt, 0u64, x64_make_table_raw(pd.raw().as(UInt64), true))
+    pt_write_entry(pd, 256u64, x64_make_table_raw(pt_ram.raw().as(UInt64), true))
+
+    let ok_kt = x64_map_pt_range(
+        pt_ram,
+        info.load(BOOT_KTEXT_START),
+        info.load(BOOT_KTEXT_END),
+        false,
+        true,
+        false,
+    )
+    let ok_kr = x64_map_pt_range(
+        pt_ram,
+        info.load(BOOT_KRO_START),
+        info.load(BOOT_KRO_END),
+        false,
+        false,
+        false,
+    )
+    let ok_kd = x64_map_pt_range(
+        pt_ram,
+        info.load(BOOT_KDATA_START),
+        info.load(BOOT_KDATA_END),
+        true,
+        false,
+        false,
+    )
+    let ok_ut = x64_map_pt_range(
+        pt_ram,
+        info.load(BOOT_UTEXT_START),
+        info.load(BOOT_UTEXT_END),
+        false,
+        true,
+        true,
+    )
+    let ok_ur = x64_map_pt_range(
+        pt_ram,
+        info.load(BOOT_URO_START),
+        info.load(BOOT_URO_END),
+        false,
+        false,
+        true,
+    )
+    let ok_ud = x64_map_pt_range(
+        pt_ram,
+        info.load(BOOT_UDATA_START),
+        info.load(BOOT_UDATA_END),
+        true,
+        false,
+        true,
+    )
+    // P1-04: Unconditionally require & map linker-reserved physical frame pool as Ring-0-only RW NX.
+    let fp_start = info.load(BOOT_FRAME_POOL_START)
+    let fp_end = info.load(BOOT_FRAME_POOL_END)
+    let ok_fp = if fp_start != 0u64 && fp_end > fp_start {
+        x64_map_pt_range(pt_ram, fp_start, fp_end, true, false, false)
+    } else {
+        false
+    }
+    if !ok_kt || !ok_kr || !ok_kd || !ok_ut || !ok_ur || !ok_ud || !ok_fp {
+        return PhysAddr.from(0usize)
+    }
+    // KEEL-07: Explicitly unmap 4 KiB kernel & user stack guard pages so stack overflow traps cleanly!
+    let kguard = info.load(BOOT_KSTACK_GUARD)
+    if kguard != 0u64
+        && is_page_aligned(kguard)
+        && x64_va_is_user_canonical(kguard)
+        && x64_pml4_idx(kguard) == 0u64
+        && x64_pdpt_idx(kguard) == 0u64
+        && x64_pd_idx(kguard) == 256u64
+    {
+        pt_write_entry(pt_ram, x64_pt_idx(kguard), 0u64)
+    }
+    let uguard = info.load(BOOT_USTACK_GUARD)
+    if uguard != 0u64
+        && is_page_aligned(uguard)
+        && x64_va_is_user_canonical(uguard)
+        && x64_pml4_idx(uguard) == 0u64
+        && x64_pdpt_idx(uguard) == 0u64
+        && x64_pd_idx(uguard) == 256u64
+    {
+        pt_write_entry(pt_ram, x64_pt_idx(uguard), 0u64)
+    }
+    unsafe {
+        atomic_fence(4)
+    }
+    pml4
+}

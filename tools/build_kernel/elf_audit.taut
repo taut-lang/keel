@@ -133,7 +133,7 @@ fn audit_mcu32_final_elf(elf_path Text, expected_machine Int, machine_name Text)
                 bss_sz = bss_sz + sec.size
             } else {
                 return Err(
-                    f"FAIL-CLOSED: unrecognized SHF_ALLOC section `{sec.name}` (size={sec.size}, addr={sec.sh_addr}) in {elf_path}"
+                    f"FAIL-CLOSED: unrecognized SHF_ALLOC section `{sec.name}` (size={sec.size}, addr={sec.sh_addr.raw()}) in {elf_path}"
                 )
             }
         }
@@ -152,29 +152,31 @@ fn audit_mcu32_final_elf(elf_path Text, expected_machine Int, machine_name Text)
         let ph = parsed.phdrs[pi]
         if ph.p_type == PT_LOAD {
             load_count = load_count + 1
+            let paddr = ph.p_paddr.as_int()
+            let vaddr = ph.p_vaddr.as_int()
             if ph.p_filesz > 0 {
-                if ph.p_paddr < flash_origin || ph.p_paddr + ph.p_filesz > flash_origin + MCU32_MAX_FLASH_BYTES {
+                if paddr < flash_origin || paddr + ph.p_filesz > flash_origin + MCU32_MAX_FLASH_BYTES {
                     return Err(
-                        f"FAIL-CLOSED MCU32 Flash PT_LOAD segment {pi} out of 6144 B Flash window (paddr={ph.p_paddr}, filesz={ph.p_filesz})"
+                        f"FAIL-CLOSED MCU32 Flash PT_LOAD segment {pi} out of 6144 B Flash window (paddr={paddr}, filesz={ph.p_filesz})"
                     )
                 }
-                if ph.p_paddr + ph.p_filesz > flash_hi {
-                    flash_hi = ph.p_paddr + ph.p_filesz
+                if paddr + ph.p_filesz > flash_hi {
+                    flash_hi = paddr + ph.p_filesz
                 }
             }
-            if ph.p_memsz > 0 && ph.p_vaddr >= sram_origin {
-                if ph.p_vaddr + ph.p_memsz > sram_origin + MCU32_MAX_SRAM_BYTES {
+            if ph.p_memsz > 0 && vaddr >= sram_origin {
+                if vaddr + ph.p_memsz > sram_origin + MCU32_MAX_SRAM_BYTES {
                     return Err(
-                        f"FAIL-CLOSED MCU32 SRAM PT_LOAD segment {pi} out of 4096 B SRAM window (vaddr={ph.p_vaddr}, memsz={ph.p_memsz})"
+                        f"FAIL-CLOSED MCU32 SRAM PT_LOAD segment {pi} out of 4096 B SRAM window (vaddr={vaddr}, memsz={ph.p_memsz})"
                     )
                 }
-                if ph.p_vaddr + ph.p_memsz > sram_hi {
-                    sram_hi = ph.p_vaddr + ph.p_memsz
+                if vaddr + ph.p_memsz > sram_hi {
+                    sram_hi = vaddr + ph.p_memsz
                 }
             } else if ph.p_memsz > 0
-                && (ph.p_vaddr < flash_origin || ph.p_vaddr + ph.p_memsz > flash_origin + MCU32_MAX_FLASH_BYTES) {
+                && (vaddr < flash_origin || vaddr + ph.p_memsz > flash_origin + MCU32_MAX_FLASH_BYTES) {
                 return Err(
-                    f"FAIL-CLOSED MCU32 PT_LOAD segment {pi} vaddr outside Flash/SRAM regions (vaddr={ph.p_vaddr}, memsz={ph.p_memsz})"
+                    f"FAIL-CLOSED MCU32 PT_LOAD segment {pi} vaddr outside Flash/SRAM regions (vaddr={vaddr}, memsz={ph.p_memsz})"
                 )
             }
         }
@@ -215,7 +217,7 @@ fn audit_mcu32_final_elf(elf_path Text, expected_machine Int, machine_name Text)
         if (syms.stack_top & 7) != 0 {
             return Err(f"FAIL-CLOSED AAPCS32 ABI violation: __stack_top={syms.stack_top} not 8-byte aligned")
         }
-        if !syms.has_vectors || (syms.vectors_addr & 255) != 0 {
+        if !syms.has_vectors || (syms.vectors_addr.raw() & 255u64) != 0u64 {
             return Err(f"FAIL-CLOSED ARMv7-M VTOR violation: _vectors missing or not 256-byte aligned")
         }
     }
@@ -448,7 +450,7 @@ fn audit_rv64_elf_shared_ring_leaf(elf_path Text, kova_bin Text) Result[Text, Te
                     let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
                     if nm == "taut_fn_ring_slot_raw" {
                         let tsec = parsed.sections[st_shndx]
-                        slot_file_off = tsec.offset + (st_value - tsec.sh_addr)
+                        slot_file_off = tsec.offset + (st_value - tsec.sh_addr.as_int())
                         slot_size = st_size
                         break
                     }

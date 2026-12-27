@@ -1,0 +1,290 @@
+// Keel Arch (70/30 Formal Architecture) — x86_64 IRQ-Safe Scheduler, CR3 Switch,
+// Ring-3 `iretq` Trapframe, LAPIC EOI & COM1 Formal Parity Kernels (`@mem.no_heap`)
+//
+// Closes formal verification parity between `arch/x86_64`, `arch/aarch64`, and `arch/riscv64`:
+//   - Nested `cli`/`sti` IRQ-mask depth & non-underflow decision kernels
+//   - APIC timer preemption gating (never preempts IRQ-masked Ring-0 critical sections)
+//   - Complete Ring-3 `iretq` hardware frame validator (prevents CVE-2014-4699 non-canonical RIP/RSP,
+//     Ring-0 CS/SS leakage, and `RFLAGS.IOPL`/`IF`/`TF`/`NT`/`VM`/`AC` privilege escalation)
+//   - CR3 address-space switch + PCID + cross-core TLB shootdown + capability isolation gate
+//   - Full Ring-0 context-switch safety composition (`IRQ masked` + `CR3` + `TSS.RSP0` + `iretq`)
+//   - LAPIC EOI non-exception vector guard & COM1 port-window validator
+// Every pure kernel is L0/L1 verified (`@verify.checkfree`) and pinned to Lean 4 (`KeelX86_64Parity.lean`).
+
+import std.ffi
+import std.mem
+import std.verify
+
+// x86_64 `RFLAGS.IF` (bit 9 = 0x0200), bounded IRQ-lock nesting ceiling, and APIC non-exception floor.
+pub const X64_RFLAGS_IF_BIT UInt64 = 1u64 << 9u64
+pub const X64_MAX_IRQ_LOCK_DEPTH UInt64 = 16u64
+pub const X64_LAPIC_TIMER_VEC_MIN UInt32 = 32u32
+
+@ffi.repr(UInt8)
+pub enum X64IrqMaskAction {
+    KeepMasked = 0,
+    EnableIrq = 1,
+    RejectUnderflow = 2,
+}
+
+@ffi.repr(UInt8)
+pub enum X64SchedPreemptAction {
+    PreemptNow = 0,
+    DeferMasked = 1,
+    Reject = 2,
+}
+
+@ffi.repr(UInt8)
+pub enum X64Cr3SwitchAction {
+    SwitchFlush = 0,
+    SwitchPcidNoFlush = 1,
+    Reject = 2,
+}
+
+@ffi.repr(UInt8)
+pub enum X64ApicEoiAction {
+    IssueEoi = 0,
+    Reject = 1,
+}
+
+// ============================================================================
+// 1. Nested `cli`/`sti` IRQ-Mask Critical-Section & APIC Preemption Kernels
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_rflags_if_enabled_sound")
+pub pure fn x64_rflags_if_enabled(rflags UInt64) Bool
+    ensures result == ((rflags & X64_RFLAGS_IF_BIT) != 0u64)
+{
+    (rflags & X64_RFLAGS_IF_BIT) != 0u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_irq_lock_enter_sound")
+pub pure fn x64_irq_lock_enter_depth(depth UInt64) UInt64
+    requires depth < X64_MAX_IRQ_LOCK_DEPTH
+    ensures result == depth + 1u64
+    ensures result <= X64_MAX_IRQ_LOCK_DEPTH
+{
+    depth + 1u64
+}
+
+// Decides whether exiting an IRQ-masked Ring-0 critical section may re-enable `RFLAGS.IF`:
+//   - `depth == 0`: fail-closed `RejectUnderflow` (catches unbalanced `sti`/unlock!)
+//   - `depth == 1 && saved_if`: `EnableIrq` (re-enable ONLY when leaving outermost lock & caller had IF=1)
+//   - Otherwise (`depth >= 2` or `!saved_if`): `KeepMasked` (nested lock MUST never unmask IRQs!)
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_irq_lock_exit_sound")
+pub pure fn x64_irq_lock_exit_action(depth UInt64, saved_if Bool) X64IrqMaskAction
+    ensures (result == X64IrqMaskAction.RejectUnderflow) == (depth == 0u64)
+    ensures (result == X64IrqMaskAction.EnableIrq) == (depth == 1u64 && saved_if)
+    ensures (result == X64IrqMaskAction.KeepMasked) == (depth != 0u64 && !(depth == 1u64 && saved_if))
+{
+    if depth == 0u64 {
+        X64IrqMaskAction.RejectUnderflow
+    } else if depth == 1u64 && saved_if {
+        X64IrqMaskAction.EnableIrq
+    } else {
+        X64IrqMaskAction.KeepMasked
+    }
+}
+
+// Decides whether a Local APIC timer tick may trigger preemptive rescheduling:
+//   - Masked LVT timer or CPU-exception vector (`vec < 32`): fail-closed `Reject`
+//   - Inside IRQ-masked Ring-0 critical section (`lock_depth > 0` or `(in_ring0 && !irq_enabled)`) or
+//     no runnable peer: `DeferMasked` (strictly preserves non-preemptible kernel spinlocks!)
+//   - Otherwise: `PreemptNow`
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_sched_preempt_sound")
+pub pure fn x64_sched_preempt_decide(
+    in_ring0 Bool,
+    irq_enabled Bool,
+    lock_depth UInt64,
+    lvt_timer UInt32,
+    has_runnable Bool,
+) X64SchedPreemptAction
+    ensures (result == X64SchedPreemptAction.Reject)
+== (((lvt_timer & X64_LAPIC_LVT_MASK_BIT) != 0u32) || ((lvt_timer & 0xFFu32) < X64_LAPIC_TIMER_VEC_MIN))
+ensures (result == X64SchedPreemptAction.PreemptNow)
+== (((lvt_timer & X64_LAPIC_LVT_MASK_BIT) == 0u32)
+    && ((lvt_timer & 0xFFu32) >= X64_LAPIC_TIMER_VEC_MIN)
+    && lock_depth == 0u64
+    && (!in_ring0 || irq_enabled)
+    && has_runnable)
+{
+    let timer_masked = (lvt_timer & X64_LAPIC_LVT_MASK_BIT) != 0u32
+    let vec = lvt_timer & 0xFFu32
+    if timer_masked || vec < X64_LAPIC_TIMER_VEC_MIN {
+        X64SchedPreemptAction.Reject
+    } else if lock_depth != 0u64 || (in_ring0 && !irq_enabled) || !has_runnable {
+        X64SchedPreemptAction.DeferMasked
+    } else {
+        X64SchedPreemptAction.PreemptNow
+    }
+}
+
+// ============================================================================
+// 2. Ring-3 `iretq` Hardware Frame, CR3 Address-Space Switch & Context-Switch Kernels
+// ============================================================================
+
+// Complete Ring-3 `iretq` hardware-frame safety validator (matching `X64HwIretFrameAbi`):
+// prevents CVE-2014-4699 non-canonical `RIP`/`RSP` #GP in Ring-0, Ring-0 `CS`/`SS` selector
+// leakage, and `RFLAGS.IOPL`/`IF`/`TF`/`NT`/`VM`/`AC` privilege escalation!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_trapframe_iret_safe_sound")
+pub pure fn x64_trapframe_iret_safe(
+    rip UInt64,
+    cs UInt16,
+    rflags UInt64,
+    rsp UInt64,
+    ss UInt16,
+) Bool
+    ensures result
+== (x64_va_is_user_canonical(rip)
+    && x64_va_is_user_canonical(rsp)
+    && cs == X64_SEL_USER_CODE
+    && ss == X64_SEL_USER_DATA
+    && x64_rflags_is_user_safe(rflags))
+{
+    x64_va_is_user_canonical(rip)
+        && x64_va_is_user_canonical(rsp)
+        && cs == X64_SEL_USER_CODE
+        && ss == X64_SEL_USER_DATA
+        && x64_rflags_is_user_safe(rflags)
+}
+
+// Capability-gated `CR3` address-space switch & TLB-shootdown barrier validator:
+//   - Fails closed (`Reject`) on null/misaligned/>52-bit PML4 PA, invalid PCID, unowned/unauthorized
+//     capability, or ANY pending unacknowledged cross-core TLB shootdown (`shootdown_pending_mask != 0`)!
+//   - Emits `SwitchPcidNoFlush` ONLY when PCID is enabled, non-zero, and matches `(old_cr3.pfn, old_cr3.pcid)`;
+//     otherwise forces `SwitchFlush` so hardware flushes stale non-global TLB entries on `mov cr3`!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr3_switch_sound")
+pub pure fn x64_cr3_switch_decide(
+    target_pml4_pa UInt64,
+    target_pcid UInt64,
+    pcid_enabled Bool,
+    owner_valid Bool,
+    cap_ok Bool,
+    shootdown_pending_mask UInt64,
+    old_cr3 UInt64,
+) X64Cr3SwitchAction
+    ensures (result != X64Cr3SwitchAction.Reject)
+== (target_pml4_pa != 0u64
+    && (target_pml4_pa & 4095u64) == 0u64
+    && target_pml4_pa <= X64_PA_MAX
+    && target_pcid <= 4095u64
+    && (pcid_enabled || target_pcid == 0u64)
+    && owner_valid
+    && cap_ok
+    && shootdown_pending_mask == 0u64)
+ensures (result == X64Cr3SwitchAction.SwitchPcidNoFlush)
+== (result != X64Cr3SwitchAction.Reject
+    && pcid_enabled
+    && target_pcid != 0u64
+    && x64_cr3_pfn(old_cr3) == ((target_pml4_pa >> 12u64) & X64_PFN_MAX)
+    && (old_cr3 & 4095u64) == target_pcid)
+{
+    let addr_ok = target_pml4_pa != 0u64
+        && (target_pml4_pa & 4095u64) == 0u64
+        && target_pml4_pa <= X64_PA_MAX
+    let pcid_ok = target_pcid <= 4095u64 && (pcid_enabled || target_pcid == 0u64)
+    if !addr_ok || !pcid_ok || !owner_valid || !cap_ok || shootdown_pending_mask != 0u64 {
+        X64Cr3SwitchAction.Reject
+    } else if pcid_enabled
+        && target_pcid != 0u64
+        && x64_cr3_pfn(old_cr3) == ((target_pml4_pa >> 12u64) & X64_PFN_MAX)
+        && (old_cr3 & 4095u64) == target_pcid
+    {
+        X64Cr3SwitchAction.SwitchPcidNoFlush
+    } else {
+        X64Cr3SwitchAction.SwitchFlush
+    }
+}
+
+// Verifies hardware TLB / address-space isolation between two active tasks' `CR3` values:
+// either their 4-level PML4 root PFNs are disjoint OR `PCID` is enabled with distinct non-zero PCIDs.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr3_as_isolated_sound")
+pub pure fn x64_cr3_as_isolated(cr3_a UInt64, cr3_b UInt64, pcid_enabled Bool) Bool
+    ensures result
+== ((x64_cr3_pfn(cr3_a) != x64_cr3_pfn(cr3_b))
+    || (pcid_enabled
+        && (cr3_a & 4095u64) != 0u64
+        && (cr3_b & 4095u64) != 0u64
+        && (cr3_a & 4095u64) != (cr3_b & 4095u64)))
+{
+    let diff_pfn = x64_cr3_pfn(cr3_a) != x64_cr3_pfn(cr3_b)
+    let pcid_a = cr3_a & 4095u64
+    let pcid_b = cr3_b & 4095u64
+    diff_pfn || (pcid_enabled && pcid_a != 0u64 && pcid_b != 0u64 && pcid_a != pcid_b)
+}
+
+// Full Ring-0 context-switch safety composition: requires masked IRQs during the switch,
+// valid non-zero 52-bit `CR3` (reserved bits [63:52] == 0), 16-byte-aligned canonical `TSS.RSP0`,
+// and a strictly Ring-3-safe `iretq` hardware return frame!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_context_switch_sound")
+pub pure fn x64_context_switch_safe(
+    irq_masked Bool,
+    next_cr3 UInt64,
+    next_rsp0 UInt64,
+    next_rip UInt64,
+    next_cs UInt16,
+    next_rflags UInt64,
+    next_rsp UInt64,
+    next_ss UInt16,
+) Bool
+    ensures result
+== (irq_masked
+    && x64_cr3_pfn(next_cr3) != 0u64
+    && (next_cr3 >> 52u64) == 0u64
+    && next_rsp0 != 0u64
+    && (next_rsp0 & 15u64) == 0u64
+    && x64_va_is_canonical(next_rsp0)
+    && x64_trapframe_iret_safe(next_rip, next_cs, next_rflags, next_rsp, next_ss))
+{
+    let cr3_ok = x64_cr3_pfn(next_cr3) != 0u64 && (next_cr3 >> 52u64) == 0u64
+    let rsp0_ok = next_rsp0 != 0u64 && (next_rsp0 & 15u64) == 0u64 && x64_va_is_canonical(next_rsp0)
+    irq_masked
+        && cr3_ok
+        && rsp0_ok
+        && x64_trapframe_iret_safe(next_rip, next_cs, next_rflags, next_rsp, next_ss)
+}
+
+// ============================================================================
+// 3. Local APIC EOI & COM1 Port-Window Guards
+// ============================================================================
+
+// Allows Local APIC EOI strictly for active external IRQ vectors (`vec >= 32`);
+// rejects spurious EOIs when no IRQ is in service or for CPU exception vectors (`0..31`)!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_apic_eoi_sound")
+pub pure fn x64_apic_eoi_decide(irq_in_service Bool, vec UInt8) X64ApicEoiAction
+    ensures (result == X64ApicEoiAction.IssueEoi) == (irq_in_service && vec >= 32u8)
+{
+    if irq_in_service && vec >= 32u8 {
+        X64ApicEoiAction.IssueEoi
+    } else {
+        X64ApicEoiAction.Reject
+    }
+}
+
+// Pure COM1 16550A I/O port window predicate (`[0x03F8..=0x03FF]`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_com1_port_in_window_sound")
+pub pure fn x64_com1_port_in_window(port UInt16) Bool
+    ensures result == (port >= X64_PORT_COM1_BASE && port <= 0x03FFu16)
+{
+    port >= X64_PORT_COM1_BASE && port <= 0x03FFu16
+}

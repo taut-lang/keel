@@ -105,6 +105,8 @@ pure fn required_markers(arch Text) List[Text] {
     ]
     if arch == "riscv64" {
         m.push("Keel OS M2 (riscv64 Sv39 U-mode)")
+    } else if arch == "x86_64" {
+        m.push("Keel OS M2 (x86_64 4-Level-PT Ring3)")
     } else {
         m.push("Keel OS M2 (aarch64 EL1-Stage1 EL0)")
     }
@@ -122,6 +124,11 @@ fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text] {
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
         Ok(f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}")
+    } else if arch == "x86_64" {
+        let bin = common.require_tool("qemu-system-x86_64", ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64", "qemu-system-x86_64"])?
+        let qbin = common.shell_quote(bin)
+        let qelf = common.shell_quote(elf_path)
+        Ok(f"{qbin} -machine pc -cpu qemu64 -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}")
     } else if arch == "riscv32" {
         let bin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
         let qbin = common.shell_quote(bin)
@@ -458,8 +465,8 @@ pub fn main() Int {
         io.eprintln(f"ERROR: invalid --profile `{profile}` (expected micro|bare|mcu32|all)")
         return 1
     }
-    if interactive && (arch == "all" || profile != "micro") {
-        io.eprintln("ERROR: --interactive requires --profile micro and --arch riscv64 or --arch aarch64")
+    if interactive && (arch == "all" || arch == "all3" || profile != "micro") {
+        io.eprintln("ERROR: --interactive requires --profile micro and --arch riscv64, --arch aarch64, or --arch x86_64")
         return 1
     }
 
@@ -491,7 +498,11 @@ pub fn main() Int {
     }
 
     var arches List[Text] = []
-    if arch == "all" {
+    if arch == "all3" {
+        arches.push("riscv64")
+        arches.push("aarch64")
+        arches.push("x86_64")
+    } else if arch == "all" {
         arches.push("riscv64")
         arches.push("aarch64")
     } else {

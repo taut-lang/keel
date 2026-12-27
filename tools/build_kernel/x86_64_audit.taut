@@ -1,0 +1,260 @@
+// tools/build_kernel/x86_64_audit.taut — Pure-Taut x86_64 Freestanding ELF64 W^X, PVH & Zero-Reloc Auditor
+// Enforces fail-closed security gates on linked x86_64 ELF64 kernel images (`keel-bare-x86_64`, `keel-x86_64`):
+//   1. Valid ELF64 `ET_EXEC (2)` + `EM_X86_64 (62)`
+//   2. Zero dynamic relocations (`0 PT_DYNAMIC`, `0 SHT_DYNAMIC`, `0 SHT_RELA`, `0 SHT_REL`)
+//   3. Strict W^X (`!(PF_W && PF_X)`) + 4 KiB alignment on EVERY `PT_LOAD` segment
+//   4. Valid PVH `PT_NOTE` (`XEN_ELFNOTE_PHYS32_ENTRY = 18`, name `"Xen\0"`, entry == `e_entry`)
+//   5. Zero undefined symbols AND zero heap/GC/hosted runtime symbols (`malloc`, `free`, `taut_alloc`, etc.)
+
+import std.ffi
+import std.os.fs
+import std.text
+
+@derive(Eq, Ord)
+pub type X64ElfAddr = UInt64
+
+@derive(Eq, Ord)
+pub type X64ElfOff = UInt64 where self <= 0x7FFFFFFFu64
+
+@ffi.repr(UInt32)
+enum X64PtType {
+    Load = 1,
+    Dynamic = 2,
+    Note = 4,
+}
+
+@ffi.repr(UInt32)
+enum X64ShtType {
+    Symtab = 2,
+    Rela = 4,
+    Dynamic = 6,
+    Rel = 9,
+}
+
+// @allow(prefer_ffi_repr_enum: combinable ELF64 program-header permission bitmask flags)
+const X64_PF_WX UInt32 = 3u32
+const X64_PVH_NOTE_TYPE UInt32 = 18u32
+const X64_MAX_ELF_OFF UInt64 = 0x7FFFFFFFu64
+
+pure fn x64_try_off(raw UInt64, label Text) Result[X64ElfOff, Text] {
+    if raw > X64_MAX_ELF_OFF {
+        Err(f"FAIL-CLOSED x86_64 ELF64 audit: {label} exceeds 2 GiB file bound")
+    } else {
+        Ok(X64ElfOff.from(raw))
+    }
+}
+
+pure fn x64_read_cstr_bounded(data Bytes, start X64ElfOff, limit X64ElfOff) Text {
+    let s = start.raw().as(Int)
+    let lim = limit.raw().as(Int)
+    var tb = text.TextBuilder.new()
+    var i = s
+    while i < lim && i < data.len() {
+        let b = data.get(i).as(Int)
+        if b == 0 {
+            break
+        }
+        tb.push_byte(b)
+        i = i + 1
+    }
+    tb.finish()
+}
+
+pure fn x64_is_forbidden_heap_sym(name Text) Bool {
+    name.match("malloc" | "calloc" | "realloc" | "free" | "taut_alloc" | "taut_free")
+        || name.starts_with("taut_rc_")
+        || name.starts_with("taut_gc_")
+}
+
+pure fn x64_fmt_hex64(v UInt64) Text {
+    var tb = text.TextBuilder.new()
+    tb.push("0x")
+    var shift = 60
+    while shift >= 0 {
+        let nib = ((v >> shift.as(UInt64)) & 15u64).as(Int)
+        let ch = match nib {
+            0 => "0",
+            1 => "1",
+            2 => "2",
+            3 => "3",
+            4 => "4",
+            5 => "5",
+            6 => "6",
+            7 => "7",
+            8 => "8",
+            9 => "9",
+            10 => "a",
+            11 => "b",
+            12 => "c",
+            13 => "d",
+            14 => "e",
+            _ => "f",
+        }
+        tb.push(ch)
+        shift = shift - 4
+    }
+    tb.finish()
+}
+
+// Fail-closed x86_64 ELF64 security auditor: W^X PT_LOADs, 4 KiB align, 0 dynamic relocs, valid PVH note, 0 heap/undef.
+pub fn audit_x86_64_final_elf(elf_path Text) Result[Text, Text] {
+    let data = match fs.read_bytes(elf_path) {
+        Ok(b) => b
+        Err(e) => { return Err(e.message()) }
+    }
+    if data.len() < 64
+        || data.get(0) != 0x7Fu8
+        || data.get(1) != 69u8
+        || data.get(2) != 76u8
+        || data.get(3) != 70u8
+        || data.get(4) != 2u8
+        || data.get(5) != 1u8
+    {
+        return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` invalid ELF64 little-endian magic")
+    }
+    let e_type = data.read_u16_le(16)
+    let e_machine = data.read_u16_le(18)
+    let e_entry = X64ElfAddr.from(data.read_u64_le(24))
+    let e_phoff = x64_try_off(data.read_u64_le(32), "e_phoff")?
+    let e_shoff = x64_try_off(data.read_u64_le(40), "e_shoff")?
+    let e_phentsize = data.read_u16_le(54).as(Int)
+    let e_phnum = data.read_u16_le(56).as(Int)
+    let e_shentsize = data.read_u16_le(58).as(Int)
+    let e_shnum = data.read_u16_le(60).as(Int)
+    if e_type != 2u16 || e_machine != 62u16 {
+        return Err(
+            f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` expected ET_EXEC(2)/EM_X86_64(62), got ({e_type}, {e_machine})"
+        )
+    }
+    if e_phentsize < 56 || e_phnum <= 0 || e_shentsize < 64 || e_shnum <= 0 {
+        return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` malformed program/section header table")
+    }
+
+    // 1. Audit EVERY program header: strict W^X, 4 KiB align, 0 PT_DYNAMIC, valid PVH PT_NOTE
+    var load_count = 0
+    var pvh_ok = false
+    var pi = 0
+    while pi < e_phnum {
+        let ph_off = e_phoff.raw().as(Int) + pi * e_phentsize
+        if ph_off + 56 > data.len() {
+            return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` truncated program header {pi}")
+        }
+        let p_type = data.read_u32_le(ph_off)
+        let p_flags = data.read_u32_le(ph_off + 4)
+        let p_offset = x64_try_off(data.read_u64_le(ph_off + 8), "p_offset")?
+        let p_vaddr = X64ElfAddr.from(data.read_u64_le(ph_off + 16))
+        let p_paddr = X64ElfAddr.from(data.read_u64_le(ph_off + 24))
+        let p_filesz = data.read_u64_le(ph_off + 32)
+        let p_align = data.read_u64_le(ph_off + 48)
+
+        if p_type == X64PtType.Dynamic.tag() {
+            return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` contains forbidden PT_DYNAMIC segment")
+        }
+        if p_type == X64PtType.Load.tag() {
+            load_count = load_count + 1
+            if (p_flags & X64_PF_WX) == X64_PF_WX {
+                return Err(
+                    f"FAIL-CLOSED x86_64 W^X violation: PT_LOAD[{pi}] in `{elf_path}` has both PF_W and PF_X (flags={p_flags})"
+                )
+            }
+            if (p_vaddr.raw() & 4095u64) != 0u64 || (p_paddr.raw() & 4095u64) != 0u64 || p_align < 4096u64 {
+                return Err(
+                    f"FAIL-CLOSED x86_64 alignment violation: PT_LOAD[{pi}] in `{elf_path}` not 4 KiB aligned (vaddr={x64_fmt_hex64(p_vaddr.raw())}, align={p_align})"
+                )
+            }
+        }
+        if p_type == X64PtType.Note.tag() && p_filesz >= 20u64 {
+            let noff = p_offset.raw().as(Int)
+            if noff + 20 <= data.len() {
+                let namesz = data.read_u32_le(noff)
+                let descsz = data.read_u32_le(noff + 4)
+                let ntype = data.read_u32_le(noff + 8)
+                let is_xen = data.get(noff + 12) == 88u8
+                    && data.get(noff + 13) == 101u8
+                    && data.get(noff + 14) == 110u8
+                    && data.get(noff + 15) == 0u8
+                let phys32_entry = data.read_u32_le(noff + 16).as(UInt64)
+                if namesz == 4u32
+                    && descsz == 4u32
+                    && ntype == X64_PVH_NOTE_TYPE
+                    && is_xen
+                    && phys32_entry == e_entry.raw()
+                {
+                    pvh_ok = true
+                }
+            }
+        }
+        pi = pi + 1
+    }
+    if load_count == 0 {
+        return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` has 0 PT_LOAD segments")
+    }
+    if !pvh_ok {
+        return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` missing valid PVH XEN_ELFNOTE_PHYS32_ENTRY note")
+    }
+
+    // 2. Audit section headers: 0 dynamic/reloc sections, 0 undef symbols, 0 heap/GC symbols
+    var has_symtab = false
+    var si = 0
+    while si < e_shnum {
+        let sh_off = e_shoff.raw().as(Int) + si * e_shentsize
+        if sh_off + 64 > data.len() {
+            return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` truncated section header {si}")
+        }
+        let sh_type = data.read_u32_le(sh_off + 4)
+        let sh_file_off = x64_try_off(data.read_u64_le(sh_off + 24), "sh_offset")?
+        let sh_size_off = x64_try_off(data.read_u64_le(sh_off + 32), "sh_size")?
+        let sh_size = sh_size_off.raw().as(Int)
+        let sh_link = data.read_u32_le(sh_off + 40).as(Int)
+        let sh_entsize_off = x64_try_off(data.read_u64_le(sh_off + 56), "sh_entsize")?
+        let sh_entsize = sh_entsize_off.raw().as(Int)
+
+        if sh_type == X64ShtType.Dynamic.tag()
+            || sh_type == X64ShtType.Rela.tag()
+            || sh_type == X64ShtType.Rel.tag()
+        {
+            return Err(
+                f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` contains forbidden dynamic/reloc section type={sh_type}"
+            )
+        }
+        if sh_type == X64ShtType.Symtab.tag() && sh_entsize >= 24 && sh_link >= 0 && sh_link < e_shnum {
+            has_symtab = true
+            let str_hdr = e_shoff.raw().as(Int) + sh_link * e_shentsize
+            let str_off = x64_try_off(data.read_u64_le(str_hdr + 24), "strtab_off")?
+            let str_sz = x64_try_off(data.read_u64_le(str_hdr + 32), "strtab_sz")?
+            let str_end = x64_try_off(str_off.raw() + str_sz.raw(), "strtab_end")?
+            let count = sh_size / sh_entsize
+            var sym_i = 1
+            while sym_i < count {
+                let soff = sh_file_off.raw().as(Int) + sym_i * sh_entsize
+                if soff + 24 > data.len() {
+                    break
+                }
+                let st_name = data.read_u32_le(soff).as(UInt64)
+                let st_info = data.get(soff + 4).as(Int)
+                let st_shndx = data.read_u16_le(soff + 6)
+                let st_type = st_info & 15
+                if st_type != 3 && st_type != 4 && st_name <= str_sz.raw() {
+                    let sym_str_off = x64_try_off(str_off.raw() + st_name, "sym_name_off")?
+                    let nm = x64_read_cstr_bounded(data, sym_str_off, str_end)
+                    if nm.len() > 0 {
+                        if st_shndx == 0u16 {
+                            return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` undefined symbol `{nm}`")
+                        }
+                        if x64_is_forbidden_heap_sym(nm) {
+                            return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` forbidden heap/GC symbol `{nm}`")
+                        }
+                    }
+                }
+                sym_i = sym_i + 1
+            }
+        }
+        si = si + 1
+    }
+    if !has_symtab {
+        return Err(f"FAIL-CLOSED x86_64 ELF64 audit: `{elf_path}` missing SHT_SYMTAB")
+    }
+    Ok(
+        f"EM_X86_64(62), PT_LOAD={load_count} (all W^X + 4KiB aligned), PVH entry={x64_fmt_hex64(e_entry.raw())}, 0 dynamic relocs, 0 undef, 0 heap/GC"
+    )
+}

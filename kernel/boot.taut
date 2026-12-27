@@ -66,6 +66,40 @@ fn run_test_mmu_wx() UInt64 {
     if (a64_tbl & 3u64) != 3u64 || !a64_raw_is_wx_safe(a64_dev) {
         return 19u64
     }
+    // 3. x86_64 4-Level 4 KiB PTE roundtrip, W^X+NX isolation & 48-bit canonical VA check
+    let x64_rw = x64_make_leaf_raw(ppn.as_u64(), true, false, false)
+    let x64_rx = x64_make_leaf_raw(ppn.as_u64(), false, true, true)
+    let x64_rec = x64_pte_record_raw(ppn.as_u64(), true, false, false)
+    let x64_obj = X64Pte.leaf(ppn, true, false, false)
+    if x64_rw != x64_rec || x64_obj.raw() != x64_rw || !x64_obj.is_wx_safe() || !x64_raw_is_wx_safe(x64_rx) {
+        return 20u64
+    }
+    if x64_raw_pfn(x64_rw) != ppn.as_u64() || x64_raw_is_user(x64_rw) || !x64_raw_is_user(x64_rx) {
+        return 20u64
+    }
+    // Clearing NX on a writable x86_64 PTE MUST fail `x64_raw_is_wx_safe`
+    let bad_x64 = x64_rw & (~X64_PTE_NX)
+    if x64_raw_is_wx_safe(bad_x64) {
+        return 21u64
+    }
+    if !x64_va_is_canonical(0x00007FFFFFFFFFFFu64)
+        || !x64_va_is_canonical(0xFFFF800000000000u64)
+        || x64_va_is_canonical(0x0000800000000000u64)
+        || x64_va_is_canonical(0xFFFF7FFFFFFFFFFFu64)
+        || !x64_va_is_user_canonical(0x20080000u64)
+        || x64_va_is_user_canonical(0xFFFF800000000000u64)
+    {
+        return 22u64
+    }
+    let x64_tbl = x64_make_table_raw(0x2009C000u64, true)
+    if (x64_tbl & 7u64) != 7u64
+        || x64_pml4_idx(0x20081000u64) != 0u64
+        || x64_pdpt_idx(0x20081000u64) != 0u64
+        || x64_pd_idx(0x20081000u64) != 256u64
+        || x64_pt_idx(0x20081000u64) != 129u64
+    {
+        return 23u64
+    }
     0u64
 }
 
@@ -111,6 +145,56 @@ fn run_test_arch_formal() UInt64 {
         || rv32_mcause_decode(RV32_MCAUSE_ECALL_U) != ArchTrapKind.Syscall
     {
         return 94u64
+    }
+    // x86_64 GDT/IDT/TSS64/RFLAGS/CR0/CR3/vector/PIT checks
+    let x64_cr3 = x64_cr3_make(0x2009C000u64, 0u64)
+    let x64_rf_san = x64_rflags_sanitize_user(0x00007302u64)
+    let x64_idt_lo = x64_idt_make_gate_lo(0x20080400u64, X64_SEL_KERNEL_CODE, 0u8, 3u8, false)
+    let x64_tss_lo = x64_gdt_make_tss64_lo(0x200A4040u64, 103u64)
+    if x64_cr3_pfn(x64_cr3) != 0x2009Cu64
+        || X64GdtEntry.kernel_code64() != X64_GDT_KERNEL_CODE64
+        || X64GdtEntry.kernel_data64() != X64_GDT_KERNEL_DATA64
+        || X64GdtEntry.user_code64() != X64_GDT_USER_CODE64
+        || X64GdtEntry.user_data64() != X64_GDT_USER_DATA64
+        || X64Rflags.user_default() != X64_RFLAGS_MB1
+        || !x64_rflags_is_user_safe(x64_rf_san)
+        || !x64_cr0_has_pg_and_wp(x64_cr0_kernel_mask())
+        || SegSelector.make(4u16, X64Cpl.Ring3).raw() != X64_SEL_USER_CODE
+        || !SegSelector.user_code().is_ring3()
+        || !SegSelector.kernel_code().is_ring0()
+        || ((x64_idt_lo >> 45u64) & 3u64) != 3u64
+        || ((x64_tss_lo >> 40u64) & 0xFFu64) != 0x89u64
+        || x64_vector_decode(X64_VEC_SYSCALL_INT80) != ArchTrapKind.Syscall
+        || x64_vector_decode(14u64) != ArchTrapKind.PageFault
+        || x64_pit_divisor_for_hz(1000u32) < 1u16
+        || (x64_cr4_kernel_mask(true) & X64_CR4_SMEP) == 0u64
+        || !x64_efer_has_lme_and_nxe(X64_EFER_LME | X64_EFER_NXE)
+        || (x64_lapic_lvt_timer(32u8, true, false) & 0xFFu32) != 32u32
+        || x64_rflags_if_enabled(X64_RFLAGS_MB1)
+        || !x64_rflags_if_enabled(X64_RFLAGS_MB1 | X64_RFLAGS_IF_BIT)
+        || x64_irq_lock_enter_depth(0u64) != 1u64
+        || x64_irq_lock_exit_action(1u64, true) != X64IrqMaskAction.EnableIrq
+        || x64_irq_lock_exit_action(0u64, true) != X64IrqMaskAction.RejectUnderflow
+        || x64_sched_preempt_decide(true, false, 1u64, x64_lapic_lvt_timer(32u8, true, false), true)
+    != X64SchedPreemptAction.DeferMasked
+        || !x64_trapframe_iret_safe(0x20085000u64, X64_SEL_USER_CODE, x64_rf_san, 0x2008DFF0u64, X64_SEL_USER_DATA)
+        || x64_cr3_switch_decide(0x200A0000u64, 1u64, true, true, true, 0u64, x64_cr3)
+    != X64Cr3SwitchAction.SwitchFlush
+        || !x64_cr3_as_isolated(x64_cr3_make(0x200A0000u64, 1u64), x64_cr3_make(0x200B0000u64, 2u64), true)
+        || !x64_context_switch_safe(
+        true,
+        x64_cr3_make(0x200A0000u64, 1u64),
+        0x2008AFF0u64,
+        0x20085000u64,
+        X64_SEL_USER_CODE,
+        x64_rf_san,
+        0x2008DFF0u64,
+        X64_SEL_USER_DATA,
+    )
+        || x64_apic_eoi_decide(true, 32u8) != X64ApicEoiAction.IssueEoi
+        || !x64_com1_port_in_window(X64_PORT_COM1_BASE)
+    {
+        return 95u64
     }
     0u64
 }

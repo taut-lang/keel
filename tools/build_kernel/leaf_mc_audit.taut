@@ -219,7 +219,7 @@ fn locate_elf64_leaf_symbol(
     if tsec.sh_type != ELF_SHT_PROGBITS || (tsec.sh_flags & ELF_SHF_EXECINSTR) == 0 {
         return Err(f"leaf-mc: symbol `{sym_name}` section {sym_shndx} is not executable PROGBITS")
     }
-    let sym_rel = if parsed.e_type == 1 { sym_val } else { sym_val - tsec.sh_addr }
+    let sym_rel = if parsed.e_type == 1 { sym_val } else { sym_val - tsec.sh_addr.as_int() }
     if sym_rel < 0 || sym_rel >= tsec.size {
         return Err(f"leaf-mc: symbol `{sym_name}` offset {sym_rel} out of section bounds ({tsec.size})")
     }
@@ -244,7 +244,7 @@ fn locate_elf64_leaf_symbol(
                     let st_shndx = data.read_u16_le(off + 6).as(Int)
                     let st_value = data.read_u64_le(off + 8).wrapping_as(Int)
                     if st_shndx == sym_shndx {
-                        let rel = if parsed.e_type == 1 { st_value } else { st_value - tsec.sh_addr }
+                        let rel = if parsed.e_type == 1 { st_value } else { st_value - tsec.sh_addr.as_int() }
                         if rel > sym_rel && rel < sym_end_rel {
                             sym_end_rel = rel
                         }

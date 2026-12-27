@@ -3,10 +3,12 @@ defaultTargets = [
   "TautSpecDefsCommon",
   "TautSpecDefs",
   "TautSpecDefsA64",
+  "TautSpecDefsX64",
   "TautSpecDefsMcu32",
   "TautSpecDefsBare",
   "TautSpecDefsKsh",
   "KeelMetatheory",
+  "KeelX86_64Parity",
   "KeelMultiEntryDischarges",
 ]
 
@@ -23,6 +25,10 @@ name = "TautSpecDefsA64"
 srcDir = "."
 
 [[lean_lib]]
+name = "TautSpecDefsX64"
+srcDir = "."
+
+[[lean_lib]]
 name = "TautSpecDefsMcu32"
 srcDir = "."
 
@@ -36,6 +42,10 @@ srcDir = "."
 
 [[lean_lib]]
 name = "KeelMetatheory"
+srcDir = "."
+
+[[lean_lib]]
+name = "KeelX86_64Parity"
 srcDir = "."
 
 [[lean_lib]]
