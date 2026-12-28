@@ -96,6 +96,7 @@ impl CdtDepth {
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cdt_state_from_raw_exact")
 pure fn cdt_state_from_raw(raw UInt64) CdtNodeState {
     if raw == 1u64 {
         CdtNodeState.Active
@@ -107,11 +108,13 @@ pure fn cdt_state_from_raw(raw UInt64) CdtNodeState {
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cdt_meta_state_exact")
 pure fn cdt_meta_state(meta UInt64) CdtNodeState {
     cdt_state_from_raw(meta & 3u64)
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cdt_meta_rights_exact")
 pure fn cdt_meta_rights(meta UInt64) UInt64
     ensures result <= 63u64
 {
@@ -119,6 +122,7 @@ pure fn cdt_meta_rights(meta UInt64) UInt64
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cdt_meta_depth_exact")
 pure fn cdt_meta_depth(meta UInt64) UInt64
     ensures result <= 7u64
 {
@@ -282,7 +286,9 @@ impl CdtTable {
     }
 
     @mem.no_heap
-    pub fn init(self) {
+    pub fn init(self) KernelErr
+        ensures result == KernelErr.Ok
+    {
         let arena = self.arena()
         var s Int = 0
         while s < 32
@@ -295,6 +301,7 @@ impl CdtTable {
             arena.store(cdt_node_word(s, 3), NO_TID_RAW)
             s = s + 1
         }
+        KernelErr.Ok
     }
 
     @mem.no_heap
@@ -336,8 +343,15 @@ impl CdtTable {
     }
 
     @mem.no_heap
-    pub fn obj_id(self, node CdtNodeId) UInt64 {
-        self.arena().load(cdt_node_word(node.index(), 2))
+    pub fn obj_id(self, node CdtNodeId) UInt64
+        ensures result <= 0x7FFFFFFFFFFFFFFFu64
+    {
+        let meta = self.arena().load(cdt_node_word(node.index(), 0))
+        if cdt_meta_state(meta) != CdtNodeState.Active {
+            return 0u64
+        }
+        let raw = self.arena().load(cdt_node_word(node.index(), 2))
+        if raw <= 0x7FFFFFFFFFFFFFFFu64 { raw } else { 0x7FFFFFFFFFFFFFFFu64 }
     }
 
     @mem.no_heap

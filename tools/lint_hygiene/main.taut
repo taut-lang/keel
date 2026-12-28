@@ -30,7 +30,10 @@ record HygieneReport {
 }
 
 impl HygieneReport {
-    pub fn empty() HygieneReport {
+    pub fn empty() HygieneReport
+        ensures result.taut_files == 0 && result.asm_files == 0
+        ensures result.arch_taut_loc == 0 && result.arch_asm_loc == 0
+    {
         HygieneReport {
             taut_files = 0,
             asm_files = 0,
@@ -157,17 +160,28 @@ pure fn strip_lean_line_comment(line Text) Text {
 // Fails closed (`None`) if missing, duplicated, or unclosed.
 pure fn extract_lean_romfs_def_list(lean_src Text) Option[Text] {
     let lines = lean_src.lines()
+    let nl = len(lines)
     var i = 0
     var found_count = 0
     var captured = ""
-    while i < len(lines) {
+    while i < nl
+        invariant i >= 0 && i <= nl
+        invariant found_count >= 0 && found_count <= nl
+        decreases nl - i
+    {
         let code = strip_lean_line_comment(lines[i]).trim()
+        var next_i = i + 1
         if code.starts_with("def romfs_embedded_bytes") {
-            found_count = found_count + 1
+            if found_count < nl {
+                found_count = found_count + 1
+            }
             var tb = text.TextBuilder.new()
             var j = i
             var closed = false
-            while j < len(lines) {
+            while j < nl
+                invariant j >= i && j <= nl
+                decreases nl - j
+            {
                 let seg = strip_lean_line_comment(lines[j])
                 tb.push(seg)
                 if seg.contains("]") {
@@ -185,10 +199,11 @@ pure fn extract_lean_romfs_def_list(lean_src Text) Option[Text] {
                 return None
             }
             captured = parts[1]
-            i = j + 1
-        } else {
-            i = i + 1
+            if j >= i && j < nl {
+                next_i = j + 1
+            }
         }
+        i = if next_i > i && next_i <= nl { next_i } else { i + 1 }
     }
     if found_count == 1 && captured.starts_with("[") && captured.ends_with("]") {
         Some(captured)
@@ -281,16 +296,23 @@ pure fn strip_comments_and_strings(line Text) Text {
 pure fn contains_word(s Text, word Text) Bool {
     let n = len(s)
     let w = len(word)
-    if w == 0 || w > n {
+    if w <= 0 || w > n {
         return false
     }
+    let lim = n - w
     var i = 0
-    while i + w <= n {
-        if s[i..i + w] == word {
-            let left_ok = i == 0 || !is_ident_byte(s.byte_at(i - 1))
-            let right_ok = (i + w == n) || !is_ident_byte(s.byte_at(i + w))
-            if left_ok && right_ok {
-                return true
+    while i <= lim
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        if w > 0 && w <= n && i <= n - w {
+            let end_idx = wrapping { i + w }
+            if end_idx >= i && end_idx <= n && s[i..end_idx] == word {
+                let left_ok = i == 0 || !is_ident_byte(s.byte_at(i - 1))
+                let right_ok = (end_idx == n) || !is_ident_byte(s.byte_at(end_idx))
+                if left_ok && right_ok {
+                    return true
+                }
             }
         }
         i = i + 1
@@ -303,8 +325,15 @@ pure fn has_infix_as_cast(code Text) Bool {
         return true
     }
     let n = len(code)
+    if n < 4 {
+        return false
+    }
+    let lim = n - 4
     var i = 0
-    while i + 4 <= n {
+    while i <= lim
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
         if code[i..i + 4] == " as " {
             let trimmed = code.trim()
             if !trimmed.starts_with("import ") && !trimmed.starts_with("pub import ") {
@@ -402,8 +431,15 @@ pure fn is_numeric_cast_target(ty Text) Bool {
 // S001(literal-cast): detects `<numeric-literal>.as(<NumericType>)` in comment/string-stripped code.
 pure fn has_literal_as_cast(code Text) Bool {
     let n = len(code)
+    if n < 6 {
+        return false
+    }
+    let lim = n - 5
     var i = 1
-    while i + 4 < n {
+    while i <= lim
+        invariant i >= 1 && i <= n
+        decreases n - i
+    {
         if code[i..i + 4] == ".as(" {
             var j = i - 1
             while j >= 0 && is_ident_byte(code.byte_at(j)) {
@@ -432,38 +468,63 @@ pure fn has_literal_as_cast(code Text) Bool {
     false
 }
 
-fn collect_repo_files(root Text, rel_prefix Text, inout out List[Text]) {
+fn collect_repo_files(root Text, rel_prefix Text, inout out List[Text]) Int
+    ensures result >= 0
+{
     let dir = if len(rel_prefix) == 0 { root } else { f"{root}/{rel_prefix}" }
     let entries = fs.read_dir(dir)
+    let ne = len(entries)
+    var added = 0
     var i = 0
-    while i < len(entries) {
+    while i < ne
+        invariant i >= 0 && i <= ne
+        invariant added >= 0 && added <= 1000000000
+        decreases ne - i
+    {
         let name = entries[i]
-        if name.match("." | ".." | ".git" | "build" | ".lake" | "target") {
-            i = i + 1
-            continue
+        var delta = 0
+        if !name.match("." | ".." | ".git" | "build" | ".lake" | "target") {
+            let rel = if len(rel_prefix) == 0 { name } else { f"{rel_prefix}/{name}" }
+            let full = f"{root}/{rel}"
+            if fs.is_dir(full) {
+                let sub = collect_repo_files(root, rel, out)
+                delta = if sub >= 0 { sub } else { 0 }
+            } else if fs.is_file(full) {
+                out.push(rel)
+                delta = 1
+            }
         }
-        let rel = if len(rel_prefix) == 0 { name } else { f"{rel_prefix}/{name}" }
-        let full = f"{root}/{rel}"
-        if fs.is_dir(full) {
-            collect_repo_files(root, rel, out)
-        } else if fs.is_file(full) {
-            out.push(rel)
+        added = if delta >= 0 && delta <= 1000000000 - added {
+            added + delta
+        } else {
+            1000000000
         }
         i = i + 1
     }
+    added
 }
 
-fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, Text] {
+fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let src = match fs.read(f"{root}/{rel}") {
         Ok(s) => s
         Err(e) => { return Err(e.message()) }
     }
     let lines = src.lines()
+    let nl = len(lines)
     var impl_types List[Text] = []
     var top_fns List[Text] = []
     var brace_depth = 0
     var li = 0
-    while li < len(lines) {
+    while li < nl
+        invariant li >= 0 && li <= nl
+        invariant brace_depth >= 0 && brace_depth <= 1000000000
+        decreases nl - li
+    {
         let raw = lines[li]
         let code = strip_comments_and_strings(raw)
         let trim = code.trim()
@@ -486,7 +547,9 @@ fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, T
         if brace_depth == 0 {
             if trim.starts_with("impl ") {
                 if trim.contains(" for ") {
-                    report.trait_impls = report.trait_impls + 1
+                    if report.trait_impls < 1000000000 {
+                        report.trait_impls = report.trait_impls + 1
+                    }
                     let is_assoc_trait = trim.starts_with("impl StateMachine for ")
                     if !is_assoc_trait && !trim.ends_with("{}") {
                         report.violations.push(
@@ -498,7 +561,9 @@ fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, T
                         Some(ty_nm) => {
                             if !list_has(impl_types, ty_nm) {
                                 impl_types.push(ty_nm)
-                                report.impl_types = report.impl_types + 1
+                                if report.impl_types < 1000000000 {
+                                    report.impl_types = report.impl_types + 1
+                                }
                             }
                         }
                         None => {}
@@ -523,10 +588,15 @@ fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, T
         }
 
         // Update brace depth outside comments/strings
+        let nc = len(code)
         var ci = 0
-        while ci < len(code) {
+        while ci < nc
+            invariant ci >= 0 && ci <= nc
+            invariant brace_depth >= 0 && brace_depth <= 1000000000
+            decreases nc - ci
+        {
             let ch = code.byte_at(ci)
-            if ch == 123 {
+            if ch == 123 && brace_depth < 1000000000 {
                 brace_depth = brace_depth + 1
             } else if ch == 125 && brace_depth > 0 {
                 brace_depth = brace_depth - 1
@@ -538,12 +608,20 @@ fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, T
 
     // G4 (H13): Reject 1:1 procedural mirrors for any type with an `impl Type` in the same file
     let mirror_suffixes = ["_new", "_init", "_load", "_store", "_get", "_set", "_alloc", "_free", "_push", "_pop"]
+    let nt = len(impl_types)
+    let ns = len(mirror_suffixes)
     var ti = 0
-    while ti < len(impl_types) {
+    while ti < nt
+        invariant ti >= 0 && ti <= nt
+        decreases nt - ti
+    {
         let ty = impl_types[ti]
         let snake = to_snake_case(ty)
         var si = 0
-        while si < len(mirror_suffixes) {
+        while si < ns
+            invariant si >= 0 && si <= ns
+            decreases ns - si
+        {
             let bad_fn = f"{snake}{mirror_suffixes[si]}"
             if list_has(top_fns, bad_fn) {
                 report.violations.push(
@@ -556,36 +634,54 @@ fn lint_taut_file(root Text, rel Text, inout report HygieneReport) Result[Int, T
     }
 
     if rel.starts_with("arch/") {
-        report.arch_taut_loc = report.arch_taut_loc + count_nonblank_lines(src)
+        let loc = count_nonblank_lines(src)
+        if loc >= 0 && report.arch_taut_loc >= 0 && loc <= 1000000000 - report.arch_taut_loc {
+            report.arch_taut_loc = report.arch_taut_loc + loc
+        }
     }
     Ok(0)
 }
 
-fn run_hygiene() Result[HygieneReport, Text] {
+fn run_hygiene(inout report HygieneReport) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0 || rc == 1
+    Err(_) => true
+}
+{
     let root = env.Env.cwd()
     var files List[Text] = []
-    collect_repo_files(root, "", files)
-    var report = HygieneReport.empty()
+    discard collect_repo_files(root, "", files)
     let deprecated_flag = "-" ++ "-strict-overflow"
 
+    let nf = len(files)
     var i = 0
-    while i < len(files) {
+    while i < nf
+        invariant i >= 0 && i <= nf
+        decreases nf - i
+    {
         let rel = files[i]
         // G1: Zero `.py`, `.sh`, `.c` files in repo!
         if rel.ends_with(".py") || rel.ends_with(".sh") || rel.ends_with(".c") {
             report.violations.push(f"G1(forbidden-lang): `{rel}` violates 0-Python/Sh/C Pure-Taut policy")
         }
         if rel.ends_with(".taut") {
-            report.taut_files = report.taut_files + 1
+            if report.taut_files >= 0 && report.taut_files < 1000000000 {
+                report.taut_files = report.taut_files + 1
+            }
             discard lint_taut_file(root, rel, report)?
         }
         if rel.starts_with("arch/") && rel.ends_with(".S") {
-            report.asm_files = report.asm_files + 1
+            if report.asm_files >= 0 && report.asm_files < 1000000000 {
+                report.asm_files = report.asm_files + 1
+            }
             let asm_src = match fs.read(f"{root}/{rel}") {
                 Ok(s) => s
                 Err(e) => { return Err(e.message()) }
             }
-            report.arch_asm_loc = report.arch_asm_loc + count_nonblank_lines(asm_src)
+            let aloc = count_nonblank_lines(asm_src)
+            if aloc >= 0 && report.arch_asm_loc >= 0 && aloc <= 10000000 - report.arch_asm_loc {
+                report.arch_asm_loc = report.arch_asm_loc + aloc
+            }
         }
         // G3: Zero deprecated `--strict-overflow` flag in repo text/code/docs/workflows
         let check_flag = rel.ends_with(".taut") || rel.ends_with(".yml") || rel.ends_with(".yaml")
@@ -603,10 +699,16 @@ fn run_hygiene() Result[HygieneReport, Text] {
     }
 
     // G5: 70/30 Formal `arch/` Ratio Gate
-    let arch_total = report.arch_taut_loc + report.arch_asm_loc
+    let arch_total = if report.arch_taut_loc >= 0 && report.arch_asm_loc >= 0
+        && report.arch_taut_loc <= 10000000 && report.arch_asm_loc <= 10000000
+    {
+        report.arch_taut_loc + report.arch_asm_loc
+    } else {
+        0
+    }
     if arch_total <= 0 {
         report.violations.push("G5(arch-ratio): no files found under `arch/`")
-    } else {
+    } else if report.arch_taut_loc >= 0 && report.arch_taut_loc <= 10000000 {
         let taut_pct = (report.arch_taut_loc * 100) / arch_total
         if taut_pct < MIN_ARCH_TAUT_PCT {
             report.violations.push(
@@ -647,14 +749,18 @@ fn run_hygiene() Result[HygieneReport, Text] {
             Err(e) => { return Err(e.message()) }
         }
         var expected_parts List[Text] = []
+        let nb = bin_data.len()
         var bi = 0
-        while bi < bin_data.len() {
+        while bi < nb
+            invariant bi >= 0 && bi <= nb
+            decreases nb - bi
+        {
             expected_parts.push(f"{bin_data.get(bi).as(Int)}")
             bi = bi + 1
         }
         let expected_list = f"[{text.join_text(expected_parts, ",")}]"
         let def_ok = match extract_lean_romfs_def_list(lean_src) {
-            Some(actual_list) => bin_data.len() == 72 && actual_list == expected_list
+            Some(actual_list) => nb == 72 && actual_list == expected_list
             None => false
         }
         if !def_ok {
@@ -670,10 +776,15 @@ fn run_hygiene() Result[HygieneReport, Text] {
         Err(e) => { return Err(e.message()) }
     }
     let ci_lines = ci_src.lines()
+    let nci = len(ci_lines)
     var ci_idx = 0
     var kit_uses = 0
     let expected_pin = f"@{CONVERGED_TAUT_KIT_SHA}"
-    while ci_idx < len(ci_lines) {
+    while ci_idx < nci
+        invariant ci_idx >= 0 && ci_idx <= nci
+        invariant kit_uses >= 0 && kit_uses <= ci_idx
+        decreases nci - ci_idx
+    {
         let code = strip_yaml_comment(ci_lines[ci_idx]).trim()
         if code.contains("uses:") && code.contains("taut-lang/taut-kit/") {
             kit_uses = kit_uses + 1
@@ -691,20 +802,36 @@ fn run_hygiene() Result[HygieneReport, Text] {
         )
     }
 
-    Ok(report)
+    if report.is_clean() { Ok(0) } else { Ok(1) }
 }
 
 pub fn main() Int {
-    common.setup_tool_env()
-    match run_hygiene() {
-        Ok(rep) => {
-            let total = rep.arch_taut_loc + rep.arch_asm_loc
-            let pct = if total > 0 { (rep.arch_taut_loc * 100) / total } else { 0 }
+    discard common.setup_tool_env()
+    var rep = HygieneReport.empty()
+    match run_hygiene(rep) {
+        Ok(rc) => {
+            let total = if rep.arch_taut_loc >= 0 && rep.arch_asm_loc >= 0
+                && rep.arch_taut_loc <= 10000000 && rep.arch_asm_loc <= 10000000
+            {
+                rep.arch_taut_loc + rep.arch_asm_loc
+            } else {
+                0
+            }
+            let raw_pct = if total > 0 && rep.arch_taut_loc >= 0 && rep.arch_taut_loc <= 10000000 {
+                (rep.arch_taut_loc * 100) / total
+            } else {
+                0
+            }
+            let pct = if raw_pct >= 0 && raw_pct <= 100 { raw_pct } else { 0 }
             let asm_pct = 100 - pct
-            if !rep.is_clean() {
+            if rc != 0 || !rep.is_clean() {
                 io.eprintln(f"[hygiene] FAIL: {len(rep.violations)} violation(s) found:")
+                let nv = len(rep.violations)
                 var vi = 0
-                while vi < len(rep.violations) {
+                while vi < nv
+                    invariant vi >= 0 && vi <= nv
+                    decreases nv - vi
+                {
                     io.eprintln(f"  - {rep.violations[vi]}")
                     vi = vi + 1
                 }

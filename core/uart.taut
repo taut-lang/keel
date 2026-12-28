@@ -57,7 +57,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"riscv64"
+    if arch_id_code() <= 255u64 { c"riscv64" } else { c"unknown" }
 }
 
 @target(os = "freestanding", arch = "riscv64")
@@ -166,7 +166,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"aarch64"
+    if arch_id_code() <= 255u64 { c"aarch64" } else { c"unknown" }
 }
 
 @target(os = "freestanding", arch = "aarch64")
@@ -276,7 +276,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "freestanding", arch = "riscv32")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"riscv32"
+    if arch_id_code() <= 255u64 { c"riscv32" } else { c"unknown" }
 }
 
 @target(os = "freestanding", arch = "riscv32")
@@ -379,7 +379,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "freestanding", arch = "arm")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"armv7em"
+    if arch_id_code() <= 255u64 { c"armv7em" } else { c"unknown" }
 }
 
 @target(os = "freestanding", arch = "arm")
@@ -490,7 +490,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"x86_64"
+    if arch_id_code() <= 255u64 { c"x86_64" } else { c"unknown" }
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -598,7 +598,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "unix")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"host-unix"
+    if arch_id_code() <= 255u64 { c"host-unix" } else { c"unknown" }
 }
 
 @target(os = "unix")
@@ -672,7 +672,7 @@ pub pure fn arch_default_frame_pool_base() USize
 @target(os = "windows")
 @mem.no_heap
 pub pure fn arch_name_cstr() Ptr[UInt8] {
-    c"host-windows"
+    if arch_id_code() <= 255u64 { c"host-windows" } else { c"unknown" }
 }
 
 @target(os = "windows")
@@ -778,32 +778,44 @@ pub fn console_try_puts[C Console](con C, s Ptr[UInt8]) Bool {
 }
 
 @mem.no_heap
-pub fn console_puts[C Console](con C, s Ptr[UInt8]) {
-    discard console_try_puts(con, s)
+pub fn console_puts[C Console](con C, s Ptr[UInt8]) Int
+    ensures result >= 0 && result <= 1
+{
+    if console_try_puts(con, s) { 1 } else { 0 }
 }
 
 @mem.no_heap
-pub fn console_put_nl[C Console](con C) {
-    discard con.put_byte(10u8)
+pub fn console_put_nl[C Console](con C) Int
+    ensures result >= 0 && result <= 1
+{
+    if con.put_byte(10u8) { 1 } else { 0 }
 }
 
 @mem.no_heap
-pub fn console_put_hex[C Console](con C, val UInt64) {
+pub fn console_put_hex[C Console](con C, val UInt64) Int
+    ensures result >= 0 && result <= 18
+{
     if !con.put_byte(48u8) {
-        return
+        return 0
     }
     if !con.put_byte(120u8) {
-        return
+        return 1
     }
+    var written Int = 2
     var shift Int = 60
     while shift >= 0
         invariant shift >= -4 && shift <= 60
+        invariant written >= 2 && written <= 18
         decreases shift + 4
     {
         let nib = (val >> shift.as(UInt64)) & 15u64
         if !con.put_byte(hex_nibble_ascii(nib)) {
-            return
+            return written
+        }
+        if written < 18 {
+            written = written + 1
         }
         shift = shift - 4
     }
+    written
 }

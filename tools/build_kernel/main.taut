@@ -11,7 +11,7 @@ import std.os.io
 import tools.common
 
 pub fn main() Int {
-    common.setup_tool_env()
+    discard common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "opt", "profile"])
     if parsed.has_flag("self-test") {
         match run_mcu32_self_test() {
@@ -64,8 +64,12 @@ pub fn main() Int {
             io.eprintln(f"ERROR: invalid --arch `{arch}` for --profile mcu32 (expected riscv32|armv7em|cortex-m4|all)")
             return 1
         }
+        let nm = len(mcu_arches)
         var mi = 0
-        while mi < len(mcu_arches) {
+        while mi < nm
+            invariant mi >= 0 && mi <= nm
+            decreases nm - mi
+        {
             match build_arch_mcu32(mcu_arches[mi], backend, opt, obj_only) {
                 Ok(_) => {}
                 Err(msg) => {
@@ -99,8 +103,12 @@ pub fn main() Int {
         arches.push(arch)
     }
 
+    let na = len(arches)
     var i = 0
-    while i < len(arches) {
+    while i < na
+        invariant i >= 0 && i <= na
+        decreases na - i
+    {
         if profile == "micro" || profile == "all" {
             match build_arch(arches[i], backend, opt, obj_only, validate_lowering, verify_rv64_leaf) {
                 Ok(_) => {}

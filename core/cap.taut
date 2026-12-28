@@ -108,6 +108,7 @@ pub pure fn cap_owner_matches(slot_owner UInt64, caller_tid UInt64) Bool
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_cap_slot_word_bounds")
 pure fn cap_slot_word(slot Int, field Int) Int
     requires slot >= 0 && slot < 64 && field >= 0 && field < 4
     ensures result >= 8 && result < 264
@@ -127,7 +128,9 @@ impl CSpace {
     }
 
     @mem.no_heap
-    pub fn init(self) {
+    pub fn init(self) KernelErr
+        ensures result == KernelErr.Ok
+    {
         let arena = self.arena()
         var s Int = 0
         while s < 64
@@ -140,6 +143,7 @@ impl CSpace {
             arena.store(cap_slot_word(s, 3), cap_pack_link(CAP_NO_OWNER, CAP_NO_PARENT))
             s = s + 1
         }
+        KernelErr.Ok
     }
 
     @mem.no_heap

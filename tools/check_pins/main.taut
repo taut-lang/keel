@@ -18,21 +18,42 @@ import tools.common
 
 const OFFLINE_CORE_TOML Text = "[package]\nname = \"keel\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\n"
 
-fn read_text(path Text) Result[Text, Text] {
+fn read_text(path Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(path) > 0
+    Err(_) => true
+}
+{
+    if len(path) <= 0 {
+        return Err("read_text: empty path")
+    }
     match fs.read(path) {
         Ok(s) => Ok(s)
         Err(e) => Err(e.message())
     }
 }
 
-fn write_text(path Text, body Text) Result[Int, Text] {
+fn write_text(path Text, body Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     match fs.write(path, body) {
         Ok(_) => Ok(0)
         Err(e) => Err(e.message())
     }
 }
 
-fn build_pin_audit(taut Text, pins_path Text, root_dir Text, receipt_out Text) vk.NativePinAuditConfig {
+fn run_pin_audit(taut Text, pins_path Text, root_dir Text, receipt_out Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(pins_path) > 0
+    Err(_) => true
+}
+{
+    if len(pins_path) <= 0 {
+        return Err("run_pin_audit: empty pins path")
+    }
     var cfg = vk.NativePinAuditConfig.new(root_dir, pins_path)
     .with_strict_wired(true)
     .with_report_json(receipt_out)
@@ -41,10 +62,18 @@ fn build_pin_audit(taut Text, pins_path Text, root_dir Text, receipt_out Text) v
     cfg.add_scan_path("arch")
     cfg.add_scan_path("kernel")
     cfg.add_scan_path("profiles")
-    cfg
+    match cfg.run() {
+        Ok(res) => Ok(res.stdout)
+        Err(e) => Err(e)
+    }
 }
 
-fn validate_receipt(receipt_path Text, min_pins Int) Result[Int, Text] {
+fn validate_receipt(receipt_path Text, min_pins Int) Result[Int, Text]
+    ensures match result {
+    Ok(v) => v >= 0 && v >= min_pins
+    Err(_) => true
+}
+{
     let raw = read_text(receipt_path)?
     let doc = match json.parse(raw) {
         Ok(v) => v
@@ -71,33 +100,62 @@ fn validate_receipt(receipt_path Text, min_pins Int) Result[Int, Text] {
     }
     let verified = pins_layer.get_int("verified").unwrap_or(-1)
     let total = pins_layer.get_int("total").unwrap_or(-1)
-    if verified != total || total < min_pins {
+    if verified < 0 || verified != total || total < min_pins {
         return Err(f"FAIL-CLOSED: incomplete pin verification ({verified}/{total}, need >= {min_pins})")
     }
     Ok(verified)
 }
 
-fn count_dir_pins(dir Text) Result[Int, Text] {
+fn count_dir_pins(dir Text) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n >= 0
+    Err(_) => true
+}
+{
     let entries = fs.read_dir(dir)
+    let ne = len(entries)
     var count = 0
-    for _, name in entries {
+    var i = 0
+    while i < ne
+        invariant i >= 0 && i <= ne
+        invariant count >= 0 && count <= 1000000000
+        decreases ne - i
+    {
+        let name = entries[i]
+        var delta = 0
         if name.ends_with(".taut") {
             let path = f"{dir}/{name}"
             let src = read_text(path)?
             let pins = vk.PinManifest.discover_in_source(path, src)?
-            count += len(pins)
+            let np = len(pins)
+            delta = if np >= 0 { np } else { 0 }
         }
+        count = if delta >= 0 && delta <= 1000000000 - count { count + delta } else { 1000000000 }
+        i = i + 1
     }
     Ok(count)
 }
 
-fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
+fn run_self_test(taut Text, cwd Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     discard vk.run_pin_self_test()?
     let tmp = f"{cwd}/build/pin_selftest_tmp"
     discard fs.remove_dir_all(tmp)
     discard fs.mkdir_all(tmp)
-    for _, sub in ["core", "arch", "kernel", "profiles", "proofs", "verify"] {
+    let subs = ["core", "arch", "kernel", "profiles", "proofs", "verify"]
+    let ns = len(subs)
+    var si = 0
+    while si < ns
+        invariant si >= 0 && si <= ns
+        decreases ns - si
+    {
+        let sub = subs[si]
         discard common.copy_dir_recursive(f"{cwd}/{sub}", f"{tmp}/{sub}")?
+        si = si + 1
     }
 
     let cap_file = f"{tmp}/core/cap.taut"
@@ -109,7 +167,7 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
         return Err("self-test setup failed: cap_attenuate_rights pattern not found")
     }
     discard write_text(cap_file, commented)?
-    match build_pin_audit(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r1.json").run() {
+    match run_pin_audit(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r1.json") {
         Ok(_) => {}
         Err(e) => {
             discard fs.remove_dir_all(tmp)
@@ -123,7 +181,7 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
         return Err("self-test setup failed: tamper pattern not found")
     }
     discard write_text(cap_file, tampered)?
-    let res2 = build_pin_audit(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r2.json").run()
+    let res2 = run_pin_audit(taut, f"{tmp}/verify/pins.txt", tmp, f"{tmp}/r2.json")
     discard fs.remove_dir_all(tmp)
     if res2.is_ok() {
         return Err("self-test FAILED: 1-token semantic tamper was NOT rejected!")
@@ -135,27 +193,46 @@ fn run_self_test(taut Text, cwd Text) Result[Int, Text] {
 
 // Replaces the body `{ ... }` of the function whose declaration starts with `fn_sig_prefix`
 // with `{ <degenerate_body> }`, keeping all `@verify.*` / `requires` / `ensures` intact.
-fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Text, Text] {
+fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(fn_sig_prefix) > 0
+    Err(_) => true
+}
+{
+    if len(fn_sig_prefix) <= 0 {
+        return Err("replace_fn_body: empty fn_sig_prefix")
+    }
     let lines = src.lines()
+    let nl = len(lines)
     var sig_idx = -1
-    for idx, ln in lines {
-        if ln.trim().starts_with(fn_sig_prefix) {
+    var idx = 0
+    while idx < nl
+        invariant idx >= 0 && idx <= nl
+        invariant sig_idx >= -1 && sig_idx < nl
+        decreases nl - idx
+    {
+        if lines[idx].trim().starts_with(fn_sig_prefix) {
             sig_idx = idx
             break
         }
+        idx = idx + 1
     }
     if sig_idx < 0 {
         return Err(f"FAIL-CLOSED: negative-control setup could not find `{fn_sig_prefix}`")
     }
     var open_idx = -1
     var j = sig_idx
-    while j < len(lines) {
+    while j < nl
+        invariant j >= sig_idx && j <= nl
+        invariant open_idx >= -1 && open_idx < nl
+        decreases nl - j
+    {
         let t = lines[j].trim()
         if t == "{" || t.ends_with(" {") {
             open_idx = j
             break
         }
-        j += 1
+        j = j + 1
     }
     if open_idx < 0 {
         return Err(f"FAIL-CLOSED: negative-control setup could not find body `{{` for `{fn_sig_prefix}`")
@@ -163,41 +240,64 @@ fn replace_fn_body(src Text, fn_sig_prefix Text, degenerate_body Text) Result[Te
     var depth = 0
     var close_idx = -1
     var k = open_idx
-    while k < len(lines) {
+    while k < nl
+        invariant k >= open_idx && k <= nl
+        invariant close_idx >= -1 && close_idx < nl
+        decreases nl - k
+    {
         let ln = lines[k]
+        let nln = len(ln)
         var ci = 0
-        while ci < len(ln) {
+        while ci < nln
+            invariant ci >= 0 && ci <= nln
+            decreases nln - ci
+        {
             let b = ln.byte_at(ci)
-            if b == 123 { depth += 1 } else if b == 125 { depth -= 1 }
-            ci += 1
+            if b == 123 && depth < 1000000000 {
+                depth = depth + 1
+            } else if b == 125 && depth > -1000000000 {
+                depth = depth - 1
+            }
+            ci = ci + 1
         }
         if depth == 0 {
             close_idx = k
             break
         }
-        k += 1
+        k = k + 1
     }
     if close_idx < open_idx {
         return Err(f"FAIL-CLOSED: negative-control setup could not find closing `}}` for `{fn_sig_prefix}`")
     }
     var out List[Text] = []
     var p = 0
-    while p < open_idx {
+    while p < open_idx
+        invariant p >= 0 && p <= open_idx
+        decreases open_idx - p
+    {
         out.push(lines[p])
-        p += 1
+        p = p + 1
     }
     out.push(if lines[open_idx].trim() == "{" { "{" } else { lines[open_idx] })
     out.push(f"    {degenerate_body}")
     out.push("}")
     var q = close_idx + 1
-    while q < len(lines) {
+    while q < nl
+        invariant q >= close_idx + 1 && q <= nl
+        decreases nl - q
+    {
         out.push(lines[q])
-        q += 1
+        q = q + 1
     }
     Ok(text.join_text(out, "\n") ++ "\n")
 }
 
-fn prepare_core_sandbox(cwd Text, tmp Text) Result[Int, Text] {
+fn prepare_core_sandbox(cwd Text, tmp Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     discard fs.remove_dir_all(tmp)
     discard fs.mkdir_all(tmp)
     discard write_text(f"{tmp}/taut.toml", OFFLINE_CORE_TOML)?
@@ -207,7 +307,12 @@ fn prepare_core_sandbox(cwd Text, tmp Text) Result[Int, Text] {
 
 // Phase 4.1e negative-control suite: proves all 4 degenerate return bodies
 // (`InvalidCtx`, `0u64`, `1u64`, `17u64`) are rejected fail-closed by `taut check`.
-fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let tmp = f"{cwd}/build/unique_result_negctrl_tmp"
     discard prepare_core_sandbox(cwd, tmp)?
     let cases = [
@@ -216,7 +321,13 @@ fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
         ("core/ring.taut", "pub pure fn ring_claim_snapshot_classify(", "1u64", "ring_claim_snapshot_classify -> 1u64"),
         ("core/ring.taut", "pub pure fn ring_count_raw(", "17u64", "ring_count_raw -> 17u64"),
     ]
-    for _, tc in cases {
+    let nc = len(cases)
+    var ci = 0
+    while ci < nc
+        invariant ci >= 0 && ci <= nc
+        decreases nc - ci
+    {
+        let tc = cases[ci]
         let target_file = f"{tmp}/{tc.0}"
         let orig_src = read_text(target_file)?
         let mutated = replace_fn_body(orig_src, tc.1, tc.2)?
@@ -236,6 +347,7 @@ fn run_unique_result_negative_controls(taut Text, cwd Text) Result[Int, Text] {
             discard fs.remove_dir_all(tmp)
             return Err(f"FAIL-CLOSED: negative-control `{tc.3}` failed without ensures/postcondition diagnostic:\n{combined}")
         }
+        ci = ci + 1
     }
     discard fs.remove_dir_all(tmp)
     io.println("[pins]  negative-control PASS: 4/4 degenerate bodies (InvalidCtx / 0u64 / 1u64 / 17u64) rejected fail-closed by strengthened @verify.unique_result contracts!")
@@ -248,7 +360,12 @@ pure fn ticket_probe_wrap(fn_name Text, body Text) Text {
 
 // Phase 4.2 + 4.3 C0 + D-82 Slice 5 negative-control suite: proves `@linear RingClaimTicket`,
 // `WrittenReservation` conservation, and `RingEpoch` branding fail closed across 13 exploit classes!
-fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let tmp = f"{cwd}/build/ring_ticket_negctrl_tmp"
     discard prepare_core_sandbox(cwd, tmp)?
 
@@ -311,7 +428,13 @@ fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text
         ("neg_wrong_epoch_wap.taut", wrong_epoch_wap_src, "E0440", "V1004", "write_and_publish with forged/mismatched RingEpoch -> E0440/V1004"),
         ("neg_wrong_epoch_retry.taut", wrong_epoch_retry_src, "E0440", "V1004", "retry WrittenReservation with mismatched RingEpoch -> E0440/V1004"),
     ]
-    for _, tc in cases {
+    let nc = len(cases)
+    var ci = 0
+    while ci < nc
+        invariant ci >= 0 && ci <= nc
+        decreases nc - ci
+    {
+        let tc = cases[ci]
         let file_path = f"{tmp}/{tc.0}"
         discard write_text(file_path, tc.1)?
         let proc = process.Process.spawn_capture(taut, ["check", file_path])
@@ -328,6 +451,7 @@ fn run_ring_claim_ticket_negative_controls(taut Text, cwd Text) Result[Int, Text
             discard fs.remove_dir_all(tmp)
             return Err(f"FAIL-CLOSED: RingClaimTicket negative-control `{tc.4}` did not report `{tc.2}`/`{tc.3}`:\n{combined}")
         }
+        ci = ci + 1
     }
     discard fs.remove_dir_all(tmp)
     io.println("[pins]  negative-control PASS: 13/13 @linear RingClaimTicket & WrittenReservation checks (4 claim + 7 WouldBlock conservation + 2 RingEpoch branding) rejected fail-closed!")
@@ -423,127 +547,229 @@ pure fn extract_quoted_model_name(ln Text) Option[Text] {
 }
 
 impl ModelCheckInventory {
-    pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text] {
-        for _, rf in ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut", "model_check_x86_64.taut"] {
-            let req_path = f"{verify_dir}/{rf}"
+    pub fn collect(verify_dir Text) Result[ModelCheckInventory, Text]
+        ensures match result {
+        Ok(_) => len(verify_dir) > 0
+        Err(_) => true
+    }
+    {
+        if len(verify_dir) <= 0 {
+            return Err("ModelCheckInventory.collect: empty verify_dir")
+        }
+        let req_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut", "model_check_x86_64.taut"]
+        let nrf = len(req_files)
+        var ri = 0
+        while ri < nrf
+            invariant ri >= 0 && ri <= nrf
+            decreases nrf - ri
+        {
+            let req_path = f"{verify_dir}/{req_files[ri]}"
             if !fs.is_file(req_path) {
                 return Err(f"FAIL-CLOSED: required model-check suite file missing: {req_path}")
             }
+            ri = ri + 1
         }
         var safety_names List[Text] = []
         var fault_names List[Text] = []
         var all_names List[Text] = []
-        for _, name in fs.read_dir(verify_dir) {
-            if !name.ends_with(".taut") { continue }
-            let src = read_text(f"{verify_dir}/{name}")?
-            var in_attr = false
-            var cur_fault = false
-            var cur_name = ""
-            for _, raw_ln in src.lines() {
-                let ln = raw_ln.trim()
-                if ln.starts_with("@verify.model_check(") {
-                    in_attr = true
-                    cur_fault = false
-                    cur_name = ""
-                } else if in_attr {
-                    match extract_quoted_model_name(ln) {
-                        Some(nm) => { cur_name = nm }
-                        None => {}
-                    }
-                    if ln.contains("expect_violation") { cur_fault = true }
-                    if ln == ")" {
-                        if len(cur_name) == 0 {
-                            return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
+        let dir_entries = fs.read_dir(verify_dir)
+        let nde = len(dir_entries)
+        var di = 0
+        while di < nde
+            invariant di >= 0 && di <= nde
+            decreases nde - di
+        {
+            let name = dir_entries[di]
+            if name.ends_with(".taut") {
+                let src = read_text(f"{verify_dir}/{name}")?
+                let src_lines = src.lines()
+                let nsl = len(src_lines)
+                var in_attr = false
+                var cur_fault = false
+                var cur_name = ""
+                var li = 0
+                while li < nsl
+                    invariant li >= 0 && li <= nsl
+                    decreases nsl - li
+                {
+                    let ln = src_lines[li].trim()
+                    if ln.starts_with("@verify.model_check(") {
+                        in_attr = true
+                        cur_fault = false
+                        cur_name = ""
+                    } else if in_attr {
+                        match extract_quoted_model_name(ln) {
+                            Some(nm) => { cur_name = nm }
+                            None => {}
                         }
-                        if list_has_text(all_names, cur_name) {
-                            return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
+                        if ln.contains("expect_violation") { cur_fault = true }
+                        if ln == ")" {
+                            if len(cur_name) == 0 {
+                                return Err(f"FAIL-CLOSED: unnamed @verify.model_check block in {verify_dir}/{name}")
+                            }
+                            if list_has_text(all_names, cur_name) {
+                                return Err(f"FAIL-CLOSED: duplicate @verify.model_check name `{cur_name}` in {verify_dir}")
+                            }
+                            all_names.push(cur_name)
+                            if cur_fault { fault_names.push(cur_name) } else { safety_names.push(cur_name) }
+                            in_attr = false
                         }
-                        all_names.push(cur_name)
-                        if cur_fault { fault_names.push(cur_name) } else { safety_names.push(cur_name) }
-                        in_attr = false
                     }
+                    li = li + 1
                 }
             }
+            di = di + 1
         }
+        let ns = len(safety_names)
+        let nf = len(fault_names)
+        let tot = if ns <= 1000000000 - nf { ns + nf } else { 1000000000 }
         Ok(ModelCheckInventory {
-                total = len(safety_names) + len(fault_names),
-                safety = len(safety_names),
-                fault = len(fault_names),
+                total = tot,
+                safety = ns,
+                fault = nf,
                 safety_names,
                 fault_names,
         })
     }
 
-    pub fn verify_bijection(self) Result[Int, Text] {
+    pub fn verify_bijection(self) Result[Int, Text]
+        ensures match result {
+        Ok(n) => n >= 0
+        Err(_) => true
+    }
+    {
         let exp_safety = expected_safety_models()
         let exp_fault = expected_fault_models()
-        let exp_total = len(exp_safety) + len(exp_fault)
-        if self.total != exp_total || self.safety != len(exp_safety) || self.fault != len(exp_fault) {
+        let nes = len(exp_safety)
+        let nef = len(exp_fault)
+        if nes > 1000000000 || nef > 1000000000 {
+            return Err("FAIL-CLOSED: expected model list overflow")
+        }
+        let exp_total = nes + nef
+        if self.total != exp_total || self.safety != nes || self.fault != nef {
             return Err(
-                f"FAIL-CLOSED: verify/*.taut inventory mismatch (got total={self.total} safety={self.safety} fault={self.fault}, expected total={exp_total} safety={len(exp_safety)} fault={len(exp_fault)})"
+                f"FAIL-CLOSED: verify/*.taut inventory mismatch (got total={self.total} safety={self.safety} fault={self.fault}, expected total={exp_total} safety={nes} fault={nef})"
             )
         }
-        for _, nm in exp_safety {
-            if !list_has_text(self.safety_names, nm) {
-                return Err(f"FAIL-CLOSED: missing expected safety model `{nm}` in verify/*.taut")
+        var si = 0
+        while si < nes
+            invariant si >= 0 && si <= nes
+            decreases nes - si
+        {
+            if !list_has_text(self.safety_names, exp_safety[si]) {
+                return Err(f"FAIL-CLOSED: missing expected safety model `{exp_safety[si]}` in verify/*.taut")
             }
+            si = si + 1
         }
-        for _, nm in exp_fault {
-            if !list_has_text(self.fault_names, nm) {
-                return Err(f"FAIL-CLOSED: missing expected fault-injected model `{nm}` in verify/*.taut")
+        var fi = 0
+        while fi < nef
+            invariant fi >= 0 && fi <= nef
+            decreases nef - fi
+        {
+            if !list_has_text(self.fault_names, exp_fault[fi]) {
+                return Err(f"FAIL-CLOSED: missing expected fault-injected model `{exp_fault[fi]}` in verify/*.taut")
             }
+            fi = fi + 1
         }
         Ok(exp_total)
     }
 }
 
-fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text] {
+fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n >= 0
+    Err(_) => true
+}
+{
     let exp_safety = expected_safety_models()
     let exp_fault = expected_fault_models()
-    let exp_total = len(exp_safety) + len(exp_fault)
+    let nes = len(exp_safety)
+    let nef = len(exp_fault)
+    if nes > 1000000000 || nef > 1000000000 {
+        return Err("FAIL-CLOSED: expected model list overflow")
+    }
+    let exp_total = nes + nef
     let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
-    for _, rel in ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut", "verify/model_check_x86_64.taut"] {
+    let suites = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut", "verify/model_check_x86_64.taut"]
+    let nsu = len(suites)
+    var ridx = 0
+    while ridx < nsu
+        invariant ridx >= 0 && ridx <= nsu
+        decreases nsu - ridx
+    {
+        let rel = suites[ridx]
         let out = common.run_spawn_checked(taut, ["modelcheck", f"{cwd}/{rel}"], f"taut modelcheck {rel}", false)?
         if !out.contains(expected_pass_line) {
             return Err(f"FAIL-CLOSED: `{rel}` did not report `{expected_pass_line}`")
         }
         let lines = out.lines()
-        for _, nm in exp_safety {
+        let nl = len(lines)
+        var si = 0
+        while si < nes
+            invariant si >= 0 && si <= nes
+            decreases nes - si
+        {
+            let nm = exp_safety[si]
             let marker = f":: {nm} (safety-proof)"
             var found = false
-            for _, ln in lines {
+            var li = 0
+            while li < nl
+                invariant li >= 0 && li <= nl
+                decreases nl - li
+            {
+                let ln = lines[li]
                 if ln.contains("[PASS | ExhaustiveInModel]") && ln.contains(marker) {
                     found = true
                     break
                 }
+                li = li + 1
             }
             if !found {
                 return Err(f"FAIL-CLOSED: `{rel}` execution did not pass expected safety model `{nm}`")
             }
+            si = si + 1
         }
-        for _, nm in exp_fault {
+        var fi = 0
+        while fi < nef
+            invariant fi >= 0 && fi <= nef
+            decreases nef - fi
+        {
+            let nm = exp_fault[fi]
             let marker = f":: {nm} (negative-control, fault-traversed)"
             var found = false
-            for _, ln in lines {
+            var li = 0
+            while li < nl
+                invariant li >= 0 && li <= nl
+                decreases nl - li
+            {
+                let ln = lines[li]
                 if ln.contains("[PASS | CounterexampleFound]") && ln.contains(marker) {
                     found = true
                     break
                 }
+                li = li + 1
             }
             if !found {
                 return Err(f"FAIL-CLOSED: `{rel}` execution did not pass expected fault model `{nm}`")
             }
+            fi = fi + 1
         }
+        ridx = ridx + 1
     }
     io.println(
-        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({len(exp_safety)} safety + {len(exp_fault)} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6,_x86_64}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({nes} safety + {nef} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6,_x86_64}}.taut)"
     )
     Ok(exp_total)
 }
 
 // M5 negative-control suite: proves `@linear IrqAckObligation` cannot be silently dropped (`E0821`),
 // externally forged (`E0235`), or illegally released via `release_unfired` while live (`E0440`/`V1003`)!
-fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let tmp = f"{cwd}/build/irq_ack_negctrl_tmp"
     discard prepare_core_sandbox(cwd, tmp)?
 
@@ -556,7 +782,13 @@ fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Tex
         ("neg_forge_irq.taut", forge_src, "E0235", "E0235", "forge IrqAckObligation externally -> E0235"),
         ("neg_live_rel_irq.taut", live_release_src, "E0440", "V1003", "release_unfired on live IrqAckObligation -> E0440/V1003"),
     ]
-    for _, tc in cases {
+    let nc = len(cases)
+    var ci = 0
+    while ci < nc
+        invariant ci >= 0 && ci <= nc
+        decreases nc - ci
+    {
+        let tc = cases[ci]
         let file_path = f"{tmp}/{tc.0}"
         discard write_text(file_path, tc.1)?
         let proc = process.Process.spawn_capture(taut, ["check", file_path])
@@ -573,6 +805,7 @@ fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Tex
             discard fs.remove_dir_all(tmp)
             return Err(f"FAIL-CLOSED: IrqAckObligation negative-control `{tc.4}` did not report `{tc.2}`/`{tc.3}`:\n{combined}")
         }
+        ci = ci + 1
     }
     discard fs.remove_dir_all(tmp)
     io.println("[pins]  negative-control PASS: 3/3 @linear IrqAckObligation checks (drop E0821, external forge E0235, live release_unfired E0440/V1003) rejected fail-closed!")
@@ -582,7 +815,12 @@ fn run_irq_ack_obligation_negative_controls(taut Text, cwd Text) Result[Int, Tex
 // M6 negative-control suite: proves `@linear TlbShootdownToken` cannot be silently dropped (`E0821`),
 // externally forged (`E0235`), released via `release_inactive` while active (`E0440`/`V1003`), or
 // passed to `tlb_reclaim_frame` before all target cores ack (`pending_mask != 0` -> `E0440`/`V1003`)!
-fn run_tlb_shootdown_token_negative_controls(taut Text, cwd Text) Result[Int, Text] {
+fn run_tlb_shootdown_token_negative_controls(taut Text, cwd Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let tmp = f"{cwd}/build/tlb_token_negctrl_tmp"
     discard prepare_core_sandbox(cwd, tmp)?
 
@@ -597,7 +835,13 @@ fn run_tlb_shootdown_token_negative_controls(taut Text, cwd Text) Result[Int, Te
         ("neg_active_rel_tlb.taut", active_release_src, "E0440", "V1003", "release_inactive on active TlbShootdownToken -> E0440/V1003"),
         ("neg_early_reclaim_tlb.taut", early_reclaim_src, "E0440", "V1003", "tlb_reclaim_frame before all target cores ack -> E0440/V1003"),
     ]
-    for _, tc in cases {
+    let nc = len(cases)
+    var ci = 0
+    while ci < nc
+        invariant ci >= 0 && ci <= nc
+        decreases nc - ci
+    {
+        let tc = cases[ci]
         let file_path = f"{tmp}/{tc.0}"
         discard write_text(file_path, tc.1)?
         let proc = process.Process.spawn_capture(taut, ["check", file_path])
@@ -614,17 +858,23 @@ fn run_tlb_shootdown_token_negative_controls(taut Text, cwd Text) Result[Int, Te
             discard fs.remove_dir_all(tmp)
             return Err(f"FAIL-CLOSED: TlbShootdownToken negative-control `{tc.4}` did not report `{tc.2}`/`{tc.3}`:\n{combined}")
         }
+        ci = ci + 1
     }
     discard fs.remove_dir_all(tmp)
     io.println("[pins]  negative-control PASS: 4/4 @linear TlbShootdownToken checks (drop E0821, external forge E0235, active release E0440/V1003, early reclaim E0440/V1003) rejected fail-closed!")
     Ok(0)
 }
 
-fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[Int, Text] {
+fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     discard fs.mkdir_all(export_dir)
     discard env.Env.set("LEAN_PATH", export_dir)
     let pdir = f"{cwd}/proofs/lean4"
-    for _, item in [
+    let items = [
         ("TautSpecDefsCommon.lean", "TautSpecDefsCommon.olean"),
         ("TautSpecDefs.lean", "TautSpecDefs.olean"),
         ("TautSpecDefsA64.lean", "TautSpecDefsA64.olean"),
@@ -632,7 +882,14 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
         ("KeelMetatheory.lean", "KeelMetatheory.olean"),
         ("KeelX86_64Parity.lean", "KeelX86_64Parity.olean"),
         ("KeelIsolationSafety.lean", "KeelIsolationSafety.olean"),
-    ] {
+    ]
+    let ni = len(items)
+    var idx = 0
+    while idx < ni
+        invariant idx >= 0 && idx <= ni
+        decreases ni - idx
+    {
+        let item = items[idx]
         let out_path = f"{export_dir}/{item.1}"
         if !fs.is_file(out_path) {
             let out = common.run_spawn_checked(
@@ -645,17 +902,23 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
                 return Err(f"FAIL-CLOSED: {item.0} uses sorry:\n{out}")
             }
         }
+        idx = idx + 1
     }
     Ok(0)
 }
 
-fn run_main() Result[Int, Text] {
+fn run_main() Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
     let use_committed_specs = parsed.has_flag("use-committed-specs")
-    let min_pins = match parsed.get_int_opt("min-pins", 219) {
+    let min_pins = match parsed.get_int_opt("min-pins", 289) {
         Ok(v) => v
-        Err(_) => 219
+        Err(_) => 289
     }
 
     let cwd = env.Env.cwd()
@@ -713,12 +976,18 @@ fn run_main() Result[Int, Text] {
     }
 
     let receipt = f"{build_dir}/pin_receipt.json"
-    let audit_res = build_pin_audit(taut, f"{cwd}/verify/pins.txt", cwd, receipt).run()?
-    if len(audit_res.stdout.trim()) > 0 {
-        io.println(audit_res.stdout.trim())
+    let audit_stdout = run_pin_audit(taut, f"{cwd}/verify/pins.txt", cwd, receipt)?
+    if len(audit_stdout.trim()) > 0 {
+        io.println(audit_stdout.trim())
     }
     let verified_pins = validate_receipt(receipt, min_pins)?
-    let annotated_pins = count_dir_pins(f"{cwd}/core")? + count_dir_pins(f"{cwd}/arch")? + count_dir_pins(f"{cwd}/kernel")?
+    let p_core = count_dir_pins(f"{cwd}/core")?
+    let p_arch = count_dir_pins(f"{cwd}/arch")?
+    let p_kern = count_dir_pins(f"{cwd}/kernel")?
+    if p_core > 1000000000 || p_arch > 1000000000 || p_kern > 1000000000 {
+        return Err("FAIL-CLOSED: pin count overflow")
+    }
+    let annotated_pins = p_core + p_arch + p_kern
     if verified_pins != annotated_pins {
         return Err(
             f"FAIL-CLOSED: core/+arch/+kernel/ @verify.lean inventory mismatch (pins.txt verified={verified_pins}, verifykit discovered={annotated_pins})"
@@ -747,7 +1016,7 @@ fn run_main() Result[Int, Text] {
 }
 
 pub fn main() Int {
-    common.setup_tool_env()
+    discard common.setup_tool_env()
     match run_main() {
         Ok(_) => 0
         Err(msg) => {

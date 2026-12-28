@@ -60,6 +60,7 @@ pub pure fn romfs_slice_in_bounds(off UInt32, slice_len UInt32, total_len UInt32
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_romfs_entry_name_off_exact")
 pub pure fn romfs_entry_name_off(id UInt32) UInt32
     requires id < 4u32
     ensures result < 72u32
@@ -77,6 +78,7 @@ pub pure fn romfs_entry_name_off(id UInt32) UInt32
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_romfs_entry_name_len_exact")
 pub pure fn romfs_entry_name_len(id UInt32) UInt32
     requires id < 4u32
     ensures result >= 3u32 && result <= 6u32
@@ -90,6 +92,7 @@ pub pure fn romfs_entry_name_len(id UInt32) UInt32
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_romfs_entry_data_off_exact")
 pub pure fn romfs_entry_data_off(id UInt32) UInt32
     requires id < 4u32
     ensures result < 72u32
@@ -107,6 +110,7 @@ pub pure fn romfs_entry_data_off(id UInt32) UInt32
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_romfs_entry_data_len_exact")
 pub pure fn romfs_entry_data_len(id UInt32) UInt32
     requires id < 4u32
     ensures result >= 11u32 && result <= 19u32
@@ -148,7 +152,7 @@ pub pure fn romfs_entry_bounds_ok(id UInt32) Bool
 @verify.checkfree
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_byte_offset_in_bounds")
 pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
-    requires id < 4u32 && rel_off < romfs_entry_data_len(id)
+    requires id < 4u32 && rel_off < 19u32 && rel_off < romfs_entry_data_len(id)
     ensures result < 72u32
 {
     romfs_entry_data_off(id) + rel_off
@@ -159,10 +163,38 @@ pub pure fn romfs_byte_offset(id UInt32, rel_off UInt32) UInt32
 @verify.checkfree
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_name_offset_in_bounds")
 pub pure fn romfs_name_byte_offset(id UInt32, rel_off UInt32) UInt32
-    requires id < 4u32 && rel_off < romfs_entry_name_len(id)
+    requires id < 4u32 && rel_off < 6u32 && rel_off < romfs_entry_name_len(id)
     ensures result < 72u32
 {
     romfs_entry_name_off(id) + rel_off
+}
+
+// Total fail-closed payload byte offset in `[0, 72)` (returns `0` on invalid asset/offset).
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_byte_offset_or_zero(id UInt32, rel_off UInt32) UInt32
+    ensures result < 72u32
+{
+    if id < 4u32 && rel_off < 19u32 && rel_off < romfs_entry_data_len(id) {
+        let off = romfs_entry_data_off(id) + rel_off
+        if off < 72u32 { off } else { 0u32 }
+    } else {
+        0u32
+    }
+}
+
+// Total fail-closed name byte offset in `[0, 72)` (returns `0` on invalid asset/offset).
+@mem.no_heap
+@verify.checkfree
+pub pure fn romfs_name_byte_offset_or_zero(id UInt32, rel_off UInt32) UInt32
+    ensures result < 72u32
+{
+    if id < 4u32 && rel_off < 6u32 && rel_off < romfs_entry_name_len(id) {
+        let off = romfs_entry_name_off(id) + rel_off
+        if off < 72u32 { off } else { 0u32 }
+    } else {
+        0u32
+    }
 }
 
 // Direct Flash XIP `.rodata` byte read backed by real `@embed("assets/mcu32_romfs.bin")`
@@ -220,29 +252,53 @@ impl RomAssetId {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_byte_offset_in_bounds")
     pub pure fn byte(self, rel_off UInt32) UInt8
+        requires rel_off < 19u32
         requires rel_off < romfs_entry_data_len(self.raw())
     {
-        romfs_read_byte_at(romfs_byte_offset(self.raw(), rel_off))
+        let off = romfs_byte_offset(self.raw(), rel_off)
+        if off < 72u32 { romfs_read_byte_at(off) } else { 0u8 }
+    }
+
+    // Total fail-closed XIP payload byte accessor for loops bounded by max payload length (`19`).
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn byte_or_zero(self, rel_off UInt32) UInt8
+        ensures rel_off < 19u32 || result == 0u8
+    {
+        if rel_off >= 19u32 {
+            return 0u8
+        }
+        if rel_off < romfs_entry_data_len(self.raw()) {
+            let off = romfs_entry_data_off(self.raw()) + rel_off
+            if off < 72u32 { romfs_read_byte_at(off) } else { 0u8 }
+        } else {
+            0u8
+        }
     }
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_name_offset_in_bounds")
     pub pure fn name_byte(self, rel_off UInt32) UInt8
+        requires rel_off < 6u32
         requires rel_off < romfs_entry_name_len(self.raw())
     {
-        romfs_read_byte_at(romfs_name_byte_offset(self.raw(), rel_off))
+        let off = romfs_name_byte_offset(self.raw(), rel_off)
+        if off < 72u32 { romfs_read_byte_at(off) } else { 0u8 }
     }
 
     // Deterministic zero-SRAM Flash XIP asset checksum (reads straight from `@embed` `.rodata`).
     @mem.no_heap
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_romfs_checksum_step_u32_sound")
     pub pure fn checksum(self) UInt32 {
         let n = romfs_entry_data_len(self.raw())
         var acc UInt32 = ROMFS_CHECKSUM_SEED
         var i UInt32 = 0u32
-        while i < n
-            invariant i <= n
-            decreases n.as(Int) - i.as(Int)
+        while i < n && i < 19u32
+            invariant i <= n && i <= 19u32
+            decreases 19 - i.as(Int)
         {
             let b = self.byte(i)
             acc = romfs_checksum_step(acc, b)

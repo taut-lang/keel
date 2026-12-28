@@ -296,7 +296,7 @@ theorem keel_discharge_mcu32_a64_raw_is_wx_safe_ensures_0 :
   keel_discharge_a64_raw_is_wx_safe_ensures_0
 
 theorem keel_discharge_mcu32_a64_mair_el1_default_ensures_0 :
-    boot_mcu32.taut_obl_prop_a64_mair_el1_default_ensures_0 :=
+    boot_mcu32.a64_mair_el1_default = boot_mcu32.A64_MAIR_KEEL_DEFAULT :=
   keel_discharge_a64_mair_el1_default_ensures_0
 
 theorem keel_discharge_mcu32_a64_tcr_el1_make_39bit_ensures_0 :
@@ -316,7 +316,7 @@ theorem keel_discharge_mcu32_a64_sctlr_mmu_wxn_mask_ensures_0 :
   keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_0
 
 theorem keel_discharge_mcu32_a64_sctlr_mmu_wxn_mask_ensures_1 :
-    boot_mcu32.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_1 :=
+    boot_mcu32.tautBand boot_mcu32.a64_sctlr_mmu_wxn_mask boot_mcu32.A64_SCTLR_M_BIT = boot_mcu32.A64_SCTLR_M_BIT :=
   keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_1
 
 theorem keel_discharge_mcu32_a64_sctlr_mmu_wxn_mask_ensures_2 :
@@ -328,7 +328,7 @@ theorem keel_discharge_mcu32_a64_spsr_el0t_masked_ensures_0 :
   keel_discharge_a64_spsr_el0t_masked_ensures_0
 
 theorem keel_discharge_mcu32_a64_spsr_el0t_masked_ensures_1 :
-    boot_mcu32.taut_obl_prop_a64_spsr_el0t_masked_ensures_1 :=
+    boot_mcu32.tautBand boot_mcu32.a64_spsr_el0t_masked boot_mcu32.A64_SPSR_MODE_MASK = 0 :=
   keel_discharge_a64_spsr_el0t_masked_ensures_1
 
 theorem keel_discharge_mcu32_a64_spsr_sanitize_el0_ensures_0 :
@@ -353,19 +353,19 @@ theorem keel_discharge_mcu32_a64_esr_decode_ensures_0 :
     repeat (first | decide | split)
 
 theorem keel_discharge_mcu32_a64_esr_is_svc64_ensures_0 :
-    boot_mcu32.taut_obl_prop_a64_esr_is_svc64_ensures_0 :=
-  keel_discharge_mcu32_a64_esr_decode_ensures_0
+    ∀ esr : Int, boot_mcu32.a64_esr_is_svc64 esr = (boot_mcu32.a64_esr_ec esr == boot_mcu32.A64_ESR_EC_SVC64) :=
+  fun _ => rfl
 
 theorem keel_discharge_mcu32_A64MairEl1_keel_default_ensures_0 :
-    boot_mcu32.taut_obl_prop_A64MairEl1_keel_default_ensures_0 :=
+    boot_mcu32.A64MairEl1_keel_default = boot_mcu32.A64_MAIR_KEEL_DEFAULT :=
   keel_discharge_A64MairEl1_keel_default_ensures_0
 
 theorem keel_discharge_mcu32_A64SctlrEl1_mmu_wxn_mask_ensures_0 :
-    boot_mcu32.taut_obl_prop_A64SctlrEl1_mmu_wxn_mask_ensures_0 :=
+    boot_mcu32.A64SctlrEl1_mmu_wxn_mask = boot_mcu32.A64_SCTLR_MMU_WXN_MASK :=
   keel_discharge_A64SctlrEl1_mmu_wxn_mask_ensures_0
 
 theorem keel_discharge_mcu32_A64SpsrEl1_el0t_masked_ensures_0 :
-    boot_mcu32.taut_obl_prop_A64SpsrEl1_el0t_masked_ensures_0 :=
+    boot_mcu32.A64SpsrEl1_el0t_masked = boot_mcu32.A64_SPSR_EL0T_DAIF :=
   keel_discharge_A64SpsrEl1_el0t_masked_ensures_0
 
 theorem keel_discharge_mcu32_armv7m_mpu_rasr_wx_safe_ensures_0 :
@@ -568,31 +568,32 @@ theorem keel_discharge_mcu32_rv64_mstatus_drop_to_smode_ensures_2 :
 theorem keel_discharge_mcu32_rv64_scause_decode_ensures_0 :
     boot_mcu32.taut_obl_prop_rv64_scause_decode_ensures_0 := by
   intro scause
-  have h8 : boot_mcu32.tautUshr boot_mcu32.RV64_SCAUSE_ECALL_U 63 = 0 := by decide
+  have h8 : boot_mcu32.tautBand boot_mcu32.RV64_SCAUSE_ECALL_U (-9223372036854775808) = 0 := by decide
   dsimp only [boot_mcu32.rv64_scause_decode]
-  by_cases hint : boot_mcu32.tautUshr scause 63 ≠ 0
-  · have hne : scause ≠ boot_mcu32.RV64_SCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
-    rw [ite_eq_left (fun h => False.elim (hint h))]
-    simp only [beq_eq_false_iff_ne.mpr hne]; decide
-  · simp only [hint, ite_false]
-    by_cases hec : scause = boot_mcu32.RV64_SCAUSE_ECALL_U
-    · simp [hec]
-    · simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hec]
-      repeat (first | decide | split)
+  split
+  · next hint =>
+    have hne : scause ≠ boot_mcu32.RV64_SCAUSE_ECALL_U := by intro heq; rw [heq] at hint; exact hint h8
+    rw [beq_eq_false_iff_ne.mpr hne]; decide
+  · split
+    · next hec => rw [hec]; decide
+    · next hec =>
+      rw [beq_eq_false_iff_ne.mpr hec]
+      repeat (split <;> try simp)
 
 theorem keel_discharge_mcu32_rv64_scause_decode_ensures_1 :
     boot_mcu32.taut_obl_prop_rv64_scause_decode_ensures_1 := by
   intro scause
   dsimp only [boot_mcu32.rv64_scause_decode]
-  by_cases hint : boot_mcu32.tautUshr scause 63 ≠ 0
-  · simp [hint, bne_iff_ne.mpr hint]
-  · have hz : boot_mcu32.tautUshr scause 63 = 0 := Classical.byContradiction hint
-    rw [ite_eq_right (fun h => False.elim (hint h)), hz]
-    repeat (first | decide | split)
+  split
+  · next hint => rw [bne_iff_ne.mpr hint]; decide
+  · next hnot =>
+    have hz : boot_mcu32.tautBand scause (-9223372036854775808) = 0 := Classical.byContradiction hnot
+    rw [hz]
+    repeat (split <;> try simp)
 
 theorem keel_discharge_mcu32_rv64_scause_is_ecall_u_ensures_0 :
-    boot_mcu32.taut_obl_prop_rv64_scause_is_ecall_u_ensures_0 :=
-  keel_discharge_mcu32_rv64_scause_decode_ensures_0
+    ∀ scause : Int, boot_mcu32.rv64_scause_is_ecall_u scause = (scause == boot_mcu32.RV64_SCAUSE_ECALL_U) :=
+  fun _ => rfl
 
 theorem keel_discharge_mcu32_rv64_pmp_make_wx_cfg_ensures_0 :
     boot_mcu32.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_0 :=
@@ -1519,7 +1520,7 @@ theorem keel_discharge_mcu32_RingIdx_pos32_ensures_0 :
 
 theorem keel_discharge_mcu32_RingClaimTicket_release_empty_ensures_0 :
     boot_mcu32.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
-  fun _ _ _ h => h
+  fun _ _ h => h
 
 theorem keel_discharge_mcu32_TlbShootdownToken_release_inactive_ensures_0 :
     boot_mcu32.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
@@ -1527,7 +1528,7 @@ theorem keel_discharge_mcu32_TlbShootdownToken_release_inactive_ensures_0 :
 
 theorem keel_discharge_mcu32_TlbShootdownToken_consume_completed_internal_ensures_0 :
     boot_mcu32.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
-  fun _ _ h => h.2
+  fun _ _ _ h => h
 
 theorem keel_discharge_mcu32_TlbShootdownToken_consume_aborted_internal_ensures_0 :
     boot_mcu32.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
@@ -1554,8 +1555,8 @@ theorem keel_discharge_mcu32_WrittenReservation_finish_reset_internal_ensures_0 
   fun _ _ h => h
 
 theorem keel_discharge_mcu32_KernelArena_from_addr_ensures_0 :
-    boot_mcu32.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
-  keel_discharge_KernelArena_from_addr_ensures_0
+    ∀ addr : Int, boot_mcu32.KernelArena_from_addr addr = addr :=
+  fun _ => rfl
 
 theorem keel_discharge_mcu32_hex_nibble_ascii_ensures_0 :
     boot_mcu32.taut_obl_prop_hex_nibble_ascii_ensures_0 :=
@@ -1603,7 +1604,7 @@ theorem keel_discharge_bare_RingIdx_pos32_ensures_0 :
 
 theorem keel_discharge_bare_RingClaimTicket_release_empty_ensures_0 :
     boot_bare.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
-  fun _ _ _ h => h
+  fun _ _ h => h
 
 theorem keel_discharge_bare_TlbShootdownToken_release_inactive_ensures_0 :
     boot_bare.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
@@ -1611,7 +1612,7 @@ theorem keel_discharge_bare_TlbShootdownToken_release_inactive_ensures_0 :
 
 theorem keel_discharge_bare_TlbShootdownToken_consume_completed_internal_ensures_0 :
     boot_bare.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
-  fun _ _ h => h.2
+  fun _ _ _ h => h
 
 theorem keel_discharge_bare_TlbShootdownToken_consume_aborted_internal_ensures_0 :
     boot_bare.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
@@ -1638,8 +1639,8 @@ theorem keel_discharge_bare_WrittenReservation_finish_reset_internal_ensures_0 :
   fun _ _ h => h
 
 theorem keel_discharge_bare_KernelArena_from_addr_ensures_0 :
-    boot_bare.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
-  keel_discharge_KernelArena_from_addr_ensures_0
+    ∀ addr : Int, boot_bare.KernelArena_from_addr addr = addr :=
+  fun _ => rfl
 
 theorem keel_discharge_bare_hex_nibble_ascii_ensures_0 :
     boot_bare.taut_obl_prop_hex_nibble_ascii_ensures_0 :=
@@ -1814,7 +1815,7 @@ theorem keel_discharge_mcu32_x64_idt_make_gate_hi_ensures_0 :
   keel_discharge_x64_idt_make_gate_hi_ensures_0
 
 theorem keel_discharge_mcu32_x64_rflags_user_default_ensures_0 :
-    boot_mcu32.taut_obl_prop_x64_rflags_user_default_ensures_0 :=
+    boot_mcu32.x64_rflags_user_default = boot_mcu32.X64_RFLAGS_MB1 :=
   keel_discharge_x64_rflags_user_default_ensures_0
 
 theorem keel_discharge_mcu32_x64_rflags_user_default_ensures_1 :
@@ -2055,6 +2056,75 @@ theorem keel_discharge_mcu32_x64_idt_table_valid_ensures_0 :
     · exact Classical.byContradiction fun hnc => h (Or.inl (Or.inl (Or.inr hnc)))
     · exact Classical.byContradiction fun hlt => h (Or.inl (Or.inr (by omega)))
     · exact Classical.byContradiction fun hgt => h (Or.inr (by omega))
+
+theorem keel_discharge_mcu32_A64Pte_leaf_ensures_0 :
+    boot_mcu32.taut_obl_prop_A64Pte_leaf_ensures_0 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_A64Pte_leaf_ensures_1 :
+    boot_mcu32.taut_obl_prop_A64Pte_leaf_ensures_1 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_A64Pte_leaf_ensures_2 :
+    boot_mcu32.taut_obl_prop_A64Pte_leaf_ensures_2 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_A64Pte_leaf_ensures_3 :
+    boot_mcu32.taut_obl_prop_A64Pte_leaf_ensures_3 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_Sv39Pte_leaf_ensures_0 :
+    boot_mcu32.taut_obl_prop_Sv39Pte_leaf_ensures_0 :=
+  fun _ _ _ _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_Sv39Pte_leaf_ensures_1 :
+    boot_mcu32.taut_obl_prop_Sv39Pte_leaf_ensures_1 :=
+  fun _ _ _ _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_Sv39Pte_leaf_ensures_2 :
+    boot_mcu32.taut_obl_prop_Sv39Pte_leaf_ensures_2 :=
+  fun _ _ _ _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_X64Pte_leaf_ensures_0 :
+    boot_mcu32.taut_obl_prop_X64Pte_leaf_ensures_0 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_X64Pte_leaf_ensures_1 :
+    boot_mcu32.taut_obl_prop_X64Pte_leaf_ensures_1 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_X64Pte_leaf_ensures_2 :
+    boot_mcu32.taut_obl_prop_X64Pte_leaf_ensures_2 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_X64Cr3_from_root_ensures_0 :
+    boot_mcu32.taut_obl_prop_X64Cr3_from_root_ensures_0 :=
+  fun _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_X64Cr3_from_root_ensures_1 :
+    boot_mcu32.taut_obl_prop_X64Cr3_from_root_ensures_1 :=
+  fun _ _ _ _ _ => rfl
+
+theorem keel_discharge_mcu32_a64_make_leaf_checked_ensures_0 :
+    boot_mcu32.taut_obl_prop_a64_make_leaf_checked_ensures_0 :=
+  keel_discharge_a64_make_leaf_checked_ensures_0
+
+theorem keel_discharge_mcu32_sv39_make_leaf_checked_ensures_0 :
+    boot_mcu32.taut_obl_prop_sv39_make_leaf_checked_ensures_0 :=
+  keel_discharge_sv39_make_leaf_checked_ensures_0
+
+theorem keel_discharge_mcu32_x64_make_leaf_checked_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_make_leaf_checked_ensures_0 :=
+  keel_discharge_x64_make_leaf_checked_ensures_0
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_lo_checked_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_checked_ensures_0 :=
+  keel_discharge_x64_idt_make_gate_lo_checked_ensures_0
+
+theorem keel_discharge_mcu32_x64_idt_make_gate_lo_checked_ensures_1 :
+    boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_checked_ensures_1 :=
+  keel_discharge_x64_idt_make_gate_lo_checked_ensures_1
+
 
 
 

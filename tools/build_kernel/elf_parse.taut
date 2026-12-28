@@ -88,9 +88,17 @@ record ObjAudit {
 }
 
 pure fn read_cstr_from_bytes(data Bytes, start Int, limit Int) Text {
+    let dlen = data.len()
+    let end_i = if limit < dlen { limit } else { dlen }
+    if start < 0 || start >= end_i {
+        return ""
+    }
     var tb = text.TextBuilder.new()
     var i = start
-    while i < limit && i < data.len() {
+    while i < end_i
+        invariant i >= start && i <= end_i && end_i <= dlen
+        decreases end_i - i
+    {
         let b = data.get(i).as(Int)
         if b == 0 {
             break
@@ -102,18 +110,33 @@ pure fn read_cstr_from_bytes(data Bytes, start Int, limit Int) Text {
 }
 
 // Strict fail-closed NUL-terminated string reader: rejects out-of-bounds offsets or unterminated entries!
-fn read_cstr_strict(data Bytes, table_off Int, table_size Int, rel_off Int, label Text) Result[Text, Text] {
+fn read_cstr_strict(data Bytes, table_off Int, table_size Int, rel_off Int, label Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(label) > 0
+    Err(_) => true
+}
+{
+    if len(label) <= 0 {
+        return Err("FAIL-CLOSED: empty string table label")
+    }
+    let dlen = data.len()
+    if dlen > 1000000000 || table_off < 0 || table_size <= 0 || table_off > dlen || table_size > dlen - table_off {
+        return Err(f"FAIL-CLOSED: {label} string table bounds exceed file size {dlen}")
+    }
     if rel_off < 0 || rel_off >= table_size {
         return Err(f"FAIL-CLOSED: {label} string offset {rel_off} out of bounds (table size={table_size})")
     }
     let start = table_off + rel_off
     let end = table_off + table_size
-    if start < 0 || end > data.len() || start >= end {
-        return Err(f"FAIL-CLOSED: {label} string table bounds [{start}..{end}) exceed file size {data.len()}")
+    if start < 0 || end > dlen || start >= end {
+        return Err(f"FAIL-CLOSED: {label} string table bounds [{start}..{end}) exceed file size {dlen}")
     }
     var tb = text.TextBuilder.new()
     var i = start
-    while i < end {
+    while i < end
+        invariant i >= start && i <= end && end <= dlen
+        decreases end - i
+    {
         let b = data.get(i).as(Int)
         if b == 0 {
             return Ok(tb.finish())
@@ -127,14 +150,21 @@ fn read_cstr_strict(data Bytes, table_off Int, table_size Int, rel_off Int, labe
 pure fn contains_ascii_ci(haystack Text, needle_lower Text) Bool {
     let n = len(haystack)
     let m = len(needle_lower)
-    if m == 0 || m > n {
+    if m <= 0 || m > n || n > 1000000000 {
         return false
     }
+    let lim = n - m
     var i = 0
-    while i + m <= n {
+    while i <= lim
+        invariant i >= 0 && i <= n && lim == n - m && n <= 1000000000
+        decreases n - i
+    {
         var j = 0
         var matched = true
-        while j < m {
+        while j < m
+            invariant i >= 0 && i <= lim && lim == n - m && n <= 1000000000 && j >= 0 && j <= m
+            decreases m - j
+        {
             let hb = haystack.byte_at(i + j)
             let lb = if hb >= 65 && hb <= 90 { hb + 32 } else { hb }
             if lb != needle_lower.byte_at(j) {
@@ -154,14 +184,21 @@ pure fn contains_ascii_ci(haystack Text, needle_lower Text) Bool {
 pure fn bytes_contains_ascii(data Bytes, needle Text) Bool {
     let n = data.len()
     let m = len(needle)
-    if m == 0 || m > n {
+    if m <= 0 || m > n || n > 1000000000 {
         return false
     }
+    let lim = n - m
     var i = 0
-    while i + m <= n {
+    while i <= lim
+        invariant i >= 0 && i <= n && lim == n - m && n <= 1000000000
+        decreases n - i
+    {
         var j = 0
         var matched = true
-        while j < m {
+        while j < m
+            invariant i >= 0 && i <= lim && lim == n - m && n <= 1000000000 && j >= 0 && j <= m
+            decreases m - j
+        {
             if data.get(i + j).as(Int) != needle.byte_at(j) {
                 matched = false
                 break
@@ -177,8 +214,12 @@ pure fn bytes_contains_ascii(data Bytes, needle Text) Bool {
 }
 
 pure fn list_contains_text(xs List[Text], needle Text) Bool {
+    let nx = len(xs)
     var i = 0
-    while i < len(xs) {
+    while i < nx
+        invariant i >= 0 && i <= nx
+        decreases nx - i
+    {
         if xs[i] == needle {
             return true
         }
@@ -188,10 +229,15 @@ pure fn list_contains_text(xs List[Text], needle Text) Bool {
 }
 
 impl ElfParsed {
-    pub fn parse_elf64(data Bytes) Result[ElfParsed, Text] {
+    pub fn parse_elf64(data Bytes) Result[ElfParsed, Text]
+        ensures match result {
+        Ok(p) => p.e_type >= 0 && p.e_machine >= 0
+        Err(_) => true
+    }
+    {
         let n = data.len()
-        if n < 64 {
-            return Err("ELF binary truncated (< 64 bytes)")
+        if n < 64 || n > 1000000000 {
+            return Err("ELF binary truncated (< 64 bytes) or exceeds 1 GiB bound")
         }
         if data.get(0) != 0x7Fu8
             || data.get(1) != 69u8
@@ -207,11 +253,16 @@ impl ElfParsed {
         }
         let e_type = data.read_u16_le(16).as(Int)
         let e_machine = data.read_u16_le(18).as(Int)
+        if e_type < 0 || e_machine < 0 {
+            return Err("ELF binary has negative e_type/e_machine")
+        }
         let e_shoff = data.read_u64_le(40).wrapping_as(Int)
         let e_shentsize = data.read_u16_le(58).as(Int)
         let e_shnum = data.read_u16_le(60).as(Int)
         let e_shstrndx = data.read_u16_le(62).as(Int)
-        if e_shoff <= 0 || e_shnum <= 0 || e_shentsize < 64 {
+        if e_shoff <= 0 || e_shoff > n || e_shnum <= 0 || e_shnum > 65535
+            || e_shentsize < 64 || e_shentsize > 65535
+        {
             return Err("ELF binary has no valid section header table")
         }
         if e_shstrndx < 0 || e_shstrndx >= e_shnum {
@@ -221,15 +272,19 @@ impl ElfParsed {
         var raw_name_offs List[Int] = []
         var sections List[ElfSection] = []
         var idx = 0
-        while idx < e_shnum {
+        while idx < e_shnum
+            invariant idx >= 0 && idx <= e_shnum
+            invariant len(sections) == idx && len(raw_name_offs) == idx
+            decreases e_shnum - idx
+        {
             let off = e_shoff + idx * e_shentsize
-            if off + 64 > n {
+            if off < 0 || off > n - 64 {
                 return Err("ELF section header table out of bounds")
             }
             let sh_name = data.read_u32_le(off).as(Int)
             let sh_type = data.read_u32_le(off + 4).as(Int)
             let sh_flags = data.read_u64_le(off + 8).wrapping_as(Int)
-            let sh_addr = ElfAddr.from(data.read_u64_le(off + 16))
+            let sh_addr = ElfAddr.from(data.read_u64_le(off + 16).wrapping_as(UInt64))
             let sh_offset = data.read_u64_le(off + 24).wrapping_as(Int)
             let sh_size = data.read_u64_le(off + 32).wrapping_as(Int)
             let sh_link = data.read_u32_le(off + 40).as(Int)
@@ -251,12 +306,24 @@ impl ElfParsed {
         }
 
         let shstr = sections[e_shstrndx]
+        if shstr.offset < 0 || shstr.offset > n || shstr.size < 0 || shstr.size > n - shstr.offset {
+            return Err("ELF .shstrtab out of bounds")
+        }
         let shstr_end = shstr.offset + shstr.size
         var named List[ElfSection] = []
+        let nsec = len(sections)
         var k = 0
-        while k < len(sections) {
+        while k < nsec
+            invariant k >= 0 && k <= nsec && nsec == len(sections) && nsec == len(raw_name_offs)
+            decreases nsec - k
+        {
             let s = sections[k]
-            let nm = read_cstr_from_bytes(data, shstr.offset + raw_name_offs[k], shstr_end)
+            let rno = raw_name_offs[k]
+            let nm = if rno >= 0 && rno <= shstr.size {
+                read_cstr_from_bytes(data, shstr.offset + rno, shstr_end)
+            } else {
+                ""
+            }
             named.push(ElfSection {
                     name = nm,
                     sh_type = s.sh_type,
@@ -271,6 +338,9 @@ impl ElfParsed {
             k = k + 1
         }
 
+        if len(named) <= 0 {
+            return Err("ELF binary has 0 named sections")
+        }
         Ok(ElfParsed {
                 e_type = e_type,
                 e_machine = e_machine,
@@ -279,10 +349,15 @@ impl ElfParsed {
         })
     }
 
-    pub fn parse_elf32(data Bytes) Result[ElfParsed, Text] {
+    pub fn parse_elf32(data Bytes) Result[ElfParsed, Text]
+        ensures match result {
+        Ok(p) => p.e_type >= 0 && p.e_machine >= 0
+        Err(_) => true
+    }
+    {
         let n = data.len()
-        if n < 52 {
-            return Err("ELF32 binary truncated (< 52 bytes)")
+        if n < 52 || n > 1000000000 {
+            return Err("ELF32 binary truncated (< 52 bytes) or exceeds 1 GiB bound")
         }
         if data.get(0) != 0x7Fu8
             || data.get(1) != 69u8
@@ -298,6 +373,9 @@ impl ElfParsed {
         }
         let e_type = data.read_u16_le(16).as(Int)
         let e_machine = data.read_u16_le(18).as(Int)
+        if e_type < 0 || e_machine < 0 {
+            return Err("ELF32 binary has negative e_type/e_machine")
+        }
         let e_phoff = data.read_u32_le(28).as(Int)
         let e_shoff = data.read_u32_le(32).as(Int)
         let e_phentsize = data.read_u16_le(42).as(Int)
@@ -305,7 +383,9 @@ impl ElfParsed {
         let e_shentsize = data.read_u16_le(46).as(Int)
         let e_shnum = data.read_u16_le(48).as(Int)
         let e_shstrndx = data.read_u16_le(50).as(Int)
-        if e_shoff <= 0 || e_shnum <= 0 || e_shentsize < 40 {
+        if e_shoff <= 0 || e_shoff > n || e_shnum <= 0 || e_shnum > 65535
+            || e_shentsize < 40 || e_shentsize > 65535
+        {
             return Err("ELF32 binary has no valid section header table")
         }
         if e_shstrndx <= 0 || e_shstrndx >= e_shnum {
@@ -315,15 +395,19 @@ impl ElfParsed {
         var raw_name_offs List[Int] = []
         var sections List[ElfSection] = []
         var idx = 0
-        while idx < e_shnum {
+        while idx < e_shnum
+            invariant idx >= 0 && idx <= e_shnum
+            invariant len(sections) == idx && len(raw_name_offs) == idx
+            decreases e_shnum - idx
+        {
             let off = e_shoff + idx * e_shentsize
-            if off < 0 || off + 40 > n {
+            if off < 0 || off > n - 40 {
                 return Err("ELF32 section header table out of bounds")
             }
             let sh_name = data.read_u32_le(off).as(Int)
             let sh_type = data.read_u32_le(off + 4).as(Int)
             let sh_flags = data.read_u32_le(off + 8).as(Int)
-            let sh_addr = ElfAddr.from_u32(data.read_u32_le(off + 12))
+            let sh_addr = ElfAddr.from_u32(data.read_u32_le(off + 12).wrapping_as(UInt32))
             let sh_offset = data.read_u32_le(off + 16).as(Int)
             let sh_size = data.read_u32_le(off + 20).as(Int)
             let sh_link = data.read_u32_le(off + 24).as(Int)
@@ -345,15 +429,22 @@ impl ElfParsed {
         }
 
         let shstr = sections[e_shstrndx]
-        if shstr.sh_type != SHT_STRTAB || shstr.offset < 0 || shstr.size <= 0 || shstr.offset + shstr.size > n {
+        if shstr.sh_type != SHT_STRTAB || shstr.offset < 0 || shstr.offset > n
+            || shstr.size <= 0 || shstr.size > n - shstr.offset
+        {
             return Err("FAIL-CLOSED: ELF32 .shstrtab is missing, wrong type, or out of bounds")
         }
-        if data.get(shstr.offset) != 0u8 || data.get(shstr.offset + shstr.size - 1) != 0u8 {
+        let shstr_last = shstr.offset + shstr.size - 1
+        if data.get(shstr.offset) != 0u8 || data.get(shstr_last) != 0u8 {
             return Err("FAIL-CLOSED: ELF32 .shstrtab missing mandatory leading/trailing NUL terminator")
         }
         var named List[ElfSection] = []
+        let nsec = len(sections)
         var k = 0
-        while k < len(sections) {
+        while k < nsec
+            invariant k >= 0 && k <= nsec && nsec == len(sections) && nsec == len(raw_name_offs)
+            decreases nsec - k
+        {
             let s = sections[k]
             let nm = read_cstr_strict(data, shstr.offset, shstr.size, raw_name_offs[k], ".shstrtab")?
             named.push(ElfSection {
@@ -372,24 +463,27 @@ impl ElfParsed {
 
         var phdrs List[ElfPhdr] = []
         if e_phnum > 0 {
-            if e_phoff <= 0 || e_phentsize < 32 {
+            if e_phoff <= 0 || e_phoff > n || e_phentsize < 32 || e_phentsize > 65535 || e_phnum > 65535 {
                 return Err("FAIL-CLOSED: ELF32 malformed program header table metadata")
             }
             var pi = 0
-            while pi < e_phnum {
+            while pi < e_phnum
+                invariant pi >= 0 && pi <= e_phnum
+                decreases e_phnum - pi
+            {
                 let poff = e_phoff + pi * e_phentsize
-                if poff < 0 || poff + 32 > n {
+                if poff < 0 || poff > n - 32 {
                     return Err("FAIL-CLOSED: ELF32 program header table out of bounds")
                 }
                 let p_type = data.read_u32_le(poff).as(Int)
                 let p_offset = data.read_u32_le(poff + 4).as(Int)
-                let p_vaddr = ElfAddr.from_u32(data.read_u32_le(poff + 8))
-                let p_paddr = ElfAddr.from_u32(data.read_u32_le(poff + 12))
+                let p_vaddr = ElfAddr.from_u32(data.read_u32_le(poff + 8).wrapping_as(UInt32))
+                let p_paddr = ElfAddr.from_u32(data.read_u32_le(poff + 12).wrapping_as(UInt32))
                 let p_filesz = data.read_u32_le(poff + 16).as(Int)
                 let p_memsz = data.read_u32_le(poff + 20).as(Int)
                 let p_flags = data.read_u32_le(poff + 24).as(Int)
                 if p_type == PT_LOAD {
-                    if p_filesz > p_memsz || p_offset < 0 || p_offset + p_filesz > n {
+                    if p_filesz < 0 || p_filesz > p_memsz || p_offset < 0 || p_offset > n || p_filesz > n - p_offset {
                         return Err(f"FAIL-CLOSED: ELF32 corrupt PT_LOAD segment {pi} (filesz={p_filesz}, memsz={p_memsz}, off={p_offset})")
                     }
                 }
@@ -406,6 +500,9 @@ impl ElfParsed {
             }
         }
 
+        if len(named) <= 0 {
+            return Err("ELF32 binary has 0 named sections")
+        }
         Ok(ElfParsed {
                 e_type = e_type,
                 e_machine = e_machine,
@@ -414,45 +511,65 @@ impl ElfParsed {
         })
     }
 
-    pub fn audit_elf32_symtab(self, data Bytes, path Text) Result[Elf32SymSummary, Text] {
+    pub fn audit_elf32_symtab(self, data Bytes, path Text) Result[Elf32SymSummary, Text]
+        ensures match result {
+        Ok(_) => len(path) > 0
+        Err(_) => true
+    }
+    {
+        if len(path) <= 0 {
+            return Err("FAIL-CLOSED: empty path in audit_elf32_symtab")
+        }
+        let dlen = data.len()
+        if dlen > 1000000000 {
+            return Err(f"FAIL-CLOSED: {path} exceeds 1 GiB bound")
+        }
+        let nsec = len(self.sections)
         var symtab_idx = -1
         var symtab_count = 0
         var si = 0
-        while si < len(self.sections) {
+        while si < nsec
+            invariant si >= 0 && si <= nsec && nsec == len(self.sections)
+            decreases nsec - si
+        {
             if self.sections[si].sh_type == SHT_SYMTAB {
                 symtab_idx = si
-                symtab_count = symtab_count + 1
+                symtab_count = wrapping { symtab_count + 1 }
             }
             si = si + 1
         }
-        if symtab_count != 1 || symtab_idx < 0 {
+        if symtab_count != 1 || symtab_idx < 0 || symtab_idx >= nsec {
             return Err(f"FAIL-CLOSED: {path} must contain exactly 1 SHT_SYMTAB section (found {symtab_count})")
         }
         let sec = self.sections[symtab_idx]
         if sec.entsize != 16 || sec.size <= 0 || (sec.size % 16) != 0 {
             return Err(f"FAIL-CLOSED: {path} malformed SHT_SYMTAB (size={sec.size}, entsize={sec.entsize})")
         }
-        if sec.offset < 0 || sec.offset + sec.size > data.len() {
-            return Err(f"FAIL-CLOSED: {path} truncated SHT_SYMTAB (offset={sec.offset}, size={sec.size}, file={data.len()})")
+        if sec.offset < 0 || sec.offset > dlen || sec.size > dlen - sec.offset {
+            return Err(f"FAIL-CLOSED: {path} truncated SHT_SYMTAB (offset={sec.offset}, size={sec.size}, file={dlen})")
         }
-        if sec.link <= 0 || sec.link >= len(self.sections) {
+        if sec.link <= 0 || sec.link >= nsec {
             return Err(f"FAIL-CLOSED: {path} invalid SHT_SYMTAB sh_link={sec.link}")
         }
         let strtab = self.sections[sec.link]
-        if strtab.sh_type != SHT_STRTAB || strtab.offset < 0 || strtab.size <= 0
-            || strtab.offset + strtab.size > data.len() {
+        if strtab.sh_type != SHT_STRTAB || strtab.offset < 0 || strtab.offset > dlen || strtab.size <= 0
+            || strtab.size > dlen - strtab.offset {
             return Err(f"FAIL-CLOSED: {path} malformed/out-of-bounds linked SHT_STRTAB (idx={sec.link})")
         }
-        if data.get(strtab.offset) != 0u8 || data.get(strtab.offset + strtab.size - 1) != 0u8 {
+        let strtab_last = strtab.offset + strtab.size - 1
+        if data.get(strtab.offset) != 0u8 || data.get(strtab_last) != 0u8 {
             return Err(f"FAIL-CLOSED: {path} linked SHT_STRTAB missing mandatory leading/trailing NUL terminator")
         }
 
         let count = sec.size / 16
-        if count < 1 {
+        if count < 1 || sec.size < 16 {
             return Err(f"FAIL-CLOSED: {path} SHT_SYMTAB missing mandatory null entry 0")
         }
         var z_i = 0
-        while z_i < 16 {
+        while z_i < 16
+            invariant z_i >= 0 && z_i <= 16
+            decreases 16 - z_i
+        {
             if data.get(sec.offset + z_i) != 0u8 {
                 return Err(f"FAIL-CLOSED: {path} corrupt SHT_SYMTAB entry 0 (STN_UNDEF non-zero at byte {z_i})")
             }
@@ -476,8 +593,14 @@ impl ElfParsed {
         var vectors_addr = ElfAddr.zero()
 
         var sym_i = 1
-        while sym_i < count {
+        while sym_i < count
+            invariant sym_i >= 1 && sym_i <= count && nsec == len(self.sections)
+            decreases count - sym_i
+        {
             let off = sec.offset + sym_i * 16
+            if off < 0 || off > dlen - 16 {
+                return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] offset out of bounds")
+            }
             let st_name = data.read_u32_le(off).as(Int)
             let st_value = data.read_u32_le(off + 4).as(Int)
             let st_info = data.get(off + 12).as(Int)
@@ -493,7 +616,7 @@ impl ElfParsed {
                 if st_bind != STB_LOCAL || st_name != 0 {
                     return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] malformed STT_SECTION (bind={st_bind}, st_name={st_name})")
                 }
-                if st_shndx <= 0 || st_shndx >= len(self.sections) || self.sections[st_shndx].sh_type == SHT_NULL {
+                if st_shndx <= 0 || st_shndx >= nsec || self.sections[st_shndx].sh_type == SHT_NULL {
                     return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] STT_SECTION references invalid shndx={st_shndx}")
                 }
                 if contains_ascii_ci(self.sections[st_shndx].name, "ramfs") {
@@ -522,10 +645,10 @@ impl ElfParsed {
                         return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] `{sym_name}` has unresolved SHN_COMMON in executable")
                     }
                     defined_syms.push(sym_name)
-                } else if st_shndx > 0 && st_shndx < len(self.sections) && self.sections[st_shndx].sh_type != SHT_NULL {
+                } else if st_shndx > 0 && st_shndx < nsec && self.sections[st_shndx].sh_type != SHT_NULL {
                     defined_syms.push(sym_name)
                 } else {
-                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] `{sym_name}` has invalid/out-of-range st_shndx={st_shndx} (shnum={len(self.sections)})")
+                    return Err(f"FAIL-CLOSED: {path} sym[{sym_i}] `{sym_name}` has invalid/out-of-range st_shndx={st_shndx} (shnum={nsec})")
                 }
 
                 if st_shndx != SHN_UNDEF {

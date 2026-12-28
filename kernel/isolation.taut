@@ -308,7 +308,9 @@ impl ElfAddr {
 
     @mem.no_heap
     @verify.checkfree
-    pub pure fn is_page_aligned(self) Bool {
+    pub pure fn is_page_aligned(self) Bool
+        ensures result == ((self.raw() & 4095u64) == 0u64)
+    {
         is_page_aligned(self.raw())
     }
 
@@ -326,6 +328,7 @@ impl ElfAddr {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_addr_load_seg_valid_exact")
     pub pure fn load_seg_valid(
         self,
         paddr ElfAddr,
@@ -339,12 +342,14 @@ impl ElfAddr {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_addr_segs_disjoint_exact")
     pub pure fn segs_disjoint(self, memsz_a UInt64, other ElfAddr, memsz_b UInt64) Bool {
         elf_load_segs_disjoint(self.raw(), memsz_a, other.raw(), memsz_b)
     }
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_elf_addr_oop_methods_exact")
     pub pure fn bss_start(self, filesz UInt64, memsz UInt64) ElfAddr
         requires elf_addr_range_valid(self.raw(), memsz)
         requires filesz <= memsz
@@ -370,7 +375,10 @@ impl ElfAddr {
 // ============================================================================
 
 @mem.no_heap
-pub fn run_test_paging_and_isolation_formal() UInt64 {
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_run_test_paging_and_isolation_formal_zero")
+pub pure fn run_test_paging_and_isolation_formal() UInt64
+    ensures result <= 99u64
+{
     // 1. x86_64 4-level canonical VA bijection, walk W^X & Ring-3 isolation
     let va_hi = x64_compose_canonical_va(256u64, 1u64, 2u64, 3u64, 0x123u64)
     if !x64_va_is_kernel_canonical(va_hi)
@@ -462,7 +470,7 @@ pub fn run_test_paging_and_isolation_formal() UInt64 {
     {
         return 99u64
     }
-    if elf_bss_range_start(seg_a.raw(), 4096u64, 8192u64) != 0x20081000u64 {
+    if seg_a.bss_start(4096u64, 8192u64).raw() != 0x20081000u64 {
         return 99u64
     }
     0u64

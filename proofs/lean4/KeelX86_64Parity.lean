@@ -1886,10 +1886,7 @@ theorem keel_x64_walk_user_rx_allows_exec_denies_write
   have hx1 : tautBand (tautUshr (x64_make_leaf_raw pfn false true true) 63) 1 = 0 := by
     have h := keel_discharge_x64_make_leaf_raw_ensures_3 pfn false true true hpfn (by simp)
     dsimp only at h
-    have hb := x64p_band_nonneg_le (tautUshr (x64_make_leaf_raw pfn false true true) 63) 1 (by omega)
-    have hne1 : tautBand (tautUshr (x64_make_leaf_raw pfn false true true) 63) 1 ≠ 1 :=
-      beq_eq_false_iff_ne.mp h
-    omega
+    exact beq_iff_eq.mp h
   have hw1 : tautBand (x64_make_leaf_raw pfn false true true) X64_PTE_WRITABLE = 0 := by
     have h := keel_discharge_x64_make_leaf_raw_ensures_1 pfn false true true hpfn (by simp)
     dsimp only [X64_PTE_WRITABLE]; rw [show tautShl 1 1 = 2 from rfl]; exact bne_eq_false_iff_eq.mp h
@@ -1936,7 +1933,11 @@ theorem keel_x64_walk_user_rw_allows_write_denies_exec
     dsimp only [X64_PTE_WRITABLE]; rw [show tautShl 1 1 = 2 from rfl]; exact bne_iff_ne.mp h
   have hnx1 : tautBand (tautUshr (x64_make_leaf_raw pfn true false true) 63) 1 = 1 := by
     have h := keel_discharge_x64_make_leaf_raw_ensures_3 pfn true false true hpfn (by simp)
-    dsimp only at h; exact beq_iff_eq.mp h
+    dsimp only at h
+    have hb := x64p_band_nonneg_le (tautUshr (x64_make_leaf_raw pfn true false true) 63) 1 (by omega)
+    have hne0 : tautBand (tautUshr (x64_make_leaf_raw pfn true false true) 63) 1 ≠ 0 :=
+      beq_eq_false_iff_ne.mp h
+    omega
   have heff_u := (keel_x64_walk_effective_user_sound _ _ _ _).mpr ⟨hp4, hp3, hp2, hp1, hu4, hu3, hu2, hu1⟩
   have heff_w := (keel_x64_walk_effective_writable_sound _ _ _ _).mpr ⟨hp4, hp3, hp2, hp1, hw4, hw3, hw2, hw1⟩
   have heff_x : x64_walk_effective_exec
@@ -2008,5 +2009,228 @@ theorem keel_x64_rflags_sanitize_idempotent (saved : Int) :
   cases (BitVec.ofInt 64 saved).getLsbD i <;>
     cases (BitVec.ofInt 64 2100439).getLsbD i <;>
     cases (BitVec.ofInt 64 2).getLsbD i <;> rfl
+
+-- ============================================================================
+-- 10. OOP Bitfield Wrappers, Checked Builders & Unmapping Isolation Theorems
+-- ============================================================================
+
+-- Pinned to `arch/x86_64.taut::X64Pte::is_wx_safe`
+theorem keel_x64_pte_obj_wx_safe_exact (pte : X64Pte) :
+    X64Pte_is_wx_safe pte = x64_raw_is_wx_safe pte.raw :=
+  rfl
+
+-- Pinned to `arch/x86_64.taut::SegSelector::is_ring3`
+theorem keel_x64_seg_sel_is_ring3_exact (sel : Int) :
+    SegSelector_is_ring3 sel = x64_seg_selector_is_ring3 sel ∧
+    (SegSelector_is_ring3 sel = true ↔ sel ≥ 8 ∧ tautBand sel 3 = 3) := by
+  refine ⟨rfl, ?_⟩
+  dsimp only [SegSelector_is_ring3, x64_seg_selector_is_ring3]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+
+-- Pinned to `arch/x86_64.taut::SegSelector::is_ring0`
+theorem keel_x64_seg_sel_is_ring0_exact (sel : Int) :
+    SegSelector_is_ring0 sel = x64_seg_selector_is_ring0 sel ∧
+    (SegSelector_is_ring0 sel = true ↔ sel ≥ 8 ∧ tautBand sel 3 = 0) := by
+  refine ⟨rfl, ?_⟩
+  dsimp only [SegSelector_is_ring0, x64_seg_selector_is_ring0]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+
+-- Pinned to `arch/x86_64.taut::X64GdtEntry::kernel_code64`
+theorem keel_x64_gdt_entry_kcode_exact :
+    X64GdtEntry_kernel_code64 = X64_GDT_KERNEL_CODE64 ∧
+    x64_gdt_desc_dpl_matches_sel X64GdtEntry_kernel_code64 X64_SEL_KERNEL_CODE = true := by
+  decide
+
+-- Pinned to `arch/x86_64.taut::X64Rflags::user_default`
+theorem keel_x64_rflags_obj_user_default_exact :
+    X64Rflags_user_default = X64_RFLAGS_MB1 ∧
+    x64_rflags_is_user_safe X64Rflags_user_default = true := by
+  decide
+
+-- Mutual exclusion of Ring-0 and Ring-3 on OOP `SegSelector`!
+theorem keel_x64_seg_sel_ring0_ring3_disjoint (sel : Int) :
+    ¬ (SegSelector_is_ring0 sel = true ∧ SegSelector_is_ring3 sel = true) :=
+  keel_x64_seg_ring0_ring3_disjoint sel
+
+-- Fail-closed `x64_make_leaf_checked`: RWX request ALWAYS returns 0 (unmapped)!
+theorem keel_x64_make_leaf_checked_rejects_wx (pfn : Int) (u : Bool) :
+    x64_make_leaf_checked pfn true true u = 0 := by
+  dsimp only [x64_make_leaf_checked]
+  simp
+
+-- On all W^X-valid requests, `x64_make_leaf_checked` is bit-identical to `x64_make_leaf_raw`!
+theorem keel_x64_make_leaf_checked_eq_raw (pfn : Int) (w x u : Bool) (hwx : ¬ (w ∧ x)) :
+    x64_make_leaf_checked pfn w x u = x64_make_leaf_raw pfn w x u := by
+  dsimp only [x64_make_leaf_checked, x64_make_leaf_raw]
+  cases w <;> cases x
+  · rfl
+  · rfl
+  · rfl
+  · exact absurd ⟨rfl, rfl⟩ hwx
+
+-- Unconditional W^X safety of `x64_make_leaf_checked` for ALL inputs (including `w=true, x=true`)!
+theorem keel_x64_make_leaf_checked_always_wx_safe (pfn : Int) (w x u : Bool)
+    (hpfn : pfn ≤ X64_PFN_MAX) :
+    x64_raw_is_wx_safe (x64_make_leaf_checked pfn w x u) = true := by
+  cases w <;> cases x
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn false false u (by simp)]
+    exact (keel_x64_make_leaf_passes_wx_check pfn false false u hpfn (by simp)).1
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn false true u (by simp)]
+    exact (keel_x64_make_leaf_passes_wx_check pfn false true u hpfn (by simp)).1
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn true false u (by simp)]
+    exact (keel_x64_make_leaf_passes_wx_check pfn true false u hpfn (by simp)).1
+  · rw [keel_x64_make_leaf_checked_rejects_wx pfn u]; decide
+
+-- Present bit of `x64_make_leaf_checked` is set IFF `¬ (w ∧ x)`!
+theorem keel_x64_make_leaf_checked_present_iff (pfn : Int) (w x u : Bool)
+    (hpfn : pfn ≤ X64_PFN_MAX) :
+    (tautBand (x64_make_leaf_checked pfn w x u) X64_PTE_PRESENT ≠ 0) ↔ ¬ (w = true ∧ x = true) := by
+  cases w <;> cases x
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn false false u (by simp)]
+    have h := keel_discharge_x64_make_leaf_raw_ensures_0 pfn false false u hpfn (by simp)
+    dsimp only [X64_PTE_PRESENT] at h ⊢
+    exact ⟨fun _ => by simp, fun _ => by omega⟩
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn false true u (by simp)]
+    have h := keel_discharge_x64_make_leaf_raw_ensures_0 pfn false true u hpfn (by simp)
+    dsimp only [X64_PTE_PRESENT] at h ⊢
+    exact ⟨fun _ => by simp, fun _ => by omega⟩
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn true false u (by simp)]
+    have h := keel_discharge_x64_make_leaf_raw_ensures_0 pfn true false u hpfn (by simp)
+    dsimp only [X64_PTE_PRESENT] at h ⊢
+    exact ⟨fun _ => by simp, fun _ => by omega⟩
+  · rw [keel_x64_make_leaf_checked_rejects_wx pfn u]
+    dsimp only [X64_PTE_PRESENT]; simp [show tautBand 0 1 = 0 by decide]
+
+-- Any 4-level walk ending in `x64_make_leaf_checked` is ALWAYS W^X-safe!
+theorem keel_x64_make_leaf_checked_walk_wx_safe (p4 p3 p2 pfn : Int) (w x u : Bool)
+    (hpfn : pfn ≤ X64_PFN_MAX) :
+    x64_walk_is_wx_safe p4 p3 p2 (x64_make_leaf_checked pfn w x u) = true :=
+  keel_x64_walk_wx_from_leaf p4 p3 p2 _ (keel_x64_make_leaf_checked_always_wx_safe pfn w x u hpfn)
+
+-- On RWX request, `x64_make_leaf_checked` unmaps the leaf and denies ALL access at ALL privilege rings!
+theorem keel_x64_make_leaf_checked_unmaps_on_wx (cpl : X64Cpl) (p4 p3 p2 pfn : Int)
+    (u is_w is_x : Bool) :
+    x64_ring3_access_allowed cpl p4 p3 p2 (x64_make_leaf_checked pfn true true u) is_w is_x = false := by
+  rw [keel_x64_make_leaf_checked_rejects_wx pfn u]
+  exact (keel_x64_walk_absent_leaf_denies_all cpl p4 p3 p2 0 is_w is_x (by decide)).2.2.2
+
+-- Unconditional kernel mapping isolation for `x64_make_leaf_checked` with `user=false`!
+theorem keel_x64_make_leaf_checked_kernel_isolated
+    (va p4 p3 p2 pfn : Int) (w x : Bool)
+    (hcan : x64_va_is_canonical va = true) (hpfn : pfn ≤ X64_PFN_MAX) :
+    x64_kernel_mapping_isolated va p4 p3 p2 (x64_make_leaf_checked pfn w x false) = true := by
+  by_cases hwx : w = true ∧ x = true
+  · rcases hwx with ⟨hw, hx⟩; subst hw; subst hx
+    rw [keel_x64_make_leaf_checked_rejects_wx pfn false]
+    dsimp only [x64_kernel_mapping_isolated]
+    have hnu : x64_walk_effective_user p4 p3 p2 0 = false :=
+      (keel_x64_walk_absent_leaf_denies_all X64Cpl.Ring3 p4 p3 p2 0 false false (by decide)).1
+    have hwx0 : x64_walk_is_wx_safe p4 p3 p2 0 = true :=
+      keel_x64_walk_wx_from_leaf p4 p3 p2 0 (by decide)
+    simp [hcan, hnu, hwx0]
+  · rw [keel_x64_make_leaf_checked_eq_raw pfn w x false hwx]
+    exact keel_x64_kernel_leaf_isolated va p4 p3 p2 pfn w x hcan hpfn hwx
+
+-- Exact PFN recovery on `x64_make_leaf_checked` whenever `¬ (w ∧ x)` and `0 ≤ pfn ≤ X64_PFN_MAX`!
+theorem keel_x64_make_leaf_checked_pfn_roundtrip (pfn : Int) (w x u : Bool)
+    (hlo : 0 ≤ pfn) (hpfn : pfn ≤ X64_PFN_MAX) (hwx : ¬ (w ∧ x)) :
+    x64_raw_pfn (x64_make_leaf_checked pfn w x u) = pfn := by
+  rw [keel_x64_make_leaf_checked_eq_raw pfn w x u hwx]
+  have h5 := (keel_x64_make_leaf_passes_wx_check pfn w x u hpfn hwx).2
+  rw [h5]
+  dsimp only [X64_PFN_MAX] at hpfn ⊢
+  exact keel_tautBand_mask_identity pfn 40 (by omega) hlo (by omega)
+
+-- OOP `X64Pte.leaf` exact field & W^X invariants!
+theorem keel_x64_pte_leaf_fields_exact (ppn : Int) (w x u : Bool) :
+    let pte := X64Pte_leaf ppn w x u
+    pte.present = 1 ∧ pte.pfn = ppn ∧
+    pte.writable = (if w then 1 else 0) ∧
+    pte.user = (if u then 1 else 0) ∧
+    pte.nx = (if x then 0 else 1) ∧
+    (¬ (w = true ∧ x = true) → pte.writable = 0 ∨ pte.nx = 1) := by
+  cases w <;> cases x <;> cases u <;> simp [X64Pte_leaf]
+
+-- OOP `X64Cr3.from_root` exact field & PCID/PFN bounds!
+theorem keel_x64_cr3_from_root_fields_exact (root_pml4 pcid : Int) :
+    let cr3 := X64Cr3_from_root root_pml4 pcid
+    cr3.rsv = 0 ∧
+    0 ≤ cr3.pcid ∧ cr3.pcid ≤ 4095 ∧
+    0 ≤ cr3.pfn ∧ cr3.pfn ≤ X64_PFN_MAX := by
+  dsimp only [X64Cr3_from_root, X64_PFN_MAX]
+  have h1 := x64p_band_nonneg_le pcid 4095 (by omega)
+  have h2 := x64p_band_nonneg_le (tautUshr root_pml4 12) 1099511627775 (by omega)
+  exact ⟨rfl, h1.1, h1.2, h2.1, h2.2⟩
+
+-- Fail-closed `x64_idt_make_gate_lo_checked`: rejects out-of-range IST, DPL, null CS, non-Ring0 CS, and non-canonical RIP!
+theorem keel_x64_idt_checked_rejects_ist (handler cs_sel ist dpl : Int) (is_trap : Bool)
+    (hist : ist > 7) :
+    x64_idt_make_gate_lo_checked handler cs_sel ist dpl is_trap = 0 := by
+  dsimp only [x64_idt_make_gate_lo_checked]; simp [hist]
+
+theorem keel_x64_idt_checked_rejects_dpl (handler cs_sel ist dpl : Int) (is_trap : Bool)
+    (hdpl : dpl > 3) :
+    x64_idt_make_gate_lo_checked handler cs_sel ist dpl is_trap = 0 := by
+  dsimp only [x64_idt_make_gate_lo_checked]; simp [hdpl]
+
+theorem keel_x64_idt_checked_rejects_null_cs (handler ist dpl : Int) (is_trap : Bool) :
+    x64_idt_make_gate_lo_checked handler 0 ist dpl is_trap = 0 := by
+  dsimp only [x64_idt_make_gate_lo_checked]; simp
+
+theorem keel_x64_idt_checked_rejects_non_ring0_cs (handler cs_sel ist dpl : Int) (is_trap : Bool)
+    (hrpl : tautBand cs_sel 3 ≠ 0) :
+    x64_idt_make_gate_lo_checked handler cs_sel ist dpl is_trap = 0 := by
+  dsimp only [x64_idt_make_gate_lo_checked]; simp [hrpl]
+
+theorem keel_x64_idt_checked_rejects_noncanonical (handler cs_sel ist dpl : Int) (is_trap : Bool)
+    (hnc : x64_va_is_canonical handler = false) :
+    x64_idt_make_gate_lo_checked handler cs_sel ist dpl is_trap = 0 := by
+  dsimp only [x64_idt_make_gate_lo_checked]; simp [hnc]
+
+-- On valid inputs, `x64_idt_make_gate_lo_checked` equals `x64_idt_make_gate_lo` identically!
+theorem keel_x64_idt_checked_eq_unchecked (handler cs_sel ist dpl : Int) (is_trap : Bool)
+    (hist : ist ≤ 7) (hdpl : dpl ≤ 3) (hcs : cs_sel ≠ 0) (hr0 : tautBand cs_sel 3 = 0)
+    (hcan : x64_va_is_canonical handler = true) :
+    x64_idt_make_gate_lo_checked handler cs_sel ist dpl is_trap =
+      x64_idt_make_gate_lo handler cs_sel ist dpl is_trap := by
+  dsimp only [x64_idt_make_gate_lo_checked, x64_idt_make_gate_lo]
+  have hnot : ¬ (((((ist > 7) ∨ (dpl > 3)) ∨ (cs_sel = 0)) ∨ (tautBand cs_sel 3 ≠ 0)) ∨
+      ¬ (x64_va_is_canonical handler = true)) := by
+    rintro ((((h1 | h2) | h3) | h4) | h5)
+    · omega
+    · omega
+    · exact hcs h3
+    · exact h4 hr0
+    · exact h5 hcan
+  simp only [hnot, ite_false]
+  rfl
+
+-- Page-Table Unmapping Isolation: clearing leaf PTE to `0` blocks ALL CPL read/write/exec AND clears effective permissions!
+theorem keel_x64_unmap_zero_leaf_denies_all_rings (cpl : X64Cpl) (p4 p3 p2 : Int) (is_w is_x : Bool) :
+    x64_walk_effective_user p4 p3 p2 0 = false ∧
+    x64_walk_effective_writable p4 p3 p2 0 = false ∧
+    x64_walk_effective_exec p4 p3 p2 0 = false ∧
+    x64_ring3_access_allowed cpl p4 p3 p2 0 is_w is_x = false :=
+  keel_x64_walk_absent_leaf_denies_all cpl p4 p3 p2 0 is_w is_x (by decide)
+
+-- Page-Table Unmapping Isolation: clearing PML4 entry to `0` unmaps the ENTIRE 512 GiB subtree for ALL rings!
+theorem keel_x64_unmap_zero_pml4_denies_entire_subtree (cpl : X64Cpl) (p3 p2 p1 : Int) (is_w is_x : Bool) :
+    x64_walk_effective_user 0 p3 p2 p1 = false ∧
+    x64_walk_effective_writable 0 p3 p2 p1 = false ∧
+    x64_walk_effective_exec 0 p3 p2 p1 = false ∧
+    x64_ring3_access_allowed cpl 0 p3 p2 p1 is_w is_x = false :=
+  keel_x64_walk_absent_pml4_denies_all cpl 0 p3 p2 p1 is_w is_x (by decide)
+
+-- Unmapping a previously valid Ring-3 page strictly revokes ALL Ring-3 access (read, write, exec)!
+theorem keel_x64_unmap_revokes_ring3_access (p4 p3 p2 : Int) :
+    x64_ring3_access_allowed X64Cpl.Ring3 p4 p3 p2 0 false false = false ∧
+    x64_ring3_access_allowed X64Cpl.Ring3 p4 p3 p2 0 true false = false ∧
+    x64_ring3_access_allowed X64Cpl.Ring3 p4 p3 p2 0 false true = false ∧
+    x64_ring3_access_allowed X64Cpl.Ring3 p4 p3 p2 0 true true = false :=
+  ⟨(keel_x64_unmap_zero_leaf_denies_all_rings X64Cpl.Ring3 p4 p3 p2 false false).2.2.2,
+   (keel_x64_unmap_zero_leaf_denies_all_rings X64Cpl.Ring3 p4 p3 p2 true false).2.2.2,
+   (keel_x64_unmap_zero_leaf_denies_all_rings X64Cpl.Ring3 p4 p3 p2 false true).2.2.2,
+   (keel_x64_unmap_zero_leaf_denies_all_rings X64Cpl.Ring3 p4 p3 p2 true true).2.2.2⟩
+
 
 

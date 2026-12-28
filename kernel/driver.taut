@@ -18,9 +18,7 @@ fn handle_driver_mmio_map(
     req_rights UInt64,
 ) UInt64
     requires active_tid >= 0 && active_tid < 16
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    ensures result == TRAP_RET_RESUME
 {
     let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverMmioMap.tag().as(UInt64), cap_slot, CapKind.Mmio)
     if chk.tag() != KernelErr.Ok.tag() || cap_slot >= 64u64 {
@@ -68,12 +66,7 @@ fn handle_driver_mmio_op(
     write_val UInt64,
     out_ptr UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+    ensures result == TRAP_RET_RESUME
 {
     let is_write = out_ptr == 0u64
     let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverMmioOp.tag().as(UInt64), cap_slot, CapKind.Mmio)
@@ -141,9 +134,7 @@ fn handle_driver_irq_delegate(
     target_tid_raw UInt64,
     req_rights UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    ensures result == TRAP_RET_RESUME
 {
     let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverIrqDelegate.tag().as(UInt64), cap_slot, CapKind.Irq)
     if chk.tag() != KernelErr.Ok.tag() {
@@ -191,12 +182,7 @@ fn handle_driver_irq_ack(
     lease_raw UInt64,
     out_seq_ptr UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+    ensures result == TRAP_RET_RESUME
 {
     let chk = trap_check_cap(arena, active_tid, SyscallOp.DriverIrqAck.tag().as(UInt64), cap_slot, CapKind.Irq)
     if chk.tag() != KernelErr.Ok.tag() {
@@ -240,9 +226,7 @@ fn handle_driver_revoke(
     kind_raw UInt64,
     lease_raw UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
+    ensures result == TRAP_RET_RESUME
 {
     let lease = match DriverLeaseId.try_from(lease_raw) {
         Some(id) => id
@@ -292,12 +276,7 @@ pub fn handle_driver_syscall(
     a4 UInt64,
 ) UInt64
     requires active_tid >= 0 && active_tid < 16
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+    ensures result == TRAP_RET_RESUME
 {
     let rings = SharedRingArena.from_arena(arena)
     if op == SyscallOp.DriverMmioMap.tag().as(UInt64) {

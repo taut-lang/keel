@@ -96,14 +96,19 @@ fn stat_inc(arena KernelArena, slot Int)
 }
 
 @mem.no_heap
-fn syscall_err_code(err KernelErr) UInt64 {
-    SYSCALL_ERR_TAG | err.tag().as(UInt64)
+fn syscall_err_code(err KernelErr) UInt64
+    ensures result >= SYSCALL_ERR_TAG
+    ensures result <= 0xFFFF00FFu64
+{
+    SYSCALL_ERR_TAG + err.tag().as(UInt64)
 }
 
 // Enforces verified hardware return-privilege CSR sanitization (`sstatus`/`spsr_el1`) on EVERY resume!
 @mem.no_heap
-fn trap_resume(tf TrapFramePtr) UInt64 {
-    arch_sanitize_trap_return(tf)
+fn trap_resume(tf TrapFramePtr) UInt64
+    ensures result == TRAP_RET_RESUME
+{
+    discard arch_sanitize_trap_return(tf)
     TRAP_RET_RESUME
 }
 
@@ -133,11 +138,13 @@ fn trap_check_cap(
 
 // Rejects any user buffer overlapping the unmapped user stack guard page (KEEL-07).
 @mem.no_heap
-fn user_buf_avoids_guard(info BootInfoPtr, ptr UInt64, len UInt64) Bool
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
-{
+fn user_buf_avoids_guard(info BootInfoPtr, ptr UInt64, len UInt64) Bool {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+    {
+        return false
+    }
     let uguard = info.load(BOOT_USTACK_GUARD)
     if uguard == 0u64 || len == 0u64 {
         return true
@@ -169,12 +176,13 @@ pub fn user_writable_buf_ok(info BootInfoPtr, ptr UInt64, len UInt64, max_cap UI
 
 @mem.no_heap
 fn user_readable_buf_ok(info BootInfoPtr, ptr UInt64, len UInt64, max_cap UInt64) Bool
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
     ensures !result || len <= max_cap
 {
-    if len > max_cap {
+    if info.raw() == 0usize
+        || (info.raw() & 7usize) != 0usize
+        || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
+        || len > max_cap
+    {
         return false
     }
     let uro0 = info.load(BOOT_URO_START)
@@ -247,6 +255,7 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     eff_len UInt64,
 ) UInt64
     requires eff_len <= 128u64
+    ensures result <= 0xFFFF00FFu64
 {
     var n UInt64 = 0u64
     var cr_pending Bool = arena.load(STAT_CONSOLE_CR_PENDING) != 0u64
@@ -279,22 +288,25 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     if discard_eol {
         arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1u64 } else { 0u64 })
         arena.store(STAT_CONSOLE_DISCARD_EOL, 1u64)
-        return syscall_err_code(KernelErr.LineTooLong)
+        let err_c = syscall_err_code(KernelErr.LineTooLong)
+        return if err_c <= 0xFFFF00FFu64 { err_c } else { 0xFFFF00FFu64 }
     }
     if steps >= 4096 {
         arena.store(STAT_CONSOLE_CR_PENDING, if cr_pending { 1u64 } else { 0u64 })
         arena.store(STAT_CONSOLE_DISCARD_EOL, 0u64)
-        return syscall_err_code(KernelErr.WouldBlock)
+        let err_c = syscall_err_code(KernelErr.WouldBlock)
+        return if err_c <= 0xFFFF00FFu64 { err_c } else { 0xFFFF00FFu64 }
     }
 
     // Phase B: Read one bounded physical line.
     while steps < 4096
-        invariant n <= eff_len && eff_len <= 128u64 && steps >= 0 && steps <= 4096
+        invariant n <= eff_len && n <= 128u64 && eff_len <= 128u64 && steps >= 0 && steps <= 4096
         decreases 4096 - steps
     {
         let ch = rx.next_byte()
         steps = steps + 1
-        let act = console_line_classify_byte(n, eff_len, cr_pending, truncated, ch)
+        let cur_n = if n <= eff_len { n } else { eff_len }
+        let act = console_line_classify_byte(cur_n, eff_len, cr_pending, truncated, ch)
         if act == ConsoleByteAction.SwallowCrLf {
             cr_pending = false
         } else if act == ConsoleByteAction.EndOfLineLf {
@@ -320,11 +332,15 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
                 tx_failed = true
                 break
             }
-            arch_write_user_u8(wrapping { out_ptr + n.as(USize) }, ch)
-            n = n + 1u64
+            if n < eff_len && n < 128u64 {
+                arch_write_user_u8(wrapping { out_ptr + n.as(USize) }, ch)
+                n = n + 1u64
+            }
         } else if act == ConsoleByteAction.Backspace {
             cr_pending = false
-            n = n - 1u64
+            if n > 0u64 {
+                n = n - 1u64
+            }
         } else if act == ConsoleByteAction.TruncatedDrop {
             cr_pending = false
             truncated = true
@@ -336,15 +352,17 @@ pub fn console_read_line_core[R ConsoleRx, C Console](
     if tx_failed {
         let still_discard = !got_eol
         arena.store(STAT_CONSOLE_DISCARD_EOL, if still_discard { 1u64 } else { 0u64 })
-        return syscall_err_code(KernelErr.WouldBlock)
+        let err_c = syscall_err_code(KernelErr.WouldBlock)
+        return if err_c <= 0xFFFF00FFu64 { err_c } else { 0xFFFF00FFu64 }
     }
     if truncated || !got_eol {
         let still_discard = !got_eol
         arena.store(STAT_CONSOLE_DISCARD_EOL, if still_discard { 1u64 } else { 0u64 })
-        return syscall_err_code(KernelErr.LineTooLong)
+        let err_c = syscall_err_code(KernelErr.LineTooLong)
+        return if err_c <= 0xFFFF00FFu64 { err_c } else { 0xFFFF00FFu64 }
     }
     arena.store(STAT_CONSOLE_DISCARD_EOL, 0u64)
-    n
+    if n <= 128u64 { n } else { 128u64 }
 }
 
 // P2-02: Single-source bounded console writer encoding exact partial byte count on TX timeout.
@@ -356,6 +374,7 @@ pub fn console_write_core[C Console](
     len UInt64,
 ) UInt64
     requires len <= 512u64
+    ensures result <= 33554440u64
 {
     var i UInt64 = 0u64
     while i < len && i < 512u64
@@ -365,7 +384,8 @@ pub fn console_write_core[C Console](
         let b = arch_read_user_u8(wrapping { buf_addr + i.as(USize) })
         if !con.put_byte(b) {
             stat_inc(arena, STAT_UART_TX_DROPS)
-            return (i << 16u64) | KernelErr.WouldBlock.tag().as(UInt64)
+            let code = KernelErr.WouldBlock.tag().as(UInt64)
+            return if i <= 512u64 { (i * 65536u64) + code } else { code }
         }
         i = i + 1u64
     }
@@ -382,12 +402,7 @@ fn handle_console_read(
     out_ptr UInt64,
     max_len UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+    ensures result == TRAP_RET_RESUME
 {
     let chk = trap_check_cap(arena, active_tid, SyscallOp.ConsoleRead.tag().as(UInt64), cap_slot, CapKind.Console)
     if chk.tag() != KernelErr.Ok.tag() {
@@ -420,12 +435,7 @@ fn handle_ramfs_list(
     out_ptr UInt64,
     max_len UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+    ensures result == TRAP_RET_RESUME
 {
     let chk = trap_check_cap(arena, active_tid, SyscallOp.RamfsList.tag().as(UInt64), cap_slot, CapKind.Ramfs)
     if chk.tag() != KernelErr.Ok.tag() {
@@ -455,12 +465,7 @@ fn handle_ramfs_read(
     out_ptr UInt64,
     max_len UInt64,
 ) UInt64
-    requires tf.raw() != 0usize
-    requires (tf.raw() & 7usize) == 0usize
-    requires tf.raw() <= ARCH_CANONICAL_ADDR_MAX - 320usize
-    requires info.raw() != 0usize
-    requires (info.raw() & 7usize) == 0usize
-    requires info.raw() <= ARCH_CANONICAL_ADDR_MAX - 192usize
+    ensures result == TRAP_RET_RESUME
 {
     let chk = trap_check_cap(arena, active_tid, SyscallOp.RamfsRead.tag().as(UInt64), cap_slot, CapKind.Ramfs)
     if chk.tag() != KernelErr.Ok.tag() {
@@ -502,13 +507,16 @@ fn handle_ramfs_read(
 @ffi.export
 @codegen.used
 @mem.no_heap
-pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64 {
+pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64
+    ensures tf_addr != 0usize || result == (TRAP_RET_FAULT_TAG | 0xFFu64)
+{
+    if tf_addr == 0usize || info_addr == 0usize {
+        return TRAP_RET_FAULT_TAG | 0xFFu64
+    }
     let tf = TrapFramePtr.from(tf_addr)
     let info = BootInfoPtr.from(info_addr)
-    if tf.raw() == 0usize
-        || (tf.raw() & 7usize) != 0usize
+    if (tf.raw() & 7usize) != 0usize
         || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
-        || info.raw() == 0usize
         || (info.raw() & 7usize) != 0usize
         || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize
     {

@@ -188,7 +188,7 @@ pure fn rv_decode_one(raw RvRawInst, sym_name Text) Result[RvDecodedInst, Text] 
         let b4_1 = (w >> 8) & 0xF
         let b11 = (w >> 7) & 1
         let raw_b = (b12 << 12) | (b11 << 11) | (b10_5 << 5) | (b4_1 << 1)
-        if b12 != 0 || raw_b <= 0 {
+        if b12 != 0 || raw_b <= 0 || raw.rel_off < 0 || raw.rel_off > 1000000000 {
             return Err(f"leaf-mc-rv64: backward/zero branch at +{raw.rel_off} in `{sym_name}`")
         }
         let op = if f3 == 0 {
@@ -210,7 +210,7 @@ pure fn rv_decode_one(raw RvRawInst, sym_name Text) Result[RvDecodedInst, Text] 
         let b11 = (w >> 20) & 1
         let b19_12 = (w >> 12) & 0xFF
         let raw_j = (b20 << 20) | (b19_12 << 12) | (b11 << 11) | (b10_1 << 1)
-        if b20 != 0 || raw_j <= 0 {
+        if b20 != 0 || raw_j <= 0 || raw.rel_off < 0 || raw.rel_off > 1000000000 {
             return Err(f"leaf-mc-rv64: backward/zero jump at +{raw.rel_off} in `{sym_name}`")
         }
         return Ok(RvDecodedInst { op = RvOp.Jump, rel_off = raw.rel_off, rd = 0, rs1 = 0, rs2 = 0, imm = 0u64, target_off = raw.rel_off + raw_j })
@@ -225,8 +225,12 @@ record RvEdgeState {
 }
 
 pure fn rv_find_idx_by_off(insts List[RvDecodedInst], target_off Int) Int {
+    let ni = len(insts)
     var i = 0
-    while i < len(insts) {
+    while i < ni
+        invariant i >= 0 && i <= ni
+        decreases ni - i
+    {
         if insts[i].rel_off == target_off {
             return i
         }
@@ -235,11 +239,16 @@ pure fn rv_find_idx_by_off(insts List[RvDecodedInst], target_off Int) Int {
     -1
 }
 
-pure fn rv_read_reg(r Int, cur_def List[Bool], cur_sym List[Text], sym_name Text) Result[Text, Text] {
+pure fn rv_read_reg(r Int, cur_def List[Bool], cur_sym List[Text], sym_name Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => r >= 0 && r < 32
+    Err(_) => true
+}
+{
     if r == 0 {
         return Ok("#x0000000000000000")
     }
-    if r < 0 || r >= 32 || !cur_def[r] {
+    if r < 0 || r >= 32 || r >= len(cur_def) || r >= len(cur_sym) || !cur_def[r] {
         return Err(f"leaf-mc-rv64: read of undefined register x{r} in `{sym_name}`")
     }
     Ok(cur_sym[r])
@@ -250,19 +259,37 @@ fn build_rv64_leaf_smt2(
     data Bytes,
     span ElfSymbolSpan,
     spec KeelLeafSpec,
-) Result[Text, Text] {
-    if (span.size & 1) != 0 {
-        return Err(f"leaf-mc-rv64: symbol `{spec.sym_name}` odd byte span {span.size}")
+) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(spec.sym_name) > 0
+    Err(_) => true
+}
+{
+    if len(spec.sym_name) <= 0 {
+        return Err("leaf-mc-rv64: empty sym_name")
+    }
+    let dlen = data.len()
+    if dlen > 1000000000 || span.file_off < 0 || span.size <= 0 || span.file_off > dlen
+        || span.size > dlen - span.file_off || (span.size & 1) != 0
+    {
+        return Err(f"leaf-mc-rv64: symbol `{spec.sym_name}` invalid or odd byte span {span.size}")
+    }
+    if spec.arg_count < 0 || spec.arg_count > 8 {
+        return Err(f"leaf-mc-rv64: invalid arg_count {spec.arg_count} for `{spec.sym_name}`")
     }
     var all_raw List[RvRawInst] = []
     var off = 0
-    while off < span.size {
-        let h0 = data.read_u16_le(span.file_off + off)
+    while off <= span.size - 2
+        invariant off >= 0 && off <= span.size + 2
+        decreases if span.size > off { span.size - off } else { 0 }
+    {
+        let cur_pos = span.file_off + off
+        let h0 = data.read_u16_le(cur_pos).wrapping_as(UInt16)
         if (h0 & 3u16) == 3u16 {
-            if off + 4 > span.size {
+            if off > span.size - 4 {
                 return Err(f"leaf-mc-rv64: truncated 32-bit inst at +{off} in `{spec.sym_name}`")
             }
-            let w = data.read_u32_le(span.file_off + off)
+            let w = data.read_u32_le(cur_pos).wrapping_as(UInt32)
             all_raw.push(RvRawInst { rel_off = off, width = 4, bits = w })
             off = off + 4
         } else {
@@ -271,26 +298,35 @@ fn build_rv64_leaf_smt2(
         }
     }
 
+    let nraw = len(all_raw)
     var last_ret = -1
     var ii = 0
-    while ii < len(all_raw) {
+    while ii < nraw
+        invariant ii >= 0 && ii <= nraw
+        decreases nraw - ii
+    {
         if rv_is_ret(all_raw[ii]) {
             last_ret = ii
         }
         ii = ii + 1
     }
-    if last_ret < 0 {
+    if last_ret < 0 || last_ret >= nraw {
         return Err(f"leaf-mc-rv64: symbol `{spec.sym_name}` missing ret")
     }
     var active List[RvRawInst] = []
+    let lim_ret = last_ret + 1
     ii = 0
-    while ii <= last_ret {
+    while ii < lim_ret
+        invariant ii >= 0 && ii <= lim_ret && lim_ret <= nraw
+        decreases lim_ret - ii
+    {
         active.push(all_raw[ii])
         ii = ii + 1
     }
 
     // Check for standard balanced 16-byte Kova RV64 leaf prologue/epilogue and normalize to body stream.
-    let has_frame = len(active) >= 8
+    let nact = len(active)
+    let has_frame = nact >= 8
         && active[0].width == 4 && active[0].bits == PROLOGUE_RV_0
         && active[1].width == 4 && active[1].bits == PROLOGUE_RV_1
         && active[2].width == 4 && active[2].bits == PROLOGUE_RV_2
@@ -298,8 +334,11 @@ fn build_rv64_leaf_smt2(
 
     var decoded List[RvDecodedInst] = []
     var idx = if has_frame { 4 } else { 0 }
-    while idx < len(active) {
-        if has_frame && idx + 3 < len(active)
+    while idx < nact
+        invariant idx >= 0 && idx <= nact + 3
+        decreases if nact > idx { nact - idx } else { 0 }
+    {
+        if has_frame && idx <= nact - 4
             && active[idx].width == 4 && active[idx].bits == EPILOGUE_RV_0
             && active[idx + 1].width == 4 && active[idx + 1].bits == EPILOGUE_RV_1
             && active[idx + 2].width == 4 && active[idx + 2].bits == EPILOGUE_RV_2
@@ -325,6 +364,11 @@ fn build_rv64_leaf_smt2(
         idx = idx + 1
     }
 
+    let ndec = len(decoded)
+    if ndec <= 0 || ndec > 1000000 {
+        return Err(f"leaf-mc-rv64: symbol `{spec.sym_name}` decoded body empty or exceeds bound")
+    }
+
     var tb = text.TextBuilder.new()
     tb.push("(set-logic QF_BV)\n")
     tb.push(f"{spec.entry_smt}\n")
@@ -332,7 +376,10 @@ fn build_rv64_leaf_smt2(
     var init_def List[Bool] = []
     var init_sym List[Text] = []
     var ri = 0
-    while ri < 32 {
+    while ri < 32
+        invariant ri >= 0 && ri <= 32
+        decreases 32 - ri
+    {
         if ri == 0 {
             init_def.push(true)
             init_sym.push("#x0000000000000000")
@@ -349,7 +396,10 @@ fn build_rv64_leaf_smt2(
 
     var in_edges List[List[RvEdgeState]] = []
     var di = 0
-    while di < len(decoded) {
+    while di < ndec
+        invariant di >= 0 && di <= ndec && len(in_edges) == di
+        decreases ndec - di
+    {
         in_edges.push([])
         di = di + 1
     }
@@ -360,25 +410,32 @@ fn build_rv64_leaf_smt2(
     var ret_vals List[Text] = []
 
     var si = 0
-    while si < len(decoded) {
+    while si < ndec
+        invariant si >= 0 && si <= ndec && ndec == len(decoded) && len(in_edges) == ndec
+        decreases ndec - si
+    {
         let edges = in_edges[si]
-        if len(edges) == 0 {
+        let ne = len(edges)
+        if ne == 0 {
             si = si + 1
             continue
         }
         var reach_cond = edges[0].cond
         var cur_def = edges[0].reg_def
         var cur_sym = edges[0].reg_sym
-        if len(edges) > 1 {
+        if ne > 1 {
             var ctb = text.TextBuilder.new()
             ctb.push("(or")
             var ei = 0
-            while ei < len(edges) {
+            while ei < ne
+                invariant ei >= 0 && ei <= ne
+                decreases ne - ei
+            {
                 ctb.push(f" {edges[ei].cond}")
                 ei = ei + 1
             }
             ctb.push(")")
-            sym_ctr = sym_ctr + 1
+            sym_ctr = wrapping { sym_ctr + 1 }
             let rc_nm = f"rc_{sym_ctr}"
             tb.push(f"(define-fun {rc_nm} () Bool {ctb.finish()})\n")
             reach_cond = rc_nm
@@ -386,24 +443,43 @@ fn build_rv64_leaf_smt2(
             var m_def List[Bool] = []
             var m_sym List[Text] = []
             var r = 0
-            while r < 32 {
+            while r < 32
+                invariant r >= 0 && r <= 32 && ne == len(edges) && ne > 1
+                decreases 32 - r
+            {
                 var all_d = true
                 var e1 = 0
-                while e1 < len(edges) {
-                    if !edges[e1].reg_def[r] { all_d = false }
+                while e1 < ne
+                    invariant e1 >= 0 && e1 <= ne && ne == len(edges) && ne > 1
+                    decreases ne - e1
+                {
+                    let ed_def = edges[e1].reg_def
+                    let ed_sym = edges[e1].reg_sym
+                    if r >= len(ed_def) || r >= len(ed_sym) {
+                        all_d = false
+                    } else if !ed_def[r] {
+                        all_d = false
+                    }
                     e1 = e1 + 1
                 }
                 if !all_d {
                     m_def.push(false)
                     m_sym.push("#x0000000000000000")
                 } else {
-                    var expr = edges[len(edges) - 1].reg_sym[r]
+                    let last_syms = edges[ne - 1].reg_sym
+                    let last_sym = if r < len(last_syms) { last_syms[r] } else { "#x0000000000000000" }
+                    var expr = last_sym
                     var all_same = true
-                    var e2 = len(edges) - 2
-                    while e2 >= 0 {
-                        if edges[e2].reg_sym[r] != expr {
+                    var e2 = ne - 2
+                    while e2 >= 0
+                        invariant e2 >= -1 && e2 < ne && ne == len(edges) && ne > 1
+                        decreases e2 + 1
+                    {
+                        let cur_syms = edges[e2].reg_sym
+                        let esym = if r < len(cur_syms) { cur_syms[r] } else { "#x0000000000000000" }
+                        if esym != expr {
                             all_same = false
-                            expr = f"(ite {edges[e2].cond} {edges[e2].reg_sym[r]} {expr})"
+                            expr = f"(ite {edges[e2].cond} {esym} {expr})"
                         }
                         e2 = e2 - 1
                     }
@@ -411,7 +487,7 @@ fn build_rv64_leaf_smt2(
                         m_def.push(true)
                         m_sym.push(expr)
                     } else {
-                        sym_ctr = sym_ctr + 1
+                        sym_ctr = wrapping { sym_ctr + 1 }
                         let mv = f"phi_{sym_ctr}"
                         tb.push(f"(define-fun {mv} () (_ BitVec 64) {expr})\n")
                         m_def.push(true)
@@ -426,22 +502,26 @@ fn build_rv64_leaf_smt2(
 
         let inst = decoded[si]
         if inst.op == RvOp.Ret {
-            if !cur_def[10] {
+            if len(cur_def) <= 10 || len(cur_sym) <= 10 || !cur_def[10] {
                 return Err(f"leaf-mc-rv64: return register a0 (x10) undefined at ret in `{spec.sym_name}`")
             }
             ret_conds.push(reach_cond)
             ret_vals.push(cur_sym[10])
         } else if inst.op == RvOp.Jump {
             let tgt = rv_find_idx_by_off(decoded, inst.target_off)
-            if tgt <= si {
+            if tgt <= si || tgt >= ndec {
                 return Err(f"leaf-mc-rv64: invalid jump target +{inst.target_off} in `{spec.sym_name}`")
             }
             var dst_edges = in_edges[tgt]
             dst_edges.push(RvEdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym })
             in_edges[tgt] = dst_edges
-        } else if inst.op.match(RvOp.Beq | RvOp.Bne | RvOp.Bltu | RvOp.Bgeu) {
+        } else if inst.op == RvOp.Beq
+            || inst.op == RvOp.Bne
+            || inst.op == RvOp.Bltu
+            || inst.op == RvOp.Bgeu
+        {
             let tgt = rv_find_idx_by_off(decoded, inst.target_off)
-            if tgt <= si || si + 1 >= len(decoded) {
+            if tgt <= si || tgt >= ndec || si + 1 >= ndec {
                 return Err(f"leaf-mc-rv64: invalid branch target +{inst.target_off} in `{spec.sym_name}`")
             }
             let a = rv_read_reg(inst.rs1, cur_def, cur_sym, spec.sym_name)?
@@ -455,7 +535,7 @@ fn build_rv64_leaf_smt2(
             } else {
                 f"(bvuge {a} {b})"
             }
-            sym_ctr = sym_ctr + 1
+            sym_ctr = wrapping { sym_ctr + 1 }
             let tk_c = f"brt_{sym_ctr}"
             let ft_c = f"brf_{sym_ctr}"
             tb.push(f"(define-fun {tk_c} () Bool (and {reach_cond} {cmp}))\n")
@@ -549,13 +629,15 @@ fn build_rv64_leaf_smt2(
                         return Err(f"leaf-mc-rv64: unexpected op in `{spec.sym_name}`")
                     },
                 }
-                sym_ctr = sym_ctr + 1
-                let vn = f"v_{sym_ctr}"
-                tb.push(f"(define-fun {vn} () (_ BitVec 64) {expr})\n")
-                next_def[inst.rd] = true
-                next_sym[inst.rd] = vn
+                if inst.rd >= 0 && inst.rd < len(next_def) && inst.rd < len(next_sym) {
+                    sym_ctr = wrapping { sym_ctr + 1 }
+                    let vn = f"v_{sym_ctr}"
+                    tb.push(f"(define-fun {vn} () (_ BitVec 64) {expr})\n")
+                    next_def[inst.rd] = true
+                    next_sym[inst.rd] = vn
+                }
             }
-            if si + 1 < len(decoded) {
+            if si + 1 < ndec {
                 var nxt = in_edges[si + 1]
                 nxt.push(RvEdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym })
                 in_edges[si + 1] = nxt
@@ -564,12 +646,16 @@ fn build_rv64_leaf_smt2(
         si = si + 1
     }
 
-    if len(ret_vals) == 0 {
+    let nret = len(ret_vals)
+    if nret <= 0 || len(ret_conds) != nret {
         return Err(f"leaf-mc-rv64: no reachable ret in `{spec.sym_name}`")
     }
-    var res_expr = ret_vals[len(ret_vals) - 1]
-    var rki = len(ret_vals) - 2
-    while rki >= 0 {
+    var res_expr = ret_vals[nret - 1]
+    var rki = nret - 2
+    while rki >= 0
+        invariant rki >= -1 && rki < nret && nret == len(ret_vals) && nret == len(ret_conds)
+        decreases rki + 1
+    {
         res_expr = f"(ite {ret_conds[rki]} {ret_vals[rki]} {res_expr})"
         rki = rki - 1
     }

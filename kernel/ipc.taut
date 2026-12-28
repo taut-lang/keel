@@ -260,6 +260,7 @@ pub pure fn ipc_decide_reply(
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ipc_task_word_bounds")
 pure fn task_word(tid TaskId, field Int) Int
     requires field >= 0 && field < 8
     ensures result >= 264 && result < 392
@@ -268,6 +269,7 @@ pure fn task_word(tid TaskId, field Int) Int
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ipc_ep_word_bounds")
 pure fn ep_word(ep_id EndpointId, field Int) Int
     requires field >= 0 && field < 8
     ensures result >= 392 && result < 520
@@ -276,6 +278,7 @@ pure fn ep_word(ep_id EndpointId, field Int) Int
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ipc_task_pending_ep_word_bounds")
 pure fn task_pending_ep_word(tid TaskId) Int
     ensures result >= 520 && result < 536
 {
@@ -330,22 +333,40 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn ep_get_state(self, ep_id EndpointId) EndpointState {
-        EndpointState.from_raw(self.arena().load(ep_word(ep_id, 0)))
+    pub fn ep_get_state(self, ep_id EndpointId) EndpointState
+        ensures result == EndpointState.Idle || result == EndpointState.RecvWait
+        || result == EndpointState.SendWait || result == EndpointState.Buffered
+    {
+        let raw = self.arena().load(ep_word(ep_id, 0))
+        if raw == 1u64 {
+            EndpointState.RecvWait
+        } else if raw == 2u64 {
+            EndpointState.SendWait
+        } else if raw == 3u64 {
+            EndpointState.Buffered
+        } else {
+            EndpointState.Idle
+        }
     }
 
     @mem.no_heap
-    pub fn ep_get_waiter(self, ep_id EndpointId) OptTaskId {
+    pub fn ep_get_waiter(self, ep_id EndpointId) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
         OptTaskId.from_raw(self.arena().load(ep_word(ep_id, 1)))
     }
 
     @mem.no_heap
-    pub fn ep_get_sender(self, ep_id EndpointId) OptTaskId {
+    pub fn ep_get_sender(self, ep_id EndpointId) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
         OptTaskId.from_raw(self.arena().load(ep_word(ep_id, 2)))
     }
 
     @mem.no_heap
-    pub fn init(self) {
+    pub fn init(self) KernelErr
+        ensures result == KernelErr.Ok
+    {
         let arena = self.arena()
         var t Int = 0
         while t < 16
@@ -372,10 +393,13 @@ impl IpcTable {
             self.ep_reset(EndpointId.from(e.as(UInt64)))
             e = e + 1
         }
+        KernelErr.Ok
     }
 
     @mem.no_heap
-    pub fn task_create(self, tid Int, prio Int, asid Asid) KernelErr {
+    pub fn task_create(self, tid Int, prio Int, asid Asid) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidTask
+    {
         if tid < 0 || tid >= 16 || prio < 0 || prio > 255 {
             return KernelErr.InvalidTask
         }
@@ -400,7 +424,9 @@ impl IpcTable {
     // P1-03: Centralized task termination — cancels any pending IPC, detaches ALL endpoint waiter/sender
     // references pointing to `tid`, wipes pending message words, and marks `tid` as `TaskState.Dead`!
     @mem.no_heap
-    pub fn task_terminate(self, tid Int) KernelErr {
+    pub fn task_terminate(self, tid Int) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidTask
+    {
         if tid < 0 || tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -427,12 +453,15 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_set_state(self, tid Int, state TaskState) KernelErr {
+    pub fn task_set_state(self, tid Int, state TaskState) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidTask
+    {
         if tid < 0 || tid >= 16 {
             return KernelErr.InvalidTask
         }
         if state == TaskState.Dead {
-            return self.task_terminate(tid)
+            let err = self.task_terminate(tid)
+            return if err == KernelErr.Ok { KernelErr.Ok } else { KernelErr.InvalidTask }
         }
         let task_id = TaskId.from(tid.as(UInt64))
         self.arena().store(task_word(task_id, 0), state.tag().as(UInt64))
@@ -440,7 +469,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_set_prio(self, tid Int, prio Int) KernelErr {
+    pub fn task_set_prio(self, tid Int, prio Int) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidTask
+    {
         if tid < 0 || tid >= 16 || prio < 0 || prio > 255 {
             return KernelErr.InvalidTask
         }
@@ -450,7 +481,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_get_state(self, tid Int) TaskState {
+    pub fn task_get_state(self, tid Int) TaskState
+        ensures (tid >= 0 && tid < 16) || result == TaskState.Free
+    {
         if tid < 0 || tid >= 16 {
             return TaskState.Free
         }
@@ -459,7 +492,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_get_pending_ep(self, tid Int) OptEndpointId {
+    pub fn task_get_pending_ep(self, tid Int) OptEndpointId
+        ensures result.raw() <= NO_EP_RAW
+    {
         if tid < 0 || tid >= 16 {
             return OptEndpointId.none()
         }
@@ -468,7 +503,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_get_prio(self, tid Int) UInt64 {
+    pub fn task_get_prio(self, tid Int) UInt64
+        ensures (tid >= 0 && tid < 16) || result == 0u64
+    {
         if tid < 0 || tid >= 16 {
             return 0u64
         }
@@ -477,7 +514,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_get_asid(self, tid Int) UInt64 {
+    pub fn task_get_asid(self, tid Int) UInt64
+        ensures (tid >= 0 && tid < 16) || result == 0u64
+    {
         if tid < 0 || tid >= 16 {
             return 0u64
         }
@@ -486,7 +525,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_get_badge(self, tid Int) UInt64 {
+    pub fn task_get_badge(self, tid Int) UInt64
+        ensures (tid >= 0 && tid < 16) || result == 0u64
+    {
         if tid < 0 || tid >= 16 {
             return 0u64
         }
@@ -495,7 +536,9 @@ impl IpcTable {
     }
 
     @mem.no_heap
-    pub fn task_get_msg(self, tid Int, reg_idx Int) UInt64 {
+    pub fn task_get_msg(self, tid Int, reg_idx Int) UInt64
+        ensures (tid >= 0 && tid < 16 && reg_idx >= 0 && reg_idx < 4) || result == 0u64
+    {
         if tid < 0 || tid >= 16 || reg_idx < 0 || reg_idx >= 4 {
             return 0u64
         }
@@ -506,7 +549,9 @@ impl IpcTable {
     // Deterministic O(MAX_TASKS) priority scheduler with round-robin tie-breaking starting after `cur_tid`.
     // Returns typed `OptTaskId.none()` (zero `-1` magic sentinel) if no runnable task exists.
     @mem.no_heap
-    pub fn pick_next(self, cur_tid Int) OptTaskId {
+    pub fn pick_next(self, cur_tid Int) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
         let arena = self.arena()
         let start = if cur_tid >= 0 && cur_tid < 16 {
             sched_advance_rr(cur_tid, 16)
@@ -521,6 +566,7 @@ impl IpcTable {
         while step < 16
             invariant step >= 0 && step <= 16
             invariant probe >= 0 && probe < 16
+            invariant best_tid.raw() <= NO_TID_RAW
             decreases 16 - step
         {
             let probe_id = TaskId.from(probe.as(UInt64))
@@ -551,7 +597,9 @@ impl IpcTable {
         m2 UInt64,
         m3 UInt64,
         block_on_idle Bool,
-    ) KernelErr {
+    ) KernelErr
+        ensures (sender_tid >= 0 && sender_tid < 16) || result == KernelErr.InvalidTask
+    {
         if sender_tid < 0 || sender_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -595,7 +643,15 @@ impl IpcTable {
         )
         match dec {
             IpcSendDecision.DirectRendezvous => {
-                let recv_id = TaskId.from(ep_waiter.raw())
+                let w_raw = ep_waiter.raw()
+                if w_raw >= 16u64 {
+                    return KernelErr.InvalidTask
+                }
+                let w_i = w_raw.as(Int)
+                if w_i < 0 || w_i >= 16 {
+                    return KernelErr.InvalidTask
+                }
+                let recv_id = TaskId.from(w_i.as(UInt64))
                 self.task_store_regs(recv_id, badge, m0, m1, m2, m3)
                 arena.store(task_pending_ep_word(recv_id), NO_EP_RAW)
                 arena.store(task_word(recv_id, 0), TaskState.Ready.tag().as(UInt64))
@@ -641,7 +697,9 @@ impl IpcTable {
         cap_slot Int,
         recv_tid Int,
         block_on_idle Bool,
-    ) KernelErr {
+    ) KernelErr
+        ensures (recv_tid >= 0 && recv_tid < 16) || result == KernelErr.InvalidTask
+    {
         if recv_tid < 0 || recv_tid >= 16 {
             return KernelErr.InvalidTask
         }
@@ -694,7 +752,15 @@ impl IpcTable {
                 KernelErr.Ok
             },
             IpcRecvDecision.DirectRendezvous => {
-                let sender_id = TaskId.from(ep_sender.raw())
+                let s_raw = ep_sender.raw()
+                if s_raw >= 16u64 {
+                    return KernelErr.InvalidTask
+                }
+                let s_i = s_raw.as(Int)
+                if s_i < 0 || s_i >= 16 {
+                    return KernelErr.InvalidTask
+                }
+                let sender_id = TaskId.from(s_i.as(UInt64))
                 let badge = arena.load(ep_word(ep_id, 3))
                 let m0 = arena.load(task_word(sender_id, 4))
                 let m1 = arena.load(task_word(sender_id, 5))
@@ -737,7 +803,10 @@ impl IpcTable {
         m1 UInt64,
         m2 UInt64,
         m3 UInt64,
-    ) KernelErr {
+    ) KernelErr
+        ensures (caller_tid >= 0 && caller_tid < 16 && target_tid >= 0 && target_tid < 16)
+        || result == KernelErr.InvalidTask
+    {
         if caller_tid < 0 || caller_tid >= 16 || target_tid < 0 || target_tid >= 16 {
             return KernelErr.InvalidTask
         }

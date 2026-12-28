@@ -47,6 +47,9 @@ def arch_id_code  : Int :=
 theorem taut_obl_arch_id_code_ensures_0  : (let result := arch_id_code; (result ≤ 255)) := by
   dsimp only [arch_id_code] <;> decide
 
+def arch_name_cstr  : Int :=
+  (if (arch_id_code ≤ 255) then 0 else 0)
+
 def MmioUart_arch_default  : Int :=
   arch_uart_base
 

@@ -97,6 +97,31 @@ pub pure fn sched_ctx_next_consumed(
     consumed + delta
 }
 
+// Fail-closed total charge step: returns `consumed + delta` when valid & within budget, else `consumed`.
+@mem.no_heap
+@verify.checkfree
+pub pure fn sched_ctx_next_consumed_checked(
+    budget UInt64,
+    period UInt64,
+    consumed UInt64,
+    delta UInt64,
+) UInt64
+    ensures result >= consumed
+{
+    if budget <= SCHED_MAX_TICKS
+        && period <= SCHED_MAX_TICKS
+        && consumed <= budget
+        && delta > 0u64
+        && delta <= SCHED_MAX_TICKS
+        && (consumed + delta) <= budget
+        && sched_ctx_state_valid(budget, period, consumed)
+    {
+        consumed + delta
+    } else {
+        consumed
+    }
+}
+
 // Period-gated refill predicate: refuses premature refill before `elapsed >= period`!
 @mem.no_heap
 @verify.checkfree
@@ -171,6 +196,7 @@ pub pure fn sched_ctx_attenuated_ok(
 // ============================================================================
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sched_ctx_word_bounds")
 pure fn sched_ctx_word(ctx_idx Int, field Int) Int
     requires ctx_idx >= 0 && ctx_idx < 16 && field >= 0 && field < 5
     ensures result >= 552 && result < 632
@@ -190,7 +216,9 @@ impl SchedCtxTable {
     }
 
     @mem.no_heap
-    pub fn init_all(self) {
+    pub fn init_all(self) KernelErr
+        ensures result == KernelErr.Ok
+    {
         let arena = self.arena()
         var c Int = 0
         while c < 16
@@ -204,11 +232,20 @@ impl SchedCtxTable {
             arena.store(sched_ctx_word(c, 4), 0u64)
             c = c + 1
         }
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn slot_state(self, ctx_id SchedCtxId) UInt64
+        ensures result <= 1u64
+    {
+        let raw = self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 0))
+        if raw != 0u64 { 1u64 } else { 0u64 }
     }
 
     @mem.no_heap
     pub fn is_valid(self, ctx_id SchedCtxId) Bool {
-        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 0)) != 0u64
+        self.slot_state(ctx_id) == 1u64
     }
 
     @mem.no_heap
@@ -248,8 +285,11 @@ impl SchedCtxTable {
     }
 
     @mem.no_heap
-    pub fn get_refills(self, ctx_id SchedCtxId) UInt64 {
-        self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 4))
+    pub fn get_refills(self, ctx_id SchedCtxId) UInt64
+        ensures result <= 0x7FFFFFFFFFFFFFFFu64
+    {
+        let raw = self.arena().load(sched_ctx_word(ctx_id.raw().as(Int), 4))
+        if raw <= 0x7FFFFFFFFFFFFFFFu64 { raw } else { 0x7FFFFFFFFFFFFFFFu64 }
     }
 
     @mem.no_heap
@@ -293,7 +333,13 @@ impl SchedCtxTable {
         }
         let dec = sched_ctx_decide_charge(budget, period, consumed, delta)
         if dec == SchedChargeDecision.Charged {
-            let next = sched_ctx_next_consumed(budget, period, consumed, delta)
+            if budget == 0u64 || period == 0u64 || budget > period || budget > SCHED_MAX_TICKS
+                || period > SCHED_MAX_TICKS || consumed > budget || delta > SCHED_MAX_TICKS
+                || delta > budget - consumed
+            {
+                return KernelErr.InvalidSlot
+            }
+            let next = consumed + delta
             arena.store(sched_ctx_word(idx, 3), next)
             KernelErr.Ok
         } else if dec == SchedChargeDecision.BudgetExhausted {

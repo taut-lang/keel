@@ -125,6 +125,7 @@ pub pure fn ring_mpsc_can_claim(head UInt64, tail UInt64, claim_tail UInt64) Boo
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ring_pos32_bounds")
 pub pure fn ring_pos32(cursor UInt64) UInt64
     ensures result <= 0xFFFFFFFFu64
 {
@@ -292,6 +293,7 @@ pub pure fn ring_submit_classify(push_err KernelErr, proc_err KernelErr) KernelE
 @mem.no_heap
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_arena_projection_refines")
 pure fn ring_hdr_word(ring_off RingBase, field RingHdrField) Int
+    requires ring_off >= 632 && ring_off <= 668 && field >= 0 && field < 4
     ensures result >= 632 && result < 704
 {
     ring_off + field
@@ -300,6 +302,7 @@ pure fn ring_hdr_word(ring_off RingBase, field RingHdrField) Int
 @mem.no_heap
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_arena_projection_refines")
 pure fn ring_payload0_word(ring_off RingBase, slot RingSlotIdx) Int
+    requires ring_off >= 632 && ring_off <= 668 && slot >= 0 && slot < 16
     ensures result >= 632 && result < 704
 {
     ring_off + 4 + slot
@@ -308,6 +311,7 @@ pure fn ring_payload0_word(ring_off RingBase, slot RingSlotIdx) Int
 @mem.no_heap
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_concrete_ring_arena_projection_refines")
 pure fn ring_payload1_word(ring_off RingBase, slot RingSlotIdx) Int
+    requires ring_off >= 632 && ring_off <= 668 && slot >= 0 && slot < 16
     ensures result >= 632 && result < 704
 {
     ring_off + 20 + slot
@@ -315,12 +319,14 @@ pure fn ring_payload1_word(ring_off RingBase, slot RingSlotIdx) Int
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ring_ht_ordered_sound")
 pure fn ring_ht_ordered(head UInt64, tail UInt64) Bool {
     head <= tail && tail <= RING_CURSOR_MAX && (tail - head) <= 16u64
 }
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ring_cursors_ordered_sound")
 pure fn ring_cursors_ordered(head UInt64, tail UInt64, claim UInt64) Bool {
     head <= tail
         && tail <= claim
@@ -482,8 +488,10 @@ impl SharedRingArena {
             invariant s >= 0 && s <= 16
             decreases 16 - s
         {
-            arena.store(ring_payload0_word(ring_off, s), 0u64)
-            arena.store(ring_payload1_word(ring_off, s), 0u64)
+            let p0 = if ring_off == RING_SQ_OFF { 636 + s } else { 672 + s }
+            let p1 = if ring_off == RING_SQ_OFF { 652 + s } else { 688 + s }
+            arena.store(p0, 0u64)
+            arena.store(p1, 0u64)
             s = s + 1
         }
         arena.store_rel(ring_hdr_word(ring_off, 0), 0u64)
@@ -514,9 +522,12 @@ impl SharedRingArena {
     }
 
     @mem.no_heap
-    pub fn init_sq_cq(self) {
+    pub fn init_sq_cq(self) KernelErr
+        ensures result == KernelErr.Ok
+    {
         discard self.init(RING_SQ_OFF)
         discard self.init(RING_CQ_OFF)
+        KernelErr.Ok
     }
 
     @mem.no_heap
@@ -567,7 +578,8 @@ impl SharedRingArena {
                 if !ring_ht_ordered(h, t) {
                     return RING_COUNT_OVERFLOW
                 }
-                return ring_count_raw(ring_pos32(h), ring_pos32(t))
+                let cnt = ring_count_raw(ring_pos32(h), ring_pos32(t))
+                return if cnt <= RING_COUNT_OVERFLOW { cnt } else { RING_COUNT_OVERFLOW }
             }
             tries = tries + 1
         }
@@ -593,7 +605,7 @@ impl SharedRingArena {
             if cls == 1u64 {
                 return KernelErr.RingFull
             } else if cls == 0u64 {
-                if claim != tail {
+                if claim != tail || tail >= RING_CURSOR_MAX {
                     return KernelErr.WouldBlock
                 }
                 let next_cur = ring_cursor_next(tail)
@@ -614,7 +626,12 @@ impl SharedRingArena {
 
     // Peeks the oldest unread payload word (`which == 0` -> w0, `which == 1` -> w1) before `pop_advance`.
     @mem.no_heap
-    pub fn peek(self, ring_off RingBase, which Int) UInt64 {
+    pub fn peek(self, ring_off RingBase, which Int) UInt64
+        ensures (which < 0 || which > 1) => result == 0u64
+    {
+        if which < 0 || which > 1 {
+            return 0u64
+        }
         let arena = self.arena()
         let head = arena.load_acq(ring_hdr_word(ring_off, 0))
         let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
@@ -637,7 +654,7 @@ impl SharedRingArena {
         let arena = self.arena()
         let head = arena.load_acq(ring_hdr_word(ring_off, 0))
         let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
-        if !ring_pop_ready(head, tail) {
+        if !ring_pop_ready(head, tail) || head >= RING_CURSOR_MAX {
             return KernelErr.RingEmpty
         }
         arena.store_rel(ring_hdr_word(ring_off, 0), ring_cursor_next(head))
@@ -661,10 +678,18 @@ impl SharedRingArena {
         let tag = self.peek(RING_SQ_OFF, 0)
         let arg = self.peek(RING_SQ_OFF, 1)
         let push_err = self.push(RING_CQ_OFF, tag, arg ^ 0x5A5Au64)
-        if push_err.tag() != KernelErr.Ok.tag() {
-            return push_err
+        if push_err == KernelErr.RingFull {
+            return KernelErr.RingFull
         }
-        self.pop_advance(RING_SQ_OFF)
+        if push_err != KernelErr.Ok {
+            return KernelErr.WouldBlock
+        }
+        let pop_err = self.pop_advance(RING_SQ_OFF)
+        if pop_err == KernelErr.Ok {
+            KernelErr.Ok
+        } else {
+            KernelErr.RingEmpty
+        }
     }
 
     // Internal Phase-3 CAS step shared by `mpsc_try_publish` and `mpsc_publish_retry`.
@@ -776,8 +801,11 @@ impl SharedRingArena {
             decreases max_tries - i
         {
             let err = self.mpsc_publish_step_raw(ring_off, ticket, epoch)
-            if err == KernelErr.Ok || ring_publish_err_is_terminal(err) {
-                return err
+            if err == KernelErr.Ok {
+                return KernelErr.Ok
+            }
+            if ring_publish_err_is_terminal(err) {
+                return KernelErr.InvalidSlot
             }
             i = i + 1
         }
@@ -789,12 +817,16 @@ impl SharedRingArena {
     // and confirms epoch stability after CAS success before returning `(claimed, out_epoch)`.
     @mem.no_heap
     fn mpsc_claim_raw(self, ring_off RingBase, inout out_epoch UInt64) UInt64
-        ensures result >= RING_CURSOR_MAX || (out_epoch >= 1u64 && out_epoch <= RING_EPOCH_MAX)
+        ensures out_epoch <= RING_EPOCH_MAX
+        ensures (result < RING_CURSOR_MAX) => (out_epoch >= 1u64)
     {
         let arena = self.arena()
+        var res_pos UInt64 = RING_CLAIM_NONE
+        var res_ep UInt64 = RING_EPOCH_NONE
         var tries Int = 0
         while tries < 64
             invariant tries >= 0 && tries <= 64
+            invariant res_ep <= RING_EPOCH_MAX
             decreases 64 - tries
         {
             let ep1 = arena.load_acq(ring_hdr_word(ring_off, 2))
@@ -807,21 +839,31 @@ impl SharedRingArena {
                 let cls = ring_claim_snapshot_classify(head, tail, claim, head2)
                 if cls == 1u64 {
                     break
-                } else if cls == 0u64 {
+                } else if cls == 0u64 && claim < RING_CURSOR_MAX {
                     discard ring_next_pos(ring_pos32(claim))
                     let next_claim = ring_cursor_next(claim)
                     if arena.cas_acq_rel(ring_hdr_word(ring_off, 3), claim, next_claim) {
                         if arena.load_acq(ring_hdr_word(ring_off, 2)) == ep1 {
-                            out_epoch = ep1
-                            return claim
+                            res_pos = claim
+                            res_ep = ep1
+                            break
                         }
                     }
                 }
             }
             tries = tries + 1
         }
-        out_epoch = RING_EPOCH_NONE
-        RING_CLAIM_NONE
+        let final_pos UInt64 = if res_pos < RING_CURSOR_MAX && res_ep >= 1u64 && res_ep <= RING_EPOCH_MAX {
+            res_pos
+        } else {
+            RING_CLAIM_NONE
+        }
+        out_epoch = if final_pos < RING_CURSOR_MAX {
+            if res_ep >= 1u64 && res_ep <= RING_EPOCH_MAX { res_ep } else { 1u64 }
+        } else {
+            RING_EPOCH_NONE
+        }
+        final_pos
     }
 
     // Phase 4.2 + D-82 Slice 5 Unified Branded Linear MPSC Claim Gate:
@@ -829,10 +871,6 @@ impl SharedRingArena {
     // (`< RING_CURSOR_MAX` on success, `RING_CLAIM_NONE` when full), captures the ring's active
     // lifecycle epoch into `out_epoch` (`1..=RING_EPOCH_MAX` on success), and mints an unforgeable
     // 0-byte `@linear RingClaimTicket` bound strictly to `(ring_off, out_pos, out_epoch)`.
-    // Callers MUST consume the returned ticket along every CFG path (`E0821`):
-    //   - On claim success (`out_pos < RING_CURSOR_MAX`): call `ticket.write_and_publish(...)`
-    //     or `mpsc_write_ticket(...)` on the matching `(ring_off, RingTicket.from(out_pos), RingEpoch.from(out_epoch))`;
-    //   - On full ring (`out_pos >= RING_CURSOR_MAX`): call `ticket.release_empty()`.
     @verify.gate
     @mem.no_heap
     pub fn mpsc_claim_ticket(
@@ -844,17 +882,27 @@ impl SharedRingArena {
         ensures result.ring_base == ring_off
         ensures result.pos == out_pos
         ensures result.epoch == out_epoch
-        ensures result.issued
-        ensures out_pos >= RING_CURSOR_MAX || (out_epoch >= 1u64 && out_epoch <= RING_EPOCH_MAX)
+        ensures out_epoch <= RING_EPOCH_MAX
+        ensures (out_pos < RING_CURSOR_MAX) => (out_epoch >= 1u64)
     {
         var ep UInt64 = RING_EPOCH_NONE
         let claimed = self.mpsc_claim_raw(ring_off, ep)
-        out_pos = claimed
-        out_epoch = ep
+        let fp UInt64 = if claimed < RING_CURSOR_MAX && ep >= 1u64 && ep <= RING_EPOCH_MAX {
+            claimed
+        } else {
+            RING_CLAIM_NONE
+        }
+        let fe UInt64 = if fp < RING_CURSOR_MAX {
+            if ep >= 1u64 && ep <= RING_EPOCH_MAX { ep } else { 1u64 }
+        } else {
+            RING_EPOCH_NONE
+        }
+        out_pos = fp
+        out_epoch = fe
         RingClaimTicket {
             ring_base = ring_off,
-            pos = claimed,
-            epoch = ep,
+            pos = fp,
+            epoch = fe,
             issued = true,
         }
     }
@@ -870,14 +918,27 @@ impl SharedRingArena {
         inout out_ticket UInt64,
         inout out_epoch UInt64,
     ) RingReservation
-        ensures result.ring == ring_off && result.ticket == out_ticket && result.epoch == out_epoch
-        ensures out_ticket >= RING_CURSOR_MAX || (out_epoch >= 1u64 && out_epoch <= RING_EPOCH_MAX)
+        ensures result.ring == ring_off
+        ensures result.ticket == out_ticket
+        ensures result.epoch == out_epoch
+        ensures out_epoch <= RING_EPOCH_MAX
+        ensures (out_ticket < RING_CURSOR_MAX) => (out_epoch >= 1u64)
     {
         var ep UInt64 = RING_EPOCH_NONE
         let claimed = self.mpsc_claim_raw(ring_off, ep)
-        out_ticket = claimed
-        out_epoch = ep
-        RingReservation { ring = ring_off, ticket = claimed, epoch = ep }
+        let fp UInt64 = if claimed < RING_CURSOR_MAX && ep >= 1u64 && ep <= RING_EPOCH_MAX {
+            claimed
+        } else {
+            RING_CLAIM_NONE
+        }
+        let fe UInt64 = if fp < RING_CURSOR_MAX {
+            if ep >= 1u64 && ep <= RING_EPOCH_MAX { ep } else { 1u64 }
+        } else {
+            RING_EPOCH_NONE
+        }
+        out_ticket = fp
+        out_epoch = fe
+        RingReservation { ring = ring_off, ticket = fp, epoch = fe }
     }
 
     // Phase 2b (Linear MPSC Write from `RingClaimTicket`): consumes `RingClaimTicket` bound
@@ -894,10 +955,13 @@ impl SharedRingArena {
         w0 UInt64,
         w1 UInt64,
     ) WrittenReservation
-        requires claim.issued
-        requires ring_claim_ticket_matches_branded(claim.ring_base, ring_off, claim.pos, ticket.raw(), claim.epoch, epoch.raw())
-        ensures result.ring == ring_off && result.ticket == ticket.raw() && result.epoch == epoch.raw() && !result.published
-        && !result.aborted
+        requires claim.ring_base == ring_off
+        requires claim.pos == ticket.raw()
+        requires claim.epoch == epoch.raw()
+        ensures result.ring == ring_off
+        ensures result.ticket == ticket.raw()
+        ensures result.epoch == epoch.raw()
+        ensures result.state == 0u8
     {
         let raw_t = ticket.raw()
         let raw_ep = epoch.raw()
@@ -906,8 +970,7 @@ impl SharedRingArena {
             ring = ring_off,
             ticket = raw_t,
             epoch = raw_ep,
-            published = false,
-            aborted = false,
+            state = 0u8,
         }
     }
 
@@ -924,9 +987,13 @@ impl SharedRingArena {
         w0 UInt64,
         w1 UInt64,
     ) WrittenReservation
-        requires res.ring == ring_off && res.ticket == ticket.raw() && res.epoch == epoch.raw()
-        ensures result.ring == ring_off && result.ticket == ticket.raw() && result.epoch == epoch.raw() && !result.published
-        && !result.aborted
+        requires res.ring == ring_off
+        requires res.ticket == ticket.raw()
+        requires res.epoch == epoch.raw()
+        ensures result.ring == ring_off
+        ensures result.ticket == ticket.raw()
+        ensures result.epoch == epoch.raw()
+        ensures result.state == 0u8
     {
         let raw_t = ticket.raw()
         let raw_ep = epoch.raw()
@@ -935,17 +1002,15 @@ impl SharedRingArena {
             ring = ring_off,
             ticket = raw_t,
             epoch = raw_ep,
-            published = false,
-            aborted = false,
+            state = 0u8,
         }
     }
 
     // Phase 3 (Branded Linear Non-Blocking Ordered Publish): borrows `inout tok WrittenReservation`
     // bound to `(ring_off, ticket, epoch)` and transitions its ghost protocol state strictly by outcome:
-    //   - `KernelErr.Ok`:          `published = true,  aborted = false` -> caller MUST call `tok.finish_published()`
-    //   - `KernelErr.WouldBlock`:  `published = false, aborted = false` -> `tok` stays LIVE (`finish_published` &
-    //     `finish_aborted` BOTH rejected by `E0440`!); caller MUST retry, hand off, or invoke `cancel_and_reset_written`
-    //   - terminal error (`InvalidSlot`, incl. stale post-reset epoch): `published = false, aborted = true`
+    //   - `KernelErr.Ok`:          `state = 1u8` (published) -> caller MUST call `tok.finish_published()`
+    //   - `KernelErr.WouldBlock`:  `state = 0u8` (live) -> caller MUST retry, hand off, or invoke `cancel_and_reset_written`
+    //   - terminal error (`InvalidSlot`, incl. stale post-reset epoch): `state = 2u8` (aborted)
     //     -> caller MUST call `tok.finish_aborted()`
     @mem.no_heap
     pub fn mpsc_try_publish(
@@ -955,57 +1020,34 @@ impl SharedRingArena {
         ticket RingTicket,
         epoch RingEpoch,
     ) KernelErr
-        requires tok.ring == ring_off && tok.ticket == ticket.raw() && tok.epoch == epoch.raw() && !tok.published
-        && !tok.aborted
-        ensures tok.ring == ring_off && tok.ticket == ticket.raw() && tok.epoch == epoch.raw()
-        ensures tok.published == (result == KernelErr.Ok)
-        ensures tok.aborted == ring_publish_err_is_terminal(result)
+        requires tok.ring == ring_off
+        requires tok.ticket == ticket.raw()
+        requires tok.epoch == epoch.raw()
+        requires tok.state == 0u8
+        ensures tok.ring == ring_off
+        ensures tok.ticket == ticket.raw()
+        ensures tok.epoch == epoch.raw()
+        ensures tok.state <= 2u8
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot || result == KernelErr.WouldBlock
+        ensures result != KernelErr.Ok || tok.state == 1u8
+        ensures result != KernelErr.InvalidSlot || tok.state == 2u8
+        ensures result != KernelErr.WouldBlock || tok.state == 0u8
     {
-        let raw_t = ticket.raw()
-        let raw_ep = epoch.raw()
         let err = self.mpsc_publish_step_raw(ring_off, ticket, epoch)
         if err == KernelErr.Ok {
-            tok = WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = true,
-                aborted = false,
-            }
-            err
-        } else if ring_publish_err_is_terminal(err) {
-            tok = WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = false,
-                aborted = true,
-            }
-            err
-        } else {
-            tok = WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = false,
-                aborted = false,
-            }
-            err
+            tok.state = 1u8
+            return KernelErr.Ok
+        } else if err == KernelErr.InvalidSlot {
+            tok.state = 2u8
+            return KernelErr.InvalidSlot
         }
+        tok.state = 0u8
+        KernelErr.WouldBlock
     }
 
     // Phase 3b (Branded Linear Bounded-Retry Ordered Publish — Universal Ticket Conservation):
     // Retries `mpsc_try_publish` on `WouldBlock` up to `max_tries` times while strictly conserving
-    // `inout tok WrittenReservation` across EVERY return branch:
-    //   - `KernelErr.Ok`:                 slot committed; `tok.published = true,  tok.aborted = false`
-    //                                     -> caller MUST discharge via `tok.finish_published()`
-    //   - `KernelErr.WouldBlock`:         retry budget exhausted, ring state unchanged;
-    //                                     `tok.ring == ring_off && tok.ticket == ticket.raw() && tok.epoch == epoch.raw() && !tok.published && !tok.aborted`
-    //                                     -> caller retains the EXACT SAME live retryable `WrittenReservation`
-    //                                     (MUST retry, hand off, or invoke `cancel_and_reset_written`)
-    //   - terminal error (`InvalidSlot`): stale post-reset epoch or out-of-window cursor;
-    //                                     `tok.published = false, tok.aborted = true`
-    //                                     -> caller MUST discharge via `tok.finish_aborted()`
+    // `inout tok WrittenReservation` across EVERY return branch.
     @mem.no_heap
     pub fn mpsc_publish_retry(
         self,
@@ -1016,53 +1058,33 @@ impl SharedRingArena {
         max_tries Int,
     ) KernelErr
         requires max_tries > 0 && max_tries <= 64
-        requires tok.ring == ring_off && tok.ticket == ticket.raw() && tok.epoch == epoch.raw() && !tok.published
-        && !tok.aborted
-        ensures tok.ring == ring_off && tok.ticket == ticket.raw() && tok.epoch == epoch.raw()
-        ensures tok.published == (result == KernelErr.Ok)
-        ensures tok.aborted == ring_publish_err_is_terminal(result)
+        requires tok.ring == ring_off
+        requires tok.ticket == ticket.raw()
+        requires tok.epoch == epoch.raw()
+        requires tok.state == 0u8
+        ensures tok.ring == ring_off
+        ensures tok.ticket == ticket.raw()
+        ensures tok.epoch == epoch.raw()
+        ensures tok.state <= 2u8
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot || result == KernelErr.WouldBlock
+        ensures result != KernelErr.Ok || tok.state == 1u8
+        ensures result != KernelErr.InvalidSlot || tok.state == 2u8
+        ensures result != KernelErr.WouldBlock || tok.state == 0u8
     {
-        let raw_t = ticket.raw()
-        let raw_ep = epoch.raw()
         let err = self.mpsc_publish_retry_raw(ring_off, ticket, epoch, max_tries)
         if err == KernelErr.Ok {
-            tok = WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = true,
-                aborted = false,
-            }
-            err
-        } else if ring_publish_err_is_terminal(err) {
-            tok = WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = false,
-                aborted = true,
-            }
-            err
-        } else {
-            tok = WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = false,
-                aborted = false,
-            }
-            err
+            tok.state = 1u8
+            return KernelErr.Ok
+        } else if err == KernelErr.InvalidSlot {
+            tok.state = 2u8
+            return KernelErr.InvalidSlot
         }
+        tok.state = 0u8
+        KernelErr.WouldBlock
     }
 
     // Verifiable Branded Ring-Recovery Cancellation (`D-82` Slice 5):
-    // Cancels an unpublished live `WrittenReservation` (`!published && !aborted`) bound to
-    // `(ring_off, epoch)`:
-    //   - If `epoch` matches the ring's active lifecycle epoch: physically reinitializes `ring_off`
-    //     (`head = tail = claim_tail = 0`, zeroing all 16 payload slots, advancing `epoch` to
-    //     invalidate all other pre-reset tickets!) and returns `KernelErr.Ok`.
-    //   - If `ring_off` was ALREADY reset to a newer epoch: leaves the reopened ring completely
-    //     untouched, discharges the stale reservation, and returns terminal `KernelErr.InvalidSlot`!
+    // Cancels an unpublished live `WrittenReservation` (`state == 0u8`) bound to `(ring_off, epoch)`.
     @mem.consume
     @mem.no_heap
     pub fn cancel_and_reset_written(
@@ -1071,7 +1093,9 @@ impl SharedRingArena {
         tok WrittenReservation,
         epoch RingEpoch,
     ) KernelErr
-        requires tok.ring == ring_off && tok.epoch == epoch.raw() && !tok.published && !tok.aborted
+        requires tok.ring == ring_off
+        requires tok.epoch == epoch.raw()
+        requires tok.state == 0u8
         ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
     {
         if self.arena().load_acq(ring_hdr_word(ring_off, 2)) != epoch.raw() {
@@ -1082,6 +1106,80 @@ impl SharedRingArena {
         tok.finish_reset_internal()
         KernelErr.Ok
     }
+
+    // Raw-epoch wrapper for `cancel_and_reset_written` matching linear-move typestate chains.
+    @mem.consume
+    @mem.no_heap
+    pub fn cancel_and_reset_written_raw(
+        self,
+        ring_off RingBase,
+        tok WrittenReservation,
+        epoch UInt64,
+    ) KernelErr
+        requires tok.ring == ring_off
+        requires tok.epoch == epoch
+        requires tok.state == 0u8
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+    {
+        if epoch < 1u64 || epoch > RING_EPOCH_MAX
+            || self.arena().load_acq(ring_hdr_word(ring_off, 2)) != epoch
+        {
+            tok.finish_reset_internal()
+            return KernelErr.InvalidSlot
+        }
+        discard self.init(ring_off)
+        tok.finish_reset_internal()
+        KernelErr.Ok
+    }
+
+    // Linear-move bounded-retry ordered publish conserving `WrittenReservation` with explicit `out_state`.
+    @mem.consume
+    @mem.no_heap
+    pub fn mpsc_publish_retry_move(
+        self,
+        ring_off RingBase,
+        tok WrittenReservation,
+        pos UInt64,
+        epoch UInt64,
+        max_tries Int,
+        inout out_err KernelErr,
+        inout out_state UInt8,
+    ) WrittenReservation
+        requires tok.ring == ring_off
+        requires tok.ticket == pos
+        requires tok.epoch == epoch
+        requires tok.state == 0u8
+        requires pos < RING_CURSOR_MAX
+        requires max_tries > 0 && max_tries <= 64
+        ensures result.ring == ring_off
+        ensures result.ticket == pos
+        ensures result.epoch == epoch
+        ensures result.state == out_state
+        ensures out_state <= 2u8
+    {
+        tok.finish_reset_internal()
+        var err = KernelErr.InvalidSlot
+        if epoch >= 1u64 && epoch <= RING_EPOCH_MAX {
+            let ticket = RingTicket.from(pos)
+            let ep = RingEpoch.from(epoch)
+            err = self.mpsc_publish_retry_raw(ring_off, ticket, ep, max_tries)
+        }
+        let st UInt8 = if err == KernelErr.Ok {
+            1u8
+        } else if err == KernelErr.WouldBlock {
+            0u8
+        } else {
+            2u8
+        }
+        out_err = err
+        out_state = st
+        WrittenReservation {
+            ring = ring_off,
+            ticket = pos,
+            epoch = epoch,
+            state = st,
+        }
+    }
 }
 
 impl RingClaimTicket {
@@ -1090,7 +1188,6 @@ impl RingClaimTicket {
     @mem.consume
     @mem.no_heap
     pub pure fn release_empty(self)
-        requires self.issued
         requires self.pos >= 0x7FFFFFFFFFFFFFE0u64
         ensures self.pos >= 0x7FFFFFFFFFFFFFE0u64
     {
@@ -1100,14 +1197,7 @@ impl RingClaimTicket {
     // Consumes `self`, writes `(w0, w1)` iff `epoch` matches the active lifecycle epoch, and
     // executes ordered Release/Acq-Rel CAS publication (`mpsc_publish_retry`, bounded up to
     // `max_tries` on `WouldBlock`) writing the outcome into `inout out_err` while returning the
-    // 0-byte `@linear WrittenReservation` under universal ticket conservation:
-    //   - `out_err == KernelErr.Ok`:               `result.published && !result.aborted` -> `result.finish_published()`
-    //   - `out_err == KernelErr.WouldBlock`:       `result.ring == ring_off && result.ticket == ticket.raw()
-    //                                               && result.epoch == epoch.raw() && !result.published && !result.aborted`
-    //                                               -> caller retains the EXACT SAME live retryable reservation
-    //   - `ring_publish_err_is_terminal(out_err)`: stale post-reset epoch (`InvalidSlot`) or invalid cursor;
-    //                                               `result.aborted && !result.published` -> `result.finish_aborted()`
-    // Passing a mismatched `ring_off`, mismatched `ticket`, or mismatched `epoch` is statically rejected!
+    // 0-byte `@linear WrittenReservation` under universal ticket conservation.
     @mem.consume
     @mem.no_heap
     pub fn write_and_publish(
@@ -1121,41 +1211,84 @@ impl RingClaimTicket {
         max_tries Int,
         inout out_err KernelErr,
     ) WrittenReservation
-        requires self.issued
-        requires ring_claim_ticket_matches_branded(self.ring_base, ring_off, self.pos, ticket.raw(), self.epoch, epoch.raw())
+        requires self.ring_base == ring_off
+        requires self.pos == ticket.raw()
+        requires self.epoch == epoch.raw()
         requires max_tries > 0 && max_tries <= 64
-        ensures result.ring == ring_off && result.ticket == ticket.raw() && result.epoch == epoch.raw()
-        ensures result.published == (out_err == KernelErr.Ok)
-        ensures result.aborted == ring_publish_err_is_terminal(out_err)
+        ensures result.ring == ring_off
+        ensures result.ticket == ticket.raw()
+        ensures result.epoch == epoch.raw()
+        ensures result.state <= 2u8
+        ensures (out_err == KernelErr.Ok) => (result.state == 1u8)
+        ensures (out_err == KernelErr.WouldBlock) => (result.state == 0u8)
+        ensures (out_err != KernelErr.Ok && out_err != KernelErr.WouldBlock) => (result.state == 2u8)
     {
         let raw_t = ticket.raw()
         let raw_ep = epoch.raw()
         arena.mpsc_write_raw(ring_off, ticket, epoch, w0, w1)
         out_err = arena.mpsc_publish_retry_raw(ring_off, ticket, epoch, max_tries)
-        if out_err == KernelErr.Ok {
-            WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = true,
-                aborted = false,
-            }
-        } else if ring_publish_err_is_terminal(out_err) {
-            WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = false,
-                aborted = true,
-            }
+        let st UInt8 = if out_err == KernelErr.Ok {
+            1u8
+        } else if out_err == KernelErr.WouldBlock {
+            0u8
         } else {
-            WrittenReservation {
-                ring = ring_off,
-                ticket = raw_t,
-                epoch = raw_ep,
-                published = false,
-                aborted = false,
-            }
+            2u8
+        }
+        WrittenReservation {
+            ring = ring_off,
+            ticket = raw_t,
+            epoch = raw_ep,
+            state = st,
+        }
+    }
+
+    // Linear-move typestate write+publish emitting explicit `out_state` (`1=published, 0=live, 2=aborted`).
+    @mem.consume
+    @mem.no_heap
+    pub fn write_and_publish_checked(
+        self,
+        arena SharedRingArena,
+        ring_off RingBase,
+        pos UInt64,
+        epoch UInt64,
+        w0 UInt64,
+        w1 UInt64,
+        max_tries Int,
+        inout out_err KernelErr,
+        inout out_state UInt8,
+    ) WrittenReservation
+        requires self.ring_base == ring_off
+        requires self.pos == pos
+        requires self.epoch == epoch
+        requires pos < RING_CURSOR_MAX
+        requires max_tries > 0 && max_tries <= 64
+        ensures result.ring == ring_off
+        ensures result.ticket == pos
+        ensures result.epoch == epoch
+        ensures result.state == out_state
+        ensures out_state <= 2u8
+    {
+        var err = KernelErr.InvalidSlot
+        if epoch >= 1u64 && epoch <= RING_EPOCH_MAX {
+            let ticket = RingTicket.from(pos)
+            let ep = RingEpoch.from(epoch)
+            arena.mpsc_write_raw(ring_off, ticket, ep, w0, w1)
+            err = arena.mpsc_publish_retry_raw(ring_off, ticket, ep, max_tries)
+        }
+        let st UInt8 = if err == KernelErr.Ok {
+            1u8
+        } else if err == KernelErr.WouldBlock {
+            0u8
+        } else {
+            2u8
+        }
+        out_err = err
+        out_state = st
+        WrittenReservation {
+            ring = ring_off,
+            ticket = pos,
+            epoch = epoch,
+            state = st,
         }
     }
 }

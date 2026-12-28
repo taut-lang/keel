@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Keel A-12 Pre-Commit Gate: Fail-Closed Per-Package 100.0% Safe Proof-Coverage Lock & Shrink-Only Ratchet.
+# Enable locally via: `git config core.hooksPath .githooks`
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+ALLOWLIST="verify/proof_coverage_allowlist.txt"
+if [ ! -f "$ALLOWLIST" ]; then
+    echo "FAIL [A-12]: missing required $ALLOWLIST" >&2
+    exit 1
+fi
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/keel-a12-hook.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+BIN="$ROOT/build/tools/check_proof_coverage"
+if [ ! -x "$BIN" ]; then
+    BIN="$TMP_DIR/check_proof_coverage"
+    taut build --backend kova --opt O2 tools/check_proof_coverage/main.taut -o "$BIN" >/dev/null
+fi
+
+# 1. Verify manifest schema & 18/18 positive/negative fail-closed self-test controls.
+"$BIN" --self-test --manifest "$ALLOWLIST"
+
+# 2. Enforce monotonic shrink-only ratchet against HEAD (and origin/main if present).
+if git show "HEAD:$ALLOWLIST" > "$TMP_DIR/head_allowlist.txt" 2>/dev/null; then
+    "$BIN" --check-ratchet "$TMP_DIR/head_allowlist.txt" --manifest "$ALLOWLIST"
+fi
+if git show "origin/main:$ALLOWLIST" > "$TMP_DIR/main_allowlist.txt" 2>/dev/null; then
+    "$BIN" --check-ratchet "$TMP_DIR/main_allowlist.txt" --manifest "$ALLOWLIST"
+fi
+
+# 3. Run live Stage-3 `--proof-coverage-json` check across all 15/15 LOCKED_100 targets when a compatible `tautc` is available.
+TAUTC_CAND="${TAUT_STAGE3_BIN:-$(command -v tautc 2>/dev/null || true)}"
+if [ -n "$TAUTC_CAND" ] && [ -x "$TAUTC_CAND" ] \
+    && "$TAUTC_CAND" --help >/dev/null 2>&1 \
+    && "$TAUTC_CAND" check --help 2>&1 | grep -q -- '--proof-coverage-json'; then
+    "$BIN" --live --tautc "$TAUTC_CAND" --manifest "$ALLOWLIST"
+fi

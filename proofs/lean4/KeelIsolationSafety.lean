@@ -1208,3 +1208,843 @@ theorem keel_elf_bss_zero_fill_subrange_safe
   refine (keel_elf_bss_zero_fill_safe_sound va fsz msz wa2 wl2).mpr ?_
   refine ⟨hr, hf, by omega, by omega, by omega, by omega⟩
 
+-- ============================================================================
+-- 6. Kernel Arena Word Layout Bounds, Injectivity & Global Spatial Disjointness
+-- ============================================================================
+
+-- Pinned to `core/cap.taut::cap_slot_word`
+theorem keel_cap_slot_word_bounds (slot field : Int)
+    (hs : 0 ≤ slot ∧ slot < MAX_CAPS) (hf : 0 ≤ field ∧ field < CAP_STRIDE) :
+    cap_slot_word slot field = CAP_TABLE_OFF + slot * CAP_STRIDE + field ∧
+    8 ≤ cap_slot_word slot field ∧ cap_slot_word slot field < 264 := by
+  dsimp only [cap_slot_word, CAP_TABLE_OFF, CAP_STRIDE, MAX_CAPS] at hs hf ⊢
+  omega
+
+-- Pinned to `kernel/ipc.taut::task_word`
+theorem keel_ipc_task_word_bounds (tid field : Int)
+    (ht : 0 ≤ tid ∧ tid < MAX_TASKS) (hf : 0 ≤ field ∧ field < TASK_STRIDE) :
+    task_word tid field = TASK_TABLE_OFF + tid * TASK_STRIDE + field ∧
+    264 ≤ task_word tid field ∧ task_word tid field < 392 := by
+  dsimp only [task_word, TASK_TABLE_OFF, TASK_STRIDE, MAX_TASKS] at ht hf ⊢
+  omega
+
+-- Pinned to `kernel/ipc.taut::ep_word`
+theorem keel_ipc_ep_word_bounds (ep_id field : Int)
+    (he : 0 ≤ ep_id ∧ ep_id < 16) (hf : 0 ≤ field ∧ field < EP_STRIDE) :
+    ep_word ep_id field = EP_TABLE_OFF + ep_id * EP_STRIDE + field ∧
+    392 ≤ ep_word ep_id field ∧ ep_word ep_id field < 520 := by
+  dsimp only [ep_word, EP_TABLE_OFF, EP_STRIDE] at hf ⊢
+  omega
+
+-- Pinned to `kernel/ipc.taut::task_pending_ep_word`
+theorem keel_ipc_task_pending_ep_word_bounds (tid : Int)
+    (ht : 0 ≤ tid ∧ tid < MAX_TASKS) :
+    task_pending_ep_word tid = TASK_PENDING_EP_OFF + tid ∧
+    520 ≤ task_pending_ep_word tid ∧ task_pending_ep_word tid < 536 := by
+  dsimp only [task_pending_ep_word, TASK_PENDING_EP_OFF, MAX_TASKS] at ht ⊢
+  omega
+
+-- Pinned to `core/sched_ctx.taut::sched_ctx_word`
+theorem keel_sched_ctx_word_bounds (ctx_idx field : Int)
+    (hc : 0 ≤ ctx_idx ∧ ctx_idx < MAX_SCHED_CTXS) (hf : 0 ≤ field ∧ field < SCHED_CTX_STRIDE) :
+    sched_ctx_word ctx_idx field = SCHED_CTX_TABLE_OFF + ctx_idx * SCHED_CTX_STRIDE + field ∧
+    552 ≤ sched_ctx_word ctx_idx field ∧ sched_ctx_word ctx_idx field < 632 := by
+  dsimp only [sched_ctx_word, SCHED_CTX_TABLE_OFF, SCHED_CTX_STRIDE, MAX_SCHED_CTXS] at hc hf ⊢
+  omega
+
+-- Pinned to `core/driver_cap.taut::drv_mmio_word`
+theorem keel_drv_mmio_word_bounds (slot field : Int)
+    (hs : 0 ≤ slot ∧ slot < 8) (hf : 0 ≤ field ∧ field < DRV_MMIO_STRIDE) :
+    drv_mmio_word slot field = DRV_MMIO_TABLE_OFF + slot * DRV_MMIO_STRIDE + field ∧
+    704 ≤ drv_mmio_word slot field ∧ drv_mmio_word slot field < 752 := by
+  dsimp only [drv_mmio_word, DRV_MMIO_TABLE_OFF, DRV_MMIO_STRIDE] at hf ⊢
+  omega
+
+-- Pinned to `core/driver_cap.taut::drv_irq_word`
+theorem keel_drv_irq_word_bounds (slot field : Int)
+    (hs : 0 ≤ slot ∧ slot < 8) (hf : 0 ≤ field ∧ field < DRV_IRQ_STRIDE) :
+    drv_irq_word slot field = DRV_IRQ_TABLE_OFF + slot * DRV_IRQ_STRIDE + field ∧
+    752 ≤ drv_irq_word slot field ∧ drv_irq_word slot field < 800 := by
+  dsimp only [drv_irq_word, DRV_IRQ_TABLE_OFF, DRV_IRQ_STRIDE] at hf ⊢
+  omega
+
+-- Pinned to `core/driver_cap.taut::drv_dev_word`
+theorem keel_drv_dev_word_bounds (reg_idx : Int)
+    (hr : 0 ≤ reg_idx ∧ reg_idx < 16) :
+    drv_dev_word reg_idx = DRV_DEV_STATE_OFF + reg_idx ∧
+    800 ≤ drv_dev_word reg_idx ∧ drv_dev_word reg_idx < 816 := by
+  dsimp only [drv_dev_word, DRV_DEV_STATE_OFF]
+  omega
+
+-- Pinned to `core/smp.taut::smp_lock_word`
+theorem keel_smp_lock_word_bounds (lock_idx field : Int)
+    (hl : 0 ≤ lock_idx ∧ lock_idx < 4) (hf : 0 ≤ field ∧ field < SMP_LOCK_STRIDE) :
+    smp_lock_word lock_idx field = SMP_LOCK_TABLE_OFF + lock_idx * SMP_LOCK_STRIDE + field ∧
+    816 ≤ smp_lock_word lock_idx field ∧ smp_lock_word lock_idx field < 824 := by
+  dsimp only [smp_lock_word, SMP_LOCK_TABLE_OFF, SMP_LOCK_STRIDE] at hf ⊢
+  omega
+
+-- Pinned to `core/smp.taut::smp_tlb_state_word`
+theorem keel_smp_tlb_state_word_bounds (field : Int)
+    (hf : 0 ≤ field ∧ field < 8) :
+    smp_tlb_state_word field = SMP_TLB_STATE_OFF + field ∧
+    824 ≤ smp_tlb_state_word field ∧ smp_tlb_state_word field < 832 := by
+  dsimp only [smp_tlb_state_word, SMP_TLB_STATE_OFF]
+  omega
+
+-- Pinned to `core/smp.taut::smp_tlb_core_word`
+theorem keel_smp_tlb_core_word_bounds (core_idx : Int)
+    (hc : 0 ≤ core_idx ∧ core_idx < 8) :
+    smp_tlb_core_word core_idx = SMP_TLB_CORES_OFF + core_idx ∧
+    832 ≤ smp_tlb_core_word core_idx ∧ smp_tlb_core_word core_idx < 840 := by
+  dsimp only [smp_tlb_core_word, SMP_TLB_CORES_OFF]
+  omega
+
+-- Strided-table injectivity across all 7 multi-field kernel arena tables (zero intra-table aliasing)!
+theorem keel_cap_slot_word_injective (s1 f1 s2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < CAP_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < CAP_STRIDE)
+    (heq : cap_slot_word s1 f1 = cap_slot_word s2 f2) : s1 = s2 ∧ f1 = f2 := by
+  dsimp only [cap_slot_word, CAP_TABLE_OFF, CAP_STRIDE] at hf1 hf2 heq; omega
+
+theorem keel_ipc_task_word_injective (t1 f1 t2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < TASK_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < TASK_STRIDE)
+    (heq : task_word t1 f1 = task_word t2 f2) : t1 = t2 ∧ f1 = f2 := by
+  dsimp only [task_word, TASK_TABLE_OFF, TASK_STRIDE] at hf1 hf2 heq; omega
+
+theorem keel_ipc_ep_word_injective (e1 f1 e2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < EP_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < EP_STRIDE)
+    (heq : ep_word e1 f1 = ep_word e2 f2) : e1 = e2 ∧ f1 = f2 := by
+  dsimp only [ep_word, EP_TABLE_OFF, EP_STRIDE] at hf1 hf2 heq; omega
+
+theorem keel_sched_ctx_word_injective (c1 f1 c2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < SCHED_CTX_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < SCHED_CTX_STRIDE)
+    (heq : sched_ctx_word c1 f1 = sched_ctx_word c2 f2) : c1 = c2 ∧ f1 = f2 := by
+  dsimp only [sched_ctx_word, SCHED_CTX_TABLE_OFF, SCHED_CTX_STRIDE] at hf1 hf2 heq; omega
+
+theorem keel_drv_mmio_word_injective (s1 f1 s2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < DRV_MMIO_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < DRV_MMIO_STRIDE)
+    (heq : drv_mmio_word s1 f1 = drv_mmio_word s2 f2) : s1 = s2 ∧ f1 = f2 := by
+  dsimp only [drv_mmio_word, DRV_MMIO_TABLE_OFF, DRV_MMIO_STRIDE] at hf1 hf2 heq; omega
+
+theorem keel_drv_irq_word_injective (s1 f1 s2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < DRV_IRQ_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < DRV_IRQ_STRIDE)
+    (heq : drv_irq_word s1 f1 = drv_irq_word s2 f2) : s1 = s2 ∧ f1 = f2 := by
+  dsimp only [drv_irq_word, DRV_IRQ_TABLE_OFF, DRV_IRQ_STRIDE] at hf1 hf2 heq; omega
+
+theorem keel_smp_lock_word_injective (l1 f1 l2 f2 : Int)
+    (hf1 : 0 ≤ f1 ∧ f1 < SMP_LOCK_STRIDE) (hf2 : 0 ≤ f2 ∧ f2 < SMP_LOCK_STRIDE)
+    (heq : smp_lock_word l1 f1 = smp_lock_word l2 f2) : l1 = l2 ∧ f1 = f2 := by
+  dsimp only [smp_lock_word, SMP_LOCK_TABLE_OFF, SMP_LOCK_STRIDE] at hf1 hf2 heq; omega
+
+-- Global Inter-Subsystem Kernel Arena Monotonic Spatial Separation:
+-- `cap_table < task_table < ep_table < task_pending_ep < sched_ctx < drv_mmio < drv_irq < drv_dev < smp_lock < smp_tlb_state < smp_tlb_cores`!
+theorem keel_arena_cap_task_ep_disjoint
+    (cs cf tid tf eid ef ptk : Int)
+    (hcs : 0 ≤ cs ∧ cs < MAX_CAPS) (hcf : 0 ≤ cf ∧ cf < CAP_STRIDE)
+    (htid : 0 ≤ tid ∧ tid < MAX_TASKS) (htf : 0 ≤ tf ∧ tf < TASK_STRIDE)
+    (heid : 0 ≤ eid ∧ eid < 16) (hef : 0 ≤ ef ∧ ef < EP_STRIDE)
+    (hptk : 0 ≤ ptk ∧ ptk < MAX_TASKS) :
+    cap_slot_word cs cf < task_word tid tf ∧
+    task_word tid tf < ep_word eid ef ∧
+    ep_word eid ef < task_pending_ep_word ptk := by
+  have h1 := keel_cap_slot_word_bounds cs cf hcs hcf
+  have h2 := keel_ipc_task_word_bounds tid tf htid htf
+  have h3 := keel_ipc_ep_word_bounds eid ef heid hef
+  have h4 := keel_ipc_task_pending_ep_word_bounds ptk hptk
+  omega
+
+theorem keel_arena_ipc_sched_drv_smp_disjoint
+    (ptk sc sf ms mf qs qf dr lk lf ts tc : Int)
+    (hptk : 0 ≤ ptk ∧ ptk < MAX_TASKS)
+    (hsc : 0 ≤ sc ∧ sc < MAX_SCHED_CTXS) (hsf : 0 ≤ sf ∧ sf < SCHED_CTX_STRIDE)
+    (hms : 0 ≤ ms ∧ ms < 8) (hmf : 0 ≤ mf ∧ mf < DRV_MMIO_STRIDE)
+    (hqs : 0 ≤ qs ∧ qs < 8) (hqf : 0 ≤ qf ∧ qf < DRV_IRQ_STRIDE)
+    (hdr : 0 ≤ dr ∧ dr < 16)
+    (hlk : 0 ≤ lk ∧ lk < 4) (hlf : 0 ≤ lf ∧ lf < SMP_LOCK_STRIDE)
+    (hts : 0 ≤ ts ∧ ts < 8) (htc : 0 ≤ tc ∧ tc < 8) :
+    task_pending_ep_word ptk < sched_ctx_word sc sf ∧
+    sched_ctx_word sc sf < drv_mmio_word ms mf ∧
+    drv_mmio_word ms mf < drv_irq_word qs qf ∧
+    drv_irq_word qs qf < drv_dev_word dr ∧
+    drv_dev_word dr < smp_lock_word lk lf ∧
+    smp_lock_word lk lf < smp_tlb_state_word ts ∧
+    smp_tlb_state_word ts < smp_tlb_core_word tc := by
+  have h1 := keel_ipc_task_pending_ep_word_bounds ptk hptk
+  have h2 := keel_sched_ctx_word_bounds sc sf hsc hsf
+  have h3 := keel_drv_mmio_word_bounds ms mf hms hmf
+  have h4 := keel_drv_irq_word_bounds qs qf hqs hqf
+  have h5 := keel_drv_dev_word_bounds dr hdr
+  have h6 := keel_smp_lock_word_bounds lk lf hlk hlf
+  have h7 := keel_smp_tlb_state_word_bounds ts hts
+  have h8 := keel_smp_tlb_core_word_bounds tc htc
+  omega
+
+-- ============================================================================
+-- 7. CDT Metadata & Delegation, Driver IRQ, Ring Ordering & ROMFS Disjointness
+-- ============================================================================
+
+-- Pinned to `core/cdt.taut::cdt_state_from_raw`
+theorem keel_cdt_state_from_raw_exact (raw : Int) :
+    cdt_state_from_raw 0 = CdtNodeState.Free ∧
+    cdt_state_from_raw 1 = CdtNodeState.Active ∧
+    cdt_state_from_raw 2 = CdtNodeState.Revoked ∧
+    (raw ≠ 1 ∧ raw ≠ 2 → cdt_state_from_raw raw = CdtNodeState.Free) := by
+  refine ⟨by decide, by decide, by decide, ?_⟩
+  rintro ⟨h1, h2⟩
+  dsimp only [cdt_state_from_raw]
+  simp [h1, h2]
+
+-- Pinned to `core/cdt.taut::cdt_meta_state`
+theorem keel_cdt_meta_state_exact (m : Int) :
+    cdt_meta_state m = cdt_state_from_raw (tautBand m 3) :=
+  rfl
+
+-- Pinned to `core/cdt.taut::cdt_meta_rights`
+theorem keel_cdt_meta_rights_exact (m : Int) :
+    cdt_meta_rights m = tautBand (tautUshr m 2) 63 ∧
+    0 ≤ cdt_meta_rights m ∧ cdt_meta_rights m ≤ 63 :=
+  ⟨rfl, iso_band_nonneg_le _ 63 (by omega)⟩
+
+-- Pinned to `core/cdt.taut::cdt_meta_depth`
+theorem keel_cdt_meta_depth_exact (m : Int) :
+    cdt_meta_depth m = tautBand (tautUshr m 8) 7 ∧
+    0 ≤ cdt_meta_depth m ∧ cdt_meta_depth m ≤ 7 :=
+  ⟨rfl, iso_band_nonneg_le _ 7 (by omega)⟩
+
+-- CDT bitfield pack/unpack exact roundtrip: packing `(state, depth, rights)` recovers ALL 3 fields cleanly!
+theorem keel_cdt_pack_unpack_state (st : CdtNodeState) (depth rights : Int)
+    (hd : 0 ≤ depth ∧ depth ≤ 7) (hr : 0 ≤ rights ∧ rights ≤ 63) :
+    cdt_meta_state (cdt_pack_meta st depth rights) = st :=
+  (keel_cdt_pack_unpack_exact st depth rights hd hr).1
+
+theorem keel_cdt_pack_unpack_rights (st : CdtNodeState) (depth rights : Int)
+    (hd : 0 ≤ depth ∧ depth ≤ 7) (hr : 0 ≤ rights ∧ rights ≤ 63) :
+    cdt_meta_rights (cdt_pack_meta st depth rights) = rights :=
+  (keel_cdt_pack_unpack_exact st depth rights hd hr).2.1
+
+theorem keel_cdt_pack_unpack_depth (st : CdtNodeState) (depth rights : Int)
+    (hd : 0 ≤ depth ∧ depth ≤ 7) (hr : 0 ≤ rights ∧ rights ≤ 63) :
+    cdt_meta_depth (cdt_pack_meta st depth rights) = depth :=
+  (keel_cdt_pack_unpack_exact st depth rights hd hr).2.2
+
+-- CDT capability delegation non-amplification & idempotence (`cdt_derive_child_rights`)!
+theorem keel_cdt_derive_non_amplifying (parent req : Int) :
+    cap_has_rights parent (cdt_derive_child_rights parent req) = true ∧
+    cap_has_rights req (cdt_derive_child_rights parent req) = true :=
+  ⟨keel_cap_attenuate_subset_parent parent req, keel_cap_attenuate_subset_mask parent req⟩
+
+theorem keel_cdt_derive_idempotent (parent req : Int) :
+    cdt_derive_child_rights (cdt_derive_child_rights parent req) req =
+      cdt_derive_child_rights parent req :=
+  keel_cap_attenuate_idempotent parent req
+
+theorem keel_cdt_derive_transitive_subset (root mid_mask leaf_mask : Int) :
+    cap_has_rights root (cdt_derive_child_rights (cdt_derive_child_rights root mid_mask) leaf_mask) = true := by
+  dsimp only [cdt_derive_child_rights]
+  rw [keel_cap_attenuate_assoc]
+  exact keel_cap_attenuate_subset_parent root (cap_attenuate_rights mid_mask leaf_mask)
+
+-- Pinned to `core/driver_cap.taut::drv_irq_state_from_raw`
+theorem keel_drv_irq_state_from_raw_exact (raw : Int) :
+    drv_irq_state_from_raw 0 = IrqAckState.Unbound ∧
+    drv_irq_state_from_raw 1 = IrqAckState.Armed ∧
+    drv_irq_state_from_raw 2 = IrqAckState.PendingAck ∧
+    drv_irq_state_from_raw 3 = IrqAckState.Revoked ∧
+    (raw ≠ 1 ∧ raw ≠ 2 ∧ raw ≠ 3 → drv_irq_state_from_raw raw = IrqAckState.Unbound) := by
+  refine ⟨by decide, by decide, by decide, by decide, ?_⟩
+  rintro ⟨h1, h2, h3⟩
+  dsimp only [drv_irq_state_from_raw]
+  simp [h1, h2, h3]
+
+-- Pinned to `core/driver_cap.taut::drv_irq_state_is_live`
+theorem keel_drv_irq_state_is_live_exact (st : IrqAckState) :
+    drv_irq_state_is_live st = true ↔ (st = IrqAckState.Armed ∨ st = IrqAckState.PendingAck) := by
+  cases st <;> decide
+
+theorem keel_drv_irq_revoked_and_unbound_dead :
+    drv_irq_state_is_live IrqAckState.Unbound = false ∧
+    drv_irq_state_is_live IrqAckState.Revoked = false := by
+  decide
+
+-- Pinned to `core/ring.taut::ring_pos32`
+theorem keel_ring_pos32_bounds (cursor : Int) :
+    ring_pos32 cursor = tautBand cursor RING_POS_MAX ∧
+    0 ≤ ring_pos32 cursor ∧ ring_pos32 cursor ≤ RING_POS_MAX := by
+  refine ⟨rfl, ?_⟩
+  dsimp only [ring_pos32, RING_POS_MAX]
+  exact iso_band_nonneg_le cursor 4294967295 (by omega)
+
+-- Pinned to `core/ring.taut::ring_ht_ordered`
+theorem keel_ring_ht_ordered_sound (head tail : Int) :
+    ring_ht_ordered head tail = true ↔
+      (head ≤ tail ∧ tail ≤ RING_CURSOR_MAX ∧ tail - head ≤ 16) := by
+  dsimp only [ring_ht_ordered]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc]
+
+-- Pinned to `core/ring.taut::ring_cursors_ordered`
+theorem keel_ring_cursors_ordered_sound (head tail claim : Int) :
+    ring_cursors_ordered head tail claim = true ↔
+      (head ≤ tail ∧ tail ≤ claim ∧ claim ≤ RING_CURSOR_MAX ∧
+       tail - head ≤ 16 ∧ claim - head ≤ 16) := by
+  dsimp only [ring_cursors_ordered]
+  simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc]
+
+theorem keel_ring_cursors_ordered_implies_ht_and_inflight_bounded (head tail claim : Int)
+    (h : ring_cursors_ordered head tail claim = true) :
+    ring_ht_ordered head tail = true ∧ 0 ≤ claim - tail ∧ claim - tail ≤ 16 := by
+  rcases (keel_ring_cursors_ordered_sound head tail claim).mp h with ⟨h1, h2, h3, h4, h5⟩
+  exact ⟨(keel_ring_ht_ordered_sound head tail).mpr ⟨h1, by omega, h4⟩, by omega, by omega⟩
+
+-- Pinned to `core/romfs.taut::romfs_entry_{name,data}_{off,len}`
+theorem keel_romfs_entry_name_off_exact :
+    romfs_entry_name_off 0 = 0 ∧ romfs_entry_name_off 1 = 20 ∧
+    romfs_entry_name_off 2 = 34 ∧ romfs_entry_name_off 3 = 56 := by
+  decide
+
+theorem keel_romfs_entry_name_len_exact :
+    romfs_entry_name_len 0 = 6 ∧ romfs_entry_name_len 1 = 3 ∧
+    romfs_entry_name_len 2 = 3 ∧ romfs_entry_name_len 3 = 3 := by
+  decide
+
+theorem keel_romfs_entry_data_off_exact :
+    romfs_entry_data_off 0 = 6 ∧ romfs_entry_data_off 1 = 23 ∧
+    romfs_entry_data_off 2 = 37 ∧ romfs_entry_data_off 3 = 59 := by
+  decide
+
+theorem keel_romfs_entry_data_len_exact :
+    romfs_entry_data_len 0 = 14 ∧ romfs_entry_data_len 1 = 11 ∧
+    romfs_entry_data_len 2 = 19 ∧ romfs_entry_data_len 3 = 13 := by
+  decide
+
+-- Exact contiguous non-overlapping ROMFS `.rodata` layout across all 4 embedded assets (`[0..72)`)!
+theorem keel_romfs_all_entries_disjoint_and_contiguous :
+    romfs_entry_name_off 0 + romfs_entry_name_len 0 = romfs_entry_data_off 0 ∧
+    romfs_entry_data_off 0 + romfs_entry_data_len 0 = romfs_entry_name_off 1 ∧
+    romfs_entry_name_off 1 + romfs_entry_name_len 1 = romfs_entry_data_off 1 ∧
+    romfs_entry_data_off 1 + romfs_entry_data_len 1 = romfs_entry_name_off 2 ∧
+    romfs_entry_name_off 2 + romfs_entry_name_len 2 = romfs_entry_data_off 2 ∧
+    romfs_entry_data_off 2 + romfs_entry_data_len 2 = romfs_entry_name_off 3 ∧
+    romfs_entry_name_off 3 + romfs_entry_name_len 3 = romfs_entry_data_off 3 ∧
+    romfs_entry_data_off 3 + romfs_entry_data_len 3 = 72 := by
+  decide
+
+-- ============================================================================
+-- 8. SMP TLB Core-Mask Boolean Algebra & IPC Conservation Invariants
+-- ============================================================================
+
+-- Pinned to `core/smp.taut::tlb_mask_has_core`
+theorem keel_tlb_mask_has_core_exact (mask cid : Int) (hcid : 0 ≤ cid ∧ cid < 8) :
+    tlb_mask_has_core mask cid = ((tautBand mask (tautShl 1 cid)) != 0) := by
+  have hcases : cid = 0 ∨ cid = 1 ∨ cid = 2 ∨ cid = 3 ∨ cid = 4 ∨ cid = 5 ∨ cid = 6 ∨ cid = 7 := by
+    omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    (dsimp only [tlb_mask_has_core]; rfl)
+
+-- Pinned to `core/smp.taut::tlb_mask_with_core`
+theorem keel_tlb_mask_with_core_exact (mask cid : Int) (hcid : 0 ≤ cid ∧ cid < 8) :
+    tlb_mask_with_core mask cid = tautBor mask (tautShl 1 cid) := by
+  have hcases : cid = 0 ∨ cid = 1 ∨ cid = 2 ∨ cid = 3 ∨ cid = 4 ∨ cid = 5 ∨ cid = 6 ∨ cid = 7 := by
+    omega
+  rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    (dsimp only [tlb_mask_with_core]; rfl)
+
+-- Pinned to `core/smp.taut::tlb_mask_is_subset`
+theorem keel_tlb_mask_is_subset_exact (sub sup : Int) :
+    tlb_mask_is_subset sub sup = true ↔
+      (BitVec.ofInt 64 sub &&& ~~~(BitVec.ofInt 64 sup) = 0#64) := by
+  dsimp only [tlb_mask_is_subset]
+  rw [beq_iff_eq, iso_band_zero_iff, iso_bv_ofInt_not]
+
+-- Setting a core bit in a TLB shootdown mask guarantees `tlb_mask_has_core = true`!
+theorem keel_tlb_mask_with_core_sets_bit (mask cid : Int) (hcid : 0 ≤ cid ∧ cid < 8) :
+    tlb_mask_has_core (tlb_mask_with_core mask cid) cid = true := by
+  rw [keel_tlb_mask_has_core_exact _ cid hcid, keel_tlb_mask_with_core_exact mask cid hcid]
+  rw [bne_iff_ne]
+  intro hz
+  have hbv := (iso_band_zero_iff _ _).mp hz
+  rw [taut_bv_ofInt_bor] at hbv
+  have hbit : ((BitVec.ofInt 64 mask ||| BitVec.ofInt 64 (tautShl 1 cid)) &&&
+      BitVec.ofInt 64 (tautShl 1 cid)).getLsbD cid.toNat = false := by
+    rw [hbv]; simp
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or] at hbit
+  have h1 : (BitVec.ofInt 64 (tautShl 1 cid)).getLsbD cid.toNat = true := by
+    have hcases : cid = 0 ∨ cid = 1 ∨ cid = 2 ∨ cid = 3 ∨ cid = 4 ∨ cid = 5 ∨ cid = 6 ∨ cid = 7 := by
+      omega
+    rcases hcases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+  rw [h1, Bool.or_true, Bool.and_true] at hbit
+  cases hbit
+
+-- `tlb_mask_is_subset` is a true partial order on 8-bit core masks `[0..255]` (reflexive, transitive, antisymmetric)!
+theorem keel_tlb_mask_subset_refl (m : Int) :
+    tlb_mask_is_subset m m = true := by
+  rw [keel_tlb_mask_is_subset_exact]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and]
+  cases (BitVec.ofInt 64 m).getLsbD i <;> rfl
+
+theorem keel_tlb_mask_subset_trans (a b c : Int)
+    (hab : tlb_mask_is_subset a b = true) (hbc : tlb_mask_is_subset b c = true) :
+    tlb_mask_is_subset a c = true := by
+  rw [keel_tlb_mask_is_subset_exact] at hab hbc ⊢
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have h1 := congrArg (fun bv => bv.getLsbD i) hab
+  have h2 := congrArg (fun bv => bv.getLsbD i) hbc
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and] at h1 h2 ⊢
+  cases ha : (BitVec.ofInt 64 a).getLsbD i <;>
+    cases hb : (BitVec.ofInt 64 b).getLsbD i <;>
+    cases hc : (BitVec.ofInt 64 c).getLsbD i <;> simp_all
+
+theorem keel_tlb_mask_subset_antisymm_8bit (a b : Int)
+    (ha : 0 ≤ a ∧ a ≤ 255) (hb : 0 ≤ b ∧ b ≤ 255)
+    (hab : tlb_mask_is_subset a b = true) (hba : tlb_mask_is_subset b a = true) :
+    a = b := by
+  rw [keel_tlb_mask_is_subset_exact] at hab hba
+  have hbv : BitVec.ofInt 64 a = BitVec.ofInt 64 b := by
+    apply BitVec.eq_of_getLsbD_eq; intro i hi
+    have h1 := congrArg (fun bv => bv.getLsbD i) hab
+    have h2 := congrArg (fun bv => bv.getLsbD i) hba
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_zero, hi, decide_true, Bool.true_and] at h1 h2
+    cases ha' : (BitVec.ofInt 64 a).getLsbD i <;>
+      cases hb' : (BitVec.ofInt 64 b).getLsbD i <;> simp_all
+  have hto := congrArg BitVec.toInt hbv
+  rw [taut_ofInt_toInt_signed a (by omega), taut_ofInt_toInt_signed b (by omega)] at hto
+  exact hto
+
+theorem keel_tlb_mask_zero_subset_all (m : Int) :
+    tlb_mask_is_subset 0 m = true := by
+  rw [keel_tlb_mask_is_subset_exact]
+  simp
+
+theorem keel_tlb_mask_subset_preserved_by_with_core (m cid : Int) (hcid : 0 ≤ cid ∧ cid < 8) :
+    tlb_mask_is_subset m (tlb_mask_with_core m cid) = true := by
+  rw [keel_tlb_mask_is_subset_exact, keel_tlb_mask_with_core_exact m cid hcid, taut_bv_ofInt_bor]
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_or, BitVec.getLsbD_zero,
+             hi, decide_true, Bool.true_and]
+  cases (BitVec.ofInt 64 m).getLsbD i <;>
+    cases (BitVec.ofInt 64 (tautShl 1 cid)).getLsbD i <;> rfl
+
+-- IPC Initiation & Reply Conservation Invariants!
+theorem keel_ipc_task_can_initiate_iff (st : TaskState) (pend_ep : Int) :
+    ipc_task_can_initiate st pend_ep = true ↔
+      ((st = TaskState.Ready ∨ st = TaskState.Running) ∧ pend_ep = NO_EP_RAW) := by
+  dsimp only [ipc_task_can_initiate]
+  cases st <;> simp [Bool.and_eq_true, beq_iff_eq]
+
+theorem keel_ipc_inactive_states_cannot_initiate (pend_ep : Int) :
+    ipc_task_can_initiate TaskState.BlockedSend pend_ep = false ∧
+    ipc_task_can_initiate TaskState.BlockedRecv pend_ep = false ∧
+    ipc_task_can_initiate TaskState.Dead pend_ep = false ∧
+    ipc_task_can_initiate TaskState.Free pend_ep = false := by
+  simp [ipc_task_can_initiate]
+
+theorem keel_ipc_reply_matches_exact (tst : TaskState) (tpep : Int) (epst : EndpointState)
+    (epsender ep_id tid : Int) :
+    ipc_reply_endpoint_matches tst tpep epst epsender ep_id tid = true ↔
+      (tst = TaskState.BlockedSend ∧ tpep = ep_id ∧
+       epst = EndpointState.SendWait ∧ epsender = tid) := by
+  dsimp only [ipc_reply_endpoint_matches]
+  cases tst <;> cases epst <;> simp [Bool.and_eq_true, beq_iff_eq]
+
+theorem keel_ipc_reply_unique_sender (tst : TaskState) (tpep : Int) (epst : EndpointState)
+    (epsender ep_id t1 t2 : Int)
+    (h1 : ipc_reply_endpoint_matches tst tpep epst epsender ep_id t1 = true)
+    (h2 : ipc_reply_endpoint_matches tst tpep epst epsender ep_id t2 = true) :
+    t1 = t2 := by
+  have r1 := (keel_ipc_reply_matches_exact tst tpep epst epsender ep_id t1).mp h1
+  have r2 := (keel_ipc_reply_matches_exact tst tpep epst epsender ep_id t2).mp h2
+  omega
+
+-- ============================================================================
+-- 9. Tri-Arch Checked PTE Builders (`Sv39` & `AArch64`), OOP Wrappers & Boot Proofs
+-- ============================================================================
+
+-- Pinned to `arch/aarch64.taut::a64_raw_ppn`
+theorem keel_a64_raw_ppn_bounds (raw : Int) :
+    a64_raw_ppn raw = tautBand (tautUshr raw 12) 68719476735 ∧
+    0 ≤ a64_raw_ppn raw ∧ a64_raw_ppn raw ≤ 68719476735 :=
+  ⟨rfl, iso_band_nonneg_le _ 68719476735 (by omega)⟩
+
+-- Pinned to `arch/aarch64.taut::a64_raw_is_user`
+theorem keel_a64_raw_is_user_exact (raw : Int) :
+    a64_raw_is_user raw = ((tautBand raw 64) != 0) :=
+  rfl
+
+-- Pinned to `arch/aarch64.taut::a64_sctlr_has_mmu_and_wxn`
+theorem keel_a64_sctlr_has_mmu_wxn_exact (sctlr : Int) :
+    a64_sctlr_has_mmu_and_wxn sctlr = true ↔
+      (tautBand sctlr A64_SCTLR_M_BIT ≠ 0 ∧ tautBand sctlr A64_SCTLR_WXN_BIT ≠ 0) := by
+  dsimp only [a64_sctlr_has_mmu_and_wxn]
+  simp only [Bool.and_eq_true, bne_iff_ne]
+
+-- Pinned to `arch/aarch64.taut::a64_spsr_is_el0_safe`
+theorem keel_a64_spsr_is_el0_safe_exact (raw : Int) :
+    a64_spsr_is_el0_safe raw = true ↔ tautBand raw A64_SPSR_MODE_MASK = 0 := by
+  dsimp only [a64_spsr_is_el0_safe]; exact beq_iff_eq
+
+-- Pinned to `arch/aarch64.taut::a64_esr_ec`
+theorem keel_a64_esr_ec_bounds (esr : Int) :
+    a64_esr_ec esr = tautBand (tautUshr esr 26) 63 ∧
+    0 ≤ a64_esr_ec esr ∧ a64_esr_ec esr ≤ 63 :=
+  ⟨rfl, iso_band_nonneg_le _ 63 (by omega)⟩
+
+-- Pinned to `arch/aarch64.taut::a64_esr_is_svc64`
+theorem keel_a64_esr_is_svc64_exact (esr : Int) :
+    a64_esr_is_svc64 esr = true ↔ a64_esr_ec esr = A64_ESR_EC_SVC64 := by
+  dsimp only [a64_esr_is_svc64]; exact beq_iff_eq
+
+-- Pinned to `arch/aarch64.taut::A64Pte::is_wx_safe`
+theorem keel_a64_pte_is_wx_safe_exact (pte : A64Pte) :
+    A64Pte_is_wx_safe pte = a64_raw_is_wx_safe pte.raw :=
+  rfl
+
+-- Pinned to `arch/aarch64.taut::A64MairEl1::keel_default`
+theorem keel_a64_mair_el1_keel_default_exact :
+    A64MairEl1_keel_default = A64_MAIR_KEEL_DEFAULT ∧ A64MairEl1_keel_default = 255 := by
+  decide
+
+-- Pinned to `arch/aarch64.taut::A64TcrEl1::stage1_39bit`
+theorem keel_a64_tcr_el1_stage1_exact (mmfr0 : Int) :
+    A64TcrEl1_stage1_39bit mmfr0 = a64_tcr_el1_make_39bit mmfr0 :=
+  rfl
+
+-- Pinned to `arch/riscv64.taut::sv39_raw_is_user`
+theorem keel_sv39_raw_is_user_exact (raw : Int) :
+    sv39_raw_is_user raw = ((tautBand raw 16) != 0) :=
+  rfl
+
+-- Pinned to `arch/riscv64.taut::sv39_raw_ppn`
+theorem keel_sv39_raw_ppn_bounds (raw : Int) :
+    sv39_raw_ppn raw = tautBand (tautUshr raw 10) 17592186044415 ∧
+    0 ≤ sv39_raw_ppn raw ∧ sv39_raw_ppn raw ≤ 17592186044415 :=
+  ⟨rfl, iso_band_nonneg_le _ 17592186044415 (by omega)⟩
+
+-- Pinned to `arch/riscv64.taut::Sv39Pte::is_wx_safe`
+theorem keel_sv39_pte_is_wx_safe_exact (pte : Sv39Pte) :
+    Sv39Pte_is_wx_safe pte = sv39_raw_is_wx_safe pte.raw :=
+  rfl
+
+-- Pinned to `arch/riscv64.taut::Sv39Pte::is_valid_leaf`
+theorem keel_sv39_pte_is_valid_leaf_exact (pte : Sv39Pte) :
+    Sv39Pte_is_valid_leaf pte = sv39_raw_is_valid_leaf pte.raw :=
+  rfl
+
+-- Pinned to `arch/riscv64.taut::rv64_satp_is_sv39`
+theorem keel_rv64_satp_is_sv39_exact (satp : Int) :
+    rv64_satp_is_sv39 satp = true ↔ tautBand (tautUshr satp 60) 15 = 8 := by
+  dsimp only [rv64_satp_is_sv39]; exact beq_iff_eq
+
+-- Pinned to `arch/riscv64.taut::Rv64Satp::is_sv39`
+theorem keel_rv64_satp_obj_is_sv39_exact (satp : Rv64Satp) :
+    Rv64Satp_is_sv39 satp = rv64_satp_is_sv39 satp.raw :=
+  rfl
+
+-- Pinned to `arch/riscv64.taut::rv64_sstatus_user_safe`
+theorem keel_rv64_sstatus_user_safe_exact (raw : Int) :
+    rv64_sstatus_user_safe raw = true ↔ tautBand raw RV64_SSTATUS_RET_CLEAR_MASK = 0 := by
+  dsimp only [rv64_sstatus_user_safe]; exact beq_iff_eq
+
+-- Pinned to `arch/riscv64.taut::rv64_scause_is_ecall_u`
+theorem keel_rv64_scause_is_ecall_u_exact (scause : Int) :
+    rv64_scause_is_ecall_u scause = true ↔ scause = RV64_SCAUSE_ECALL_U := by
+  dsimp only [rv64_scause_is_ecall_u]; exact beq_iff_eq
+
+-- Pinned to `kernel/isolation.taut::ElfAddr::load_seg_valid`
+theorem keel_elf_addr_load_seg_valid_exact (va pa fsz msz al fl : Int) :
+    ElfAddr_load_seg_valid va pa fsz msz al fl = elf_load_seg_valid va pa fsz msz al fl :=
+  rfl
+
+-- Pinned to `kernel/isolation.taut::ElfAddr::segs_disjoint`
+theorem keel_elf_addr_segs_disjoint_exact (va msz_a other msz_b : Int) :
+    ElfAddr_segs_disjoint va msz_a other msz_b = elf_load_segs_disjoint va msz_a other msz_b :=
+  rfl
+
+-- Pinned to `kernel/isolation.taut::run_test_paging_and_isolation_formal`
+theorem keel_run_test_paging_and_isolation_formal_zero :
+    run_test_paging_and_isolation_formal = 0 := by
+  decide
+
+-- Pinned to `kernel/boot.taut::run_test_mmu_wx`
+-- Machine-checks the exact tri-arch MMU W^X roundtrip, tamper rejection & canonical VA assertions of `run_test_mmu_wx`!
+theorem keel_run_test_mmu_wx_zero :
+    let ppn : Int := 524320
+    let sv_rw := sv39_make_leaf_raw ppn true true false false
+    let sv_rx := sv39_make_leaf_raw ppn true false true true
+    let a64_rw := a64_make_leaf_raw ppn true false false
+    let a64_rx := a64_make_leaf_raw ppn false true true
+    let x64_rw := x64_make_leaf_raw ppn true false false
+    let x64_rx := x64_make_leaf_raw ppn false true true
+    sv39_raw_is_valid_leaf sv_rw = true ∧ sv39_raw_is_wx_safe sv_rw = true ∧
+    sv39_raw_is_wx_safe sv_rx = true ∧ sv39_raw_ppn sv_rw = ppn ∧
+    sv39_raw_is_user sv_rw = false ∧ sv39_raw_is_user sv_rx = true ∧
+    sv39_raw_is_wx_safe (tautBor sv_rw 8) = false ∧
+    a64_raw_is_wx_safe a64_rw = true ∧ a64_raw_is_wx_safe a64_rx = true ∧
+    a64_raw_ppn a64_rw = ppn ∧ a64_raw_is_user a64_rw = false ∧ a64_raw_is_user a64_rx = true ∧
+    a64_raw_is_wx_safe (tautBand a64_rw (-tautShl 1 53 - 1)) = false ∧
+    x64_raw_is_wx_safe x64_rw = true ∧ x64_raw_is_wx_safe x64_rx = true ∧
+    x64_raw_pfn x64_rw = ppn ∧ x64_raw_is_user x64_rw = false ∧ x64_raw_is_user x64_rx = true ∧
+    x64_va_is_canonical 140737488355327 = true ∧ x64_va_is_canonical 140737488355328 = false := by
+  decide
+
+-- Pinned to `kernel/boot.taut::run_test_arch_formal`
+-- Machine-checks the exact RV64/AArch64/MCU32/x86_64 formal boot assertions of `run_test_arch_formal`!
+theorem keel_run_test_arch_formal_zero :
+    rv64_satp_is_sv39 (rv64_satp_make_sv39 2147614720 3) = true ∧
+    sched_ctx_next_consumed 100 200 10 5 = 15 ∧
+    rv64_scause_decode RV64_SCAUSE_ECALL_U = ArchTrapKind.Syscall ∧
+    rv64_scause_decode RV64_SCAUSE_STORE_PF = ArchTrapKind.PageFault ∧
+    rv64_sstatus_user_safe (rv64_sstatus_sanitize_return 287010) = true ∧
+    rv64_sstatus_user_safe (rv64_sstatus_user_entry 287010) = true ∧
+    A64MairEl1_keel_default = A64_MAIR_KEEL_DEFAULT ∧
+    a64_spsr_is_el0_safe (a64_spsr_sanitize_el0 5) = true ∧
+    a64_esr_decode (tautShl A64_ESR_EC_SVC64 26) = ArchTrapKind.Syscall ∧
+    x64_cr3_pfn (x64_cr3_make 537509888 0) = 131228 ∧
+    x64_rflags_is_user_safe (x64_rflags_sanitize_user 29442) = true ∧
+    X64GdtEntry_kernel_code64 = X64_GDT_KERNEL_CODE64 ∧
+    X64Rflags_user_default = X64_RFLAGS_MB1 := by
+  decide
+
+-- Checked AArch64 Stage-1 Leaf Builder Security Theorems (`a64_make_leaf_checked`):
+theorem keel_a64_make_leaf_checked_rejects_wx (ppn : Int) (u : Bool) :
+    a64_make_leaf_checked ppn true true u = 0 := by
+  dsimp only [a64_make_leaf_checked]; simp
+
+theorem keel_a64_make_leaf_checked_eq_raw (ppn : Int) (w x u : Bool) (hwx : ¬ (w ∧ x)) :
+    a64_make_leaf_checked ppn w x u = a64_make_leaf_raw ppn w x u := by
+  dsimp only [a64_make_leaf_checked, a64_make_leaf_raw]
+  cases w <;> cases x
+  · rfl
+  · rfl
+  · rfl
+  · exact absurd ⟨rfl, rfl⟩ hwx
+
+-- Every `a64_make_leaf_checked` result is EITHER unmapped (`0`, hardware Translation Fault) OR hardware W^X-safe!
+theorem keel_a64_make_leaf_checked_always_unmapped_or_wx_safe (ppn : Int) (w x u : Bool) :
+    a64_make_leaf_checked ppn w x u = 0 ∨
+    a64_raw_is_wx_safe (a64_make_leaf_checked ppn w x u) = true := by
+  cases w <;> cases x
+  · right
+    rw [keel_a64_make_leaf_checked_eq_raw ppn false false u (by simp)]
+    exact keel_a64_make_leaf_passes_wx_check ppn false false u (by simp)
+  · right
+    rw [keel_a64_make_leaf_checked_eq_raw ppn false true u (by simp)]
+    exact keel_a64_make_leaf_passes_wx_check ppn false true u (by simp)
+  · right
+    rw [keel_a64_make_leaf_checked_eq_raw ppn true false u (by simp)]
+    exact keel_a64_make_leaf_passes_wx_check ppn true false u (by simp)
+  · left
+    exact keel_a64_make_leaf_checked_rejects_wx ppn u
+
+theorem keel_a64_pte_leaf_fields_exact (ppn : Int) (w x u : Bool) :
+    let pte := A64Pte_leaf ppn w x u
+    pte.valid = 1 ∧ pte.page = 1 ∧ pte.oa = ppn ∧
+    (¬ (w = true ∧ x = true) → (tautBand pte.ap 2 ≠ 0 ∨ (pte.pxn = 1 ∧ pte.uxn = 1))) := by
+  cases w <;> cases x <;> cases u <;> simp [A64Pte_leaf] <;> decide
+
+theorem keel_a64_unmap_zero_clears_valid_and_user :
+    tautBand 0 3 = 0 ∧ a64_raw_is_user 0 = false ∧ a64_raw_ppn 0 = 0 := by
+  decide
+
+-- Checked RV64 Sv39 Leaf Builder Security Theorems (`sv39_make_leaf_checked`):
+theorem keel_sv39_make_leaf_checked_rejects_wx (ppn : Int) (r u : Bool) :
+    sv39_make_leaf_checked ppn r true true u = 0 := by
+  dsimp only [sv39_make_leaf_checked]; simp
+
+theorem keel_sv39_make_leaf_checked_rejects_write_without_read (ppn : Int) (x u : Bool) :
+    sv39_make_leaf_checked ppn false true x u = 0 := by
+  dsimp only [sv39_make_leaf_checked]; simp
+
+theorem keel_sv39_make_leaf_checked_rejects_non_leaf (ppn : Int) (u : Bool) :
+    sv39_make_leaf_checked ppn false false false u = 0 := by
+  dsimp only [sv39_make_leaf_checked]; simp
+
+theorem keel_sv39_make_leaf_checked_eq_raw (ppn : Int) (r w x u : Bool)
+    (hwx : ¬ (w ∧ x)) (hwr : ¬ (w ∧ ¬ r)) (hleaf : r ∨ x) :
+    sv39_make_leaf_checked ppn r w x u = sv39_make_leaf_raw ppn r w x u := by
+  dsimp only [sv39_make_leaf_checked, sv39_make_leaf_raw]
+  cases r <;> cases w <;> cases x <;> simp_all
+
+theorem keel_sv39_make_leaf_checked_always_wx_safe (ppn : Int) (r w x u : Bool) :
+    sv39_raw_is_wx_safe (sv39_make_leaf_checked ppn r w x u) = true := by
+  cases r <;> cases w <;> cases x
+  · rw [keel_sv39_make_leaf_checked_rejects_non_leaf]; decide
+  · rw [keel_sv39_make_leaf_checked_eq_raw ppn false false true u (by simp) (by simp) (by simp)]
+    exact (keel_sv39_make_leaf_passes_wx_check ppn false false true u (by simp) (by simp) (by simp)).1
+  · rw [keel_sv39_make_leaf_checked_rejects_write_without_read]; decide
+  · rw [keel_sv39_make_leaf_checked_rejects_wx]; decide
+  · rw [keel_sv39_make_leaf_checked_eq_raw ppn true false false u (by simp) (by simp) (by simp)]
+    exact (keel_sv39_make_leaf_passes_wx_check ppn true false false u (by simp) (by simp) (by simp)).1
+  · rw [keel_sv39_make_leaf_checked_eq_raw ppn true false true u (by simp) (by simp) (by simp)]
+    exact (keel_sv39_make_leaf_passes_wx_check ppn true false true u (by simp) (by simp) (by simp)).1
+  · rw [keel_sv39_make_leaf_checked_eq_raw ppn true true false u (by simp) (by simp) (by simp)]
+    exact (keel_sv39_make_leaf_passes_wx_check ppn true true false u (by simp) (by simp) (by simp)).1
+  · rw [keel_sv39_make_leaf_checked_rejects_wx]; decide
+
+theorem keel_sv39_pte_leaf_fields_exact (ppn : Int) (r w x u : Bool) :
+    let pte := Sv39Pte_leaf ppn r w x u
+    pte.valid = 1 ∧ pte.ppn = ppn ∧
+    pte.read = (if r then 1 else 0) ∧
+    pte.write = (if w then 1 else 0) ∧
+    pte.exec = (if x then 1 else 0) ∧
+    pte.user = (if u then 1 else 0) ∧
+    (¬ (w = true ∧ x = true) → pte.write = 0 ∨ pte.exec = 0) := by
+  cases r <;> cases w <;> cases x <;> cases u <;> simp [Sv39Pte_leaf]
+
+theorem keel_sv39_unmap_zero_clears_valid_leaf_and_user :
+    sv39_raw_is_valid_leaf 0 = false ∧ sv39_raw_is_user 0 = false ∧ sv39_raw_is_wx_safe 0 = true := by
+  decide
+
+-- ============================================================================
+-- 10. A-12 Proof-Coverage Gate & Shrink-Only Monotonic Ratchet Arithmetic
+--     (Models `tools/check_proof_coverage/main.taut` pure kernels verbatim)
+-- ============================================================================
+
+def covCountsValid (total proved ffi nonffi : Int) : Bool :=
+  decide (0 ≤ total) && decide (0 ≤ proved) && decide (0 ≤ ffi) && decide (0 ≤ nonffi) &&
+  decide (proved + ffi + nonffi = total)
+
+def covPackageOk (total proved ffi nonffi ffi_max allowed_nonffi : Int) : Bool :=
+  covCountsValid total proved ffi nonffi &&
+  decide (ffi ≤ ffi_max) &&
+  decide (nonffi ≤ allowed_nonffi)
+
+def covPctX10 (proved denom : Int) : Int :=
+  if denom ≤ 0 then 1000
+  else if proved ≥ denom then 1000
+  else if proved ≤ 0 then 0
+  else (proved * 1000) / denom
+
+def covRatchetFfiOk (base_ffi_max cur_ffi_max : Int) : Bool :=
+  decide (0 ≤ cur_ffi_max) && decide (cur_ffi_max ≤ base_ffi_max)
+
+def covRatchetLockedEntryOk (base_locked cur_locked : Bool) (base_ffi_max cur_ffi_max : Int) : Bool :=
+  (!base_locked || cur_locked) && covRatchetFfiOk base_ffi_max cur_ffi_max
+
+def covRatchetAllowlistShrinkOnly (base_allow cur_allow : List String) : Bool :=
+  cur_allow.all (fun x => base_allow.contains x)
+
+-- `covCountsValid` guarantees `proved + nonffi = total - ffi` (exact safe-denominator conservation)!
+theorem keel_a12_cov_counts_conserve_safe_denom (total proved ffi nonffi : Int)
+    (h : covCountsValid total proved ffi nonffi = true) :
+    0 ≤ total - ffi ∧ proved + nonffi = total - ffi ∧ proved ≤ total - ffi := by
+  dsimp only [covCountsValid] at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  omega
+
+-- `covPctX10` is ALWAYS bounded in `[0..1000]` (0.0% .. 100.0%)!
+theorem keel_a12_cov_pct_x10_bounds (proved denom : Int) :
+    0 ≤ covPctX10 proved denom ∧ covPctX10 proved denom ≤ 1000 := by
+  dsimp only [covPctX10]
+  split
+  · omega
+  · split
+    · omega
+    · split
+      · omega
+      · constructor
+        · exact Int.ediv_nonneg (by omega) (by omega)
+        · have hle : proved * 1000 ≤ denom * 1000 := by omega
+          have hdiv : (proved * 1000) / denom ≤ (denom * 1000) / denom :=
+            Int.ediv_le_ediv (by omega) hle
+          have hmul : (denom * 1000) / denom = 1000 := Int.mul_ediv_cancel_left 1000 (by omega)
+          omega
+
+-- A positive safe denominator reaches `covPctX10 = 1000` (100.0%) IFF `proved ≥ denom`!
+theorem keel_a12_cov_pct_1000_iff (proved denom : Int) (hd : 0 < denom) (hp : 0 ≤ proved ∧ proved ≤ denom) :
+    covPctX10 proved denom = 1000 ↔ proved = denom := by
+  dsimp only [covPctX10]
+  have hnd : ¬ denom ≤ 0 := by omega
+  simp only [hnd, ite_false]
+  by_cases hge : proved ≥ denom
+  · simp only [hge, ite_true]; exact ⟨fun _ => by omega, fun _ => trivial⟩
+  · simp only [hge, ite_false]
+    by_cases h0 : proved ≤ 0
+    · simp only [h0, ite_true]; exact ⟨fun h => by omega, fun h => by omega⟩
+    · simp only [h0, ite_false]
+      constructor
+      · intro heq
+        have hlt : proved * 1000 < 1000 * denom := by omega
+        have hdiv : (proved * 1000) / denom < 1000 := Int.ediv_lt_of_lt_mul hd hlt
+        omega
+      · intro heq; omega
+
+-- A-12 LOCKED_100 Gate (`allowed_nonffi = 0`): passes IFF `nonffi = 0`, `ffi ≤ ffi_max`, and `proved = total - ffi` (100.0% safe)!
+theorem keel_a12_locked100_iff_full_safe_coverage (total proved ffi nonffi ffi_max : Int) :
+    covPackageOk total proved ffi nonffi ffi_max 0 = true ↔
+      (0 ≤ total ∧ 0 ≤ proved ∧ 0 ≤ ffi ∧ nonffi = 0 ∧ proved + ffi = total ∧ ffi ≤ ffi_max) := by
+  dsimp only [covPackageOk, covCountsValid]
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  constructor
+  · rintro ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩
+    exact ⟨h1, h2, h3, by omega, by omega, h6⟩
+  · rintro ⟨h1, h2, h3, h4, h5, h6⟩
+    exact ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, by omega⟩, by omega⟩, h6⟩, by omega⟩
+
+-- A-12 Negative Control Theorem #1: ANY `LOCKED_100` package dropping even 1 function (`nonffi ≥ 1`) FAILS CLOSED!
+theorem keel_a12_locked100_rejects_single_gap (total proved ffi nonffi ffi_max : Int)
+    (hgap : nonffi ≥ 1) :
+    covPackageOk total proved ffi nonffi ffi_max 0 = false := by
+  cases h : covPackageOk total proved ffi nonffi ffi_max 0
+  · rfl
+  · exfalso
+    have h0 := ((keel_a12_locked100_iff_full_safe_coverage total proved ffi nonffi ffi_max).mp h).2.2.2.1
+    omega
+
+-- A-12 Negative Control Theorem #2: ANY FFI count exceeding audited `ffi_max` FAILS CLOSED!
+theorem keel_a12_locked100_rejects_ffi_overrun (total proved ffi nonffi ffi_max allowed : Int)
+    (hover : ffi > ffi_max) :
+    covPackageOk total proved ffi nonffi ffi_max allowed = false := by
+  dsimp only [covPackageOk]
+  have hf : decide (ffi ≤ ffi_max) = false := decide_eq_false (by omega)
+  simp [hf]
+
+-- A-12 Monotonicity: `covRatchetFfiOk` is reflexive, transitive, and antisymmetric (`ffi_max` can NEVER rise)!
+theorem keel_a12_ratchet_ffi_refl (n : Int) (hn : 0 ≤ n) :
+    covRatchetFfiOk n n = true := by
+  dsimp only [covRatchetFfiOk]; simp [hn]
+
+theorem keel_a12_ratchet_ffi_trans (a b c : Int)
+    (hab : covRatchetFfiOk a b = true) (hbc : covRatchetFfiOk b c = true) :
+    covRatchetFfiOk a c = true := by
+  dsimp only [covRatchetFfiOk] at hab hbc ⊢
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hab hbc ⊢
+  omega
+
+theorem keel_a12_ratchet_ffi_antisymm (a b : Int)
+    (hab : covRatchetFfiOk a b = true) (hba : covRatchetFfiOk b a = true) :
+    a = b := by
+  dsimp only [covRatchetFfiOk] at hab hba
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hab hba
+  omega
+
+-- A-12 Negative Control Theorem #3: Raising `ffi_max` even by 1 FAILS CLOSED!
+theorem keel_a12_ratchet_rejects_raised_ffi_max (base cur : Int) (hraise : cur > base) :
+    covRatchetFfiOk base cur = false := by
+  dsimp only [covRatchetFfiOk]
+  have hf : decide (cur ≤ base) = false := decide_eq_false (by omega)
+  simp [hf]
+
+-- A-12 Negative Control Theorem #4: Downgrading ANY `LOCKED_100` package to non-locked FAILS CLOSED!
+theorem keel_a12_ratchet_rejects_locked_downgrade (base_ffi cur_ffi : Int) :
+    covRatchetLockedEntryOk true false base_ffi cur_ffi = false := by
+  dsimp only [covRatchetLockedEntryOk]; simp
+
+-- A-12 Negative Control Theorem #5: Adding ANY entry to an empty (`0`-ALLOWLIST) manifest FAILS CLOSED!
+theorem keel_a12_ratchet_empty_allowlist_rejects_any_addition (entry : String) (rest : List String) :
+    covRatchetAllowlistShrinkOnly [] (entry :: rest) = false := by
+  dsimp only [covRatchetAllowlistShrinkOnly]
+  simp
+
+-- A-12 Shrink-Only Transitivity: composing two monotonic ratchet steps stays strictly monotonic!
+theorem keel_a12_ratchet_allowlist_trans (a b c : List String)
+    (hab : covRatchetAllowlistShrinkOnly a b = true)
+    (hbc : covRatchetAllowlistShrinkOnly b c = true) :
+    covRatchetAllowlistShrinkOnly a c = true := by
+  dsimp only [covRatchetAllowlistShrinkOnly] at hab hbc ⊢
+  rw [List.all_eq_true] at hab hbc ⊢
+  intro x hx
+  have hxb := hbc x hx
+  have hmem_b : x ∈ b := List.contains_iff_mem.mp hxb
+  exact hab x hmem_b
+
+
