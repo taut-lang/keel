@@ -8,8 +8,10 @@
 //   4. M1 Address-Space Isolation & W^X across Sv39/EL1 Page Tables (+ W+X fault)
 //   5. M1 Syscall Capability Gating & User-Pointer Bounds Enforcement (+ cap-bypass fault)
 
-import std.verify
+import arch
+import core
 import kernel
+import std.verify
 
 // ============================================================================
 // Model 1: Capability Space Monotonic Attenuation & Transitive Revocation
@@ -36,7 +38,7 @@ pub enum ModelReject {
     Disabled
 }
 
-pub pure fn init_cspace() CSpaceModelState {
+pure fn init_cspace() CSpaceModelState {
     CSpaceModelState {
         root_rights = (1 + 8 + 16).as(UInt64),
         c1_live = false,
@@ -46,7 +48,9 @@ pub pure fn init_cspace() CSpaceModelState {
     }
 }
 
-pub pure fn cspace_safe_events(s CSpaceModelState) List[CSpaceEvent] {
+pure fn cspace_safe_events(s CSpaceModelState) List[CSpaceEvent]
+    ensures len(result) == 5
+{
     discard s
     [
         CSpaceEvent.DeriveC1ReadGrant,
@@ -57,7 +61,9 @@ pub pure fn cspace_safe_events(s CSpaceModelState) List[CSpaceEvent] {
     ]
 }
 
-pub pure fn cspace_fault_events(s CSpaceModelState) List[CSpaceEvent] {
+pure fn cspace_fault_events(s CSpaceModelState) List[CSpaceEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         CSpaceEvent.DeriveC1ReadGrant,
@@ -67,7 +73,7 @@ pub pure fn cspace_fault_events(s CSpaceModelState) List[CSpaceEvent] {
     ]
 }
 
-pub pure fn inv_c1_monotonic(s CSpaceModelState) Bool {
+pure fn inv_c1_monotonic(s CSpaceModelState) Bool {
     if !s.c1_live {
         true
     } else {
@@ -75,7 +81,7 @@ pub pure fn inv_c1_monotonic(s CSpaceModelState) Bool {
     }
 }
 
-pub pure fn inv_c2_monotonic(s CSpaceModelState) Bool {
+pure fn inv_c2_monotonic(s CSpaceModelState) Bool {
     if !s.c2_live {
         true
     } else {
@@ -84,12 +90,66 @@ pub pure fn inv_c2_monotonic(s CSpaceModelState) Bool {
     }
 }
 
-pub pure fn inv_no_orphan_descendant(s CSpaceModelState) Bool {
+pure fn inv_no_orphan_descendant(s CSpaceModelState) Bool {
     !s.c2_live || s.c1_live
 }
 
-pub pure fn witness_transitive_derive(s CSpaceModelState) Bool {
+pure fn witness_transitive_derive(s CSpaceModelState) Bool {
     s.c1_live && s.c2_live
+}
+
+pure fn c_space_model_step(self_s CSpaceModelState, ev CSpaceEvent) Result[CSpaceModelState, ModelReject] {
+    match ev {
+        CSpaceEvent.DeriveC1ReadGrant => {
+            if !self_s.c1_live && core.cap_has_rights(self_s.root_rights, core.RIGHT_GRANT) {
+                let r = core.cap_attenuate_rights(self_s.root_rights, (1 + 8).as(UInt64))
+                Ok(CSpaceModelState { ..self_s, c1_live = true, c1_rights = r })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        CSpaceEvent.DeriveC1ReadOnly => {
+            if !self_s.c1_live && core.cap_has_rights(self_s.root_rights, core.RIGHT_GRANT) {
+                let r = core.cap_attenuate_rights(self_s.root_rights, core.RIGHT_READ)
+                Ok(CSpaceModelState { ..self_s, c1_live = true, c1_rights = r })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        CSpaceEvent.DeriveC2Read => {
+            if self_s.c1_live && !self_s.c2_live && core.cap_has_rights(self_s.c1_rights, core.RIGHT_GRANT) {
+                let r = core.cap_attenuate_rights(self_s.c1_rights, core.RIGHT_READ)
+                Ok(CSpaceModelState { ..self_s, c2_live = true, c2_rights = r })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        CSpaceEvent.DeriveC2WriteAttempt => {
+            // Attempt to request RIGHT_WRITE (not held by root) — must attenuate away cleanly.
+            if self_s.c1_live && !self_s.c2_live && core.cap_has_rights(self_s.c1_rights, core.RIGHT_GRANT) {
+                let r = core.cap_attenuate_rights(self_s.c1_rights, core.RIGHT_READ | core.RIGHT_WRITE)
+                Ok(CSpaceModelState { ..self_s, c2_live = true, c2_rights = r })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        CSpaceEvent.RevokeC1 => {
+            if self_s.c1_live {
+                // Transitive revocation invalidates both C1 and its descendant C2.
+                Ok(CSpaceModelState { ..self_s, c1_live = false, c1_rights = 0u64, c2_live = false, c2_rights = 0u64 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        CSpaceEvent.FaultEscalateC1 => {
+            // Negative-control bug: bypass attenuation and forge RIGHT_WRITE + RIGHT_EXEC.
+            if !self_s.c1_live {
+                Ok(CSpaceModelState { ..self_s, c1_live = true, c1_rights = core.RIGHT_ALL })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -115,57 +175,7 @@ impl StateMachine for CSpaceModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev CSpaceEvent) Result[CSpaceModelState, ModelReject] {
-        match ev {
-            CSpaceEvent.DeriveC1ReadGrant => {
-                if !self.c1_live && kernel.cap_has_rights(self.root_rights, kernel.RIGHT_GRANT) {
-                    let r = kernel.cap_attenuate_rights(self.root_rights, (1 + 8).as(UInt64))
-                    Ok(CSpaceModelState { ..self, c1_live = true, c1_rights = r })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            CSpaceEvent.DeriveC1ReadOnly => {
-                if !self.c1_live && kernel.cap_has_rights(self.root_rights, kernel.RIGHT_GRANT) {
-                    let r = kernel.cap_attenuate_rights(self.root_rights, kernel.RIGHT_READ)
-                    Ok(CSpaceModelState { ..self, c1_live = true, c1_rights = r })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            CSpaceEvent.DeriveC2Read => {
-                if self.c1_live && !self.c2_live && kernel.cap_has_rights(self.c1_rights, kernel.RIGHT_GRANT) {
-                    let r = kernel.cap_attenuate_rights(self.c1_rights, kernel.RIGHT_READ)
-                    Ok(CSpaceModelState { ..self, c2_live = true, c2_rights = r })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            CSpaceEvent.DeriveC2WriteAttempt => {
-                // Attempt to request RIGHT_WRITE (not held by root) — must attenuate away cleanly.
-                if self.c1_live && !self.c2_live && kernel.cap_has_rights(self.c1_rights, kernel.RIGHT_GRANT) {
-                    let r = kernel.cap_attenuate_rights(self.c1_rights, kernel.RIGHT_READ | kernel.RIGHT_WRITE)
-                    Ok(CSpaceModelState { ..self, c2_live = true, c2_rights = r })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            CSpaceEvent.RevokeC1 => {
-                if self.c1_live {
-                    // Transitive revocation invalidates both C1 and its descendant C2.
-                    Ok(CSpaceModelState { ..self, c1_live = false, c1_rights = 0u64, c2_live = false, c2_rights = 0u64 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            CSpaceEvent.FaultEscalateC1 => {
-                // Negative-control bug: bypass attenuation and forge RIGHT_WRITE + RIGHT_EXEC.
-                if !self.c1_live {
-                    Ok(CSpaceModelState { ..self, c1_live = true, c1_rights = kernel.RIGHT_ALL })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-        }
+        c_space_model_step(self, ev)
     }
 }
 
@@ -190,7 +200,7 @@ pub enum FrameEvent {
     FaultDoubleFree0
 }
 
-pub pure fn init_frame_model() FrameModelState {
+pure fn init_frame_model() FrameModelState {
     FrameModelState {
         bitmap = 0,
         free_cnt = 4,
@@ -200,17 +210,21 @@ pub pure fn init_frame_model() FrameModelState {
     }
 }
 
-pub pure fn frame_safe_events(s FrameModelState) List[FrameEvent] {
+pure fn frame_safe_events(s FrameModelState) List[FrameEvent]
+    ensures len(result) == 5
+{
     discard s
     [FrameEvent.AllocNext, FrameEvent.Free0, FrameEvent.Free1, FrameEvent.Free2, FrameEvent.Free3]
 }
 
-pub pure fn frame_fault_events(s FrameModelState) List[FrameEvent] {
+pure fn frame_fault_events(s FrameModelState) List[FrameEvent]
+    ensures len(result) == 4
+{
     discard s
     [FrameEvent.AllocNext, FrameEvent.Free0, FrameEvent.Free1, FrameEvent.FaultDoubleFree0]
 }
 
-pub pure fn popcount4(m Int) Int {
+pure fn popcount4(m Int) Int {
     let b0 = if (m & 1) != 0 { 1 } else { 0 }
     let b1 = if (m & 2) != 0 { 1 } else { 0 }
     let b2 = if (m & 4) != 0 { 1 } else { 0 }
@@ -218,7 +232,7 @@ pub pure fn popcount4(m Int) Int {
     b0 + b1 + b2 + b3
 }
 
-pub pure fn inv_frame_conserved(s FrameModelState) Bool {
+pure fn inv_frame_conserved(s FrameModelState) Bool {
     if s.free_cnt < 0 || s.free_cnt > 4 || s.used_cnt < 0 || s.used_cnt > 4 {
         false
     } else {
@@ -226,19 +240,19 @@ pub pure fn inv_frame_conserved(s FrameModelState) Bool {
     }
 }
 
-pub pure fn inv_frame_bitmap_exact(s FrameModelState) Bool {
+pure fn inv_frame_bitmap_exact(s FrameModelState) Bool {
     popcount4(s.bitmap) == s.used_cnt
 }
 
-pub pure fn inv_frame_no_double_ops(s FrameModelState) Bool {
+pure fn inv_frame_no_double_ops(s FrameModelState) Bool {
     !s.double_alloc && !s.double_free
 }
 
-pub pure fn witness_frame_full(s FrameModelState) Bool {
+pure fn witness_frame_full(s FrameModelState) Bool {
     s.used_cnt == 4 && s.free_cnt == 0
 }
 
-pub pure fn free_slot_safe(s FrameModelState, idx Int) Result[FrameModelState, ModelReject]
+pure fn free_slot_safe(s FrameModelState, idx Int) Result[FrameModelState, ModelReject]
     requires idx >= 0 && idx < 4
 {
     let bit = 1 << idx
@@ -253,6 +267,53 @@ pub pure fn free_slot_safe(s FrameModelState, idx Int) Result[FrameModelState, M
         })
     } else {
         Err(ModelReject.Disabled)
+    }
+}
+
+pure fn frame_model_step(self_s FrameModelState, ev FrameEvent) Result[FrameModelState, ModelReject] {
+    match ev {
+        FrameEvent.AllocNext => {
+            if self_s.free_cnt <= 0 || self_s.free_cnt > 4 || self_s.used_cnt < 0 || self_s.used_cnt > 4
+                || self_s.free_cnt + self_s.used_cnt != 4 {
+                Err(ModelReject.Disabled)
+            } else {
+                let slot = if (self_s.bitmap & 1) == 0 {
+                    0
+                } else if (self_s.bitmap & 2) == 0 {
+                    1
+                } else if (self_s.bitmap & 4) == 0 {
+                    2
+                } else if (self_s.bitmap & 8) == 0 {
+                    3
+                } else {
+                    -1
+                }
+                if slot < 0 {
+                    Ok(FrameModelState { ..self_s, double_alloc = true })
+                } else {
+                    let nf = kernel.frame_alloc_next_free(self_s.free_cnt, self_s.used_cnt, 4)
+                    let bit = 1 << slot
+                    Ok(FrameModelState {
+                            ..self_s,
+                            bitmap = self_s.bitmap | bit,
+                            free_cnt = nf,
+                            used_cnt = self_s.used_cnt + 1,
+                    })
+                }
+            }
+        },
+        FrameEvent.Free0 => free_slot_safe(self_s, 0),
+        FrameEvent.Free1 => free_slot_safe(self_s, 1),
+        FrameEvent.Free2 => free_slot_safe(self_s, 2),
+        FrameEvent.Free3 => free_slot_safe(self_s, 3),
+        FrameEvent.FaultDoubleFree0 => {
+            // Negative-control bug: freeing already-free slot 0 corrupts accounting.
+            if (self_s.bitmap & 1) == 0 {
+                Ok(FrameModelState { ..self_s, double_free = true })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
     }
 }
 
@@ -279,50 +340,7 @@ impl StateMachine for FrameModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev FrameEvent) Result[FrameModelState, ModelReject] {
-        match ev {
-            FrameEvent.AllocNext => {
-                if self.free_cnt <= 0 || self.free_cnt > 4 || self.used_cnt < 0 || self.used_cnt > 4
-                    || self.free_cnt + self.used_cnt != 4 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let slot = if (self.bitmap & 1) == 0 {
-                        0
-                    } else if (self.bitmap & 2) == 0 {
-                        1
-                    } else if (self.bitmap & 4) == 0 {
-                        2
-                    } else if (self.bitmap & 8) == 0 {
-                        3
-                    } else {
-                        -1
-                    }
-                    if slot < 0 {
-                        Ok(FrameModelState { ..self, double_alloc = true })
-                    } else {
-                        let nf = kernel.frame_alloc_next_free(self.free_cnt, self.used_cnt, 4)
-                        let bit = 1 << slot
-                        Ok(FrameModelState {
-                                ..self,
-                                bitmap = self.bitmap | bit,
-                                free_cnt = nf,
-                                used_cnt = self.used_cnt + 1,
-                        })
-                    }
-                }
-            },
-            FrameEvent.Free0 => free_slot_safe(self, 0),
-            FrameEvent.Free1 => free_slot_safe(self, 1),
-            FrameEvent.Free2 => free_slot_safe(self, 2),
-            FrameEvent.Free3 => free_slot_safe(self, 3),
-            FrameEvent.FaultDoubleFree0 => {
-                // Negative-control bug: freeing already-free slot 0 corrupts accounting.
-                if (self.bitmap & 1) == 0 {
-                    Ok(FrameModelState { ..self, double_free = true })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-        }
+        frame_model_step(self, ev)
     }
 }
 
@@ -333,16 +351,16 @@ impl StateMachine for FrameModelState {
 // ============================================================================
 
 pub record IpcModelState {
-    t0_state        kernel.TaskState
-    t0_pend_ep      kernel.OptEndpointId
-    t1_state        kernel.TaskState
-    t1_pend_ep      kernel.OptEndpointId
-    ep0_state       kernel.EndpointState
-    ep0_waiter      kernel.OptTaskId
-    ep0_sender      kernel.OptTaskId
+    t0_state        core.TaskState
+    t0_pend_ep      core.OptEndpointId
+    t1_state        core.TaskState
+    t1_pend_ep      core.OptEndpointId
+    ep0_state       core.EndpointState
+    ep0_waiter      core.OptTaskId
+    ep0_sender      core.OptTaskId
     // Secondary Endpoint 1 (idle) used to verify P1-02 (no multi-EP blocking) & wrong-EP reply rejection
-    ep1_state       kernel.EndpointState
-    ep1_sender      kernel.OptTaskId
+    ep1_state       core.EndpointState
+    ep1_sender      core.OptTaskId
     saw_rendezvous  Bool
     saw_reply       Bool
     saw_buffered    Bool
@@ -365,17 +383,17 @@ pub enum IpcEvent {
     FaultExitWithoutDetach
 }
 
-pub pure fn init_ipc_model() IpcModelState {
+pure fn init_ipc_model() IpcModelState {
     IpcModelState {
-        t0_state = kernel.TaskState.Ready,
-        t0_pend_ep = kernel.OptEndpointId.none(),
-        t1_state = kernel.TaskState.Ready,
-        t1_pend_ep = kernel.OptEndpointId.none(),
-        ep0_state = kernel.EndpointState.Idle,
-        ep0_waiter = kernel.OptTaskId.none(),
-        ep0_sender = kernel.OptTaskId.none(),
-        ep1_state = kernel.EndpointState.Idle,
-        ep1_sender = kernel.OptTaskId.none(),
+        t0_state = core.TaskState.Ready,
+        t0_pend_ep = core.OptEndpointId.none(),
+        t1_state = core.TaskState.Ready,
+        t1_pend_ep = core.OptEndpointId.none(),
+        ep0_state = core.EndpointState.Idle,
+        ep0_waiter = core.OptTaskId.none(),
+        ep0_sender = core.OptTaskId.none(),
+        ep1_state = core.EndpointState.Idle,
+        ep1_sender = core.OptTaskId.none(),
         saw_rendezvous = false,
         saw_reply = false,
         saw_buffered = false,
@@ -386,17 +404,17 @@ pub pure fn init_ipc_model() IpcModelState {
     }
 }
 
-pub pure fn init_ipc_lifecycle_model() IpcModelState {
+pure fn init_ipc_lifecycle_model() IpcModelState {
     IpcModelState {
-        t0_state = kernel.TaskState.Free,
-        t0_pend_ep = kernel.OptEndpointId.none(),
-        t1_state = kernel.TaskState.Ready,
-        t1_pend_ep = kernel.OptEndpointId.none(),
-        ep0_state = kernel.EndpointState.Idle,
-        ep0_waiter = kernel.OptTaskId.none(),
-        ep0_sender = kernel.OptTaskId.none(),
-        ep1_state = kernel.EndpointState.Idle,
-        ep1_sender = kernel.OptTaskId.none(),
+        t0_state = core.TaskState.Free,
+        t0_pend_ep = core.OptEndpointId.none(),
+        t1_state = core.TaskState.Ready,
+        t1_pend_ep = core.OptEndpointId.none(),
+        ep0_state = core.EndpointState.Idle,
+        ep0_waiter = core.OptTaskId.none(),
+        ep0_sender = core.OptTaskId.none(),
+        ep1_state = core.EndpointState.Idle,
+        ep1_sender = core.OptTaskId.none(),
         saw_rendezvous = false,
         saw_reply = false,
         saw_buffered = false,
@@ -409,7 +427,9 @@ pub pure fn init_ipc_lifecycle_model() IpcModelState {
 
 // Pure IPC progress events ONLY (no exit/respawn lifecycle transitions!) so `deadlock_free = true`
 // genuinely proves IPC progress across every reachable IPC state.
-pub pure fn ipc_safe_events(s IpcModelState) List[IpcEvent] {
+pure fn ipc_safe_events(s IpcModelState) List[IpcEvent]
+    ensures len(result) == 6
+{
     discard s
     [
         IpcEvent.T0SendBlockEp0,
@@ -421,7 +441,9 @@ pub pure fn ipc_safe_events(s IpcModelState) List[IpcEvent] {
     ]
 }
 
-pub pure fn ipc_fault_events(s IpcModelState) List[IpcEvent] {
+pure fn ipc_fault_events(s IpcModelState) List[IpcEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         IpcEvent.T0SendBlockEp0,
@@ -433,7 +455,9 @@ pub pure fn ipc_fault_events(s IpcModelState) List[IpcEvent] {
 
 // Production-faithful lifecycle events: `Free -> Ready` creation (`ipc_task_create`, which also
 // rejects `Dead` slots in every reachable state), IPC ops, and terminal `Active/Blocked -> Dead` detach.
-pub pure fn ipc_lifecycle_events(s IpcModelState) List[IpcEvent] {
+pure fn ipc_lifecycle_events(s IpcModelState) List[IpcEvent]
+    ensures len(result) == 8
+{
     discard s
     [
         IpcEvent.T0CreateFromFree,
@@ -447,7 +471,9 @@ pub pure fn ipc_lifecycle_events(s IpcModelState) List[IpcEvent] {
     ]
 }
 
-pub pure fn ipc_lifecycle_fault_events(s IpcModelState) List[IpcEvent] {
+pure fn ipc_lifecycle_fault_events(s IpcModelState) List[IpcEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         IpcEvent.T0CreateFromFree,
@@ -457,63 +483,328 @@ pub pure fn ipc_lifecycle_fault_events(s IpcModelState) List[IpcEvent] {
     ]
 }
 
-pub pure fn inv_ipc_no_mutual_block(s IpcModelState) Bool {
-    !(s.t0_state == kernel.TaskState.BlockedSend && s.t1_state == kernel.TaskState.BlockedRecv)
+pure fn inv_ipc_no_mutual_block(s IpcModelState) Bool {
+    !(s.t0_state == core.TaskState.BlockedSend && s.t1_state == core.TaskState.BlockedRecv)
 }
 
-pub pure fn inv_ipc_ep_sync(s IpcModelState) Bool {
-    let ep0 = kernel.OptEndpointId.some(kernel.EndpointId.from(0u64))
-    let t0 = kernel.OptTaskId.some(kernel.TaskId.from(0u64))
-    let t1 = kernel.OptTaskId.some(kernel.TaskId.from(1u64))
-    let no_tid = kernel.OptTaskId.none()
-    let ep_idle_ok = s.ep0_state != kernel.EndpointState.Idle
+pure fn inv_ipc_ep_sync(s IpcModelState) Bool {
+    let ep0 = core.OptEndpointId.some(core.EndpointId.from(0u64))
+    let t0 = core.OptTaskId.some(core.TaskId.from(0u64))
+    let t1 = core.OptTaskId.some(core.TaskId.from(1u64))
+    let no_tid = core.OptTaskId.none()
+    let ep_idle_ok = s.ep0_state != core.EndpointState.Idle
         || (s.ep0_waiter == no_tid
         && s.ep0_sender == no_tid
         && s.t0_pend_ep != ep0
         && s.t1_pend_ep != ep0)
-    let ep_recv_ok = s.ep0_state != kernel.EndpointState.RecvWait
+    let ep_recv_ok = s.ep0_state != core.EndpointState.RecvWait
         || (s.ep0_waiter == t1
-        && s.t1_state == kernel.TaskState.BlockedRecv
+        && s.t1_state == core.TaskState.BlockedRecv
         && s.t1_pend_ep == ep0
         && s.t0_pend_ep != ep0)
-    let ep_send_ok = s.ep0_state != kernel.EndpointState.SendWait
+    let ep_send_ok = s.ep0_state != core.EndpointState.SendWait
         || (s.ep0_sender == t0
-        && s.t0_state == kernel.TaskState.BlockedSend
+        && s.t0_state == core.TaskState.BlockedSend
         && s.t0_pend_ep == ep0
         && s.t1_pend_ep != ep0)
-    let ep_buf_ok = s.ep0_state != kernel.EndpointState.Buffered
+    let ep_buf_ok = s.ep0_state != core.EndpointState.Buffered
         || (s.ep0_waiter == no_tid
         && s.ep0_sender == no_tid
-        && s.t0_state != kernel.TaskState.BlockedSend
+        && s.t0_state != core.TaskState.BlockedSend
         && s.t0_pend_ep != ep0
         && s.t1_pend_ep != ep0)
     ep_idle_ok && ep_recv_ok && ep_send_ok && ep_buf_ok
 }
 
-pub pure fn inv_ipc_no_lost_wakeup(s IpcModelState) Bool {
+pure fn inv_ipc_no_lost_wakeup(s IpcModelState) Bool {
     !s.lost_wakeup && !s.dead_revived && !s.double_blocked
 }
 
-pub pure fn inv_ipc_dead_detached(s IpcModelState) Bool {
-    let t0 = kernel.OptTaskId.some(kernel.TaskId.from(0u64))
-    s.t0_state != kernel.TaskState.Dead
-        || (s.t0_pend_ep == kernel.OptEndpointId.none() && s.ep0_sender != t0 && s.ep0_waiter != t0)
+pure fn inv_ipc_dead_detached(s IpcModelState) Bool {
+    let t0 = core.OptTaskId.some(core.TaskId.from(0u64))
+    s.t0_state != core.TaskState.Dead
+        || (s.t0_pend_ep == core.OptEndpointId.none() && s.ep0_sender != t0 && s.ep0_waiter != t0)
 }
 
-pub pure fn witness_ipc_completed(s IpcModelState) Bool {
+pure fn witness_ipc_completed(s IpcModelState) Bool {
     s.saw_rendezvous
         && s.saw_reply
         && s.saw_buffered
-        && s.ep0_state == kernel.EndpointState.Idle
-        && s.t0_state == kernel.TaskState.Ready
-        && s.t1_state == kernel.TaskState.Ready
+        && s.ep0_state == core.EndpointState.Idle
+        && s.t0_state == core.TaskState.Ready
+        && s.t1_state == core.TaskState.Ready
 }
 
-pub pure fn witness_ipc_lifecycle_detached(s IpcModelState) Bool {
+pure fn witness_ipc_lifecycle_detached(s IpcModelState) Bool {
     s.saw_exit_detach
-        && s.t0_state == kernel.TaskState.Dead
-        && s.t0_pend_ep == kernel.OptEndpointId.none()
-        && s.ep0_state == kernel.EndpointState.Idle
+        && s.t0_state == core.TaskState.Dead
+        && s.t0_pend_ep == core.OptEndpointId.none()
+        && s.ep0_state == core.EndpointState.Idle
+}
+
+pure fn ipc_model_step(self_s IpcModelState, ev IpcEvent) Result[IpcModelState, ModelReject] {
+    let ep0 = core.EndpointId.from(0u64)
+    let ep1 = core.EndpointId.from(1u64)
+    let t0 = core.TaskId.from(0u64)
+    let t1 = core.TaskId.from(1u64)
+    let no_tid = core.OptTaskId.none()
+    let no_ep = core.OptEndpointId.none()
+    match ev {
+        IpcEvent.T0CreateFromFree => {
+            // Production `ipc_task_create` requires `TaskState.Free`; NEVER revives `TaskState.Dead`!
+            if self_s.t0_state == core.TaskState.Free {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Ready,
+                        t0_pend_ep = no_ep,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        IpcEvent.T0SendBlockEp0 => {
+            let dec = kernel.ipc_decide_send(
+                self_s.t0_state,
+                self_s.t0_pend_ep,
+                ep0,
+                self_s.ep0_state,
+                self_s.ep0_waiter,
+                self_s.t1_state,
+                self_s.t1_pend_ep,
+                true,
+            )
+            if dec == kernel.IpcSendDecision.DirectRendezvous {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Ready,
+                        t0_pend_ep = no_ep,
+                        t1_state = core.TaskState.Ready,
+                        t1_pend_ep = no_ep,
+                        ep0_state = core.EndpointState.Idle,
+                        ep0_waiter = no_tid,
+                        ep0_sender = no_tid,
+                        saw_rendezvous = true,
+                })
+            } else if dec == kernel.IpcSendDecision.ParkBlockedSend {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.BlockedSend,
+                        t0_pend_ep = core.OptEndpointId.some(ep0),
+                        ep0_state = core.EndpointState.SendWait,
+                        ep0_waiter = no_tid,
+                        ep0_sender = core.OptTaskId.some(t0),
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        IpcEvent.T0SendNonBlockEp0 => {
+            let dec = kernel.ipc_decide_send(
+                self_s.t0_state,
+                self_s.t0_pend_ep,
+                ep0,
+                self_s.ep0_state,
+                self_s.ep0_waiter,
+                self_s.t1_state,
+                self_s.t1_pend_ep,
+                false,
+            )
+            if dec == kernel.IpcSendDecision.DirectRendezvous {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Ready,
+                        t0_pend_ep = no_ep,
+                        t1_state = core.TaskState.Ready,
+                        t1_pend_ep = no_ep,
+                        ep0_state = core.EndpointState.Idle,
+                        ep0_waiter = no_tid,
+                        ep0_sender = no_tid,
+                        saw_rendezvous = true,
+                })
+            } else if dec == kernel.IpcSendDecision.BufferInEndpoint {
+                // P1-01: Non-blocking buffered send keeps t0 runnable (`Ready`) with `pending_ep = none()`!
+                Ok(IpcModelState {
+                        ..self_s,
+                        ep0_state = core.EndpointState.Buffered,
+                        ep0_waiter = no_tid,
+                        ep0_sender = no_tid,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        IpcEvent.T0AttemptSecondEp1 => {
+            // P1-02: Already-blocked sender attempting to send on a 2nd endpoint MUST be rejected!
+            if self_s.t0_state != core.TaskState.BlockedSend {
+                Err(ModelReject.Disabled)
+            } else {
+                let dec = kernel.ipc_decide_send(
+                    self_s.t0_state,
+                    self_s.t0_pend_ep,
+                    ep1,
+                    self_s.ep1_state,
+                    no_tid,
+                    core.TaskState.Free,
+                    no_ep,
+                    true,
+                )
+                if dec != kernel.IpcSendDecision.RejectInvalidTask {
+                    Ok(IpcModelState { ..self_s, double_blocked = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            }
+        },
+        IpcEvent.T1RecvBlockEp0 => {
+            let dec = kernel.ipc_decide_recv(
+                self_s.t1_state,
+                self_s.t1_pend_ep,
+                ep0,
+                self_s.ep0_state,
+                self_s.ep0_sender,
+                self_s.t0_state,
+                self_s.t0_pend_ep,
+                true,
+            )
+            if dec == kernel.IpcRecvDecision.ConsumeBuffered {
+                Ok(IpcModelState {
+                        ..self_s,
+                        ep0_state = core.EndpointState.Idle,
+                        ep0_waiter = no_tid,
+                        ep0_sender = no_tid,
+                        saw_buffered = true,
+                })
+            } else if dec == kernel.IpcRecvDecision.DirectRendezvous {
+                if self_s.t0_state == core.TaskState.Dead {
+                    Ok(IpcModelState { ..self_s, dead_revived = true })
+                } else {
+                    Ok(IpcModelState {
+                            ..self_s,
+                            t0_state = core.TaskState.Ready,
+                            t0_pend_ep = no_ep,
+                            t1_state = core.TaskState.Ready,
+                            t1_pend_ep = no_ep,
+                            ep0_state = core.EndpointState.Idle,
+                            ep0_waiter = no_tid,
+                            ep0_sender = no_tid,
+                            saw_rendezvous = true,
+                    })
+                }
+            } else if dec == kernel.IpcRecvDecision.ParkBlockedRecv {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t1_state = core.TaskState.BlockedRecv,
+                        t1_pend_ep = core.OptEndpointId.some(ep0),
+                        ep0_state = core.EndpointState.RecvWait,
+                        ep0_waiter = core.OptTaskId.some(t1),
+                        ep0_sender = no_tid,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        IpcEvent.T1ReplyEp0 => {
+            // P1-06: Calls the EXACT production `kernel.ipc_decide_reply`!
+            // Accepts ONLY when t0 is BlockedSend on ep0 (`EndpointState.SendWait`, sender=t0)!
+            let dec = kernel.ipc_decide_reply(
+                self_s.t1_state,
+                self_s.t1_pend_ep,
+                self_s.t0_state,
+                self_s.t0_pend_ep,
+                ep0,
+                self_s.ep0_state,
+                self_s.ep0_sender,
+                t0,
+            )
+            if dec == kernel.IpcReplyDecision.DeliverAndWake {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Ready,
+                        t0_pend_ep = no_ep,
+                        ep0_state = core.EndpointState.Idle,
+                        ep0_waiter = no_tid,
+                        ep0_sender = no_tid,
+                        saw_reply = true,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        IpcEvent.T1ReplyWrongEp1 => {
+            // Wrong-endpoint reply while t0 is BlockedSend on ep0 MUST be rejected by `ipc_decide_reply`!
+            if self_s.t0_state != core.TaskState.BlockedSend {
+                Err(ModelReject.Disabled)
+            } else {
+                let dec = kernel.ipc_decide_reply(
+                    self_s.t1_state,
+                    self_s.t1_pend_ep,
+                    self_s.t0_state,
+                    self_s.t0_pend_ep,
+                    ep1,
+                    self_s.ep1_state,
+                    self_s.ep1_sender,
+                    t0,
+                )
+                if dec == kernel.IpcReplyDecision.DeliverAndWake {
+                    Ok(IpcModelState { ..self_s, lost_wakeup = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            }
+        },
+        IpcEvent.T0ExitDetach => {
+            // P1-03: Terminating live t0 runs production `ipc_endpoint_matches_terminated_task` to detach ep0!
+            if self_s.t0_state == core.TaskState.Free || self_s.t0_state == core.TaskState.Dead {
+                Err(ModelReject.Disabled)
+            } else if kernel.ipc_endpoint_matches_terminated_task(
+                self_s.ep0_state,
+                self_s.ep0_waiter,
+                self_s.ep0_sender,
+                t0,
+            ) {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Dead,
+                        t0_pend_ep = no_ep,
+                        ep0_state = core.EndpointState.Idle,
+                        ep0_waiter = no_tid,
+                        ep0_sender = no_tid,
+                        saw_exit_detach = true,
+                })
+            } else {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Dead,
+                        t0_pend_ep = no_ep,
+                })
+            }
+        },
+        IpcEvent.FaultLostWakeup => {
+            // Negative-control bug: receiver consumes endpoint without waking sender t0.
+            if self_s.ep0_state == core.EndpointState.SendWait && self_s.t0_state == core.TaskState.BlockedSend {
+                Ok(IpcModelState {
+                        ..self_s,
+                        ep0_state = core.EndpointState.Idle,
+                        ep0_sender = no_tid,
+                        lost_wakeup = true,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        IpcEvent.FaultExitWithoutDetach => {
+            // Negative-control bug: task terminates to `Dead` without detaching endpoint reference!
+            if self_s.ep0_state == core.EndpointState.SendWait && self_s.t0_state == core.TaskState.BlockedSend {
+                Ok(IpcModelState {
+                        ..self_s,
+                        t0_state = core.TaskState.Dead,
+                        t0_pend_ep = no_ep,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -558,268 +849,7 @@ impl StateMachine for IpcModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev IpcEvent) Result[IpcModelState, ModelReject] {
-        let ep0 = kernel.EndpointId.from(0u64)
-        let ep1 = kernel.EndpointId.from(1u64)
-        let t0 = kernel.TaskId.from(0u64)
-        let t1 = kernel.TaskId.from(1u64)
-        let no_tid = kernel.OptTaskId.none()
-        let no_ep = kernel.OptEndpointId.none()
-        match ev {
-            IpcEvent.T0CreateFromFree => {
-                // Production `ipc_task_create` requires `TaskState.Free`; NEVER revives `TaskState.Dead`!
-                if self.t0_state == kernel.TaskState.Free {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Ready,
-                            t0_pend_ep = no_ep,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            IpcEvent.T0SendBlockEp0 => {
-                let dec = kernel.ipc_decide_send(
-                    self.t0_state,
-                    self.t0_pend_ep,
-                    ep0,
-                    self.ep0_state,
-                    self.ep0_waiter,
-                    self.t1_state,
-                    self.t1_pend_ep,
-                    true,
-                )
-                if dec == kernel.IpcSendDecision.DirectRendezvous {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Ready,
-                            t0_pend_ep = no_ep,
-                            t1_state = kernel.TaskState.Ready,
-                            t1_pend_ep = no_ep,
-                            ep0_state = kernel.EndpointState.Idle,
-                            ep0_waiter = no_tid,
-                            ep0_sender = no_tid,
-                            saw_rendezvous = true,
-                    })
-                } else if dec == kernel.IpcSendDecision.ParkBlockedSend {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.BlockedSend,
-                            t0_pend_ep = kernel.OptEndpointId.some(ep0),
-                            ep0_state = kernel.EndpointState.SendWait,
-                            ep0_waiter = no_tid,
-                            ep0_sender = kernel.OptTaskId.some(t0),
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            IpcEvent.T0SendNonBlockEp0 => {
-                let dec = kernel.ipc_decide_send(
-                    self.t0_state,
-                    self.t0_pend_ep,
-                    ep0,
-                    self.ep0_state,
-                    self.ep0_waiter,
-                    self.t1_state,
-                    self.t1_pend_ep,
-                    false,
-                )
-                if dec == kernel.IpcSendDecision.DirectRendezvous {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Ready,
-                            t0_pend_ep = no_ep,
-                            t1_state = kernel.TaskState.Ready,
-                            t1_pend_ep = no_ep,
-                            ep0_state = kernel.EndpointState.Idle,
-                            ep0_waiter = no_tid,
-                            ep0_sender = no_tid,
-                            saw_rendezvous = true,
-                    })
-                } else if dec == kernel.IpcSendDecision.BufferInEndpoint {
-                    // P1-01: Non-blocking buffered send keeps t0 runnable (`Ready`) with `pending_ep = none()`!
-                    Ok(IpcModelState {
-                            ..self,
-                            ep0_state = kernel.EndpointState.Buffered,
-                            ep0_waiter = no_tid,
-                            ep0_sender = no_tid,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            IpcEvent.T0AttemptSecondEp1 => {
-                // P1-02: Already-blocked sender attempting to send on a 2nd endpoint MUST be rejected!
-                if self.t0_state != kernel.TaskState.BlockedSend {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let dec = kernel.ipc_decide_send(
-                        self.t0_state,
-                        self.t0_pend_ep,
-                        ep1,
-                        self.ep1_state,
-                        no_tid,
-                        kernel.TaskState.Free,
-                        no_ep,
-                        true,
-                    )
-                    if dec != kernel.IpcSendDecision.RejectInvalidTask {
-                        Ok(IpcModelState { ..self, double_blocked = true })
-                    } else {
-                        Err(ModelReject.Disabled)
-                    }
-                }
-            },
-            IpcEvent.T1RecvBlockEp0 => {
-                let dec = kernel.ipc_decide_recv(
-                    self.t1_state,
-                    self.t1_pend_ep,
-                    ep0,
-                    self.ep0_state,
-                    self.ep0_sender,
-                    self.t0_state,
-                    self.t0_pend_ep,
-                    true,
-                )
-                if dec == kernel.IpcRecvDecision.ConsumeBuffered {
-                    Ok(IpcModelState {
-                            ..self,
-                            ep0_state = kernel.EndpointState.Idle,
-                            ep0_waiter = no_tid,
-                            ep0_sender = no_tid,
-                            saw_buffered = true,
-                    })
-                } else if dec == kernel.IpcRecvDecision.DirectRendezvous {
-                    if self.t0_state == kernel.TaskState.Dead {
-                        Ok(IpcModelState { ..self, dead_revived = true })
-                    } else {
-                        Ok(IpcModelState {
-                                ..self,
-                                t0_state = kernel.TaskState.Ready,
-                                t0_pend_ep = no_ep,
-                                t1_state = kernel.TaskState.Ready,
-                                t1_pend_ep = no_ep,
-                                ep0_state = kernel.EndpointState.Idle,
-                                ep0_waiter = no_tid,
-                                ep0_sender = no_tid,
-                                saw_rendezvous = true,
-                        })
-                    }
-                } else if dec == kernel.IpcRecvDecision.ParkBlockedRecv {
-                    Ok(IpcModelState {
-                            ..self,
-                            t1_state = kernel.TaskState.BlockedRecv,
-                            t1_pend_ep = kernel.OptEndpointId.some(ep0),
-                            ep0_state = kernel.EndpointState.RecvWait,
-                            ep0_waiter = kernel.OptTaskId.some(t1),
-                            ep0_sender = no_tid,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            IpcEvent.T1ReplyEp0 => {
-                // P1-06: Calls the EXACT production `kernel.ipc_decide_reply`!
-                // Accepts ONLY when t0 is BlockedSend on ep0 (`EndpointState.SendWait`, sender=t0)!
-                let dec = kernel.ipc_decide_reply(
-                    self.t1_state,
-                    self.t1_pend_ep,
-                    self.t0_state,
-                    self.t0_pend_ep,
-                    ep0,
-                    self.ep0_state,
-                    self.ep0_sender,
-                    t0,
-                )
-                if dec == kernel.IpcReplyDecision.DeliverAndWake {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Ready,
-                            t0_pend_ep = no_ep,
-                            ep0_state = kernel.EndpointState.Idle,
-                            ep0_waiter = no_tid,
-                            ep0_sender = no_tid,
-                            saw_reply = true,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            IpcEvent.T1ReplyWrongEp1 => {
-                // Wrong-endpoint reply while t0 is BlockedSend on ep0 MUST be rejected by `ipc_decide_reply`!
-                if self.t0_state != kernel.TaskState.BlockedSend {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let dec = kernel.ipc_decide_reply(
-                        self.t1_state,
-                        self.t1_pend_ep,
-                        self.t0_state,
-                        self.t0_pend_ep,
-                        ep1,
-                        self.ep1_state,
-                        self.ep1_sender,
-                        t0,
-                    )
-                    if dec == kernel.IpcReplyDecision.DeliverAndWake {
-                        Ok(IpcModelState { ..self, lost_wakeup = true })
-                    } else {
-                        Err(ModelReject.Disabled)
-                    }
-                }
-            },
-            IpcEvent.T0ExitDetach => {
-                // P1-03: Terminating live t0 runs production `ipc_endpoint_matches_terminated_task` to detach ep0!
-                if self.t0_state == kernel.TaskState.Free || self.t0_state == kernel.TaskState.Dead {
-                    Err(ModelReject.Disabled)
-                } else if kernel.ipc_endpoint_matches_terminated_task(
-                    self.ep0_state,
-                    self.ep0_waiter,
-                    self.ep0_sender,
-                    t0,
-                ) {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Dead,
-                            t0_pend_ep = no_ep,
-                            ep0_state = kernel.EndpointState.Idle,
-                            ep0_waiter = no_tid,
-                            ep0_sender = no_tid,
-                            saw_exit_detach = true,
-                    })
-                } else {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Dead,
-                            t0_pend_ep = no_ep,
-                    })
-                }
-            },
-            IpcEvent.FaultLostWakeup => {
-                // Negative-control bug: receiver consumes endpoint without waking sender t0.
-                if self.ep0_state == kernel.EndpointState.SendWait && self.t0_state == kernel.TaskState.BlockedSend {
-                    Ok(IpcModelState {
-                            ..self,
-                            ep0_state = kernel.EndpointState.Idle,
-                            ep0_sender = no_tid,
-                            lost_wakeup = true,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            IpcEvent.FaultExitWithoutDetach => {
-                // Negative-control bug: task terminates to `Dead` without detaching endpoint reference!
-                if self.ep0_state == kernel.EndpointState.SendWait && self.t0_state == kernel.TaskState.BlockedSend {
-                    Ok(IpcModelState {
-                            ..self,
-                            t0_state = kernel.TaskState.Dead,
-                            t0_pend_ep = no_ep,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-        }
+        ipc_model_step(self, ev)
     }
 }
 
@@ -847,7 +877,7 @@ pub enum MmuMapEvent {
     FaultMapWxPage
 }
 
-pub pure fn init_mmu_model() MmuMapModelState {
+pure fn init_mmu_model() MmuMapModelState {
     MmuMapModelState {
         ktext_mapped = false,
         kdata_mapped = false,
@@ -860,7 +890,9 @@ pub pure fn init_mmu_model() MmuMapModelState {
     }
 }
 
-pub pure fn mmu_safe_events(s MmuMapModelState) List[MmuMapEvent] {
+pure fn mmu_safe_events(s MmuMapModelState) List[MmuMapEvent]
+    ensures len(result) == 5
+{
     discard s
     [
         MmuMapEvent.MapKernelText,
@@ -871,7 +903,9 @@ pub pure fn mmu_safe_events(s MmuMapModelState) List[MmuMapEvent] {
     ]
 }
 
-pub pure fn mmu_fault_events(s MmuMapModelState) List[MmuMapEvent] {
+pure fn mmu_fault_events(s MmuMapModelState) List[MmuMapEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         MmuMapEvent.MapKernelText,
@@ -880,18 +914,110 @@ pub pure fn mmu_fault_events(s MmuMapModelState) List[MmuMapEvent] {
     ]
 }
 
-pub pure fn inv_mmu_wx_all(s MmuMapModelState) Bool {
-    let sv_ok = s.sv39_pte == 0u64 || kernel.sv39_raw_is_wx_safe(s.sv39_pte)
-    let a64_ok = s.a64_pte == 0u64 || kernel.a64_raw_is_wx_safe(s.a64_pte)
+pure fn inv_mmu_wx_all(s MmuMapModelState) Bool {
+    let sv_ok = s.sv39_pte == 0u64 || arch.sv39_raw_is_wx_safe(s.sv39_pte)
+    let a64_ok = s.a64_pte == 0u64 || arch.a64_raw_is_wx_safe(s.a64_pte)
     s.wx_ok && sv_ok && a64_ok
 }
 
-pub pure fn inv_mmu_no_user_kernel_overlap(s MmuMapModelState) Bool {
+pure fn inv_mmu_no_user_kernel_overlap(s MmuMapModelState) Bool {
     s.uk_isolated
 }
 
-pub pure fn witness_both_rings_mapped(s MmuMapModelState) Bool {
+pure fn witness_both_rings_mapped(s MmuMapModelState) Bool {
     s.ktext_mapped && s.kdata_mapped && s.utext_mapped && s.udata_mapped
+}
+
+pure fn mmu_map_model_step(self_s MmuMapModelState, ev MmuMapEvent) Result[MmuMapModelState, ModelReject] {
+    match ev {
+        MmuMapEvent.MapKernelText => {
+            if !self_s.ktext_mapped {
+                let s_pte = arch.sv39_make_leaf_checked(0x80000u64, true, false, true, false)
+                let a_pte = arch.a64_make_leaf_checked(0x40080u64, false, true, false)
+                let iso = arch.addr_ranges_disjoint(
+                    0x80000000u64,
+                    0x80008000u64,
+                    0x80010000u64,
+                    0x80018000u64,
+                )
+                Ok(MmuMapModelState {
+                        ..self_s,
+                        ktext_mapped = true,
+                        sv39_pte = s_pte,
+                        a64_pte = a_pte,
+                        wx_ok = self_s.wx_ok && arch.sv39_raw_is_wx_safe(s_pte) && arch.a64_raw_is_wx_safe(a_pte),
+                        uk_isolated = self_s.uk_isolated && iso,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MmuMapEvent.MapKernelData => {
+            if !self_s.kdata_mapped {
+                let s_pte = arch.sv39_make_leaf_checked(0x80009u64, true, true, false, false)
+                let a_pte = arch.a64_make_leaf_checked(0x40089u64, true, false, false)
+                Ok(MmuMapModelState {
+                        ..self_s,
+                        kdata_mapped = true,
+                        sv39_pte = s_pte,
+                        a64_pte = a_pte,
+                        wx_ok = self_s.wx_ok && arch.sv39_raw_is_wx_safe(s_pte) && arch.a64_raw_is_wx_safe(a_pte),
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MmuMapEvent.MapUserText => {
+            if !self_s.utext_mapped {
+                let s_pte = arch.sv39_make_leaf_checked(0x80010u64, true, false, true, true)
+                let a_pte = arch.a64_make_leaf_checked(0x40090u64, false, true, true)
+                let iso = arch.addr_ranges_disjoint(
+                    0x80000000u64,
+                    0x8000F000u64,
+                    0x80010000u64,
+                    0x80014000u64,
+                )
+                Ok(MmuMapModelState {
+                        ..self_s,
+                        utext_mapped = true,
+                        sv39_pte = s_pte,
+                        a64_pte = a_pte,
+                        wx_ok = self_s.wx_ok && arch.sv39_raw_is_wx_safe(s_pte) && arch.a64_raw_is_wx_safe(a_pte),
+                        uk_isolated = self_s.uk_isolated && iso,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MmuMapEvent.MapUserData => {
+            if !self_s.udata_mapped {
+                let s_pte = arch.sv39_make_leaf_checked(0x80014u64, true, true, false, true)
+                let a_pte = arch.a64_make_leaf_checked(0x40094u64, true, false, true)
+                Ok(MmuMapModelState {
+                        ..self_s,
+                        udata_mapped = true,
+                        sv39_pte = s_pte,
+                        a64_pte = a_pte,
+                        wx_ok = self_s.wx_ok && arch.sv39_raw_is_wx_safe(s_pte) && arch.a64_raw_is_wx_safe(a_pte),
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MmuMapEvent.UnmapUser => {
+            if self_s.utext_mapped || self_s.udata_mapped {
+                Ok(MmuMapModelState { ..self_s, utext_mapped = false, udata_mapped = false })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MmuMapEvent.FaultMapWxPage => {
+            // Negative-control bug: forge a W+X Sv39 leaf PTE (bits 2 and 3 both set!).
+            let base_rw = arch.sv39_make_leaf_checked(0x80010u64, true, true, false, true)
+            let bad_wx = base_rw | 8u64
+            Ok(MmuMapModelState { ..self_s, sv39_pte = bad_wx, wx_ok = arch.sv39_raw_is_wx_safe(bad_wx) })
+        },
+    }
 }
 
 @verify.model_check(
@@ -917,95 +1043,7 @@ impl StateMachine for MmuMapModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev MmuMapEvent) Result[MmuMapModelState, ModelReject] {
-        match ev {
-            MmuMapEvent.MapKernelText => {
-                if !self.ktext_mapped {
-                    let s_pte = kernel.sv39_make_leaf_raw(0x80000u64, true, false, true, false)
-                    let a_pte = kernel.a64_make_leaf_raw(0x40080u64, false, true, false)
-                    let iso = kernel.addr_ranges_disjoint(
-                        0x80000000u64,
-                        0x80008000u64,
-                        0x80010000u64,
-                        0x80018000u64,
-                    )
-                    Ok(MmuMapModelState {
-                            ..self,
-                            ktext_mapped = true,
-                            sv39_pte = s_pte,
-                            a64_pte = a_pte,
-                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
-                            uk_isolated = self.uk_isolated && iso,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MmuMapEvent.MapKernelData => {
-                if !self.kdata_mapped {
-                    let s_pte = kernel.sv39_make_leaf_raw(0x80009u64, true, true, false, false)
-                    let a_pte = kernel.a64_make_leaf_raw(0x40089u64, true, false, false)
-                    Ok(MmuMapModelState {
-                            ..self,
-                            kdata_mapped = true,
-                            sv39_pte = s_pte,
-                            a64_pte = a_pte,
-                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MmuMapEvent.MapUserText => {
-                if !self.utext_mapped {
-                    let s_pte = kernel.sv39_make_leaf_raw(0x80010u64, true, false, true, true)
-                    let a_pte = kernel.a64_make_leaf_raw(0x40090u64, false, true, true)
-                    let iso = kernel.addr_ranges_disjoint(
-                        0x80000000u64,
-                        0x8000F000u64,
-                        0x80010000u64,
-                        0x80014000u64,
-                    )
-                    Ok(MmuMapModelState {
-                            ..self,
-                            utext_mapped = true,
-                            sv39_pte = s_pte,
-                            a64_pte = a_pte,
-                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
-                            uk_isolated = self.uk_isolated && iso,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MmuMapEvent.MapUserData => {
-                if !self.udata_mapped {
-                    let s_pte = kernel.sv39_make_leaf_raw(0x80014u64, true, true, false, true)
-                    let a_pte = kernel.a64_make_leaf_raw(0x40094u64, true, false, true)
-                    Ok(MmuMapModelState {
-                            ..self,
-                            udata_mapped = true,
-                            sv39_pte = s_pte,
-                            a64_pte = a_pte,
-                            wx_ok = self.wx_ok && kernel.sv39_raw_is_wx_safe(s_pte) && kernel.a64_raw_is_wx_safe(a_pte),
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MmuMapEvent.UnmapUser => {
-                if self.utext_mapped || self.udata_mapped {
-                    Ok(MmuMapModelState { ..self, utext_mapped = false, udata_mapped = false })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MmuMapEvent.FaultMapWxPage => {
-                // Negative-control bug: forge a W+X Sv39 leaf PTE (bits 2 and 3 both set!).
-                let base_rw = kernel.sv39_make_leaf_raw(0x80010u64, true, true, false, true)
-                let bad_wx = base_rw | 8u64
-                Ok(MmuMapModelState { ..self, sv39_pte = bad_wx, wx_ok = kernel.sv39_raw_is_wx_safe(bad_wx) })
-            },
-        }
+        mmu_map_model_step(self, ev)
     }
 }
 
@@ -1029,7 +1067,7 @@ pub enum SyscallGateEvent {
     FaultBypassCapCheck
 }
 
-pub pure fn init_syscall_gate() SyscallGateModelState {
+pure fn init_syscall_gate() SyscallGateModelState {
     SyscallGateModelState {
         allowed_calls = 0,
         denied_caps = 0,
@@ -1039,7 +1077,9 @@ pub pure fn init_syscall_gate() SyscallGateModelState {
     }
 }
 
-pub pure fn syscall_safe_events(s SyscallGateModelState) List[SyscallGateEvent] {
+pure fn syscall_safe_events(s SyscallGateModelState) List[SyscallGateEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         SyscallGateEvent.ValidConsoleWrite,
@@ -1049,7 +1089,9 @@ pub pure fn syscall_safe_events(s SyscallGateModelState) List[SyscallGateEvent] 
     ]
 }
 
-pub pure fn syscall_fault_events(s SyscallGateModelState) List[SyscallGateEvent] {
+pure fn syscall_fault_events(s SyscallGateModelState) List[SyscallGateEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         SyscallGateEvent.ValidConsoleWrite,
@@ -1058,16 +1100,86 @@ pub pure fn syscall_fault_events(s SyscallGateModelState) List[SyscallGateEvent]
     ]
 }
 
-pub pure fn inv_syscall_no_unauth_exec(s SyscallGateModelState) Bool {
+pure fn inv_syscall_no_unauth_exec(s SyscallGateModelState) Bool {
     !s.unauth_exec
 }
 
-pub pure fn inv_syscall_no_kernel_ptr_leak(s SyscallGateModelState) Bool {
+pure fn inv_syscall_no_kernel_ptr_leak(s SyscallGateModelState) Bool {
     !s.kernel_ptr_leak
 }
 
-pub pure fn witness_syscall_allowed_and_denied(s SyscallGateModelState) Bool {
+pure fn witness_syscall_allowed_and_denied(s SyscallGateModelState) Bool {
     s.allowed_calls >= 2 && s.denied_caps >= 1 && s.denied_ptrs >= 1
+}
+
+pure fn syscall_gate_model_step(self_s SyscallGateModelState, ev SyscallGateEvent) Result[SyscallGateModelState, ModelReject] {
+    match ev {
+        SyscallGateEvent.ValidConsoleWrite => {
+            if self_s.allowed_calls >= 2 {
+                Err(ModelReject.Disabled)
+            } else {
+                let cap_ok = kernel.syscall_cap_allowed(1u64, true, core.RIGHT_WRITE)
+                let ptr_ok = kernel.user_buf_in_range(
+                    0x80011000u64,
+                    45u64,
+                    0x80011000u64,
+                    0x80012000u64,
+                )
+                if cap_ok && ptr_ok {
+                    Ok(SyscallGateModelState { ..self_s, allowed_calls = self_s.allowed_calls + 1 })
+                } else {
+                    Ok(SyscallGateModelState { ..self_s, unauth_exec = true })
+                }
+            }
+        },
+        SyscallGateEvent.ValidIpcSend => {
+            if self_s.allowed_calls >= 2 {
+                Err(ModelReject.Disabled)
+            } else {
+                let cap_ok = kernel.syscall_cap_allowed(2u64, true, core.RIGHT_SEND)
+                if cap_ok {
+                    Ok(SyscallGateModelState { ..self_s, allowed_calls = self_s.allowed_calls + 1 })
+                } else {
+                    Ok(SyscallGateModelState { ..self_s, unauth_exec = true })
+                }
+            }
+        },
+        SyscallGateEvent.UnauthIpcSendReadOnly => {
+            if self_s.denied_caps >= 1 {
+                Err(ModelReject.Disabled)
+            } else {
+                // User passes READ-only cap to IpcSend -> kernel MUST deny!
+                let cap_ok = kernel.syscall_cap_allowed(2u64, true, core.RIGHT_READ)
+                if cap_ok {
+                    Ok(SyscallGateModelState { ..self_s, unauth_exec = true })
+                } else {
+                    Ok(SyscallGateModelState { ..self_s, denied_caps = self_s.denied_caps + 1 })
+                }
+            }
+        },
+        SyscallGateEvent.ForgedKernelConsolePtr => {
+            if self_s.denied_ptrs >= 1 {
+                Err(ModelReject.Disabled)
+            } else {
+                // User passes kernel text/MMIO pointer -> kernel MUST reject!
+                let ptr_ok = kernel.user_buf_in_range(
+                    0x00100000u64,
+                    8u64,
+                    0x80011000u64,
+                    0x80012000u64,
+                )
+                if ptr_ok {
+                    Ok(SyscallGateModelState { ..self_s, kernel_ptr_leak = true })
+                } else {
+                    Ok(SyscallGateModelState { ..self_s, denied_ptrs = self_s.denied_ptrs + 1 })
+                }
+            }
+        },
+        SyscallGateEvent.FaultBypassCapCheck => {
+            // Negative-control bug: execute IpcSend even though cap lacks RIGHT_SEND.
+            Ok(SyscallGateModelState { ..self_s, unauth_exec = true })
+        },
+    }
 }
 
 @verify.model_check(
@@ -1093,72 +1205,6 @@ impl StateMachine for SyscallGateModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev SyscallGateEvent) Result[SyscallGateModelState, ModelReject] {
-        match ev {
-            SyscallGateEvent.ValidConsoleWrite => {
-                if self.allowed_calls >= 2 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let cap_ok = kernel.syscall_cap_allowed(1u64, true, kernel.RIGHT_WRITE)
-                    let ptr_ok = kernel.user_buf_in_range(
-                        0x80011000u64,
-                        45u64,
-                        0x80011000u64,
-                        0x80012000u64,
-                    )
-                    if cap_ok && ptr_ok {
-                        Ok(SyscallGateModelState { ..self, allowed_calls = self.allowed_calls + 1 })
-                    } else {
-                        Ok(SyscallGateModelState { ..self, unauth_exec = true })
-                    }
-                }
-            },
-            SyscallGateEvent.ValidIpcSend => {
-                if self.allowed_calls >= 2 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let cap_ok = kernel.syscall_cap_allowed(2u64, true, kernel.RIGHT_SEND)
-                    if cap_ok {
-                        Ok(SyscallGateModelState { ..self, allowed_calls = self.allowed_calls + 1 })
-                    } else {
-                        Ok(SyscallGateModelState { ..self, unauth_exec = true })
-                    }
-                }
-            },
-            SyscallGateEvent.UnauthIpcSendReadOnly => {
-                if self.denied_caps >= 1 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // User passes READ-only cap to IpcSend -> kernel MUST deny!
-                    let cap_ok = kernel.syscall_cap_allowed(2u64, true, kernel.RIGHT_READ)
-                    if cap_ok {
-                        Ok(SyscallGateModelState { ..self, unauth_exec = true })
-                    } else {
-                        Ok(SyscallGateModelState { ..self, denied_caps = self.denied_caps + 1 })
-                    }
-                }
-            },
-            SyscallGateEvent.ForgedKernelConsolePtr => {
-                if self.denied_ptrs >= 1 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // User passes kernel text/MMIO pointer -> kernel MUST reject!
-                    let ptr_ok = kernel.user_buf_in_range(
-                        0x00100000u64,
-                        8u64,
-                        0x80011000u64,
-                        0x80012000u64,
-                    )
-                    if ptr_ok {
-                        Ok(SyscallGateModelState { ..self, kernel_ptr_leak = true })
-                    } else {
-                        Ok(SyscallGateModelState { ..self, denied_ptrs = self.denied_ptrs + 1 })
-                    }
-                }
-            },
-            SyscallGateEvent.FaultBypassCapCheck => {
-                // Negative-control bug: execute IpcSend even though cap lacks RIGHT_SEND.
-                Ok(SyscallGateModelState { ..self, unauth_exec = true })
-            },
-        }
+        syscall_gate_model_step(self, ev)
     }
 }

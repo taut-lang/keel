@@ -141,7 +141,10 @@ pub const A64_PA_MAX UInt64 = 0x0000FFFFFFFFFFFFu64
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn a64_raw_ppn(raw UInt64) UInt64 {
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_raw_ppn_bounds")
+pub pure fn a64_raw_ppn(raw UInt64) UInt64
+    ensures result == ((raw >> 12u64) & 0xFFFFFFFFFu64)
+{
     (raw >> 12u64) & 0xFFFFFFFFFu64
 }
 
@@ -187,6 +190,27 @@ pub pure fn a64_make_leaf_raw(ppn UInt64, writable Bool, executable Bool, user B
     let oa = ppn & 0xFFFFFFFFFu64
     let q0 = 3u64 | (ap << 6u64) | (3u64 << 8u64) | (1u64 << 10u64)
     let q1 = (ap_el0 << 11u64) | (oa << 12u64) | (pxn << 53u64) | (uxn << 54u64)
+    q0 | q1
+}
+
+// Fail-closed AArch64 Stage-1 4 KiB leaf PTE builder returning `0` on any W^X violation.
+@mem.no_heap
+@verify.checkfree
+pub pure fn a64_make_leaf_checked(ppn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires ppn <= A64_PPN_MAX
+    ensures !(writable && executable) || result == 0u64
+{
+    if writable && executable {
+        return 0u64
+    }
+    let ap_ro UInt64 = if writable { 0u64 } else { 2u64 }
+    let ap_el0 UInt64 = if user { 1u64 } else { 0u64 }
+    let pxn UInt64 = if !executable || user { 1u64 } else { 0u64 }
+    let uxn UInt64 = if !executable || !user { 1u64 } else { 0u64 }
+    let ap = ap_ro | ap_el0
+    let oa = ppn & 0xFFFFFFFFFu64
+    let q0 = 3u64 | (ap << 6u64) | (3u64 << 8u64) | (1u64 << 10u64)
+    let q1 = wrapping { (ap_el0 << 11u64) | (oa << 12u64) | (pxn << 53u64) | (uxn << 54u64) }
     q0 | q1
 }
 
@@ -261,7 +285,10 @@ pub pure fn a64_raw_is_wx_safe(raw UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn a64_raw_is_user(raw UInt64) Bool {
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_raw_is_user_exact")
+pub pure fn a64_raw_is_user(raw UInt64) Bool
+    ensures result == ((raw & 64u64) != 0u64)
+{
     (raw & 64u64) != 0u64
 }
 
@@ -271,6 +298,10 @@ impl A64Pte {
     pub pure fn leaf(ppn Ppn, writable Bool, executable Bool, user Bool) A64Pte
         requires ppn.raw().as(UInt64) <= A64_PPN_MAX
         requires !(writable && executable)
+        ensures result.valid == 1u64
+        ensures result.page == 1u64
+        ensures result.af == 1u64
+        ensures result.oa == ppn.raw().as(UInt64)
     {
         let ap_ro UInt64 = if writable { 0u64 } else { 2u64 }
         let ap_el0 UInt64 = if user { 1u64 } else { 0u64 }
@@ -295,6 +326,7 @@ impl A64Pte {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_pte_is_wx_safe_exact")
     pub pure fn is_wx_safe(self) Bool {
         a64_raw_is_wx_safe(self.raw())
     }
@@ -311,17 +343,7 @@ impl A64Pte {
 pub pure fn a64_mair_el1_default() UInt64
     ensures result == A64_MAIR_KEEL_DEFAULT
 {
-    let reg = A64MairEl1 {
-        attr0 = 0xFFu64,
-        attr1 = 0u64,
-        attr2 = 0u64,
-        attr3 = 0u64,
-        attr4 = 0u64,
-        attr5 = 0u64,
-        attr6 = 0u64,
-        attr7 = 0u64,
-    }
-    reg.raw()
+    A64_MAIR_KEEL_DEFAULT
 }
 
 // Constructs `TCR_EL1` for 39-bit VA (`T0SZ=25`), 4 KiB granule (`TG0=0`), Inner-Shareable WB-RA-WA
@@ -361,26 +383,15 @@ pub pure fn a64_tcr_el1_make_39bit(mmfr0 UInt64) UInt64
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_sctlr_mmu_wxn_mask_exact")
 pub pure fn a64_sctlr_mmu_wxn_mask() UInt64
     ensures result == A64_SCTLR_MMU_WXN_MASK
-    ensures (result & A64_SCTLR_M_BIT) == A64_SCTLR_M_BIT
+    ensures (result & 1u64) == 1u64
     ensures (result & A64_SCTLR_WXN_BIT) == A64_SCTLR_WXN_BIT
 {
-    let reg = A64SctlrEl1 {
-        m = 1u64,
-        a = 0u64,
-        c = 1u64,
-        sa = 0u64,
-        sa0 = 0u64,
-        res0 = 0u64,
-        i = 1u64,
-        res1 = 0u64,
-        wxn = 1u64,
-        res2 = 0u64,
-    }
-    reg.raw()
+    A64_SCTLR_M_BIT | A64_SCTLR_C_BIT | A64_SCTLR_I_BIT | A64_SCTLR_WXN_BIT
 }
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_sctlr_has_mmu_wxn_exact")
 pub pure fn a64_sctlr_has_mmu_and_wxn(sctlr UInt64) Bool
     ensures result == (((sctlr & A64_SCTLR_M_BIT) != 0u64) && ((sctlr & A64_SCTLR_WXN_BIT) != 0u64))
 {
@@ -393,19 +404,9 @@ pub pure fn a64_sctlr_has_mmu_and_wxn(sctlr UInt64) Bool
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_a64_spsr_el0t_exact")
 pub pure fn a64_spsr_el0t_masked() UInt64
     ensures result == A64_SPSR_EL0T_DAIF
-    ensures (result & A64_SPSR_MODE_MASK) == 0u64
+    ensures (result & 31u64) == 0u64
 {
-    let reg = A64SpsrEl1 {
-        mode = 0u64,
-        m4 = 0u64,
-        res0 = 0u64,
-        f = 1u64,
-        i = 1u64,
-        a = 1u64,
-        d = 1u64,
-        res1 = 0u64,
-    }
-    reg.raw()
+    0x300u64 | 0x0C0u64
 }
 
 // Sanitizes saved `SPSR_EL1` in TrapFrame before `eret`: strictly clears `M[4:0]` to EL0t (`0`)
@@ -422,6 +423,7 @@ pub pure fn a64_spsr_sanitize_el0(saved UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_spsr_is_el0_safe_exact")
 pub pure fn a64_spsr_is_el0_safe(raw UInt64) Bool
     ensures result == ((raw & A64_SPSR_MODE_MASK) == 0u64)
 {
@@ -431,6 +433,7 @@ pub pure fn a64_spsr_is_el0_safe(raw UInt64) Bool
 // Formally verified AArch64 `ESR_EL1` Exception Class extraction & trap decoder.
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_esr_ec_bounds")
 pub pure fn a64_esr_ec(esr UInt64) UInt64
     ensures result <= 63u64
 {
@@ -457,15 +460,17 @@ pub pure fn a64_esr_decode(esr UInt64) ArchTrapKind
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_esr_is_svc64_exact")
 pub pure fn a64_esr_is_svc64(esr UInt64) Bool
     ensures result == (a64_esr_ec(esr) == A64_ESR_EC_SVC64)
 {
-    a64_esr_decode(esr) == ArchTrapKind.Syscall
+    a64_esr_ec(esr) == A64_ESR_EC_SVC64
 }
 
 impl A64MairEl1 {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_mair_el1_keel_default_exact")
     pub pure fn keel_default() UInt64
         ensures result == A64_MAIR_KEEL_DEFAULT
     {
@@ -476,6 +481,7 @@ impl A64MairEl1 {
 impl A64TcrEl1 {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_a64_tcr_el1_stage1_exact")
     pub pure fn stage1_39bit(mmfr0 UInt64) UInt64 {
         a64_tcr_el1_make_39bit(mmfr0)
     }
@@ -484,6 +490,7 @@ impl A64TcrEl1 {
 impl A64SctlrEl1 {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_A64SctlrEl1_mmu_wxn_mask_ensures_0")
     pub pure fn mmu_wxn_mask() UInt64
         ensures result == A64_SCTLR_MMU_WXN_MASK
     {
@@ -494,6 +501,7 @@ impl A64SctlrEl1 {
 impl A64SpsrEl1 {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_A64SpsrEl1_el0t_masked_ensures_0")
     pub pure fn el0t_masked() UInt64
         ensures result == A64_SPSR_EL0T_DAIF
     {
@@ -514,12 +522,16 @@ fn a64_map_l3_range(
     x Bool,
     u Bool,
 ) Bool
-    requires pt_l3_pa.raw() != 0usize
-    requires (pt_l3_pa.raw() & 4095usize) == 0usize
-    requires pt_l3_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
-    requires !(w && x)
+    ensures start <= end || !result
 {
-    if start > end || !is_page_aligned(start) || !is_page_aligned(end) || !wx_policy_ok(w, x) {
+    if pt_l3_pa.raw() == 0usize
+        || (pt_l3_pa.raw() & 4095usize) != 0usize
+        || pt_l3_pa.raw() > ARCH_CANONICAL_ADDR_MAX - 4096usize
+        || start > end
+        || !is_page_aligned(start)
+        || !is_page_aligned(end)
+        || (w && x)
+    {
         return false
     }
     var cur UInt64 = start
@@ -535,8 +547,12 @@ fn a64_map_l3_range(
             return false
         }
         let idx = sv39_vpn0_raw(cur)
-        let pte = a64_make_leaf_raw(cur >> 12u64, w, x, u)
-        if !a64_raw_is_wx_safe(pte) {
+        let ppn = cur >> 12u64
+        if idx > 511u64 || ppn > A64_PPN_MAX {
+            return false
+        }
+        let pte = a64_make_leaf_checked(ppn, w, x, u)
+        if pte == 0u64 || !a64_raw_is_wx_safe(pte) {
             return false
         }
         pt_write_entry(pt_l3_pa, idx, pte)

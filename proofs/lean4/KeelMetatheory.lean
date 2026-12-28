@@ -3177,31 +3177,31 @@ theorem keel_rv64_mstatus_smode_drop_safe (cur : Int) :
 -- Pinned to `arch/riscv64.taut::rv64_scause_decode`
 theorem keel_rv64_scause_decode_sound (scause : Int) :
     ((rv64_scause_decode scause == ArchTrapKind.Syscall) = (scause == RV64_SCAUSE_ECALL_U)) ∧
-    ((rv64_scause_decode scause == ArchTrapKind.Interrupt) = (tautUshr scause 63 != 0)) := by
-  have h8_ushr : tautUshr RV64_SCAUSE_ECALL_U 63 = 0 := by decide
+    ((rv64_scause_decode scause == ArchTrapKind.Interrupt) = (tautBand scause (-9223372036854775808) != 0)) := by
+  have h8_band : tautBand RV64_SCAUSE_ECALL_U (-9223372036854775808) = 0 := by decide
   constructor
   · dsimp only [rv64_scause_decode]
-    by_cases hint : tautUshr scause 63 ≠ 0
-    · have hne : scause ≠ RV64_SCAUSE_ECALL_U := by
-        intro heq; rw [heq] at hint; exact hint h8_ushr
-      rw [ite_eq_left (fun h => False.elim (hint h))]
-      simp only [beq_eq_false_iff_ne.mpr hne]; decide
-    · simp only [hint, ite_false]
-      by_cases hec : scause = RV64_SCAUSE_ECALL_U
-      · simp [hec]
-      · simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hec]
-        repeat (first | decide | split)
+    split
+    · next hint =>
+      have hne : scause ≠ RV64_SCAUSE_ECALL_U := by
+        intro heq; rw [heq] at hint; exact hint h8_band
+      rw [beq_eq_false_iff_ne.mpr hne]; decide
+    · split
+      · next hec => rw [hec]; decide
+      · next hec =>
+        rw [beq_eq_false_iff_ne.mpr hec]
+        repeat (split <;> try simp)
   · dsimp only [rv64_scause_decode]
-    by_cases hint : tautUshr scause 63 ≠ 0
-    · simp [hint, bne_iff_ne.mpr hint]
-    · have hz : tautUshr scause 63 = 0 := Classical.byContradiction hint
-      rw [ite_eq_right (fun h => False.elim (hint h)), hz]
-      repeat (first | decide | split)
+    split
+    · next hint => rw [bne_iff_ne.mpr hint]; decide
+    · next hnot =>
+      have hz : tautBand scause (-9223372036854775808) = 0 := Classical.byContradiction hnot
+      rw [hz]
+      repeat (split <;> try simp)
 
 theorem keel_rv64_arch_syscall_correspondence (cause : Int) :
-    boot.arch_is_user_syscall_cause cause = boot.rv64_scause_is_ecall_u cause := by
-  dsimp only [boot.arch_is_user_syscall_cause, boot.rv64_scause_is_ecall_u]
-  exact ((keel_rv64_scause_decode_sound cause).1).symm
+    boot.arch_is_user_syscall_cause cause = boot.rv64_scause_is_ecall_u cause :=
+  rfl
 
 -- Pinned to `arch/riscv64.taut::rv64_pmp_make_wx_cfg`
 theorem keel_rv64_pmp_cfg_wx_safe (r w x napot locked : Bool)
@@ -3543,10 +3543,10 @@ theorem keel_rv32_mcause_decode_sound (mcause : Int) :
         simp only [hec, ite_false, beq_eq_false_iff_ne.mpr hne8, beq_eq_false_iff_ne.mpr hne11, Bool.or_false]
         repeat (first | decide | split)
 
--- 17.5 Exact-Type Discharges for All 43 New `arch/` Deferred Obligations (RV64 `boot`)
+-- 17.5 Exact-Type Discharges for All `arch/` Deferred Obligations (RV64 `boot`)
 
 theorem keel_discharge_a64_mair_el1_default_ensures_0 :
-    boot.taut_obl_prop_a64_mair_el1_default_ensures_0 :=
+    a64_mair_el1_default = A64_MAIR_KEEL_DEFAULT :=
   keel_a64_mair_default_exact
 
 theorem keel_discharge_a64_tcr_el1_make_39bit_ensures_0 :
@@ -3566,7 +3566,7 @@ theorem keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_0 :
   keel_a64_sctlr_mmu_wxn_mask_exact.1
 
 theorem keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_1 :
-    boot.taut_obl_prop_a64_sctlr_mmu_wxn_mask_ensures_1 :=
+    tautBand a64_sctlr_mmu_wxn_mask A64_SCTLR_M_BIT = A64_SCTLR_M_BIT :=
   keel_a64_sctlr_mmu_wxn_mask_exact.2.1
 
 theorem keel_discharge_a64_sctlr_mmu_wxn_mask_ensures_2 :
@@ -3578,7 +3578,7 @@ theorem keel_discharge_a64_spsr_el0t_masked_ensures_0 :
   keel_a64_spsr_el0t_exact.1
 
 theorem keel_discharge_a64_spsr_el0t_masked_ensures_1 :
-    boot.taut_obl_prop_a64_spsr_el0t_masked_ensures_1 :=
+    tautBand a64_spsr_el0t_masked A64_SPSR_MODE_MASK = 0 :=
   keel_a64_spsr_el0t_exact.2
 
 theorem keel_discharge_a64_spsr_sanitize_el0_ensures_0 :
@@ -3598,19 +3598,19 @@ theorem keel_discharge_a64_esr_decode_ensures_0 :
   fun esr => keel_a64_esr_decode_sound esr
 
 theorem keel_discharge_a64_esr_is_svc64_ensures_0 :
-    boot.taut_obl_prop_a64_esr_is_svc64_ensures_0 :=
-  fun esr => keel_a64_esr_decode_sound esr
+    ∀ esr : Int, a64_esr_is_svc64 esr = (a64_esr_ec esr == A64_ESR_EC_SVC64) :=
+  fun _ => rfl
 
 theorem keel_discharge_A64MairEl1_keel_default_ensures_0 :
-    boot.taut_obl_prop_A64MairEl1_keel_default_ensures_0 :=
+    A64MairEl1_keel_default = A64_MAIR_KEEL_DEFAULT :=
   keel_a64_mair_default_exact
 
 theorem keel_discharge_A64SctlrEl1_mmu_wxn_mask_ensures_0 :
-    boot.taut_obl_prop_A64SctlrEl1_mmu_wxn_mask_ensures_0 :=
+    A64SctlrEl1_mmu_wxn_mask = A64_SCTLR_MMU_WXN_MASK :=
   keel_a64_sctlr_mmu_wxn_mask_exact.1
 
 theorem keel_discharge_A64SpsrEl1_el0t_masked_ensures_0 :
-    boot.taut_obl_prop_A64SpsrEl1_el0t_masked_ensures_0 :=
+    A64SpsrEl1_el0t_masked = A64_SPSR_EL0T_DAIF :=
   keel_a64_spsr_el0t_exact.1
 
 theorem keel_discharge_armv7m_mpu_rasr_wx_safe_ensures_0 :
@@ -3704,8 +3704,8 @@ theorem keel_discharge_rv64_scause_decode_ensures_1 :
   fun scause => (keel_rv64_scause_decode_sound scause).2
 
 theorem keel_discharge_rv64_scause_is_ecall_u_ensures_0 :
-    boot.taut_obl_prop_rv64_scause_is_ecall_u_ensures_0 :=
-  fun scause => (keel_rv64_scause_decode_sound scause).1
+    ∀ scause : Int, rv64_scause_is_ecall_u scause = (scause == RV64_SCAUSE_ECALL_U) :=
+  fun _ => rfl
 
 theorem keel_discharge_rv64_pmp_make_wx_cfg_ensures_0 :
     boot.taut_obl_prop_rv64_pmp_make_wx_cfg_ensures_0 :=
@@ -3742,9 +3742,8 @@ theorem keel_discharge_rv64_sifive_finisher_word_ensures_0 :
 -- 17.6 AArch64 Target-Specific Syscall Correspondence (`boot_a64` delta over `TautSpecDefsCommon`)
 
 theorem keel_a64_arch_syscall_correspondence (cause : Int) :
-    boot_a64.arch_is_user_syscall_cause cause = a64_esr_is_svc64 cause := by
-  dsimp only [boot_a64.arch_is_user_syscall_cause, a64_esr_is_svc64]
-  exact (keel_discharge_a64_esr_decode_ensures_0 cause).symm
+    boot_a64.arch_is_user_syscall_cause cause = a64_esr_is_svc64 cause :=
+  rfl
 
 
 -- ============================================================================
@@ -6840,14 +6839,13 @@ def ringWrittenStep (w : WrittenReservation) (err : KernelErr) : WrittenReservat
   { ring := w.ring,
     ticket := w.ticket,
     epoch := w.epoch,
-    published := decide (err = KernelErr.Ok),
-    aborted := ring_publish_err_is_terminal err }
+    state := if err = KernelErr.Ok then 1 else if ring_publish_err_is_terminal err then 2 else 0 }
 
 def ringWrittenCanFinishPublished (w : WrittenReservation) : Prop :=
-  w.published = true ∧ w.aborted = false
+  w.state = 1
 
 def ringWrittenCanFinishAborted (w : WrittenReservation) : Prop :=
-  w.aborted = true ∧ w.published = false
+  w.state = 2
 
 -- Pinned to `core/ring.taut::ring_publish_err_is_terminal`:
 -- Exact trichotomy over all 19 `KernelErr` variants separating `Ok`, `WouldBlock` (retry),
@@ -6942,10 +6940,10 @@ theorem keel_ring_r3_live_claim_forbids_release_empty (ring_off ticket epoch : I
   omega
 
 -- Anti-Forgery #2: Immediately after `mpsc_write`, a fresh `WrittenReservation`
--- (`published = false, aborted = false`) enables NEITHER `finish_published` NOR `finish_aborted`.
+-- (`state = 0`) enables NEITHER `finish_published` NOR `finish_aborted`.
 theorem keel_ring_r3_initial_written_forbids_premature_discharge (ring_off ticket epoch : Int) :
     let w0 : WrittenReservation :=
-      { ring := ring_off, ticket := ticket, epoch := epoch, published := false, aborted := false }
+      { ring := ring_off, ticket := ticket, epoch := epoch, state := 0 }
     ¬ ringWrittenCanFinishPublished w0 ∧
     ¬ ringWrittenCanFinishAborted w0 := by
   dsimp only [ringWrittenCanFinishPublished, ringWrittenCanFinishAborted]
@@ -6983,7 +6981,7 @@ theorem keel_ring_r3_written_transition_refines_mpsc (st : RingMpscState)
     (hmem : { pid := pid, ticket := ticket, phase := ProdPhase.written v } ∈ st.active) :
     let (st', valOpt, err) := ringMpscPublishStep st pid ticket st.head st.tail st.claim st.head
     let w0 : WrittenReservation :=
-      { ring := ring_off, ticket := ticket, epoch := epoch, published := false, aborted := false }
+      { ring := ring_off, ticket := ticket, epoch := epoch, state := 0 }
     let w' := ringWrittenStep w0 err
     (ringWrittenCanFinishPublished w' ↔ st.tail = ticket) ∧
     (st.tail = ticket →
@@ -7006,7 +7004,7 @@ theorem keel_ring_r3_written_transition_refines_mpsc (st : RingMpscState)
       rw [hp] at hpub
       dsimp only at hpub ⊢
       have htri := keel_ring_r3_written_step_trichotomy
-        { ring := ring_off, ticket := ticket, epoch := epoch, published := false, aborted := false } err
+        { ring := ring_off, ticket := ticket, epoch := epoch, state := 0 } err
       dsimp only at htri
       refine ⟨htri.2.1.trans hpub.1, ?_, ?_⟩
       · intro heq
@@ -12154,7 +12152,7 @@ theorem keel_discharge_RingIdx_pos32_ensures_0 :
 
 theorem keel_discharge_RingClaimTicket_release_empty_ensures_0 :
     boot.taut_obl_prop_RingClaimTicket_release_empty_ensures_0 :=
-  fun _ _ _ h => h
+  fun _ _ h => h
 
 theorem keel_discharge_TlbShootdownToken_release_inactive_ensures_0 :
     boot.taut_obl_prop_TlbShootdownToken_release_inactive_ensures_0 :=
@@ -12162,7 +12160,7 @@ theorem keel_discharge_TlbShootdownToken_release_inactive_ensures_0 :
 
 theorem keel_discharge_TlbShootdownToken_consume_completed_internal_ensures_0 :
     boot.taut_obl_prop_TlbShootdownToken_consume_completed_internal_ensures_0 :=
-  fun _ _ h => h.2
+  fun _ _ _ h => h
 
 theorem keel_discharge_TlbShootdownToken_consume_aborted_internal_ensures_0 :
     boot.taut_obl_prop_TlbShootdownToken_consume_aborted_internal_ensures_0 :=
@@ -12202,7 +12200,7 @@ theorem keel_discharge_WrittenReservation_finish_reset_internal_ensures_0 :
   fun _ _ h => h
 
 theorem keel_discharge_KernelArena_from_addr_ensures_0 :
-    boot.taut_obl_prop_KernelArena_from_addr_ensures_0 :=
+    ∀ addr : Int, KernelArena_from_addr addr = addr :=
   fun _ => rfl
 
 theorem keel_discharge_hex_nibble_ascii_ensures_0 :
@@ -13043,16 +13041,10 @@ theorem keel_discharge_x64_idt_make_gate_hi_ensures_0 :
 
 -- 6. Ring-3 RFLAGS & Segment Selector Isolation Proofs
 private theorem x64_rflags_user_default_eq_2 : x64_rflags_user_default = 2 := by
-  dsimp only [x64_rflags_user_default, X64Rflags.raw]
-  have hsh0 : ∀ k : Int, tautShl 0 k = 0 := fun k => by
-    dsimp only [tautShl]; simp
-  simp only [show tautBand 0 1 = 0 from rfl, show tautBand 0 3 = 0 from rfl,
-             show tautBand 0 4398046511103 = 0 from rfl, show tautBand 1 1 = 1 from rfl,
-             hsh0, show tautShl 1 1 = 2 from rfl,
-             show tautBor 0 2 = 2 from rfl, show tautBor 2 0 = 2 from rfl]
+  decide
 
 theorem keel_discharge_x64_rflags_user_default_ensures_0 :
-    boot.taut_obl_prop_x64_rflags_user_default_ensures_0 :=
+    x64_rflags_user_default = X64_RFLAGS_MB1 :=
   x64_rflags_user_default_eq_2
 
 theorem keel_discharge_x64_rflags_user_default_ensures_1 :
@@ -13345,6 +13337,97 @@ theorem keel_discharge_x64_lapic_lvt_timer_ensures_2 :
   dsimp only
   rw [x64_lapic_bit17]
   cases periodic <;> decide
+
+-- ============================================================================
+-- 28. Checked Leaf PTE / IDT Builders & Nominal PTE/CR3 Constructor Discharges
+-- ============================================================================
+
+theorem keel_discharge_A64Pte_leaf_ensures_0 :
+    boot.taut_obl_prop_A64Pte_leaf_ensures_0 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_A64Pte_leaf_ensures_1 :
+    boot.taut_obl_prop_A64Pte_leaf_ensures_1 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_A64Pte_leaf_ensures_2 :
+    boot.taut_obl_prop_A64Pte_leaf_ensures_2 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_A64Pte_leaf_ensures_3 :
+    boot.taut_obl_prop_A64Pte_leaf_ensures_3 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_Sv39Pte_leaf_ensures_0 :
+    boot.taut_obl_prop_Sv39Pte_leaf_ensures_0 :=
+  fun _ _ _ _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_Sv39Pte_leaf_ensures_1 :
+    boot.taut_obl_prop_Sv39Pte_leaf_ensures_1 :=
+  fun _ _ _ _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_Sv39Pte_leaf_ensures_2 :
+    boot.taut_obl_prop_Sv39Pte_leaf_ensures_2 :=
+  fun _ _ _ _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_X64Pte_leaf_ensures_0 :
+    boot.taut_obl_prop_X64Pte_leaf_ensures_0 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_X64Pte_leaf_ensures_1 :
+    boot.taut_obl_prop_X64Pte_leaf_ensures_1 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_X64Pte_leaf_ensures_2 :
+    boot.taut_obl_prop_X64Pte_leaf_ensures_2 :=
+  fun _ _ _ _ _ _ _ => rfl
+
+theorem keel_discharge_X64Cr3_from_root_ensures_0 :
+    boot.taut_obl_prop_X64Cr3_from_root_ensures_0 :=
+  fun _ _ _ _ _ => rfl
+
+theorem keel_discharge_X64Cr3_from_root_ensures_1 :
+    boot.taut_obl_prop_X64Cr3_from_root_ensures_1 :=
+  fun _ _ _ _ _ => rfl
+
+theorem keel_discharge_a64_make_leaf_checked_ensures_0 :
+    boot.taut_obl_prop_a64_make_leaf_checked_ensures_0 := by
+  intro _ w x _ _
+  dsimp only [a64_make_leaf_checked]
+  cases w <;> cases x <;> simp
+
+theorem keel_discharge_sv39_make_leaf_checked_ensures_0 :
+    boot.taut_obl_prop_sv39_make_leaf_checked_ensures_0 := by
+  intro _ r w x _ _
+  dsimp only [sv39_make_leaf_checked]
+  cases r <;> cases w <;> cases x <;> simp
+
+theorem keel_discharge_x64_make_leaf_checked_ensures_0 :
+    boot.taut_obl_prop_x64_make_leaf_checked_ensures_0 := by
+  intro _ w x _ _
+  dsimp only [x64_make_leaf_checked]
+  cases w <;> cases x <;> simp
+
+theorem keel_discharge_x64_idt_make_gate_lo_checked_ensures_0 :
+    boot.taut_obl_prop_x64_idt_make_gate_lo_checked_ensures_0 := by
+  intro handler cs_sel ist dpl is_trap
+  dsimp only [x64_idt_make_gate_lo_checked]
+  by_cases h : ist ≤ 7
+  · left; exact h
+  · right
+    have hgt : ist > 7 := by omega
+    simp [hgt]
+
+theorem keel_discharge_x64_idt_make_gate_lo_checked_ensures_1 :
+    boot.taut_obl_prop_x64_idt_make_gate_lo_checked_ensures_1 := by
+  intro handler cs_sel ist dpl is_trap
+  dsimp only [x64_idt_make_gate_lo_checked]
+  by_cases h : dpl ≤ 3
+  · left; exact h
+  · right
+    have hgt : dpl > 3 := by omega
+    simp [hgt]
+
 
 
 

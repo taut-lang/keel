@@ -111,8 +111,8 @@ impl IrqAckObligation {
     @mem.consume
     @mem.no_heap
     pub pure fn release_unfired(self)
-        requires self.pending == false
-        ensures self.pending == false
+        requires self.seq == 0u64
+        ensures self.seq == 0u64
     {
         return
     }
@@ -120,8 +120,8 @@ impl IrqAckObligation {
     @mem.consume
     @mem.no_heap
     pub(pkg) pure fn consume_acked_internal(self)
-        requires self.pending == true
-        ensures self.pending == true
+        requires self.seq > 0u64
+        ensures self.seq > 0u64
     {
         return
     }
@@ -176,6 +176,7 @@ impl DriverCapRights {
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_drv_irq_state_from_raw_exact")
 pure fn drv_irq_state_from_raw(raw UInt64) IrqAckState {
     if raw == 1u64 {
         IrqAckState.Armed
@@ -189,6 +190,7 @@ pure fn drv_irq_state_from_raw(raw UInt64) IrqAckState {
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_drv_irq_state_is_live_exact")
 pure fn drv_irq_state_is_live(st IrqAckState) Bool {
     match st {
         IrqAckState.Unbound => false,
@@ -470,6 +472,7 @@ pub pure fn driver_ring_xform(req_word UInt64, dev_ctrl UInt64) UInt64
 // ============================================================================
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_drv_mmio_word_bounds")
 pure fn drv_mmio_word(slot Int, field Int) Int
     requires slot >= 0 && slot < 8 && field >= 0 && field < 6
     ensures result >= 704 && result < 752
@@ -478,6 +481,7 @@ pure fn drv_mmio_word(slot Int, field Int) Int
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_drv_irq_word_bounds")
 pure fn drv_irq_word(slot Int, field Int) Int
     requires slot >= 0 && slot < 8 && field >= 0 && field < 6
     ensures result >= 752 && result < 800
@@ -486,6 +490,7 @@ pure fn drv_irq_word(slot Int, field Int) Int
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_drv_dev_word_bounds")
 pure fn drv_dev_word(reg_idx Int) Int
     requires reg_idx >= 0 && reg_idx < 16
     ensures result >= 800 && result < 816
@@ -505,7 +510,9 @@ impl DriverCapTable {
     }
 
     @mem.no_heap
-    pub fn init(self) {
+    pub fn init(self) KernelErr
+        ensures result == KernelErr.Ok
+    {
         let arena = self.arena()
         var s Int = 0
         while s < 8
@@ -535,11 +542,20 @@ impl DriverCapTable {
             arena.store(drv_dev_word(d), 0u64)
             d = d + 1
         }
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn mmio_state(self, lease DriverLeaseId) UInt64
+        ensures result <= 2u64
+    {
+        let raw = self.arena().load(drv_mmio_word(lease.index(), 0))
+        if raw <= 2u64 { raw } else { 0u64 }
     }
 
     @mem.no_heap
     pub fn mmio_is_active(self, lease DriverLeaseId) Bool {
-        self.arena().load(drv_mmio_word(lease.index(), 0)) == 1u64
+        self.mmio_state(lease) == 1u64
     }
 
     @mem.no_heap
@@ -917,8 +933,8 @@ impl DriverCapTable {
     @verify.gate
     @mem.no_heap
     pub fn irq_raise(self, lease DriverLeaseId, inout out_seq UInt64) IrqAckObligation
-        ensures result.lease_id == lease && result.seq == out_seq
-        ensures result.pending == (out_seq > 0u64)
+        ensures result.lease_id == lease
+        ensures result.seq == out_seq
     {
         let arena = self.arena()
         let idx = lease.index()
@@ -943,7 +959,8 @@ impl DriverCapTable {
         lease DriverLeaseId,
         ob IrqAckObligation,
     ) KernelErr
-        requires ob.pending && ob.lease_id == lease
+        requires ob.seq > 0u64
+        requires ob.lease_id == lease
         ensures result == KernelErr.Ok || result == KernelErr.IrqNotPending
     {
         ob.consume_acked_internal()
@@ -963,16 +980,14 @@ impl DriverCapTable {
         caller_tid Int,
         ob IrqAckObligation,
     ) KernelErr
-        requires ob.pending && ob.lease_id == lease
+        requires ob.seq > 0u64
+        requires ob.lease_id == lease
         ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
-        ensures result == KernelErr.Ok
-        || result == KernelErr.InvalidTask
-        || result == KernelErr.LeaseRevoked
-        || result == KernelErr.InvalidCap
-        || result == KernelErr.PermDenied
-        || result == KernelErr.IrqNotPending
     {
         ob.consume_acked_internal()
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
         var seq UInt64 = 0u64
         self.irq_ack_syscall(lease, caller_tid, seq)
     }

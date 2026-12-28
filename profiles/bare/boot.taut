@@ -41,7 +41,9 @@ fn bare_test_cap(arena KernelArena) UInt64 {
 }
 
 @mem.no_heap
-fn bare_test_ring(arena KernelArena) UInt64 {
+fn bare_test_ring(arena KernelArena) UInt64
+    ensures result <= 40u64
+{
     let rings = SharedRingArena.from_arena(arena)
     // 1. Test wraparound across exact 32-bit io_uring rollover (`0xFFFFFFFC -> 0x00000002`)!
     let wrap_base = RingIdx.from(0xFFFFFFFCu64)
@@ -105,63 +107,96 @@ fn bare_test_ring(arena KernelArena) UInt64 {
         r0.release_empty()
         return 35u64
     }
-    let tk0 = RingTicket.from(c0)
-    let ep0 = RingEpoch.from(e0)
     var c1 UInt64 = RING_CLAIM_NONE
     var e1 UInt64 = RING_EPOCH_NONE
     let r1 = rings.mpsc_claim_ticket(RING_SQ_OFF, c1, e1)
     if c1 >= RING_CURSOR_MAX {
         r1.release_empty()
-        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, ep0, 0u64, 0u64)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort, ep0)
-        return 35u64
-    }
-    let tk1 = RingTicket.from(c1)
-    let ep1 = RingEpoch.from(e1)
-    if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
-        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, ep0, 0u64, 0u64)
-        let w1_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r1, tk1, ep1, 0u64, 0u64)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort, ep0)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w1_abort, ep1)
-        return 35u64
-    }
-    // Out-of-order bounded `write_and_publish` of c1 BEFORE c0 hits `WouldBlock` while conserving `w1` live!
-    var err1 = KernelErr.WouldBlock
-    var w1 = r1.write_and_publish(rings, RING_SQ_OFF, tk1, ep1, 0xB1u64, 0x22u64, 2, err1)
-    if err1 != KernelErr.WouldBlock {
-        if err1 == KernelErr.Ok {
-            w1.finish_published()
+        var a0_err = KernelErr.WouldBlock
+        var a0_st UInt8 = 0u8
+        let w0_a = r0.write_and_publish_checked(rings, RING_SQ_OFF, c0, e0, 0u64, 0u64, 1, a0_err, a0_st)
+        if a0_st >= 2u8 {
+            w0_a.finish_aborted()
+        } else if a0_st >= 1u8 {
+            w0_a.finish_published()
         } else {
-            w1.finish_aborted()
+            discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w0_a, e0)
         }
-        let w0_abort = rings.mpsc_write_ticket(RING_SQ_OFF, r0, tk0, ep0, 0u64, 0u64)
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w0_abort, ep0)
+        return 35u64
+    }
+    // Out-of-order bounded `write_and_publish_checked` of c1 BEFORE c0 hits `WouldBlock` while conserving `w1` live!
+    var err1 = KernelErr.WouldBlock
+    var st1 UInt8 = 0u8
+    let w1 = r1.write_and_publish_checked(rings, RING_SQ_OFF, c1, e1, 0xB1u64, 0x22u64, 2, err1, st1)
+    if st1 >= 2u8 {
+        w1.finish_aborted()
+        var a0_err = KernelErr.WouldBlock
+        var a0_st UInt8 = 0u8
+        let w0_a = r0.write_and_publish_checked(rings, RING_SQ_OFF, c0, e0, 0u64, 0u64, 1, a0_err, a0_st)
+        if a0_st >= 2u8 {
+            w0_a.finish_aborted()
+        } else if a0_st >= 1u8 {
+            w0_a.finish_published()
+        } else {
+            discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w0_a, e0)
+        }
         return 38u64
+    } else if st1 >= 1u8 {
+        w1.finish_published()
+        var a0_err = KernelErr.WouldBlock
+        var a0_st UInt8 = 0u8
+        let w0_a = r0.write_and_publish_checked(rings, RING_SQ_OFF, c0, e0, 0u64, 0u64, 1, a0_err, a0_st)
+        if a0_st >= 2u8 {
+            w0_a.finish_aborted()
+        } else if a0_st >= 1u8 {
+            w0_a.finish_published()
+        } else {
+            discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w0_a, e0)
+        }
+        return 38u64
+    }
+    if c0 != 0xFFFFFFFFu64 || c1 != 0x100000000u64 || rings.len(RING_SQ_OFF) != 0u64 {
+        discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w1, e1)
+        var a0_err = KernelErr.WouldBlock
+        var a0_st UInt8 = 0u8
+        let w0_a = r0.write_and_publish_checked(rings, RING_SQ_OFF, c0, e0, 0u64, 0u64, 1, a0_err, a0_st)
+        if a0_st >= 2u8 {
+            w0_a.finish_aborted()
+        } else if a0_st >= 1u8 {
+            w0_a.finish_published()
+        } else {
+            discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w0_a, e0)
+        }
+        return 35u64
     }
     // Producer 0 writes & publishes c0 first (`Ok` -> `w0.finish_published()`), unblocking Producer 1!
     var err0 = KernelErr.WouldBlock
-    let w0 = r0.write_and_publish(rings, RING_SQ_OFF, tk0, ep0, 0xA0u64, 0x11u64, 4, err0)
-    if err0 != KernelErr.Ok {
-        if ring_publish_err_is_terminal(err0) {
-            w0.finish_aborted()
-        } else {
-            discard rings.cancel_and_reset_written(RING_SQ_OFF, w0, ep0)
-        }
-        discard rings.cancel_and_reset_written(RING_SQ_OFF, w1, ep1)
+    var st0 UInt8 = 0u8
+    let w0 = r0.write_and_publish_checked(rings, RING_SQ_OFF, c0, e0, 0xA0u64, 0x11u64, 4, err0, st0)
+    if st0 >= 2u8 {
+        w0.finish_aborted()
+        discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w1, e1)
+        return 39u64
+    } else if st0 >= 1u8 {
+        w0.finish_published()
+    } else {
+        discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w0, e0)
+        discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w1, e1)
         return 39u64
     }
-    w0.finish_published()
-    // Producer 1 retries preserved live `w1` via `mpsc_publish_retry` -> `Ok` -> `w1.finish_published()`!
-    let p1 = rings.mpsc_publish_retry(RING_SQ_OFF, w1, tk1, ep1, 4)
-    if p1 != KernelErr.Ok {
-        if ring_publish_err_is_terminal(p1) {
-            w1.finish_aborted()
-        } else {
-            discard rings.cancel_and_reset_written(RING_SQ_OFF, w1, ep1)
-        }
+    // Producer 1 retries preserved live `w1` via `mpsc_publish_retry_move` -> `Ok` -> `w1_pub.finish_published()`!
+    var p1_err = KernelErr.WouldBlock
+    var p1_st UInt8 = 0u8
+    let w1_pub = rings.mpsc_publish_retry_move(RING_SQ_OFF, w1, c1, e1, 4, p1_err, p1_st)
+    if p1_st >= 2u8 {
+        w1_pub.finish_aborted()
+        return 39u64
+    } else if p1_st >= 1u8 {
+        w1_pub.finish_published()
+    } else {
+        discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w1_pub, e1)
         return 39u64
     }
-    w1.finish_published()
     if rings.peek(RING_SQ_OFF, 0) != 0xA0u64
         || rings.peek(RING_SQ_OFF, 1) != 0x11u64
         || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
@@ -249,19 +284,19 @@ fn bare_test_ramfs() UInt64 {
     let p_trav = c"/etc/../kernel"
     let p_dot = c"/etc/./motd"
     let p_dbl = c"//etc/motd"
-    if ramfs_validate_and_lookup_flat(p_motd.as(USize), 9u64) != 0 {
+    if ramfs_validate_and_lookup_flat(p_motd.as(Int).wrapping_as(USize), 9u64) != 0 {
         return 61u64
     }
-    if ramfs_validate_and_lookup_flat(p_proofs.as(USize), 12u64) != 2 {
+    if ramfs_validate_and_lookup_flat(p_proofs.as(Int).wrapping_as(USize), 12u64) != 2 {
         return 62u64
     }
-    if ramfs_validate_and_lookup_flat(p_trav.as(USize), 14u64) != -2 {
+    if ramfs_validate_and_lookup_flat(p_trav.as(Int).wrapping_as(USize), 14u64) != -2 {
         return 63u64
     }
-    if ramfs_validate_and_lookup_flat(p_dot.as(USize), 11u64) != -2 {
+    if ramfs_validate_and_lookup_flat(p_dot.as(Int).wrapping_as(USize), 11u64) != -2 {
         return 64u64
     }
-    if ramfs_validate_and_lookup_flat(p_dbl.as(USize), 10u64) != -2 {
+    if ramfs_validate_and_lookup_flat(p_dbl.as(Int).wrapping_as(USize), 10u64) != -2 {
         return 65u64
     }
     0u64
@@ -280,7 +315,9 @@ fn bare_test_zero_heap(arena_bytes USize) UInt64 {
 }
 
 @mem.no_heap
-pub pure fn keel_bare_magic_value() UInt64 {
+pub pure fn keel_bare_magic_value() UInt64
+    ensures result == 0x4B45454C42415245u64
+{
     0x4B45454C42415245u64
 }
 
@@ -289,19 +326,25 @@ pub pure fn keel_bare_magic_value() UInt64 {
 @codegen.link_section(".text.boot")
 @codegen.used
 @mem.no_heap
-pub pure fn keel_bare_magic() UInt64 {
+pub pure fn keel_bare_magic() UInt64
+    ensures result == 0x4B45454C42415245u64
+{
     keel_bare_magic_value()
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn keel_bare_magic() UInt64 {
+pub pure fn keel_bare_magic() UInt64
+    ensures result == 0x4B45454C42415245u64
+{
     keel_bare_magic_value()
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn keel_bare_magic() UInt64 {
+pub pure fn keel_bare_magic() UInt64
+    ensures result == 0x4B45454C42415245u64
+{
     keel_bare_magic_value()
 }
 
@@ -311,7 +354,9 @@ pub fn keel_bare_main_body(
     dtb_addr USize,
     arena_addr USize,
     arena_bytes USize,
-) UInt64 {
+) UInt64
+    ensures arena_addr != 0usize || result == 1u64
+{
     let con = MmioUart.arch_default()
     console_puts(con, c"[KEEL-BARE] BOOT profile=bare mmu=off threads=0 arch=")
     console_puts(con, arch_name_cstr())
@@ -396,7 +441,9 @@ pub fn keel_bare_main(
     dtb_addr USize,
     arena_addr USize,
     arena_bytes USize,
-) UInt64 {
+) UInt64
+    ensures arena_addr != 0usize || result == 1u64
+{
     keel_bare_main_body(cpu_id, dtb_addr, arena_addr, arena_bytes)
 }
 
@@ -407,7 +454,9 @@ pub fn keel_bare_main(
     dtb_addr USize,
     arena_addr USize,
     arena_bytes USize,
-) UInt64 {
+) UInt64
+    ensures arena_addr != 0usize || result == 1u64
+{
     keel_bare_main_body(cpu_id, dtb_addr, arena_addr, arena_bytes)
 }
 
@@ -418,6 +467,8 @@ pub fn keel_bare_main(
     dtb_addr USize,
     arena_addr USize,
     arena_bytes USize,
-) UInt64 {
+) UInt64
+    ensures arena_addr != 0usize || result == 1u64
+{
     keel_bare_main_body(cpu_id, dtb_addr, arena_addr, arena_bytes)
 }

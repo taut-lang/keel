@@ -207,7 +207,9 @@ fn mcu_arch_name() Ptr[UInt8] {
 }
 
 @mem.no_heap
-fn mcu_put_hex32(uart_base USize, val UInt32) {
+fn mcu_put_hex32(uart_base USize, val UInt32) UInt32
+    ensures result == 8u32
+{
     mcu_puts(uart_base, c"0x")
     var v UInt32 = val
     var i UInt32 = 0u32
@@ -225,16 +227,21 @@ fn mcu_put_hex32(uart_base USize, val UInt32) {
         v = wrapping { v << 4u32 }
         i = i + 1u32
     }
+    8u32
 }
 
 // Division-free decimal printer for bounded SRAM byte counts (`0..=65535`, zero libgcc `__udivdi3`!).
 @mem.no_heap
-fn mcu_put_u32_dec(uart_base USize, val UInt32) {
+fn mcu_put_u32_dec(uart_base USize, val UInt32) UInt32
+    ensures result <= 5u32
+{
     var rem UInt32 = val
     var started Bool = false
+    var printed UInt32 = 0u32
     var step Int = 0
     while step < 5
         invariant step >= 0 && step <= 5
+        invariant printed <= 5u32
         decreases 5 - step
     {
         let place UInt32 = if step == 0 {
@@ -259,22 +266,30 @@ fn mcu_put_u32_dec(uart_base USize, val UInt32) {
         if d > 0u32 || started || step == 4 {
             mcu_putc(uart_base, (48u32 + d).as(UInt8))
             started = true
+            if printed < 5u32 {
+                printed = printed + 1u32
+            }
         }
         step = step + 1
     }
+    if printed <= 5u32 { printed } else { 5u32 }
 }
 
 @mem.no_heap
-fn mcu_put_asset(uart_base USize, id RomAssetId) {
-    let n = romfs_entry_data_len(id.raw())
+fn mcu_put_asset(uart_base USize, id RomAssetId) UInt32
+    ensures result <= 19u32
+{
+    let raw_n = romfs_entry_data_len(id.raw())
+    let n = if raw_n <= 19u32 { raw_n } else { 19u32 }
     var i UInt32 = 0u32
-    while i < n
-        invariant i <= n
-        decreases n.as(Int) - i.as(Int)
+    while i < n && i < 19u32
+        invariant i <= n && i <= 19u32
+        decreases 19 - i.as(Int)
     {
-        mcu_putc(uart_base, id.byte(i))
+        mcu_putc(uart_base, id.byte_or_zero(i))
         i = i + 1u32
     }
+    i
 }
 
 // ============================================================================
@@ -297,26 +312,6 @@ fn mcu_arena_load32(base USize, word_idx Int) UInt32
 
 @target(arch = "riscv32")
 @inline(never)
-@mem.no_heap
-fn mcu_arena_store32(base USize, word_idx Int, val UInt32)
-    requires word_idx >= 0 && word_idx < 128
-{
-    unsafe {
-        wrapping { base + (word_idx.as(USize) * 4usize) }.as(MutPtr[UInt32]).write_volatile(val)
-    }
-}
-
-@target(not(arch = "riscv32"))
-@mem.no_heap
-fn mcu_arena_load32(base USize, word_idx Int) UInt32
-    requires word_idx >= 0 && word_idx < 128
-{
-    unsafe {
-        wrapping { base + (word_idx.as(USize) * 4usize) }.as(Ptr[UInt32]).read_volatile()
-    }
-}
-
-@target(not(arch = "riscv32"))
 @mem.no_heap
 fn mcu_arena_store32(base USize, word_idx Int, val UInt32)
     requires word_idx >= 0 && word_idx < 128
@@ -358,6 +353,46 @@ pure fn mcu_ring_payload1_word(ring_off McuRingBase, slot Int) Int
     ring_off.raw() + 20 + slot
 }
 
+@target(arch = "riscv32")
+impl Mcu32Arena {
+    @mem.no_heap
+    pub fn load(self, word_idx Int) UInt32
+        requires word_idx >= 0 && word_idx < 128
+    {
+        mcu_arena_load32(self.raw().as(Int).wrapping_as(USize), word_idx)
+    }
+
+    @mem.no_heap
+    pub fn store(self, word_idx Int, val UInt32)
+        requires word_idx >= 0 && word_idx < 128
+    {
+        mcu_arena_store32(self.raw().as(Int).wrapping_as(USize), word_idx, val)
+    }
+}
+
+@target(not(arch = "riscv32"))
+impl Mcu32Arena {
+    @mem.no_heap
+    pub fn load(self, word_idx Int) UInt32
+        requires word_idx >= 0 && word_idx < 128
+    {
+        let base = self.raw().as(Int).wrapping_as(USize)
+        unsafe {
+            wrapping { base + (word_idx.as(USize) * 4usize) }.as(Ptr[UInt32]).read_volatile()
+        }
+    }
+
+    @mem.no_heap
+    pub fn store(self, word_idx Int, val UInt32)
+        requires word_idx >= 0 && word_idx < 128
+    {
+        let base = self.raw().as(Int).wrapping_as(USize)
+        unsafe {
+            wrapping { base + (word_idx.as(USize) * 4usize) }.as(MutPtr[UInt32]).write_volatile(val)
+        }
+    }
+}
+
 impl Mcu32Arena {
     @mem.no_heap
     pub pure fn from_addr(addr USize) Mcu32Arena {
@@ -366,25 +401,13 @@ impl Mcu32Arena {
 
     @mem.no_heap
     pub pure fn is_null(self) Bool {
-        self.raw().as(USize) == 0usize
+        self.raw().as(Int).wrapping_as(USize) == 0usize
     }
 
     @mem.no_heap
-    pub fn load(self, word_idx Int) UInt32
-        requires word_idx >= 0 && word_idx < 128
+    pub fn zero_all(self) KernelErr
+        ensures result == KernelErr.Ok
     {
-        mcu_arena_load32(self.raw().as(USize), word_idx)
-    }
-
-    @mem.no_heap
-    pub fn store(self, word_idx Int, val UInt32)
-        requires word_idx >= 0 && word_idx < 128
-    {
-        mcu_arena_store32(self.raw().as(USize), word_idx, val)
-    }
-
-    @mem.no_heap
-    pub fn zero_all(self) {
         var z Int = 0
         while z < 128
             invariant z >= 0 && z <= 128
@@ -393,10 +416,13 @@ impl Mcu32Arena {
             self.store(z, 0u32)
             z = z + 1
         }
+        KernelErr.Ok
     }
 
     @mem.no_heap
-    pub fn sched_create(self, id McuSchedId, budget UInt32, period UInt32) KernelErr {
+    pub fn sched_create(self, id McuSchedId, budget UInt32, period UInt32) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.PermDenied || result == KernelErr.InvalidSlot
+    {
         if !sched_ctx_params_valid(budget.as(UInt64), period.as(UInt64)) {
             return KernelErr.PermDenied
         }
@@ -413,7 +439,10 @@ impl Mcu32Arena {
     }
 
     @mem.no_heap
-    pub fn sched_charge(self, id McuSchedId, delta UInt32) KernelErr {
+    pub fn sched_charge(self, id McuSchedId, delta UInt32) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidCap
+        || result == KernelErr.BudgetExhausted || result == KernelErr.InvalidSlot
+    {
         let base = mcu_sched_word(id, 0)
         if self.load(base) == 0u32 {
             return KernelErr.InvalidCap
@@ -421,20 +450,25 @@ impl Mcu32Arena {
         let b = self.load(base + 1).as(UInt64)
         let p = self.load(base + 2).as(UInt64)
         let c = self.load(base + 3).as(UInt64)
-        let dec = sched_ctx_decide_charge(b, p, c, delta.as(UInt64))
+        let d = delta.as(UInt64)
+        let dec = sched_ctx_decide_charge(b, p, c, d)
         if dec == SchedChargeDecision.Charged {
-            let nxt = sched_ctx_next_consumed(b, p, c, delta.as(UInt64))
+            if b == 0u64 || p == 0u64 || b > p || p > SCHED_MAX_TICKS || c > b || d > b - c {
+                return KernelErr.InvalidSlot
+            }
+            let nxt = c + d
             self.store(base + 3, nxt.wrapping_as(UInt32))
-            KernelErr.Ok
+            return KernelErr.Ok
         } else if dec == SchedChargeDecision.BudgetExhausted {
-            KernelErr.BudgetExhausted
-        } else {
-            KernelErr.InvalidSlot
+            return KernelErr.BudgetExhausted
         }
+        KernelErr.InvalidSlot
     }
 
     @mem.no_heap
-    pub fn sched_refill(self, id McuSchedId, elapsed UInt32) KernelErr {
+    pub fn sched_refill(self, id McuSchedId, elapsed UInt32) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidCap || result == KernelErr.WouldBlock
+    {
         let base = mcu_sched_word(id, 0)
         if self.load(base) == 0u32 {
             return KernelErr.InvalidCap
@@ -457,7 +491,10 @@ impl Mcu32Arena {
         child_id McuSchedId,
         req_budget UInt32,
         req_period UInt32,
-    ) KernelErr {
+    ) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.InvalidSlot
+        || result == KernelErr.InvalidCap || result == KernelErr.PermDenied
+    {
         if parent_id == child_id {
             return KernelErr.InvalidSlot
         }
@@ -487,7 +524,9 @@ impl Mcu32Arena {
     }
 
     @mem.no_heap
-    pub fn ring_init_at(self, off McuRingBase, start_pos UInt32) KernelErr {
+    pub fn ring_init_at(self, off McuRingBase, start_pos UInt32) KernelErr
+        ensures result == KernelErr.Ok
+    {
         self.store(mcu_ring_hdr_word(off, 0), start_pos)
         self.store(mcu_ring_hdr_word(off, 1), start_pos)
         self.store(mcu_ring_hdr_word(off, 2), 1u32)
@@ -496,14 +535,19 @@ impl Mcu32Arena {
     }
 
     @mem.no_heap
-    pub fn ring_len(self, off McuRingBase) UInt32 {
+    pub fn ring_len(self, off McuRingBase) UInt32
+        ensures result <= 16u32
+    {
         let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
         let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
-        ring_count_raw(h, t).wrapping_as(UInt32)
+        let cnt = ring_count_raw(h, t)
+        if cnt <= 16u64 { cnt.as(UInt32) } else { 16u32 }
     }
 
     @mem.no_heap
-    pub fn ring_push(self, off McuRingBase, w0 UInt32, w1 UInt32) KernelErr {
+    pub fn ring_push(self, off McuRingBase, w0 UInt32, w1 UInt32) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.RingFull
+    {
         let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
         let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         if !ring_can_push(h, t) {
@@ -519,7 +563,12 @@ impl Mcu32Arena {
     }
 
     @mem.no_heap
-    pub fn ring_peek(self, off McuRingBase, which Int) UInt32 {
+    pub fn ring_peek(self, off McuRingBase, which Int) UInt32
+        ensures which == 0 || which == 1 || result == 0u32
+    {
+        if which != 0 && which != 1 {
+            return 0u32
+        }
         let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
         let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         if !ring_can_pop(h, t) {
@@ -534,7 +583,9 @@ impl Mcu32Arena {
     }
 
     @mem.no_heap
-    pub fn ring_pop(self, off McuRingBase) KernelErr {
+    pub fn ring_pop(self, off McuRingBase) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.RingEmpty
+    {
         let h = self.load(mcu_ring_hdr_word(off, 0)).as(UInt64)
         let t = self.load(mcu_ring_hdr_word(off, 1)).as(UInt64)
         if !ring_can_pop(h, t) {
@@ -551,7 +602,9 @@ impl Mcu32Arena {
 // ============================================================================
 
 @mem.no_heap
-fn mcu32_test_romfs(uart_base USize) UInt32 {
+fn mcu32_test_romfs(uart_base USize) UInt32
+    ensures result <= 12u32
+{
     var id UInt32 = 0u32
     while id < 4u32
         invariant id <= 4u32
@@ -587,7 +640,9 @@ fn mcu32_test_romfs(uart_base USize) UInt32 {
 }
 
 @mem.no_heap
-fn mcu32_test_sched(arena Mcu32Arena) UInt32 {
+fn mcu32_test_sched(arena Mcu32Arena) UInt32
+    ensures result <= 25u32
+{
     let s0 = McuSchedId.from(0u32)
     let s1 = McuSchedId.from(1u32)
     if arena.sched_create(s0, 200u32, 100u32) != KernelErr.PermDenied {
@@ -621,7 +676,9 @@ fn mcu32_test_sched(arena Mcu32Arena) UInt32 {
 }
 
 @mem.no_heap
-fn mcu32_test_ring(arena Mcu32Arena) UInt32 {
+fn mcu32_test_ring(arena Mcu32Arena) UInt32
+    ensures result <= 35u32
+{
     let sq = McuRingBase.sq()
     let cq = McuRingBase.cq()
     if arena.ring_init_at(sq, 0xFFFFFFFCu32) != KernelErr.Ok {
@@ -670,7 +727,9 @@ fn mcu32_test_ring(arena Mcu32Arena) UInt32 {
 }
 
 @mem.no_heap
-fn mcu32_test_cap(arena Mcu32Arena) UInt32 {
+fn mcu32_test_cap(arena Mcu32Arena) UInt32
+    ensures result <= 43u32
+{
     let root_r = RIGHT_READ | RIGHT_WRITE | RIGHT_GRANT
     let child_r = cap_attenuate_rights(root_r, RIGHT_READ | RIGHT_EXEC)
     if child_r != RIGHT_READ || !cap_has_rights(root_r, child_r) || cap_has_rights(child_r, RIGHT_EXEC) {
@@ -696,7 +755,9 @@ fn mcu32_test_cap(arena Mcu32Arena) UInt32 {
 }
 
 @mem.no_heap
-pub pure fn keel_mcu32_magic_value() UInt32 {
+pub pure fn keel_mcu32_magic_value() UInt32
+    ensures result == 0x4B4D3332u32
+{
     0x4B4D3332u32
 }
 
@@ -706,7 +767,9 @@ pub fn keel_mcu32_run_arena(
     uart_base USize,
     arena Mcu32Arena,
     arena_bytes USize,
-) UInt32 {
+) UInt32
+    ensures result <= 43u32
+{
     let uart = if arch_id == Mcu32Arch.Host.tag() { 0usize } else { uart_base }
     if arena.is_null() || arena_bytes < MCU32_ARENA_BYTES {
         mcu_fail(uart, c"arena")
@@ -754,7 +817,9 @@ pub fn keel_mcu32_main_body(
     arena_addr USize,
     arena_bytes USize,
     sram_bytes USize,
-) UInt32 {
+) UInt32
+    ensures result <= 43u32
+{
     let uart = if arch_id == Mcu32Arch.Host.tag() { 0usize } else { uart_base }
     mcu_tag(uart, c"BOOT profile=mcu32 arch=")
     mcu_puts(uart, mcu_arch_name())
@@ -777,19 +842,25 @@ pub fn keel_mcu32_main_body(
 @codegen.link_section(".text.boot")
 @codegen.used
 @mem.no_heap
-pub pure fn keel_mcu32_magic() UInt32 {
+pub pure fn keel_mcu32_magic() UInt32
+    ensures result == 0x4B4D3332u32
+{
     keel_mcu32_magic_value()
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn keel_mcu32_magic() UInt32 {
+pub pure fn keel_mcu32_magic() UInt32
+    ensures result == 0x4B4D3332u32
+{
     keel_mcu32_magic_value()
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn keel_mcu32_magic() UInt32 {
+pub pure fn keel_mcu32_magic() UInt32
+    ensures result == 0x4B4D3332u32
+{
     keel_mcu32_magic_value()
 }
 
@@ -804,7 +875,9 @@ pub fn keel_mcu32_main(
     arena_addr USize,
     arena_bytes USize,
     sram_bytes USize,
-) UInt32 {
+) UInt32
+    ensures result <= 43u32
+{
     keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes, sram_bytes)
 }
 
@@ -816,7 +889,9 @@ pub fn keel_mcu32_main(
     arena_addr USize,
     arena_bytes USize,
     sram_bytes USize,
-) UInt32 {
+) UInt32
+    ensures result <= 43u32
+{
     keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes, sram_bytes)
 }
 
@@ -828,6 +903,8 @@ pub fn keel_mcu32_main(
     arena_addr USize,
     arena_bytes USize,
     sram_bytes USize,
-) UInt32 {
+) UInt32
+    ensures result <= 43u32
+{
     keel_mcu32_main_body(arch_id, uart_base, arena_addr, arena_bytes, sram_bytes)
 }

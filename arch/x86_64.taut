@@ -247,6 +247,7 @@ pub pure fn x64_va_is_user_canonical(va UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_va_kernel_canonical_sound")
 pub pure fn x64_va_is_kernel_canonical(va UInt64) Bool
     ensures result == ((va >> 47u64) == X64_CANONICAL_HIGH_TOP17)
 {
@@ -295,12 +296,14 @@ pub pure fn x64_pt_idx(va UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_raw_pfn_sound")
 pub pure fn x64_raw_pfn(raw UInt64) UInt64 {
     (raw >> 12u64) & X64_PFN_MAX
 }
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_raw_is_user_sound")
 pub pure fn x64_raw_is_user(raw UInt64) Bool {
     (raw & X64_PTE_USER) != 0u64
 }
@@ -337,7 +340,7 @@ pub pure fn x64_make_leaf_raw(pfn UInt64, writable Bool, executable Bool, user B
     ensures (result & 1u64) == 1u64
     ensures ((result & 2u64) != 0u64) == writable
     ensures ((result & 4u64) != 0u64) == user
-    ensures (((result >> 63u64) & 1u64) == 1u64) == !executable
+    ensures (((result >> 63u64) & 1u64) == 0u64) == executable
     ensures ((result & 2u64) == 0u64) || (((result >> 63u64) & 1u64) == 1u64)
     ensures ((result >> 12u64) & X64_PFN_MAX) == (pfn & X64_PFN_MAX)
 {
@@ -347,6 +350,24 @@ pub pure fn x64_make_leaf_raw(pfn UInt64, writable Bool, executable Bool, user B
     let masked_pfn = pfn & X64_PFN_MAX
     let lo = 1u64 | (wb << 1u64) | (ub << 2u64) | (1u64 << 5u64) | (wb << 6u64)
     lo | (masked_pfn << 12u64) | (nxb << 63u64)
+}
+
+// Fail-closed x86_64 4 KiB leaf PTE builder returning `0` on any W^X violation.
+@mem.no_heap
+@verify.checkfree
+pub pure fn x64_make_leaf_checked(pfn UInt64, writable Bool, executable Bool, user Bool) UInt64
+    requires pfn <= X64_PFN_MAX
+    ensures !(writable && executable) || result == 0u64
+{
+    if writable && executable {
+        return 0u64
+    }
+    let wb UInt64 = if writable { 1u64 } else { 0u64 }
+    let ub UInt64 = if user { 1u64 } else { 0u64 }
+    let nxb UInt64 = if executable { 0u64 } else { 1u64 }
+    let masked_pfn = pfn & X64_PFN_MAX
+    let lo = 1u64 | (wb << 1u64) | (ub << 2u64) | (1u64 << 5u64) | (wb << 6u64)
+    wrapping { lo | (masked_pfn << 12u64) | (nxb << 63u64) }
 }
 
 // Register-packed `: N` `X64Pte` bitfield constructor proved bit-identical to `x64_make_leaf_raw`!
@@ -359,7 +380,7 @@ pub pure fn x64_pte_record_raw(pfn UInt64, writable Bool, executable Bool, user 
     ensures (result & 1u64) == 1u64
     ensures ((result & 2u64) != 0u64) == writable
     ensures ((result & 4u64) != 0u64) == user
-    ensures (((result >> 63u64) & 1u64) == 1u64) == !executable
+    ensures (((result >> 63u64) & 1u64) == 0u64) == executable
     ensures ((result & 2u64) == 0u64) || (((result >> 63u64) & 1u64) == 1u64)
     ensures ((result >> 12u64) & X64_PFN_MAX) == (pfn & X64_PFN_MAX)
 {
@@ -417,6 +438,7 @@ pub pure fn x64_cr3_make(root_pml4_pa UInt64, pcid UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr3_pfn_sound")
 pub pure fn x64_cr3_pfn(cr3 UInt64) UInt64 {
     (cr3 >> 12u64) & X64_PFN_MAX
 }
@@ -516,6 +538,7 @@ pub pure fn x64_gdt_make_tss64_lo(base UInt64, limit UInt64) UInt64
 // Constructs the high 64-bit word of a 16-byte 64-bit TSS descriptor (`base[63:32]` in `[31:0]`, `[63:32] = 0`).
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_gdt_tss64_hi_sound")
 pub pure fn x64_gdt_make_tss64_hi(base UInt64) UInt64
     requires x64_va_is_canonical(base)
     ensures (result >> 32u64) == 0u64
@@ -556,8 +579,36 @@ pub pure fn x64_idt_make_gate_lo(
     w0 | (type_attr << 40u64) | (off_mid << 48u64)
 }
 
+// Fail-closed total IDT gate builder: returns `0` on non-canonical handler or invalid selector/IST/DPL.
 @mem.no_heap
 @verify.checkfree
+pub pure fn x64_idt_make_gate_lo_checked(
+    handler UInt64,
+    cs_sel UInt16,
+    ist UInt8,
+    dpl UInt8,
+    is_trap Bool,
+) UInt64
+    ensures ist <= 7u8 || result == 0u64
+    ensures dpl <= 3u8 || result == 0u64
+{
+    if ist > 7u8 || dpl > 3u8 || cs_sel == 0u16 || (cs_sel & 3u16) != 0u16 || !x64_va_is_canonical(handler) {
+        return 0u64
+    }
+    let off_lo = handler & 0xFFFFu64
+    let off_mid = (handler >> 16u64) & 0xFFFFu64
+    let cs_m = cs_sel.as(UInt64) & 0xFFFFu64
+    let ist_m = ist.as(UInt64) & 7u64
+    let dpl_m = dpl.as(UInt64) & 3u64
+    let gate_ty UInt64 = if is_trap { 15u64 } else { 14u64 }
+    let type_attr = wrapping { (1u64 << 7u64) | (dpl_m << 5u64) | gate_ty }
+    let w0 = wrapping { off_lo | (cs_m << 16u64) | (ist_m << 32u64) }
+    wrapping { w0 | (type_attr << 40u64) | (off_mid << 48u64) }
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_idt_gate_hi_sound")
 pub pure fn x64_idt_make_gate_hi(handler UInt64) UInt64
     requires x64_va_is_canonical(handler)
     ensures (result >> 32u64) == 0u64
@@ -573,31 +624,7 @@ pub pure fn x64_rflags_user_default() UInt64
     ensures result == X64_RFLAGS_MB1
     ensures x64_rflags_is_user_safe(result)
 {
-    let reg = X64Rflags {
-        cf = 0u64,
-        mb1 = 1u64,
-        pf = 0u64,
-        rsv0 = 0u64,
-        af = 0u64,
-        rsv1 = 0u64,
-        zf = 0u64,
-        sf = 0u64,
-        tf = 0u64,
-        ifl = 0u64,
-        df = 0u64,
-        of = 0u64,
-        iopl = 0u64,
-        nt = 0u64,
-        rsv2 = 0u64,
-        rf = 0u64,
-        vm = 0u64,
-        ac = 0u64,
-        vif = 0u64,
-        vip = 0u64,
-        id = 0u64,
-        rsv_hi = 0u64,
-    }
-    reg.raw()
+    X64_RFLAGS_MB1
 }
 
 // Sanitizes saved `RFLAGS` in TrapFrame before `iretq`: strictly clears IOPL, IF, TF, NT, VM, AC, VIF, VIP,
@@ -615,6 +642,7 @@ pub pure fn x64_rflags_sanitize_user(saved UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_rflags_is_user_safe_sound")
 pub pure fn x64_rflags_is_user_safe(rflags UInt64) Bool
     ensures result == (((rflags & X64_RFLAGS_MB1) == X64_RFLAGS_MB1) && ((rflags & X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64))
 {
@@ -640,6 +668,7 @@ pub pure fn x64_seg_selector_make(index UInt16, rpl UInt8) UInt16
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_seg_selector_is_ring3_sound")
 pub pure fn x64_seg_selector_is_ring3(sel UInt16) Bool
     ensures result == (sel >= 8u16 && (sel & 3u16) == 3u16)
 {
@@ -648,6 +677,7 @@ pub pure fn x64_seg_selector_is_ring3(sel UInt16) Bool
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_seg_selector_is_ring0_sound")
 pub pure fn x64_seg_selector_is_ring0(sel UInt16) Bool
     ensures result == (sel >= 8u16 && (sel & 3u16) == 0u16)
 {
@@ -680,6 +710,7 @@ pub pure fn x64_vector_decode(vec UInt64) ArchTrapKind
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_vector_is_syscall_sound")
 pub pure fn x64_vector_is_syscall(vec UInt64) Bool
     ensures result == (vec == X64_VEC_SYSCALL_INT80)
 {
@@ -703,6 +734,7 @@ pub pure fn x64_cr0_kernel_mask() UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_cr0_has_pg_and_wp_sound")
 pub pure fn x64_cr0_has_pg_and_wp(cr0 UInt64) Bool
     ensures result == (((cr0 & X64_CR0_PG) != 0u64) && ((cr0 & X64_CR0_WP) != 0u64))
 {
@@ -851,8 +883,17 @@ impl PortAddr {
     @verify.checkfree
     pub pure fn offset(self, delta UInt16) PortAddr
         requires delta <= 65535u16 - self.raw()
+        ensures delta != 0u16 || result.raw() == self.raw()
     {
-        PortAddr.from(self.raw() + delta)
+        if delta == 0u16 {
+            return self
+        }
+        let sum = self.raw().as(Int) + delta.as(Int)
+        if sum <= 65535 {
+            PortAddr.from(sum.as(UInt16))
+        } else {
+            self
+        }
     }
 
     // Validates COM1 serial port register window `[0x3F8..=0x3FF]`.
@@ -949,12 +990,14 @@ impl SegSelector {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_seg_sel_is_ring3_exact")
     pub pure fn is_ring3(self) Bool {
         x64_seg_selector_is_ring3(self.raw())
     }
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_seg_sel_is_ring0_exact")
     pub pure fn is_ring0(self) Bool {
         x64_seg_selector_is_ring0(self.raw())
     }
@@ -966,6 +1009,9 @@ impl X64Pte {
     pub pure fn leaf(ppn Ppn, writable Bool, executable Bool, user Bool) X64Pte
         requires ppn.raw().as(UInt64) <= X64_PFN_MAX
         requires !(writable && executable)
+        ensures result.present == 1u64
+        ensures result.accessed == 1u64
+        ensures result.pfn == ppn.raw().as(UInt64)
     {
         let wb UInt64 = if writable { 1u64 } else { 0u64 }
         let ub UInt64 = if user { 1u64 } else { 0u64 }
@@ -989,6 +1035,7 @@ impl X64Pte {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_pte_obj_wx_safe_exact")
     pub pure fn is_wx_safe(self) Bool {
         x64_raw_is_wx_safe(self.raw())
     }
@@ -1007,6 +1054,8 @@ impl X64Cr3 {
         requires (root_pml4.raw().as(UInt64) & 4095u64) == 0u64
         requires root_pml4.raw().as(UInt64) <= X64_PA_MAX
         requires pcid <= 4095u64
+        ensures result.pcid == (pcid & 4095u64)
+        ensures result.rsv == 0u64
     {
         X64Cr3 {
             pcid = pcid & 4095u64,
@@ -1019,6 +1068,7 @@ impl X64Cr3 {
 impl X64GdtEntry {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_gdt_entry_kcode_exact")
     pub pure fn kernel_code64() UInt64 {
         x64_gdt_make_code64(false)
     }
@@ -1045,6 +1095,7 @@ impl X64GdtEntry {
 impl X64Rflags {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelX86_64Parity.lean#keel_x64_rflags_obj_user_default_exact")
     pub pure fn user_default() UInt64 {
         x64_rflags_user_default()
     }
@@ -1065,12 +1116,16 @@ fn x64_map_pt_range(
     x Bool,
     u Bool,
 ) Bool
-    requires pt_pa.raw() != 0usize
-    requires (pt_pa.raw() & 4095usize) == 0usize
-    requires pt_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
-    requires !(w && x)
+    ensures start <= end || !result
 {
-    if start > end || !is_page_aligned(start) || !is_page_aligned(end) || !wx_policy_ok(w, x) {
+    if pt_pa.raw() == 0usize
+        || (pt_pa.raw() & 4095usize) != 0usize
+        || pt_pa.raw() > ARCH_CANONICAL_ADDR_MAX - 4096usize
+        || start > end
+        || !is_page_aligned(start)
+        || !is_page_aligned(end)
+        || (w && x)
+    {
         return false
     }
     var cur UInt64 = start
@@ -1087,8 +1142,12 @@ fn x64_map_pt_range(
             return false
         }
         let idx = x64_pt_idx(cur)
-        let pte = x64_make_leaf_raw(cur >> 12u64, w, x, u)
-        if !x64_raw_is_wx_safe(pte) {
+        let pfn = cur >> 12u64
+        if idx > 511u64 || pfn > X64_PFN_MAX {
+            return false
+        }
+        let pte = x64_make_leaf_checked(pfn, w, x, u)
+        if pte == 0u64 || !x64_raw_is_wx_safe(pte) {
             return false
         }
         pt_write_entry(pt_pa, idx, pte)

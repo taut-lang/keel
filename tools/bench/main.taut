@@ -44,14 +44,14 @@ pure fn bench_align_4k(addr USize) USize {
 
 pure fn format_tenths(x10 Int) Text {
     let whole = x10 / 10
-    let frac = x10 - whole * 10
+    let frac = wrapping { x10 - whole * 10 }
     f"{whole}.{frac}"
 }
 
 fn make_sample(name Text, iters Int, total_ns Int, checksum UInt64) BenchSample
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
-    let safe_ns = if total_ns > 0 { total_ns } else { 1 }
+    let safe_ns = if total_ns > 0 && total_ns <= 100000000000000000 { total_ns } else { 1 }
     let ns_x10 = (safe_ns * 10) / iters
     let kops_s = (iters * 1000000) / safe_ns
     BenchSample {
@@ -65,7 +65,7 @@ fn make_sample(name Text, iters Int, total_ns Int, checksum UInt64) BenchSample
 }
 
 fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let raw = raw_ptr.as(USize)
@@ -78,7 +78,10 @@ fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
     discard rings.init_at(core.RING_SQ_OFF, core.RingIdx.from(0xFFFFFFF0u64))
 
     var warm = 0
-    while warm < 1024 {
+    while warm < 1024
+        invariant warm >= 0 && warm <= 1024
+        decreases 1024 - warm
+    {
         let w = warm.as(UInt64)
         discard rings.push(core.RING_SQ_OFF, w, w)
         discard rings.peek(core.RING_SQ_OFF, 0)
@@ -89,7 +92,10 @@ fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let v = i.as(UInt64)
         let pe = rings.push(core.RING_SQ_OFF, v, v ^ 0x5A5Au64)
         let w0 = rings.peek(core.RING_SQ_OFF, 0)
@@ -102,13 +108,13 @@ fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + w0 + w1 }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe { free(raw_ptr) }
     Ok(make_sample("SharedRing SPSC push+peek+pop (wrap-safe)", iters, dt, acc))
 }
 
 fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let raw = raw_ptr.as(USize)
@@ -122,7 +128,10 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let v = i.as(UInt64)
         var pos UInt64 = core.RING_CLAIM_NONE
         var ep_raw UInt64 = core.RING_EPOCH_NONE
@@ -155,13 +164,13 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + w0 }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe { free(raw_ptr) }
     Ok(make_sample("SharedRing MPSC @linear claim+write+pub+pop", iters, dt, acc))
 }
 
 fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let raw = raw_ptr.as(USize)
@@ -175,7 +184,10 @@ fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let v = i.as(UInt64)
         let e1 = rings.push(core.RING_SQ_OFF, v, v)
         let e2 = rings.process_sq_to_cq_one()
@@ -194,13 +206,13 @@ fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + r1 }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe { free(raw_ptr) }
     Ok(make_sample("SharedRing SQ->CQ submit+process+complete", iters, dt, acc))
 }
 
 fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let kmem_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let info_ptr = unsafe { calloc(32usize, 8usize) }
@@ -212,8 +224,8 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
     let tf_raw = tf_ptr.as(USize)
     let ubuf_raw = ubuf_ptr.as(USize)
     let pt_raw = pt_ptr.as(USize)
-    let info = kernel.BootInfoPtr.from(info_raw)
-    let tf = kernel.TrapFramePtr.from(tf_raw)
+    let info = core.BootInfoPtr.from(info_raw)
+    let tf = core.TrapFramePtr.from(tf_raw)
     if kmem_raw == 0usize || ubuf_raw == 0usize || pt_raw == 0usize || !info.is_valid() || !tf.is_valid() {
         if kmem_raw != 0usize { unsafe { free(kmem_ptr) } }
         if info_raw != 0usize { unsafe { free(info_ptr) } }
@@ -228,30 +240,30 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
     let rings = core.SharedRingArena.from_arena(arena)
     let uwords = core.KernelArena.from_addr(ubuf_raw)
 
-    info.store_addr(kernel.BOOT_KMEM_BASE, kmem_raw)
-    info.store(kernel.BOOT_KMEM_BYTES, 8192u64)
-    info.store_addr(kernel.BOOT_PT_BASE, bench_align_4k(pt_raw))
-    info.store(kernel.BOOT_KTEXT_START, 0x80000000u64)
-    info.store(kernel.BOOT_KTEXT_END, 0x80002000u64)
-    info.store(kernel.BOOT_KRO_START, 0x80002000u64)
-    info.store(kernel.BOOT_KRO_END, 0x80003000u64)
-    info.store(kernel.BOOT_KDATA_START, 0x80003000u64)
-    info.store(kernel.BOOT_KDATA_END, 0x80005000u64)
-    info.store(kernel.BOOT_UTEXT_START, 0x80005000u64)
-    info.store(kernel.BOOT_UTEXT_END, 0x80006000u64)
-    info.store_addr(kernel.BOOT_URO_START, ubuf_raw)
-    info.store_addr(kernel.BOOT_URO_END, wrapping { ubuf_raw + 128usize })
-    info.store_addr(kernel.BOOT_UDATA_START, ubuf_raw)
-    info.store_addr(kernel.BOOT_UDATA_END, wrapping { ubuf_raw + 128usize })
-    info.store(kernel.BOOT_USER_ENTRY, 0x80005000u64)
-    info.store_addr(kernel.BOOT_USER_SP, wrapping { ubuf_raw + 128usize })
-    info.store(kernel.BOOT_ACTIVE_TID, 1u64)
-    info.store(kernel.BOOT_KSTACK_GUARD, 0x80006000u64)
-    info.store(kernel.BOOT_USTACK_GUARD, 0x80007000u64)
-    info.store_addr(kernel.BOOT_USER_SCRATCH, ubuf_raw)
-    info.store(kernel.BOOT_FRAME_POOL_START, 0x80010000u64)
-    info.store(kernel.BOOT_FRAME_POOL_END, 0x80110000u64)
-    info.store_addr(kernel.BOOT_USER_SCRATCH_END, wrapping { ubuf_raw + 128usize })
+    info.store_addr(core.BOOT_KMEM_BASE, kmem_raw)
+    info.store(core.BOOT_KMEM_BYTES, 8192u64)
+    info.store_addr(core.BOOT_PT_BASE, bench_align_4k(pt_raw))
+    info.store(core.BOOT_KTEXT_START, 0x80000000u64)
+    info.store(core.BOOT_KTEXT_END, 0x80002000u64)
+    info.store(core.BOOT_KRO_START, 0x80002000u64)
+    info.store(core.BOOT_KRO_END, 0x80003000u64)
+    info.store(core.BOOT_KDATA_START, 0x80003000u64)
+    info.store(core.BOOT_KDATA_END, 0x80005000u64)
+    info.store(core.BOOT_UTEXT_START, 0x80005000u64)
+    info.store(core.BOOT_UTEXT_END, 0x80006000u64)
+    info.store_addr(core.BOOT_URO_START, ubuf_raw)
+    info.store_addr(core.BOOT_URO_END, wrapping { ubuf_raw + 128usize })
+    info.store_addr(core.BOOT_UDATA_START, ubuf_raw)
+    info.store_addr(core.BOOT_UDATA_END, wrapping { ubuf_raw + 128usize })
+    info.store(core.BOOT_USER_ENTRY, 0x80005000u64)
+    info.store_addr(core.BOOT_USER_SP, wrapping { ubuf_raw + 128usize })
+    info.store(core.BOOT_ACTIVE_TID, 1u64)
+    info.store(core.BOOT_KSTACK_GUARD, 0x80006000u64)
+    info.store(core.BOOT_USTACK_GUARD, 0x80007000u64)
+    info.store_addr(core.BOOT_USER_SCRATCH, ubuf_raw)
+    info.store(core.BOOT_FRAME_POOL_START, 0x80010000u64)
+    info.store(core.BOOT_FRAME_POOL_END, 0x80110000u64)
+    info.store_addr(core.BOOT_USER_SCRATCH_END, wrapping { ubuf_raw + 128usize })
 
     cs.init()
     sched.init_all()
@@ -263,34 +275,37 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
     } else {
         8u64
     }
-    let op_submit = kernel.SyscallOp.RingSubmit.tag().as(UInt64)
-    let op_complete = kernel.SyscallOp.RingComplete.tag().as(UInt64)
-    let err_ok = kernel.KernelErr.Ok.tag().as(UInt64)
+    let op_submit = core.SyscallOp.RingSubmit.tag().as(UInt64)
+    let op_complete = core.SyscallOp.RingComplete.tag().as(UInt64)
+    let err_ok = core.KernelErr.Ok.tag().as(UInt64)
 
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let v = i.as(UInt64)
-        tf.store(kernel.TF_CAUSE, cause_syscall)
-        tf.store(kernel.TF_EPC, 0x80005000u64)
-        tf.store(kernel.TF_OP, op_submit)
-        tf.store(kernel.TF_A0, 29u64)
-        tf.store(kernel.TF_A1, v)
-        tf.store(kernel.TF_A2, v)
+        tf.store(core.TF_CAUSE, cause_syscall)
+        tf.store(core.TF_EPC, 0x80005000u64)
+        tf.store(core.TF_OP, op_submit)
+        tf.store(core.TF_A0, 29u64)
+        tf.store(core.TF_A1, v)
+        tf.store(core.TF_A2, v)
         let r1 = kernel.keel_trap_dispatch(tf_raw, info_raw)
-        let a1 = tf.load(kernel.TF_A0)
+        let a1 = tf.load(core.TF_A0)
 
-        tf.store(kernel.TF_CAUSE, cause_syscall)
-        tf.store(kernel.TF_EPC, 0x80005004u64)
-        tf.store(kernel.TF_OP, op_complete)
-        tf.store(kernel.TF_A0, 29u64)
-        tf.store(kernel.TF_A1, ubuf_raw.as(UInt64))
+        tf.store(core.TF_CAUSE, cause_syscall)
+        tf.store(core.TF_EPC, 0x80005004u64)
+        tf.store(core.TF_OP, op_complete)
+        tf.store(core.TF_A0, 29u64)
+        tf.store(core.TF_A1, ubuf_raw.as(UInt64))
         let r2 = kernel.keel_trap_dispatch(tf_raw, info_raw)
-        let a2 = tf.load(kernel.TF_A0)
+        let a2 = tf.load(core.TF_A0)
         let out_res = uwords.load(1)
-        if r1 != kernel.TRAP_RET_RESUME
-            || r2 != kernel.TRAP_RET_RESUME
+        if r1 != core.TRAP_RET_RESUME
+            || r2 != core.TRAP_RET_RESUME
             || a1 != err_ok
             || a2 != err_ok
             || out_res != (v ^ 0x5A5Au64)
@@ -307,7 +322,7 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + out_res }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe {
         free(kmem_ptr)
         free(info_ptr)
@@ -319,7 +334,7 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
 }
 
 fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let raw = raw_ptr.as(USize)
@@ -333,7 +348,10 @@ fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let idx = fa.alloc()
         if idx < 0 {
             unsafe { free(raw_ptr) }
@@ -347,13 +365,13 @@ fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + idx.as(UInt64) }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe { free(raw_ptr) }
     Ok(make_sample("FrameAllocator alloc+free (256-frame bitmap)", iters, dt, acc))
 }
 
 fn bench_cspace_check(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let raw = raw_ptr.as(USize)
@@ -368,7 +386,10 @@ fn bench_cspace_check(iters Int) Result[BenchSample, Text]
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let err = cs.check(1, 29, core.CapKind.SharedRing, core.RIGHT_WRITE)
         if err != core.KernelErr.Ok {
             unsafe { free(raw_ptr) }
@@ -377,13 +398,13 @@ fn bench_cspace_check(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + 1u64 }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe { free(raw_ptr) }
     Ok(make_sample("CSpace.check capability gate (owner+kind+rights)", iters, dt, acc))
 }
 
 fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
-    requires iters > 0
+    requires iters > 0 && iters <= 100000000
 {
     let raw_ptr = unsafe { calloc(128usize, 4usize) }
     let raw = raw_ptr.as(USize)
@@ -398,7 +419,10 @@ fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
     var acc UInt64 = 0u64
     let t0 = time.monotonic_ns()
     var i = 0
-    while i < iters {
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
         let v = i.wrapping_as(UInt32)
         let e1 = arena.ring_push(sq, v, v ^ 0x5A5Au32)
         let w0 = arena.ring_peek(sq, 0)
@@ -410,12 +434,20 @@ fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
         acc = wrapping { acc + w0.as(UInt64) }
         i = i + 1
     }
-    let dt = time.monotonic_ns() - t0
+    let dt = wrapping { time.monotonic_ns() - t0 }
     unsafe { free(raw_ptr) }
     Ok(make_sample("Mcu32Arena refined McuRingBase push+peek+pop", iters, dt, acc))
 }
 
-fn run_qemu_micro_bench(cwd Text, arch Text, timeout_s Int) Result[QemuBenchSample, Text] {
+fn run_qemu_micro_bench(cwd Text, arch Text, timeout_s Int) Result[QemuBenchSample, Text]
+    ensures match result {
+    Ok(_) => len(cwd) > 0 && len(arch) > 0
+    Err(_) => true
+}
+{
+    if len(cwd) <= 0 || len(arch) <= 0 {
+        return Err("run_qemu_micro_bench: empty cwd or arch")
+    }
     let elf_path = f"{cwd}/build/keel-{arch}.elf"
     if !fs.is_file(elf_path) {
         return Err(f"missing `{elf_path}`; build via `build_kernel --profile all --arch all --backend kova`")
@@ -454,7 +486,15 @@ fn run_qemu_micro_bench(cwd Text, arch Text, timeout_s Int) Result[QemuBenchSamp
     })
 }
 
-fn run_qemu_boot_time(cwd Text, label Text, tool_args List[Text]) Result[QemuBenchSample, Text] {
+fn run_qemu_boot_time(cwd Text, label Text, tool_args List[Text]) Result[QemuBenchSample, Text]
+    ensures match result {
+    Ok(_) => len(cwd) > 0 && len(label) > 0
+    Err(_) => true
+}
+{
+    if len(cwd) <= 0 || len(label) <= 0 {
+        return Err("run_qemu_boot_time: empty cwd or label")
+    }
     let bq = f"{cwd}/build/tools/boot_qemu"
     if !fs.is_file(bq) {
         return Err(f"missing `{bq}`; build `tools/boot_qemu/main.taut` first")
@@ -470,12 +510,21 @@ fn write_report_json(
     samples List[BenchSample],
     budgets List[FootprintBudget],
     qemu_rows List[QemuBenchSample],
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     var lines List[Text] = ["{", "  \"ok\": true,", "  \"host_benchmarks\": ["]
+    let ns = len(samples)
     var si = 0
-    while si < len(samples) {
+    while si < ns
+        invariant si >= 0 && si <= ns
+        decreases ns - si
+    {
         let s = samples[si]
-        let comma = if si + 1 < len(samples) { "," } else { "" }
+        let comma = if si + 1 < ns { "," } else { "" }
         lines.push(
             f"    {{\"name\": \"{s.name}\", \"iters\": {s.iters}, \"total_ns\": {s.total_ns}, \"ns_per_op\": {format_tenths(s.ns_x10)}, \"kops_per_sec\": {s.kops_s}}}{comma}"
         )
@@ -483,10 +532,14 @@ fn write_report_json(
     }
     lines.push("  ],")
     lines.push("  \"footprint_budgets\": [")
+    let nb = len(budgets)
     var bi = 0
-    while bi < len(budgets) {
+    while bi < nb
+        invariant bi >= 0 && bi <= nb
+        decreases nb - bi
+    {
         let b = budgets[bi]
-        let comma = if bi + 1 < len(budgets) { "," } else { "" }
+        let comma = if bi + 1 < nb { "," } else { "" }
         let ok_s = if b.within_ok { "true" } else { "false" }
         lines.push(
             f"    {{\"label\": \"{b.label}\", \"profile\": \"{b.profile}\", \"arch\": \"{b.arch}\", \"backend\": \"{b.backend}\", \"text\": {b.text_bytes}, \"rodata\": {b.ro_bytes}, \"user_text\": {b.utext_bytes}, \"bss\": {b.bss_bytes}, \"user_bss\": {b.ubss_bytes}, \"flash_or_code\": {b.flash_bytes}, \"flash_limit\": {b.flash_limit}, \"sram_or_bss\": {b.sram_bytes}, \"sram_limit\": {b.sram_limit}, \"within_budget\": {ok_s}}}{comma}"
@@ -495,10 +548,14 @@ fn write_report_json(
     }
     lines.push("  ],")
     lines.push("  \"qemu_benchmarks\": [")
+    let nq = len(qemu_rows)
     var qi = 0
-    while qi < len(qemu_rows) {
+    while qi < nq
+        invariant qi >= 0 && qi <= nq
+        decreases nq - qi
+    {
         let q = qemu_rows[qi]
-        let comma = if qi + 1 < len(qemu_rows) { "," } else { "" }
+        let comma = if qi + 1 < nq { "," } else { "" }
         lines.push(
             f"    {{\"label\": \"{q.label}\", \"elapsed_ms\": {q.elapsed_ms}, \"syscalls\": {q.syscalls}}}{comma}"
         )
@@ -507,12 +564,18 @@ fn write_report_json(
     lines.push("  ]")
     lines.push("}")
     match fs.write(path, text.join_text(lines, "\n") ++ "\n") {
-        Ok(_) => Ok(0)
-        Err(e) => Err(e.message())
+        Ok(_) => {}
+        Err(e) => { return Err(e.message()) }
     }
+    Ok(0)
 }
 
-fn run_bench() Result[Int, Text] {
+fn run_bench() Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let parsed = args.parse_args(common.cli_tail_args(), ["iters", "timeout"])
     if parsed.has_flag("self-test") {
         // Exercises live `keel_main` & `keel_mcu32_main` fail-closed guards (and keeps all
@@ -527,10 +590,11 @@ fn run_bench() Result[Int, Text] {
     }
     let run_qemu = parsed.has_flag("qemu") || parsed.has_flag("all")
     let require_budgets = parsed.has_flag("require-budgets")
-    let iters = match parsed.get_int_opt("iters", 200000) {
-        Ok(v) => if v >= 1000 { v } else { 1000 }
+    let raw_iters = match parsed.get_int_opt("iters", 200000) {
+        Ok(v) => v
         Err(_) => 200000
     }
+    let iters = if raw_iters < 1000 { 1000 } else if raw_iters > 100000000 { 100000000 } else { raw_iters }
     let trap_iters = if iters / 4 >= 1000 { iters / 4 } else { 1000 }
     let timeout_s = match parsed.get_int_opt("timeout", 20) {
         Ok(v) => if v > 0 { v } else { 20 }
@@ -550,8 +614,12 @@ fn run_bench() Result[Int, Text] {
     samples.push(bench_mcu32_ring(iters)?)
 
     io.println("[bench] Hosted Zero-Heap Kernel Microbenchmarks (Kova -O2):")
+    let nsa = len(samples)
     var si = 0
-    while si < len(samples) {
+    while si < nsa
+        invariant si >= 0 && si <= nsa
+        decreases nsa - si
+    {
         let s = samples[si]
         io.println(
             f"        - {s.name}: {format_tenths(s.ns_x10)} ns/op ({s.kops_s} Kops/s, N={s.iters})"
@@ -561,10 +629,14 @@ fn run_bench() Result[Int, Text] {
 
     // 2. Static ELF32/ELF64 Flash / SRAM / Section Resource Budgets across ALL 3 OS tiers
     let budgets = collect_footprint_budgets(cwd, require_budgets)?
-    if len(budgets) > 0 {
-        io.println(f"[bench] Static Footprint & Resource Budget Audit ({len(budgets)} ELF image(s)):")
+    let nbu = len(budgets)
+    if nbu > 0 {
+        io.println(f"[bench] Static Footprint & Resource Budget Audit ({nbu} ELF image(s)):")
         var bi = 0
-        while bi < len(budgets) {
+        while bi < nbu
+            invariant bi >= 0 && bi <= nbu
+            decreases nbu - bi
+        {
             let b = budgets[bi]
             let tag = if b.within_ok { "PASS" } else { "FAIL" }
             if b.profile == "mcu32" {
@@ -572,8 +644,10 @@ fn run_bench() Result[Int, Text] {
                     f"        - [{tag}] {b.label}: Flash={b.flash_bytes}/{b.flash_limit} B (.text={b.text_bytes}, .rodata={b.ro_bytes}), SRAM={b.sram_bytes}/{b.sram_limit} B (.bss={b.bss_bytes}), RamFS=0 B"
                 )
             } else {
+                let code_b = wrapping { b.text_bytes + b.utext_bytes }
+                let ro_b = wrapping { b.ro_bytes + b.uro_bytes }
                 io.println(
-                    f"        - [{tag}] {b.label}: code={b.text_bytes + b.utext_bytes}/{b.flash_limit} B (.text={b.text_bytes}, .user.text={b.utext_bytes}, .rodata={b.ro_bytes + b.uro_bytes}), ram={b.sram_bytes}/{b.sram_limit} B (.bss={b.bss_bytes}, .user.bss={b.ubss_bytes})"
+                    f"        - [{tag}] {b.label}: code={code_b}/{b.flash_limit} B (.text={b.text_bytes}, .user.text={b.utext_bytes}, .rodata={ro_b}), ram={b.sram_bytes}/{b.sram_limit} B (.bss={b.bss_bytes}, .user.bss={b.ubss_bytes})"
                 )
             }
             if !b.within_ok {
@@ -627,7 +701,7 @@ fn run_bench() Result[Int, Text] {
 }
 
 pub fn main() Int {
-    common.setup_tool_env()
+    discard common.setup_tool_env()
     match run_bench() {
         Ok(_) => 0
         Err(msg) => {

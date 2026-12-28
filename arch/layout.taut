@@ -61,11 +61,15 @@ pub pure fn addr_ranges_disjoint(
 
 @mem.no_heap
 pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
-    requires pt_base.raw() != 0usize
-    requires (pt_base.raw() & 4095usize) == 0usize
     requires page_count >= 0 && page_count <= 8
-    requires pt_base.raw() <= ARCH_CANONICAL_ADDR_MAX - (page_count.as(USize) * 4096usize)
 {
+    let byte_span = page_count.as(USize) * 4096usize
+    if pt_base.raw() == 0usize
+        || (pt_base.raw() & 4095usize) != 0usize
+        || pt_base.raw() > ARCH_CANONICAL_ADDR_MAX - byte_span
+    {
+        return
+    }
     let total_words = page_count * 512
     var i Int = 0
     while i < total_words
@@ -74,7 +78,7 @@ pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
     {
         unsafe {
             let off = i.as(USize) * 8usize
-            let p = (pt_base.raw() + off).as(MutPtr[UInt64])
+            let p = (wrapping { pt_base.raw() + off }).as(MutPtr[UInt64])
             p.write_volatile(0u64)
         }
         i = i + 1
@@ -83,21 +87,26 @@ pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
 
 @mem.no_heap
 pub fn pt_write_entry(table_pa PhysAddr, idx UInt64, pte UInt64)
-    requires table_pa.raw() != 0usize
-    requires (table_pa.raw() & 4095usize) == 0usize
-    requires table_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
     requires idx <= 511u64
 {
+    if table_pa.raw() == 0usize
+        || (table_pa.raw() & 4095usize) != 0usize
+        || table_pa.raw() > ARCH_CANONICAL_ADDR_MAX - 4096usize
+    {
+        return
+    }
     unsafe {
         let off = idx.as(USize) * 8usize
-        let p = (table_pa.raw() + off).as(MutPtr[UInt64])
+        let p = (wrapping { table_pa.raw() + off }).as(MutPtr[UInt64])
         p.write_volatile(pte)
     }
 }
 
 // Verifies strict 4 KiB alignment and pairwise disjointness between kernel, user, and frame-pool sections.
 @mem.no_heap
-pub fn boot_layout_isolated(info BootInfoPtr) Bool {
+pub fn boot_layout_isolated(info BootInfoPtr) Bool
+    ensures info.raw() != 0usize || !result
+{
     if info.raw() == 0usize
         || (info.raw() & 7usize) != 0usize
         || info.raw() > ARCH_CANONICAL_ADDR_MAX - 192usize

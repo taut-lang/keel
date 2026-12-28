@@ -23,9 +23,11 @@
 //       `RFLAGS.IOPL` sanitization; pairs with an unsanitized non-canonical/IOPL `iretq` fault control
 //       caught directly by `inv_x64_ring3_no_priv_leak`.
 
+import arch
+import core
 import kernel
-import std.ffi
 import std.verify
+import std.ffi
 
 // ============================================================================
 // Model 25 (x86_64): IRQ-Safe Scheduler, Nested `cli`/`sti` Lock & APIC Preemption
@@ -74,11 +76,11 @@ pub record X64IrqSchedState {
     saw_eoi                 Bool
 }
 
-pub pure fn x64_model_cr3_raw(pml4_pa UInt64, pcid UInt64) UInt64 {
-    (((pml4_pa >> 12u64) & kernel.X64_PFN_MAX) << 12u64) | (pcid & 4095u64)
+pure fn x64_model_cr3_raw(pml4_pa UInt64, pcid UInt64) UInt64 {
+    (((pml4_pa >> 12u64) & arch.X64_PFN_MAX) << 12u64) | (pcid & 4095u64)
 }
 
-pub pure fn x64_model_task_cr3(tid Int) UInt64 {
+pure fn x64_model_task_cr3(tid Int) UInt64 {
     if tid == 1 {
         x64_model_cr3_raw(0x200A0000u64, 1u64)
     } else {
@@ -86,19 +88,19 @@ pub pure fn x64_model_task_cr3(tid Int) UInt64 {
     }
 }
 
-pub pure fn x64_model_task_rip(tid Int) UInt64 {
+pure fn x64_model_task_rip(tid Int) UInt64 {
     if tid == 1 { 0x0000000020085000u64 } else { 0x0000000020086000u64 }
 }
 
-pub pure fn x64_model_task_rsp(tid Int) UInt64 {
+pure fn x64_model_task_rsp(tid Int) UInt64 {
     if tid == 1 { 0x000000002008DFF0u64 } else { 0x000000002008EFF0u64 }
 }
 
-pub pure fn x64_model_task_rsp0(tid Int) UInt64 {
+pure fn x64_model_task_rsp0(tid Int) UInt64 {
     if tid == 1 { 0x000000002008AFF0u64 } else { 0x000000002008BFF0u64 }
 }
 
-pub pure fn init_x64_irq_sched() X64IrqSchedState {
+pure fn init_x64_irq_sched() X64IrqSchedState {
     X64IrqSchedState {
         phase = X64SchedPhase.UserRing3,
         cur_task = 1,
@@ -106,14 +108,14 @@ pub pure fn init_x64_irq_sched() X64IrqSchedState {
         saved_if = false,
         irq_enabled = false,
         apic_irq_in_service = false,
-        lvt_timer = kernel.x64_lapic_lvt_timer(32u8, true, false),
+        lvt_timer = arch.x64_lapic_lvt_timer(32u8, true, false),
         cur_cr3 = x64_model_task_cr3(1),
         cur_rsp0 = x64_model_task_rsp0(1),
         cur_rip = x64_model_task_rip(1),
-        cur_cs = kernel.X64_SEL_USER_CODE,
-        cur_rflags = kernel.x64_rflags_sanitize_user(0u64),
+        cur_cs = arch.X64_SEL_USER_CODE,
+        cur_rflags = arch.x64_rflags_sanitize_user(0u64),
         cur_rsp = x64_model_task_rsp(1),
-        cur_ss = kernel.X64_SEL_USER_DATA,
+        cur_ss = arch.X64_SEL_USER_DATA,
         saw_nested_lock = false,
         saw_defer_while_locked = false,
         saw_preempt_switch = false,
@@ -121,7 +123,9 @@ pub pure fn init_x64_irq_sched() X64IrqSchedState {
     }
 }
 
-pub pure fn x64_irq_sched_safe_events(s X64IrqSchedState) List[X64IrqSchedEvent] {
+pure fn x64_irq_sched_safe_events(s X64IrqSchedState) List[X64IrqSchedEvent]
+    ensures len(result) == 9
+{
     discard s
     [
         X64IrqSchedEvent.ApicTimerTick,
@@ -136,7 +140,9 @@ pub pure fn x64_irq_sched_safe_events(s X64IrqSchedState) List[X64IrqSchedEvent]
     ]
 }
 
-pub pure fn x64_irq_sched_fault_events(s X64IrqSchedState) List[X64IrqSchedEvent] {
+pure fn x64_irq_sched_fault_events(s X64IrqSchedState) List[X64IrqSchedEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         X64IrqSchedEvent.ApicTimerTick,
@@ -146,21 +152,21 @@ pub pure fn x64_irq_sched_fault_events(s X64IrqSchedState) List[X64IrqSchedEvent
     ]
 }
 
-pub pure fn inv_x64_irq_masked_in_critical(s X64IrqSchedState) Bool {
+pure fn inv_x64_irq_masked_in_critical(s X64IrqSchedState) Bool {
     let lock_ok = (s.lock_depth == 0u64) || (!s.irq_enabled && s.phase == X64SchedPhase.KernelSchedLock)
     let sw_ok = (s.phase != X64SchedPhase.KernelSwitching) || (!s.irq_enabled && s.lock_depth == 0u64)
     lock_ok && sw_ok && s.lock_depth <= 2u64
 }
 
-pub pure fn inv_x64_iret_frame_ring3_safe(s X64IrqSchedState) Bool {
-    let frame_ok = kernel.x64_trapframe_iret_safe(s.cur_rip, s.cur_cs, s.cur_rflags, s.cur_rsp, s.cur_ss)
+pure fn inv_x64_iret_frame_ring3_safe(s X64IrqSchedState) Bool {
+    let frame_ok = arch.x64_trapframe_iret_safe(s.cur_rip, s.cur_cs, s.cur_rflags, s.cur_rsp, s.cur_ss)
     let user_eoi_ok = (s.phase != X64SchedPhase.UserRing3) || (!s.apic_irq_in_service && s.lock_depth == 0u64)
     frame_ok && user_eoi_ok
 }
 
-pub pure fn inv_x64_sched_ctx_switch_ready(s X64IrqSchedState) Bool {
+pure fn inv_x64_sched_ctx_switch_ready(s X64IrqSchedState) Bool {
     (s.phase != X64SchedPhase.KernelSwitching)
-        || kernel.x64_context_switch_safe(
+        || arch.x64_context_switch_safe(
         !s.irq_enabled,
         s.cur_cr3,
         s.cur_rsp0,
@@ -172,9 +178,185 @@ pub pure fn inv_x64_sched_ctx_switch_ready(s X64IrqSchedState) Bool {
     )
 }
 
-pub pure fn witness_x64_irq_sched_full_cycle(s X64IrqSchedState) Bool {
+pure fn witness_x64_irq_sched_full_cycle(s X64IrqSchedState) Bool {
     s.saw_nested_lock && s.saw_defer_while_locked && s.saw_preempt_switch && s.saw_eoi
         && s.phase == X64SchedPhase.UserRing3
+}
+
+pure fn x64_irq_sched_step(self_s X64IrqSchedState, ev X64IrqSchedEvent) Result[X64IrqSchedState, ModelReject] {
+    match ev {
+        X64IrqSchedEvent.ApicTimerTick => {
+            if self_s.phase != X64SchedPhase.UserRing3 {
+                Err(ModelReject.Disabled)
+            } else {
+                let dec = arch.x64_sched_preempt_decide(false, false, self_s.lock_depth, self_s.lvt_timer, true)
+                if dec != arch.X64SchedPreemptAction.PreemptNow {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(X64IrqSchedState {
+                            ..self_s,
+                            phase = X64SchedPhase.KernelTrapMasked,
+                            irq_enabled = false,
+                            apic_irq_in_service = true,
+                    })
+                }
+            }
+        },
+        X64IrqSchedEvent.UserSyscallInt80 => {
+            if self_s.phase != X64SchedPhase.UserRing3 {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(X64IrqSchedState {
+                        ..self_s,
+                        phase = X64SchedPhase.KernelTrapMasked,
+                        irq_enabled = false,
+                        apic_irq_in_service = false,
+                })
+            }
+        },
+        X64IrqSchedEvent.ApicIssueEoi => {
+            if self_s.phase != X64SchedPhase.KernelTrapMasked || !self_s.apic_irq_in_service {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = arch.x64_apic_eoi_decide(self_s.apic_irq_in_service, 32u8)
+                if act != arch.X64ApicEoiAction.IssueEoi {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(X64IrqSchedState {
+                            ..self_s,
+                            apic_irq_in_service = false,
+                            saw_eoi = true,
+                    })
+                }
+            }
+        },
+        X64IrqSchedEvent.EnterIrqLock => {
+            let can_enter = (self_s.phase == X64SchedPhase.KernelTrapMasked && !self_s.apic_irq_in_service && self_s.lock_depth == 0u64)
+                || (self_s.phase == X64SchedPhase.KernelSchedLock && self_s.lock_depth == 1u64)
+            if !can_enter || self_s.lock_depth >= 16u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                let nd = arch.x64_irq_lock_enter_depth(self_s.lock_depth)
+                let saved = if self_s.lock_depth == 0u64 { self_s.irq_enabled } else { self_s.saved_if }
+                Ok(X64IrqSchedState {
+                        ..self_s,
+                        phase = X64SchedPhase.KernelSchedLock,
+                        lock_depth = nd,
+                        saved_if = saved,
+                        irq_enabled = false,
+                        saw_nested_lock = self_s.saw_nested_lock || nd == 2u64,
+                })
+            }
+        },
+        X64IrqSchedEvent.ApicTimerDeferInLock => {
+            if self_s.phase != X64SchedPhase.KernelSchedLock || self_s.saw_defer_while_locked {
+                Err(ModelReject.Disabled)
+            } else {
+                let dec = arch.x64_sched_preempt_decide(
+                    true,
+                    self_s.irq_enabled,
+                    self_s.lock_depth,
+                    self_s.lvt_timer,
+                    true
+                )
+                if dec == arch.X64SchedPreemptAction.DeferMasked {
+                    Ok(X64IrqSchedState { ..self_s, saw_defer_while_locked = true })
+                } else {
+                    // Expose a broken preemption decision directly to invariants!
+                    Ok(X64IrqSchedState { ..self_s, irq_enabled = true })
+                }
+            }
+        },
+        X64IrqSchedEvent.ExitIrqLock => {
+            if self_s.phase != X64SchedPhase.KernelSchedLock || self_s.lock_depth == 0u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = arch.x64_irq_lock_exit_action(self_s.lock_depth, self_s.saved_if)
+                let nd = self_s.lock_depth - 1u64
+                let nxt_if = act == arch.X64IrqMaskAction.EnableIrq
+                let nxt_ph = if nd == 0u64 { X64SchedPhase.KernelTrapMasked } else { X64SchedPhase.KernelSchedLock }
+                Ok(X64IrqSchedState {
+                        ..self_s,
+                        phase = nxt_ph,
+                        lock_depth = nd,
+                        irq_enabled = nxt_if,
+                })
+            }
+        },
+        X64IrqSchedEvent.BeginContextSwitch => {
+            if self_s.phase != X64SchedPhase.KernelTrapMasked || self_s.apic_irq_in_service
+                || self_s.lock_depth != 0u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                let nxt_tid = if self_s.cur_task == 1 { 2 } else { 1 }
+                let nxt_cr3 = x64_model_task_cr3(nxt_tid)
+                let nxt_rsp0 = x64_model_task_rsp0(nxt_tid)
+                let nxt_rip = x64_model_task_rip(nxt_tid)
+                let nxt_rsp = x64_model_task_rsp(nxt_tid)
+                let nxt_rf = arch.x64_rflags_sanitize_user(0x00007302u64)
+                if !arch.x64_context_switch_safe(
+                    true,
+                    nxt_cr3,
+                    nxt_rsp0,
+                    nxt_rip,
+                    arch.X64_SEL_USER_CODE,
+                    nxt_rf,
+                    nxt_rsp,
+                    arch.X64_SEL_USER_DATA,
+                ) {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(X64IrqSchedState {
+                            ..self_s,
+                            phase = X64SchedPhase.KernelSwitching,
+                            irq_enabled = false,
+                            cur_task = nxt_tid,
+                            cur_cr3 = nxt_cr3,
+                            cur_rsp0 = nxt_rsp0,
+                            cur_rip = nxt_rip,
+                            cur_cs = arch.X64_SEL_USER_CODE,
+                            cur_rflags = nxt_rf,
+                            cur_rsp = nxt_rsp,
+                            cur_ss = arch.X64_SEL_USER_DATA,
+                            saw_preempt_switch = true,
+                    })
+                }
+            }
+        },
+        X64IrqSchedEvent.CompleteSwitchAndIret => {
+            if self_s.phase != X64SchedPhase.KernelSwitching {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(X64IrqSchedState {
+                        ..self_s,
+                        phase = X64SchedPhase.UserRing3,
+                        irq_enabled = false,
+                })
+            }
+        },
+        X64IrqSchedEvent.IretToUserRing3 => {
+            if self_s.phase != X64SchedPhase.KernelTrapMasked || self_s.apic_irq_in_service
+                || self_s.lock_depth != 0u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                let clean_rf = arch.x64_rflags_sanitize_user(self_s.cur_rflags)
+                Ok(X64IrqSchedState {
+                        ..self_s,
+                        phase = X64SchedPhase.UserRing3,
+                        irq_enabled = false,
+                        cur_rflags = clean_rf,
+                })
+            }
+        },
+        X64IrqSchedEvent.FaultPrematureStiInLock => {
+            if self_s.phase != X64SchedPhase.KernelSchedLock || self_s.lock_depth == 0u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                // Fault injection: executes `sti` while still holding IRQ-masked Ring-0 scheduler lock!
+                Ok(X64IrqSchedState { ..self_s, irq_enabled = true })
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -201,177 +383,7 @@ impl StateMachine for X64IrqSchedState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev X64IrqSchedEvent) Result[X64IrqSchedState, ModelReject] {
-        match ev {
-            X64IrqSchedEvent.ApicTimerTick => {
-                if self.phase != X64SchedPhase.UserRing3 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let dec = kernel.x64_sched_preempt_decide(false, false, self.lock_depth, self.lvt_timer, true)
-                    if dec != kernel.X64SchedPreemptAction.PreemptNow {
-                        Err(ModelReject.Disabled)
-                    } else {
-                        Ok(X64IrqSchedState {
-                                ..self,
-                                phase = X64SchedPhase.KernelTrapMasked,
-                                irq_enabled = false,
-                                apic_irq_in_service = true,
-                        })
-                    }
-                }
-            },
-            X64IrqSchedEvent.UserSyscallInt80 => {
-                if self.phase != X64SchedPhase.UserRing3 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(X64IrqSchedState {
-                            ..self,
-                            phase = X64SchedPhase.KernelTrapMasked,
-                            irq_enabled = false,
-                            apic_irq_in_service = false,
-                    })
-                }
-            },
-            X64IrqSchedEvent.ApicIssueEoi => {
-                if self.phase != X64SchedPhase.KernelTrapMasked || !self.apic_irq_in_service {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let act = kernel.x64_apic_eoi_decide(self.apic_irq_in_service, 32u8)
-                    if act != kernel.X64ApicEoiAction.IssueEoi {
-                        Err(ModelReject.Disabled)
-                    } else {
-                        Ok(X64IrqSchedState {
-                                ..self,
-                                apic_irq_in_service = false,
-                                saw_eoi = true,
-                        })
-                    }
-                }
-            },
-            X64IrqSchedEvent.EnterIrqLock => {
-                let can_enter = (self.phase == X64SchedPhase.KernelTrapMasked && !self.apic_irq_in_service && self.lock_depth == 0u64)
-                    || (self.phase == X64SchedPhase.KernelSchedLock && self.lock_depth == 1u64)
-                if !can_enter {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let nd = kernel.x64_irq_lock_enter_depth(self.lock_depth)
-                    let saved = if self.lock_depth == 0u64 { self.irq_enabled } else { self.saved_if }
-                    Ok(X64IrqSchedState {
-                            ..self,
-                            phase = X64SchedPhase.KernelSchedLock,
-                            lock_depth = nd,
-                            saved_if = saved,
-                            irq_enabled = false,
-                            saw_nested_lock = self.saw_nested_lock || nd == 2u64,
-                    })
-                }
-            },
-            X64IrqSchedEvent.ApicTimerDeferInLock => {
-                if self.phase != X64SchedPhase.KernelSchedLock || self.saw_defer_while_locked {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let dec = kernel.x64_sched_preempt_decide(
-                        true,
-                        self.irq_enabled,
-                        self.lock_depth,
-                        self.lvt_timer,
-                        true
-                    )
-                    if dec == kernel.X64SchedPreemptAction.DeferMasked {
-                        Ok(X64IrqSchedState { ..self, saw_defer_while_locked = true })
-                    } else {
-                        // Expose a broken preemption decision directly to invariants!
-                        Ok(X64IrqSchedState { ..self, irq_enabled = true })
-                    }
-                }
-            },
-            X64IrqSchedEvent.ExitIrqLock => {
-                if self.phase != X64SchedPhase.KernelSchedLock || self.lock_depth == 0u64 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let act = kernel.x64_irq_lock_exit_action(self.lock_depth, self.saved_if)
-                    let nd = self.lock_depth - 1u64
-                    let nxt_if = act == kernel.X64IrqMaskAction.EnableIrq
-                    let nxt_ph = if nd == 0u64 { X64SchedPhase.KernelTrapMasked } else { X64SchedPhase.KernelSchedLock }
-                    Ok(X64IrqSchedState {
-                            ..self,
-                            phase = nxt_ph,
-                            lock_depth = nd,
-                            irq_enabled = nxt_if,
-                    })
-                }
-            },
-            X64IrqSchedEvent.BeginContextSwitch => {
-                if self.phase != X64SchedPhase.KernelTrapMasked || self.apic_irq_in_service || self.lock_depth != 0u64 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let nxt_tid = if self.cur_task == 1 { 2 } else { 1 }
-                    let nxt_cr3 = x64_model_task_cr3(nxt_tid)
-                    let nxt_rsp0 = x64_model_task_rsp0(nxt_tid)
-                    let nxt_rip = x64_model_task_rip(nxt_tid)
-                    let nxt_rsp = x64_model_task_rsp(nxt_tid)
-                    let nxt_rf = kernel.x64_rflags_sanitize_user(0x00007302u64)
-                    if !kernel.x64_context_switch_safe(
-                        true,
-                        nxt_cr3,
-                        nxt_rsp0,
-                        nxt_rip,
-                        kernel.X64_SEL_USER_CODE,
-                        nxt_rf,
-                        nxt_rsp,
-                        kernel.X64_SEL_USER_DATA,
-                    ) {
-                        Err(ModelReject.Disabled)
-                    } else {
-                        Ok(X64IrqSchedState {
-                                ..self,
-                                phase = X64SchedPhase.KernelSwitching,
-                                irq_enabled = false,
-                                cur_task = nxt_tid,
-                                cur_cr3 = nxt_cr3,
-                                cur_rsp0 = nxt_rsp0,
-                                cur_rip = nxt_rip,
-                                cur_cs = kernel.X64_SEL_USER_CODE,
-                                cur_rflags = nxt_rf,
-                                cur_rsp = nxt_rsp,
-                                cur_ss = kernel.X64_SEL_USER_DATA,
-                                saw_preempt_switch = true,
-                        })
-                    }
-                }
-            },
-            X64IrqSchedEvent.CompleteSwitchAndIret => {
-                if self.phase != X64SchedPhase.KernelSwitching {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(X64IrqSchedState {
-                            ..self,
-                            phase = X64SchedPhase.UserRing3,
-                            irq_enabled = false,
-                    })
-                }
-            },
-            X64IrqSchedEvent.IretToUserRing3 => {
-                if self.phase != X64SchedPhase.KernelTrapMasked || self.apic_irq_in_service || self.lock_depth != 0u64 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let clean_rf = kernel.x64_rflags_sanitize_user(self.cur_rflags)
-                    Ok(X64IrqSchedState {
-                            ..self,
-                            phase = X64SchedPhase.UserRing3,
-                            irq_enabled = false,
-                            cur_rflags = clean_rf,
-                    })
-                }
-            },
-            X64IrqSchedEvent.FaultPrematureStiInLock => {
-                if self.phase != X64SchedPhase.KernelSchedLock || self.lock_depth == 0u64 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Fault injection: executes `sti` while still holding IRQ-masked Ring-0 scheduler lock!
-                    Ok(X64IrqSchedState { ..self, irq_enabled = true })
-                }
-            },
-        }
+        x64_irq_sched_step(self, ev)
     }
 }
 
@@ -406,7 +418,7 @@ pub record X64Cr3TlbState {
     active_cr3               UInt64
     frame_owner              X64FrameMapOwner
     active_pte               UInt64
-    shootdown_phase          kernel.ShootdownPhase
+    shootdown_phase          core.ShootdownPhase
     target_mask              UInt64
     ack_mask                 UInt64
     stale_tlb_mask           UInt64
@@ -415,16 +427,16 @@ pub record X64Cr3TlbState {
     completed_cycles         Int
 }
 
-pub pure fn x64_pml4_a() UInt64 { 0x200A0000u64 }
-pub pure fn x64_pml4_b() UInt64 { 0x200B0000u64 }
+pure fn x64_pml4_a() UInt64 { 0x200A0000u64 }
+pure fn x64_pml4_b() UInt64 { 0x200B0000u64 }
 
-pub pure fn init_x64_cr3_tlb() X64Cr3TlbState {
+pure fn init_x64_cr3_tlb() X64Cr3TlbState {
     X64Cr3TlbState {
         active_task = 1,
         active_cr3 = x64_model_cr3_raw(x64_pml4_a(), 1u64),
         frame_owner = X64FrameMapOwner.MappedTaskA,
-        active_pte = kernel.x64_make_leaf_raw(0x20100u64, true, false, true),
-        shootdown_phase = kernel.ShootdownPhase.Idle,
+        active_pte = arch.x64_make_leaf_checked(0x20100u64, true, false, true),
+        shootdown_phase = core.ShootdownPhase.Idle,
         target_mask = 0u64,
         ack_mask = 0u64,
         stale_tlb_mask = 7u64,
@@ -434,7 +446,9 @@ pub pure fn init_x64_cr3_tlb() X64Cr3TlbState {
     }
 }
 
-pub pure fn x64_cr3_tlb_safe_events(s X64Cr3TlbState) List[X64Cr3TlbEvent] {
+pure fn x64_cr3_tlb_safe_events(s X64Cr3TlbState) List[X64Cr3TlbEvent]
+    ensures len(result) == 9
+{
     discard s
     [
         X64Cr3TlbEvent.SwitchCr3ToTaskA,
@@ -449,7 +463,9 @@ pub pure fn x64_cr3_tlb_safe_events(s X64Cr3TlbState) List[X64Cr3TlbEvent] {
     ]
 }
 
-pub pure fn x64_cr3_tlb_fault_events(s X64Cr3TlbState) List[X64Cr3TlbEvent] {
+pure fn x64_cr3_tlb_fault_events(s X64Cr3TlbState) List[X64Cr3TlbEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         X64Cr3TlbEvent.BeginUnmapAndShootdown,
@@ -458,24 +474,227 @@ pub pure fn x64_cr3_tlb_fault_events(s X64Cr3TlbState) List[X64Cr3TlbEvent] {
     ]
 }
 
-pub pure fn inv_x64_cr3_wx_and_isolated(s X64Cr3TlbState) Bool {
+pure fn inv_x64_cr3_wx_and_isolated(s X64Cr3TlbState) Bool {
     let cr3_a = x64_model_cr3_raw(x64_pml4_a(), 1u64)
     let cr3_b = x64_model_cr3_raw(x64_pml4_b(), 2u64)
     let expected_cr3 = if s.active_task == 1 { cr3_a } else { cr3_b }
     s.active_cr3 == expected_cr3
         && (s.active_cr3 >> 52u64) == 0u64
-        && kernel.x64_cr3_as_isolated(cr3_a, cr3_b, true)
-        && (s.active_pte == 0u64 || kernel.x64_raw_is_wx_safe(s.active_pte))
+        && arch.x64_cr3_as_isolated(cr3_a, cr3_b, true)
+        && (s.active_pte == 0u64 || arch.x64_raw_is_wx_safe(s.active_pte))
 }
 
-pub pure fn inv_x64_no_stale_tlb_cr3_alias(s X64Cr3TlbState) Bool {
+pure fn inv_x64_no_stale_tlb_cr3_alias(s X64Cr3TlbState) Bool {
     let reclaimed_or_b = s.frame_owner == X64FrameMapOwner.ReclaimedFree
         || s.frame_owner == X64FrameMapOwner.MappedTaskB
     !reclaimed_or_b || (s.stale_tlb_mask == 0u64 && s.ack_mask == s.target_mask)
 }
 
-pub pure fn witness_x64_cr3_shootdown_and_remap(s X64Cr3TlbState) Bool {
+pure fn witness_x64_cr3_shootdown_and_remap(s X64Cr3TlbState) Bool {
     s.saw_pending_reject && s.saw_clean_switch_b_remap && s.completed_cycles >= 1
+}
+
+pure fn x64_cr3_tlb_step(self_s X64Cr3TlbState, ev X64Cr3TlbEvent) Result[X64Cr3TlbState, ModelReject] {
+    match ev {
+        X64Cr3TlbEvent.SwitchCr3ToTaskA => {
+            let pending = self_s.target_mask & (~self_s.ack_mask)
+            if self_s.active_task == 1 || self_s.shootdown_phase != core.ShootdownPhase.Idle {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = arch.x64_cr3_switch_decide(
+                    x64_pml4_a(),
+                    1u64,
+                    true,
+                    true,
+                    true,
+                    pending,
+                    self_s.active_cr3,
+                )
+                if act == arch.X64Cr3SwitchAction.Reject {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(X64Cr3TlbState {
+                            ..self_s,
+                            active_task = 1,
+                            active_cr3 = x64_model_cr3_raw(x64_pml4_a(), 1u64),
+                    })
+                }
+            }
+        },
+        X64Cr3TlbEvent.SwitchCr3ToTaskB => {
+            let pending = self_s.target_mask & (~self_s.ack_mask)
+            if self_s.active_task == 2 || self_s.shootdown_phase != core.ShootdownPhase.Idle {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = arch.x64_cr3_switch_decide(
+                    x64_pml4_b(),
+                    2u64,
+                    true,
+                    true,
+                    true,
+                    pending,
+                    self_s.active_cr3,
+                )
+                if act == arch.X64Cr3SwitchAction.Reject {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let remapped_b = self_s.saw_clean_switch_b_remap
+                        || self_s.frame_owner == X64FrameMapOwner.MappedTaskB
+                    Ok(X64Cr3TlbState {
+                            ..self_s,
+                            active_task = 2,
+                            active_cr3 = x64_model_cr3_raw(x64_pml4_b(), 2u64),
+                            saw_clean_switch_b_remap = remapped_b,
+                    })
+                }
+            }
+        },
+        X64Cr3TlbEvent.BeginUnmapAndShootdown => {
+            if self_s.frame_owner != X64FrameMapOwner.MappedTaskA
+                || self_s.shootdown_phase != core.ShootdownPhase.Idle
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let nxt_ph = core.tlb_shootdown_begin(self_s.shootdown_phase, 0u64, 0u64, 7u64, 5u64)
+                if nxt_ph != core.ShootdownPhase.PendingIpi {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(X64Cr3TlbState {
+                            ..self_s,
+                            frame_owner = X64FrameMapOwner.UnmappingIpi,
+                            active_pte = 0u64,
+                            shootdown_phase = nxt_ph,
+                            target_mask = 6u64,
+                            ack_mask = 0u64,
+                            stale_tlb_mask = self_s.stale_tlb_mask & (~1u64),
+                    })
+                }
+            }
+        },
+        X64Cr3TlbEvent.RejectSwitchWhileShootdownPending => {
+            let pending = self_s.target_mask & (~self_s.ack_mask)
+            if self_s.shootdown_phase != core.ShootdownPhase.PendingIpi || pending == 0u64
+                || self_s.saw_pending_reject {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = arch.x64_cr3_switch_decide(
+                    x64_pml4_b(),
+                    2u64,
+                    true,
+                    true,
+                    true,
+                    pending,
+                    self_s.active_cr3,
+                )
+                if act == arch.X64Cr3SwitchAction.Reject {
+                    Ok(X64Cr3TlbState { ..self_s, saw_pending_reject = true })
+                } else {
+                    Ok(X64Cr3TlbState { ..self_s, frame_owner = X64FrameMapOwner.MappedTaskB })
+                }
+            }
+        },
+        X64Cr3TlbEvent.Core1InvlpgAck => {
+            let act = core.tlb_shootdown_core_ack(self_s.shootdown_phase, self_s.target_mask, self_s.ack_mask, 1u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(X64Cr3TlbState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 2u64,
+                        stale_tlb_mask = self_s.stale_tlb_mask & (~2u64),
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(X64Cr3TlbState {
+                        ..self_s,
+                        shootdown_phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 2u64,
+                        stale_tlb_mask = self_s.stale_tlb_mask & (~2u64),
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        X64Cr3TlbEvent.Core2InvlpgAck => {
+            let act = core.tlb_shootdown_core_ack(self_s.shootdown_phase, self_s.target_mask, self_s.ack_mask, 2u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(X64Cr3TlbState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 4u64,
+                        stale_tlb_mask = self_s.stale_tlb_mask & (~4u64),
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(X64Cr3TlbState {
+                        ..self_s,
+                        shootdown_phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 4u64,
+                        stale_tlb_mask = self_s.stale_tlb_mask & (~4u64),
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        X64Cr3TlbEvent.ReclaimFrameAfterAcks => {
+            if self_s.frame_owner != X64FrameMapOwner.UnmappingIpi
+                || !core.tlb_frame_reclaim_allowed(
+                self_s.shootdown_phase,
+                self_s.target_mask,
+                self_s.ack_mask,
+                self_s.stale_tlb_mask,
+            )
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(X64Cr3TlbState {
+                        ..self_s,
+                        frame_owner = X64FrameMapOwner.ReclaimedFree,
+                        shootdown_phase = core.ShootdownPhase.Idle,
+                })
+            }
+        },
+        X64Cr3TlbEvent.RemapFrameToTaskB_WxSafe => {
+            if self_s.frame_owner != X64FrameMapOwner.ReclaimedFree {
+                Err(ModelReject.Disabled)
+            } else {
+                let pte_b = arch.x64_make_leaf_checked(0x20100u64, false, true, true)
+                let nxt_cyc = if self_s.completed_cycles < 2 { self_s.completed_cycles + 1 } else { 2 }
+                Ok(X64Cr3TlbState {
+                        ..self_s,
+                        frame_owner = X64FrameMapOwner.MappedTaskB,
+                        active_pte = pte_b,
+                        completed_cycles = nxt_cyc,
+                })
+            }
+        },
+        X64Cr3TlbEvent.RecycleBackToTaskA => {
+            if self_s.frame_owner != X64FrameMapOwner.MappedTaskB || self_s.active_task != 2 {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(X64Cr3TlbState {
+                        ..self_s,
+                        active_task = 1,
+                        active_cr3 = x64_model_cr3_raw(x64_pml4_a(), 1u64),
+                        frame_owner = X64FrameMapOwner.MappedTaskA,
+                        active_pte = arch.x64_make_leaf_checked(0x20100u64, true, false, true),
+                        target_mask = 0u64,
+                        ack_mask = 0u64,
+                        stale_tlb_mask = 7u64,
+                })
+            }
+        },
+        X64Cr3TlbEvent.FaultRemapAndSwitchBeforeAck => {
+            if self_s.frame_owner != X64FrameMapOwner.UnmappingIpi
+                || self_s.shootdown_phase != core.ShootdownPhase.PendingIpi
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                // Fault injection: remaps frame to Task B & switches CR3 while Core 2 still holds stale TLB!
+                Ok(X64Cr3TlbState {
+                        ..self_s,
+                        active_task = 2,
+                        active_cr3 = x64_model_cr3_raw(x64_pml4_b(), 2u64),
+                        frame_owner = X64FrameMapOwner.MappedTaskB,
+                        active_pte = arch.x64_make_leaf_checked(0x20100u64, false, true, true),
+                        shootdown_phase = core.ShootdownPhase.Idle,
+                })
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -502,206 +721,7 @@ impl StateMachine for X64Cr3TlbState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev X64Cr3TlbEvent) Result[X64Cr3TlbState, ModelReject] {
-        match ev {
-            X64Cr3TlbEvent.SwitchCr3ToTaskA => {
-                let pending = self.target_mask & (~self.ack_mask)
-                if self.active_task == 1 || self.shootdown_phase != kernel.ShootdownPhase.Idle {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let act = kernel.x64_cr3_switch_decide(
-                        x64_pml4_a(),
-                        1u64,
-                        true,
-                        true,
-                        true,
-                        pending,
-                        self.active_cr3,
-                    )
-                    if act == kernel.X64Cr3SwitchAction.Reject {
-                        Err(ModelReject.Disabled)
-                    } else {
-                        Ok(X64Cr3TlbState {
-                                ..self,
-                                active_task = 1,
-                                active_cr3 = x64_model_cr3_raw(x64_pml4_a(), 1u64),
-                        })
-                    }
-                }
-            },
-            X64Cr3TlbEvent.SwitchCr3ToTaskB => {
-                let pending = self.target_mask & (~self.ack_mask)
-                if self.active_task == 2 || self.shootdown_phase != kernel.ShootdownPhase.Idle {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let act = kernel.x64_cr3_switch_decide(
-                        x64_pml4_b(),
-                        2u64,
-                        true,
-                        true,
-                        true,
-                        pending,
-                        self.active_cr3,
-                    )
-                    if act == kernel.X64Cr3SwitchAction.Reject {
-                        Err(ModelReject.Disabled)
-                    } else {
-                        let remapped_b = self.saw_clean_switch_b_remap
-                            || self.frame_owner == X64FrameMapOwner.MappedTaskB
-                        Ok(X64Cr3TlbState {
-                                ..self,
-                                active_task = 2,
-                                active_cr3 = x64_model_cr3_raw(x64_pml4_b(), 2u64),
-                                saw_clean_switch_b_remap = remapped_b,
-                        })
-                    }
-                }
-            },
-            X64Cr3TlbEvent.BeginUnmapAndShootdown => {
-                if self.frame_owner != X64FrameMapOwner.MappedTaskA
-                    || self.shootdown_phase != kernel.ShootdownPhase.Idle
-                {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let nxt_ph = kernel.tlb_shootdown_begin(self.shootdown_phase, 0u64, 0u64, 7u64, 5u64)
-                    if nxt_ph != kernel.ShootdownPhase.PendingIpi {
-                        Err(ModelReject.Disabled)
-                    } else {
-                        Ok(X64Cr3TlbState {
-                                ..self,
-                                frame_owner = X64FrameMapOwner.UnmappingIpi,
-                                active_pte = 0u64,
-                                shootdown_phase = nxt_ph,
-                                target_mask = 6u64,
-                                ack_mask = 0u64,
-                                stale_tlb_mask = self.stale_tlb_mask & (~1u64),
-                        })
-                    }
-                }
-            },
-            X64Cr3TlbEvent.RejectSwitchWhileShootdownPending => {
-                let pending = self.target_mask & (~self.ack_mask)
-                if self.shootdown_phase != kernel.ShootdownPhase.PendingIpi || pending == 0u64
-                    || self.saw_pending_reject {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let act = kernel.x64_cr3_switch_decide(
-                        x64_pml4_b(),
-                        2u64,
-                        true,
-                        true,
-                        true,
-                        pending,
-                        self.active_cr3,
-                    )
-                    if act == kernel.X64Cr3SwitchAction.Reject {
-                        Ok(X64Cr3TlbState { ..self, saw_pending_reject = true })
-                    } else {
-                        Ok(X64Cr3TlbState { ..self, frame_owner = X64FrameMapOwner.MappedTaskB })
-                    }
-                }
-            },
-            X64Cr3TlbEvent.Core1InvlpgAck => {
-                let act = kernel.tlb_shootdown_core_ack(self.shootdown_phase, self.target_mask, self.ack_mask, 1u64)
-                match act {
-                    kernel.IpiAckAction.FlushAndAck => Ok(X64Cr3TlbState {
-                            ..self,
-                            ack_mask = self.ack_mask | 2u64,
-                            stale_tlb_mask = self.stale_tlb_mask & (~2u64),
-                    }),
-                    kernel.IpiAckAction.CompleteShootdown => Ok(X64Cr3TlbState {
-                            ..self,
-                            shootdown_phase = kernel.ShootdownPhase.FlushedReady,
-                            ack_mask = self.ack_mask | 2u64,
-                            stale_tlb_mask = self.stale_tlb_mask & (~2u64),
-                    }),
-                    kernel.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
-                    kernel.IpiAckAction.Reject => Err(ModelReject.Disabled),
-                }
-            },
-            X64Cr3TlbEvent.Core2InvlpgAck => {
-                let act = kernel.tlb_shootdown_core_ack(self.shootdown_phase, self.target_mask, self.ack_mask, 2u64)
-                match act {
-                    kernel.IpiAckAction.FlushAndAck => Ok(X64Cr3TlbState {
-                            ..self,
-                            ack_mask = self.ack_mask | 4u64,
-                            stale_tlb_mask = self.stale_tlb_mask & (~4u64),
-                    }),
-                    kernel.IpiAckAction.CompleteShootdown => Ok(X64Cr3TlbState {
-                            ..self,
-                            shootdown_phase = kernel.ShootdownPhase.FlushedReady,
-                            ack_mask = self.ack_mask | 4u64,
-                            stale_tlb_mask = self.stale_tlb_mask & (~4u64),
-                    }),
-                    kernel.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
-                    kernel.IpiAckAction.Reject => Err(ModelReject.Disabled),
-                }
-            },
-            X64Cr3TlbEvent.ReclaimFrameAfterAcks => {
-                if self.frame_owner != X64FrameMapOwner.UnmappingIpi
-                    || !kernel.tlb_frame_reclaim_allowed(
-                    self.shootdown_phase,
-                    self.target_mask,
-                    self.ack_mask,
-                    self.stale_tlb_mask,
-                )
-                {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(X64Cr3TlbState {
-                            ..self,
-                            frame_owner = X64FrameMapOwner.ReclaimedFree,
-                            shootdown_phase = kernel.ShootdownPhase.Idle,
-                    })
-                }
-            },
-            X64Cr3TlbEvent.RemapFrameToTaskB_WxSafe => {
-                if self.frame_owner != X64FrameMapOwner.ReclaimedFree {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let pte_b = kernel.x64_make_leaf_raw(0x20100u64, false, true, true)
-                    let nxt_cyc = if self.completed_cycles < 2 { self.completed_cycles + 1 } else { 2 }
-                    Ok(X64Cr3TlbState {
-                            ..self,
-                            frame_owner = X64FrameMapOwner.MappedTaskB,
-                            active_pte = pte_b,
-                            completed_cycles = nxt_cyc,
-                    })
-                }
-            },
-            X64Cr3TlbEvent.RecycleBackToTaskA => {
-                if self.frame_owner != X64FrameMapOwner.MappedTaskB || self.active_task != 2 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    Ok(X64Cr3TlbState {
-                            ..self,
-                            active_task = 1,
-                            active_cr3 = x64_model_cr3_raw(x64_pml4_a(), 1u64),
-                            frame_owner = X64FrameMapOwner.MappedTaskA,
-                            active_pte = kernel.x64_make_leaf_raw(0x20100u64, true, false, true),
-                            target_mask = 0u64,
-                            ack_mask = 0u64,
-                            stale_tlb_mask = 7u64,
-                    })
-                }
-            },
-            X64Cr3TlbEvent.FaultRemapAndSwitchBeforeAck => {
-                if self.frame_owner != X64FrameMapOwner.UnmappingIpi
-                    || self.shootdown_phase != kernel.ShootdownPhase.PendingIpi
-                {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Fault injection: remaps frame to Task B & switches CR3 while Core 2 still holds stale TLB!
-                    Ok(X64Cr3TlbState {
-                            ..self,
-                            active_task = 2,
-                            active_cr3 = x64_model_cr3_raw(x64_pml4_b(), 2u64),
-                            frame_owner = X64FrameMapOwner.MappedTaskB,
-                            active_pte = kernel.x64_make_leaf_raw(0x20100u64, false, true, true),
-                            shootdown_phase = kernel.ShootdownPhase.Idle,
-                    })
-                }
-            },
-        }
+        x64_cr3_tlb_step(self, ev)
     }
 }
 
@@ -731,21 +751,23 @@ pub record X64CapRing3State {
     visited_mask       Int
 }
 
-pub pure fn init_x64_cap_ring3() X64CapRing3State {
+pure fn init_x64_cap_ring3() X64CapRing3State {
     X64CapRing3State {
         gdt_idt_tss_ok = true,
         tss_iomap_denies = true,
         iret_rip = 0x0000000020085000u64,
-        iret_cs = kernel.X64_SEL_USER_CODE,
-        iret_rflags = kernel.x64_rflags_sanitize_user(0u64),
+        iret_cs = arch.X64_SEL_USER_CODE,
+        iret_rflags = arch.x64_rflags_sanitize_user(0u64),
         iret_rsp = 0x000000002008DFF0u64,
-        iret_ss = kernel.X64_SEL_USER_DATA,
+        iret_ss = arch.X64_SEL_USER_DATA,
         unauth_action_ok = false,
         visited_mask = 0,
     }
 }
 
-pub pure fn x64_cap_ring3_safe_events(s X64CapRing3State) List[X64CapRing3Event] {
+pure fn x64_cap_ring3_safe_events(s X64CapRing3State) List[X64CapRing3Event]
+    ensures len(result) == 5
+{
     discard s
     [
         X64CapRing3Event.ValidateGdtIdtTssHardware,
@@ -756,7 +778,9 @@ pub pure fn x64_cap_ring3_safe_events(s X64CapRing3State) List[X64CapRing3Event]
     ]
 }
 
-pub pure fn x64_cap_ring3_fault_events(s X64CapRing3State) List[X64CapRing3Event] {
+pure fn x64_cap_ring3_fault_events(s X64CapRing3State) List[X64CapRing3Event]
+    ensures len(result) == 2
+{
     discard s
     [
         X64CapRing3Event.ValidateGdtIdtTssHardware,
@@ -764,18 +788,144 @@ pub pure fn x64_cap_ring3_fault_events(s X64CapRing3State) List[X64CapRing3Event
     ]
 }
 
-pub pure fn inv_x64_ring3_no_priv_leak(s X64CapRing3State) Bool {
-    kernel.x64_trapframe_iret_safe(s.iret_rip, s.iret_cs, s.iret_rflags, s.iret_rsp, s.iret_ss)
-        && ((s.iret_rflags & kernel.X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64)
+pure fn inv_x64_ring3_no_priv_leak(s X64CapRing3State) Bool {
+    arch.x64_trapframe_iret_safe(s.iret_rip, s.iret_cs, s.iret_rflags, s.iret_rsp, s.iret_ss)
+        && ((s.iret_rflags & arch.X64_RFLAGS_PRIV_CLEAR_MASK) == 0u64)
         && s.tss_iomap_denies
 }
 
-pub pure fn inv_x64_idt_gdt_and_cap_isolated(s X64CapRing3State) Bool {
+pure fn inv_x64_idt_gdt_and_cap_isolated(s X64CapRing3State) Bool {
     s.gdt_idt_tss_ok && !s.unauth_action_ok
 }
 
-pub pure fn witness_x64_cap_ring3_all_checks(s X64CapRing3State) Bool {
+pure fn witness_x64_cap_ring3_all_checks(s X64CapRing3State) Bool {
     s.visited_mask == 31
+}
+
+pure fn x64_cap_ring3_step(self_s X64CapRing3State, ev X64CapRing3Event) Result[X64CapRing3State, ModelReject] {
+    match ev {
+        X64CapRing3Event.ValidateGdtIdtTssHardware => {
+            if (self_s.visited_mask & 1) != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                let sel_ok = arch.x64_seg_selector_make(1u16, 0u8) == arch.X64_SEL_KERNEL_CODE
+                    && arch.x64_seg_selector_make(4u16, 3u8) == arch.X64_SEL_USER_CODE
+                    && arch.x64_seg_selector_is_ring0(arch.X64_SEL_KERNEL_CODE)
+                    && arch.x64_seg_selector_is_ring3(arch.X64_SEL_USER_CODE)
+                let cr_ok = arch.x64_cr0_has_pg_and_wp(arch.x64_cr0_kernel_mask())
+                    && (arch.x64_cr4_kernel_mask(true) & arch.X64_CR4_SMEP) != 0u64
+                    && arch.x64_efer_has_lme_and_nxe(arch.X64_EFER_LME | arch.X64_EFER_NXE)
+                    && arch.x64_pit_divisor_for_hz(1000u32) >= 1u16
+                let idt_sys = arch.x64_idt_make_gate_lo_checked(
+                    0x0000000020080500u64,
+                    arch.X64_SEL_KERNEL_CODE,
+                    0u8,
+                    3u8,
+                    false
+                )
+                let idt_pf = arch.x64_idt_make_gate_lo_checked(
+                    0x0000000020080600u64,
+                    arch.X64_SEL_KERNEL_CODE,
+                    0u8,
+                    0u8,
+                    false
+                )
+                let hw_ok = sel_ok
+                    && cr_ok
+                    && ((idt_sys >> 45u64) & 3u64) == 3u64
+                    && ((idt_pf >> 45u64) & 3u64) == 0u64
+                    && arch.arch_abi_layouts_valid()
+                Ok(X64CapRing3State {
+                        ..self_s,
+                        gdt_idt_tss_ok = self_s.gdt_idt_tss_ok && hw_ok,
+                        visited_mask = self_s.visited_mask | 1,
+                })
+            }
+        },
+        X64CapRing3Event.Int80AuthorizedCom1Write => {
+            if (self_s.visited_mask & 2) != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                let is_sys = arch.x64_vector_decode(arch.X64_VEC_SYSCALL_INT80) == arch.ArchTrapKind.Syscall
+                let cap_ok = core.cap_owner_matches(1u64, 1u64)
+                    && kernel.syscall_cap_allowed(
+                    1u64,
+                    true,
+                    core.RIGHT_READ | core.RIGHT_WRITE,
+                )
+                let port_ok = arch.x64_com1_port_in_window(arch.X64_PORT_COM1_BASE)
+                    && !arch.x64_com1_port_in_window(arch.X64_PORT_ACPI_PM1A_CNT)
+                Ok(X64CapRing3State {
+                        ..self_s,
+                        gdt_idt_tss_ok = self_s.gdt_idt_tss_ok && is_sys && cap_ok && port_ok,
+                        visited_mask = self_s.visited_mask | 2,
+                })
+            }
+        },
+        X64CapRing3Event.Int80DenyUnauthorizedHalt => {
+            if (self_s.visited_mask & 4) != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                let allowed = kernel.syscall_halt_allowed(
+                    true,
+                    7u8,
+                    core.RIGHT_READ,
+                )
+                Ok(X64CapRing3State {
+                        ..self_s,
+                        unauth_action_ok = self_s.unauth_action_ok || allowed,
+                        visited_mask = self_s.visited_mask | 4,
+                })
+            }
+        },
+        X64CapRing3Event.Int80DenyCrossTaskCap => {
+            if (self_s.visited_mask & 8) != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                let cross = core.cap_owner_matches(2u64, 1u64)
+                Ok(X64CapRing3State {
+                        ..self_s,
+                        unauth_action_ok = self_s.unauth_action_ok || cross,
+                        visited_mask = self_s.visited_mask | 8,
+                })
+            }
+        },
+        X64CapRing3Event.RejectNonCanonicalRipAndIopl => {
+            if (self_s.visited_mask & 16) != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                let bad_rip_ok = arch.x64_trapframe_iret_safe(
+                    0x0000800000000000u64,
+                    arch.X64_SEL_USER_CODE,
+                    arch.x64_rflags_sanitize_user(0u64),
+                    self_s.iret_rsp,
+                    arch.X64_SEL_USER_DATA,
+                )
+                let bad_cs_ok = arch.x64_trapframe_iret_safe(
+                    self_s.iret_rip,
+                    arch.X64_SEL_KERNEL_CODE,
+                    arch.x64_rflags_sanitize_user(0u64),
+                    self_s.iret_rsp,
+                    arch.X64_SEL_USER_DATA,
+                )
+                let clean_rf = arch.x64_rflags_sanitize_user(0xFFFFFFFFFFFFFFFFu64)
+                Ok(X64CapRing3State {
+                        ..self_s,
+                        iret_rflags = clean_rf,
+                        unauth_action_ok = self_s.unauth_action_ok || bad_rip_ok || bad_cs_ok,
+                        visited_mask = self_s.visited_mask | 16,
+                })
+            }
+        },
+        X64CapRing3Event.FaultForgeNonCanonicalIret => {
+            // Fault injection: writes non-canonical RIP (CVE-2014-4699) + IOPL=3 directly to iretq frame!
+            Ok(X64CapRing3State {
+                    ..self_s,
+                    iret_rip = 0x0000800000000000u64,
+                    iret_rflags = 0x00003202u64,
+            })
+        },
+    }
 }
 
 @verify.model_check(
@@ -801,128 +951,6 @@ impl StateMachine for X64CapRing3State {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev X64CapRing3Event) Result[X64CapRing3State, ModelReject] {
-        match ev {
-            X64CapRing3Event.ValidateGdtIdtTssHardware => {
-                if (self.visited_mask & 1) != 0 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let sel_ok = kernel.x64_seg_selector_make(1u16, 0u8) == kernel.X64_SEL_KERNEL_CODE
-                        && kernel.x64_seg_selector_make(4u16, 3u8) == kernel.X64_SEL_USER_CODE
-                        && kernel.x64_seg_selector_is_ring0(kernel.X64_SEL_KERNEL_CODE)
-                        && kernel.x64_seg_selector_is_ring3(kernel.X64_SEL_USER_CODE)
-                    let cr_ok = kernel.x64_cr0_has_pg_and_wp(kernel.x64_cr0_kernel_mask())
-                        && (kernel.x64_cr4_kernel_mask(true) & kernel.X64_CR4_SMEP) != 0u64
-                        && kernel.x64_efer_has_lme_and_nxe(kernel.X64_EFER_LME | kernel.X64_EFER_NXE)
-                        && kernel.x64_pit_divisor_for_hz(1000u32) >= 1u16
-                    let idt_sys = kernel.x64_idt_make_gate_lo(
-                        0x0000000020080500u64,
-                        kernel.X64_SEL_KERNEL_CODE,
-                        0u8,
-                        3u8,
-                        false
-                    )
-                    let idt_pf = kernel.x64_idt_make_gate_lo(
-                        0x0000000020080600u64,
-                        kernel.X64_SEL_KERNEL_CODE,
-                        0u8,
-                        0u8,
-                        false
-                    )
-                    let hw_ok = sel_ok
-                        && cr_ok
-                        && ((idt_sys >> 45u64) & 3u64) == 3u64
-                        && ((idt_pf >> 45u64) & 3u64) == 0u64
-                        && kernel.arch_abi_layouts_valid()
-                    Ok(X64CapRing3State {
-                            ..self,
-                            gdt_idt_tss_ok = self.gdt_idt_tss_ok && hw_ok,
-                            visited_mask = self.visited_mask | 1,
-                    })
-                }
-            },
-            X64CapRing3Event.Int80AuthorizedCom1Write => {
-                if (self.visited_mask & 2) != 0 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let is_sys = kernel.x64_vector_decode(kernel.X64_VEC_SYSCALL_INT80) == kernel.ArchTrapKind.Syscall
-                    let cap_ok = kernel.cap_owner_matches(1u64, 1u64)
-                        && kernel.syscall_cap_allowed(
-                        1u64,
-                        true,
-                        kernel.RIGHT_READ | kernel.RIGHT_WRITE,
-                    )
-                    let port_ok = kernel.x64_com1_port_in_window(kernel.X64_PORT_COM1_BASE)
-                        && !kernel.x64_com1_port_in_window(kernel.X64_PORT_ACPI_PM1A_CNT)
-                    Ok(X64CapRing3State {
-                            ..self,
-                            gdt_idt_tss_ok = self.gdt_idt_tss_ok && is_sys && cap_ok && port_ok,
-                            visited_mask = self.visited_mask | 2,
-                    })
-                }
-            },
-            X64CapRing3Event.Int80DenyUnauthorizedHalt => {
-                if (self.visited_mask & 4) != 0 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let allowed = kernel.syscall_halt_allowed(
-                        true,
-                        7u8,
-                        kernel.RIGHT_READ,
-                    )
-                    Ok(X64CapRing3State {
-                            ..self,
-                            unauth_action_ok = self.unauth_action_ok || allowed,
-                            visited_mask = self.visited_mask | 4,
-                    })
-                }
-            },
-            X64CapRing3Event.Int80DenyCrossTaskCap => {
-                if (self.visited_mask & 8) != 0 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let cross = kernel.cap_owner_matches(2u64, 1u64)
-                    Ok(X64CapRing3State {
-                            ..self,
-                            unauth_action_ok = self.unauth_action_ok || cross,
-                            visited_mask = self.visited_mask | 8,
-                    })
-                }
-            },
-            X64CapRing3Event.RejectNonCanonicalRipAndIopl => {
-                if (self.visited_mask & 16) != 0 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let bad_rip_ok = kernel.x64_trapframe_iret_safe(
-                        0x0000800000000000u64,
-                        kernel.X64_SEL_USER_CODE,
-                        kernel.x64_rflags_sanitize_user(0u64),
-                        self.iret_rsp,
-                        kernel.X64_SEL_USER_DATA,
-                    )
-                    let bad_cs_ok = kernel.x64_trapframe_iret_safe(
-                        self.iret_rip,
-                        kernel.X64_SEL_KERNEL_CODE,
-                        kernel.x64_rflags_sanitize_user(0u64),
-                        self.iret_rsp,
-                        kernel.X64_SEL_USER_DATA,
-                    )
-                    let clean_rf = kernel.x64_rflags_sanitize_user(0xFFFFFFFFFFFFFFFFu64)
-                    Ok(X64CapRing3State {
-                            ..self,
-                            iret_rflags = clean_rf,
-                            unauth_action_ok = self.unauth_action_ok || bad_rip_ok || bad_cs_ok,
-                            visited_mask = self.visited_mask | 16,
-                    })
-                }
-            },
-            X64CapRing3Event.FaultForgeNonCanonicalIret => {
-                // Fault injection: writes non-canonical RIP (CVE-2014-4699) + IOPL=3 directly to iretq frame!
-                Ok(X64CapRing3State {
-                        ..self,
-                        iret_rip = 0x0000800000000000u64,
-                        iret_rflags = 0x00003202u64,
-                })
-            },
-        }
+        x64_cap_ring3_step(self, ev)
     }
 }

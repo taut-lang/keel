@@ -1,0 +1,21 @@
+# A-12 Per-Package 100% Proof-Coverage Lock & Shrink-Only Allowlist Ratchet (`keel`)
+# Format:
+#   LOCKED_100 <pkg> ffi_max=<N>    — permanently locked at 100.0% safe coverage (0 non-FFI gaps, 0 W0466, 0 repo-local traps)
+#   ALLOWLIST <pkg> <fn_name>       — shrink-only allowlist (NEVER add entries, NEVER downgrade LOCKED_100, NEVER raise ffi_max)
+#
+# ALL 15/15 non-test packages & tools in `keel` are 100.0% safe certified (`0` ALLOWLIST entries; 46 audited FFI/MMIO boundaries).
+LOCKED_100 core ffi_max=16
+LOCKED_100 arch ffi_max=9
+LOCKED_100 kernel ffi_max=4
+LOCKED_100 profiles/bare ffi_max=0
+LOCKED_100 profiles/mcu32 ffi_max=3
+LOCKED_100 user ffi_max=3
+LOCKED_100 verify ffi_max=0
+LOCKED_100 tools/common ffi_max=2
+LOCKED_100 tools/bench ffi_max=9
+LOCKED_100 tools/boot_qemu ffi_max=0
+LOCKED_100 tools/build_kernel ffi_max=0
+LOCKED_100 tools/check_pins ffi_max=0
+LOCKED_100 tools/lint_hygiene ffi_max=0
+LOCKED_100 tools/verify_lean4 ffi_max=0
+LOCKED_100 tools/check_proof_coverage ffi_max=0

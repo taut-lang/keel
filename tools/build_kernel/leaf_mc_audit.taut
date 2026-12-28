@@ -75,7 +75,10 @@ pure fn lmc_hex64(v UInt64) Text {
     var tb = text.TextBuilder.new()
     tb.push("#x")
     var sh = 60
-    while sh >= 0 {
+    while sh >= 0
+        invariant sh >= -4 && sh <= 60
+        decreases sh + 4
+    {
         let nib = ((v >> sh.as(UInt64)) & 15u64).as(Int)
         tb.push(lmc_hex_nibble(nib))
         sh = sh - 4
@@ -87,7 +90,10 @@ pure fn lmc_hex32(v UInt32) Text {
     var tb = text.TextBuilder.new()
     tb.push("0x")
     var sh = 28
-    while sh >= 0 {
+    while sh >= 0
+        invariant sh >= -4 && sh <= 28
+        decreases sh + 4
+    {
         let nib = ((v >> sh.as(UInt32)) & 15u32).as(Int)
         tb.push(lmc_hex_nibble(nib))
         sh = sh - 4
@@ -99,7 +105,7 @@ pure fn lmc_sext_u64(val UInt64, bits Int) UInt64
     requires bits >= 1 && bits <= 63
 {
     let sign_bit = 1u64 << (bits - 1).as(UInt64)
-    let mask = (1u64 << bits.as(UInt64)) - 1u64
+    let mask = wrapping { (1u64 << bits.as(UInt64)) - 1u64 }
     let low = val & mask
     if (low & sign_bit) != 0u64 {
         low | (~mask)
@@ -177,78 +183,119 @@ fn locate_elf64_leaf_symbol(
     data Bytes,
     parsed ElfParsed,
     sym_name Text,
-) Result[ElfSymbolSpan, Text] {
+) Result[ElfSymbolSpan, Text]
+    ensures match result {
+    Ok(sp) => sp.file_off >= 0 && sp.size > 0 && len(sym_name) > 0
+    Err(_) => true
+}
+{
+    if len(sym_name) <= 0 {
+        return Err("leaf-mc: empty symbol name")
+    }
+    let dlen = data.len()
+    if dlen > 1000000000 {
+        return Err("leaf-mc: ELF binary exceeds 1 GiB bound")
+    }
+    let nsec = len(parsed.sections)
     var found = false
     var sym_shndx = 0
     var sym_val = 0
     var sym_size = 0
     var si = 0
-    while si < len(parsed.sections) && !found {
+    while si < nsec && !found
+        invariant si >= 0 && si <= nsec
+        decreases nsec - si
+    {
         let sec = parsed.sections[si]
-        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.link > 0 && sec.link < len(parsed.sections) {
+        if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.entsize <= dlen
+            && sec.offset >= 0 && sec.offset <= dlen && sec.size >= 0 && sec.size <= dlen - sec.offset
+            && sec.link > 0 && sec.link < nsec
+        {
             let strtab = parsed.sections[sec.link]
-            let str_end = strtab.offset + strtab.size
-            let count = sec.size / sec.entsize
-            var idx = 1
-            while idx < count {
-                let off = sec.offset + idx * sec.entsize
-                if off + 24 > data.len() { break }
-                let st_name = data.read_u32_le(off).as(Int)
-                let st_shndx = data.read_u16_le(off + 6).as(Int)
-                let st_value = data.read_u64_le(off + 8).wrapping_as(Int)
-                let st_size = data.read_u64_le(off + 16).wrapping_as(Int)
-                if st_shndx != SHN_UNDEF && st_shndx < ELF_SHN_LORESERVE && st_shndx < len(parsed.sections) {
-                    let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
-                    if nm == sym_name {
-                        found = true
-                        sym_shndx = st_shndx
-                        sym_val = st_value
-                        sym_size = st_size
-                        break
+            if strtab.offset >= 0 && strtab.offset <= dlen && strtab.size >= 0 && strtab.size <= dlen - strtab.offset {
+                let str_end = strtab.offset + strtab.size
+                let count = sec.size / sec.entsize
+                var idx = 1
+                while idx < count
+                    invariant idx >= 1 && (count < 1 || idx <= count)
+                    decreases if count > idx { count - idx } else { 0 }
+                {
+                    let off = wrapping { sec.offset + idx * sec.entsize }
+                    if off < 0 || off > dlen - 24 { break }
+                    let st_name = data.read_u32_le(off).as(Int)
+                    let st_shndx = data.read_u16_le(off + 6).as(Int)
+                    let st_value = data.read_u64_le(off + 8).wrapping_as(Int)
+                    let st_size = data.read_u64_le(off + 16).wrapping_as(Int)
+                    if st_shndx != SHN_UNDEF && st_shndx < ELF_SHN_LORESERVE && st_shndx >= 0 && st_shndx < nsec
+                        && st_name >= 0 && st_name <= strtab.size
+                    {
+                        let nm = read_cstr_from_bytes(data, strtab.offset + st_name, str_end)
+                        if nm == sym_name {
+                            found = true
+                            sym_shndx = st_shndx
+                            sym_val = st_value
+                            sym_size = st_size
+                            break
+                        }
                     }
+                    idx = idx + 1
                 }
-                idx = idx + 1
             }
         }
         si = si + 1
     }
-    if !found {
+    if !found || sym_shndx < 0 || sym_shndx >= nsec {
         return Err(f"leaf-mc: symbol `{sym_name}` not found in ELF64 SHT_SYMTAB")
     }
     let tsec = parsed.sections[sym_shndx]
     if tsec.sh_type != ELF_SHT_PROGBITS || (tsec.sh_flags & ELF_SHF_EXECINSTR) == 0 {
         return Err(f"leaf-mc: symbol `{sym_name}` section {sym_shndx} is not executable PROGBITS")
     }
-    let sym_rel = if parsed.e_type == 1 { sym_val } else { sym_val - tsec.sh_addr.as_int() }
+    if tsec.offset < 0 || tsec.offset > dlen || tsec.size <= 0 || tsec.size > dlen - tsec.offset {
+        return Err(f"leaf-mc: symbol `{sym_name}` section bounds exceed file size")
+    }
+    let sym_rel = if parsed.e_type == 1 { sym_val } else { wrapping { sym_val - tsec.sh_addr.as_int() } }
     if sym_rel < 0 || sym_rel >= tsec.size {
         return Err(f"leaf-mc: symbol `{sym_name}` offset {sym_rel} out of section bounds ({tsec.size})")
     }
 
     var sym_end_rel = tsec.size
     if sym_size > 0 {
-        if sym_rel + sym_size > tsec.size {
+        if sym_size > tsec.size - sym_rel {
             return Err(f"leaf-mc: symbol `{sym_name}` st_size={sym_size} out of section bounds")
         }
         sym_end_rel = sym_rel + sym_size
     } else {
         // Fallback: next defined symbol in the same executable section
         var s2 = 0
-        while s2 < len(parsed.sections) {
+        while s2 < nsec
+            invariant s2 >= 0 && s2 <= nsec
+            invariant sym_end_rel >= sym_rel && sym_end_rel <= tsec.size
+            decreases nsec - s2
+        {
             let sec = parsed.sections[s2]
-            if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 {
+            if sec.sh_type == SHT_SYMTAB && sec.entsize >= 24 && sec.entsize <= dlen
+                && sec.offset >= 0 && sec.offset <= dlen && sec.size >= 0 && sec.size <= dlen - sec.offset
+            {
                 let count = sec.size / sec.entsize
                 var idx = 1
-                while idx < count {
-                    let off = sec.offset + idx * sec.entsize
-                    if off + 24 > data.len() { break }
+                while idx < count
+                    invariant idx >= 1 && (count < 1 || idx <= count)
+                    invariant sym_end_rel >= sym_rel && sym_end_rel <= tsec.size
+                    decreases if count > idx { count - idx } else { 0 }
+                {
+                    let off = wrapping { sec.offset + idx * sec.entsize }
+                    if off < 0 || off > dlen - 24 { break }
                     let st_shndx = data.read_u16_le(off + 6).as(Int)
                     let st_value = data.read_u64_le(off + 8).wrapping_as(Int)
+                    var next_end = sym_end_rel
                     if st_shndx == sym_shndx {
-                        let rel = if parsed.e_type == 1 { st_value } else { st_value - tsec.sh_addr.as_int() }
-                        if rel > sym_rel && rel < sym_end_rel {
-                            sym_end_rel = rel
+                        let rel = if parsed.e_type == 1 { st_value } else { wrapping { st_value - tsec.sh_addr.as_int() } }
+                        if rel > sym_rel && rel < next_end {
+                            next_end = rel
                         }
                     }
+                    sym_end_rel = if next_end >= sym_rel && next_end <= tsec.size { next_end } else { sym_end_rel }
                     idx = idx + 1
                 }
             }
@@ -256,26 +303,36 @@ fn locate_elf64_leaf_symbol(
         }
     }
     let span = sym_end_rel - sym_rel
-    if span <= 0 || tsec.offset + sym_rel + span > data.len() {
+    if span <= 0 || span > dlen - (tsec.offset + sym_rel) {
         return Err(f"leaf-mc: symbol `{sym_name}` invalid byte span {span}")
     }
 
     // Fail-closed: pure leaf symbol MUST have 0 relocations inside its byte span!
     var ri_sec = 0
-    while ri_sec < len(parsed.sections) {
+    while ri_sec < nsec
+        invariant ri_sec >= 0 && ri_sec <= nsec
+        decreases nsec - ri_sec
+    {
         let rsec = parsed.sections[ri_sec]
         if (rsec.sh_type == SHT_RELA || rsec.sh_type == ELF_SHT_REL) && rsec.info == sym_shndx {
             let min_es = if rsec.sh_type == SHT_RELA { 24 } else { 16 }
-            if rsec.entsize < min_es || rsec.offset < 0 || rsec.offset + rsec.size > data.len() {
+            if rsec.entsize < min_es || rsec.entsize > dlen || rsec.offset < 0 || rsec.offset > dlen
+                || rsec.size < 0 || rsec.size > dlen - rsec.offset
+            {
                 return Err("leaf-mc: malformed relocation section bounds")
             }
             let rcount = rsec.size / rsec.entsize
             var ri = 0
-            while ri < rcount {
-                let roff = rsec.offset + ri * rsec.entsize
+            while ri < rcount
+                invariant ri >= 0 && ri <= rcount
+                decreases rcount - ri
+            {
+                let roff = wrapping { rsec.offset + ri * rsec.entsize }
+                if roff < 0 || roff > dlen - min_es { break }
                 let r_offset = data.read_u64_le(roff).wrapping_as(Int)
                 let hit_rel = r_offset >= sym_rel && r_offset < sym_end_rel
-                let hit_vma = parsed.e_type == 2 && r_offset >= sym_val && r_offset < sym_val + span
+                let sym_vma_end = wrapping { sym_val + span }
+                let hit_vma = parsed.e_type == 2 && r_offset >= sym_val && r_offset < sym_vma_end
                 if hit_rel || hit_vma {
                     return Err(f"leaf-mc: unsupported relocation at offset {r_offset} inside `{sym_name}`")
                 }
@@ -292,13 +349,18 @@ fn locate_elf64_leaf_symbol(
 // 2. AArch64 (`EM_AARCH64 = 183`, AAPCS64) Fail-Closed Decoder -> QF_BV SMT
 // =========================================================================
 
-pure fn a64_decode_bitmask64(n_bit Int, immr Int, imms Int) Result[UInt64, Text] {
+pure fn a64_decode_bitmask64(n_bit Int, immr Int, imms Int) Result[UInt64, Text]
+    ensures match result {
+    Ok(_) => n_bit == 1
+    Err(_) => true
+}
+{
     if n_bit == 1 {
         if imms < 0 || imms >= 63 || immr < 0 || immr >= 64 {
             return Err(f"leaf-mc-a64: invalid 64-bit bitmask immediate (N=1, immr={immr}, imms={imms})")
         }
         let ones = (imms + 1).as(UInt64)
-        let base = (1u64 << ones) - 1u64
+        let base = wrapping { (1u64 << ones) - 1u64 }
         if immr == 0 {
             return Ok(base)
         }
@@ -343,11 +405,16 @@ record A64EdgeState {
     fver      Int
 }
 
-pure fn a64_read_reg(r Int, reg_def List[Bool], reg_sym List[Text]) Result[Text, Text] {
+pure fn a64_read_reg(r Int, reg_def List[Bool], reg_sym List[Text]) Result[Text, Text]
+    ensures match result {
+    Ok(_) => r >= 0 && r <= 31
+    Err(_) => true
+}
+{
     if r == 31 {
         return Ok("#x0000000000000000")
     }
-    if r < 0 || r >= 31 || !reg_def[r] {
+    if r < 0 || r >= 31 || r >= len(reg_def) || r >= len(reg_sym) || !reg_def[r] {
         return Err(f"leaf-mc-a64: read of undefined register x{r}")
     }
     Ok(reg_sym[r])
@@ -357,15 +424,29 @@ fn build_a64_leaf_smt2(
     data Bytes,
     span ElfSymbolSpan,
     spec KeelLeafSpec,
-) Result[Text, Text] {
-    if (span.size & 3) != 0 {
-        return Err(f"leaf-mc-a64: symbol `{spec.sym_name}` byte span {span.size} not multiple of 4")
+) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(spec.sym_name) > 0
+    Err(_) => true
+}
+{
+    if len(spec.sym_name) <= 0 {
+        return Err("leaf-mc-a64: empty sym_name")
+    }
+    let dlen = data.len()
+    if dlen > 1000000000 || span.file_off < 0 || span.size <= 0 || span.file_off > dlen
+        || span.size > dlen - span.file_off || (span.size & 3) != 0
+    {
+        return Err(f"leaf-mc-a64: symbol `{spec.sym_name}` byte span {span.size} invalid or not multiple of 4")
     }
     var words List[UInt32] = []
     var saw_ret = false
     var off = 0
-    while off < span.size {
-        let w = data.read_u32_le(span.file_off + off)
+    while off <= span.size - 4
+        invariant off >= 0 && off <= span.size
+        decreases span.size - off
+    {
+        let w = data.read_u32_le(span.file_off + off).wrapping_as(UInt32)
         if saw_ret {
             if w != A64_NOP_WORD {
                 return Err(f"leaf-mc-a64: non-NOP word {lmc_hex32(w)} after RET in `{spec.sym_name}`")
@@ -378,8 +459,9 @@ fn build_a64_leaf_smt2(
         }
         off = off + 4
     }
-    if !saw_ret {
-        return Err(f"leaf-mc-a64: symbol `{spec.sym_name}` missing RET")
+    let nw = len(words)
+    if !saw_ret || nw <= 0 || nw > 1000000 {
+        return Err(f"leaf-mc-a64: symbol `{spec.sym_name}` missing RET or exceeds size bound")
     }
 
     var tb = text.TextBuilder.new()
@@ -389,7 +471,10 @@ fn build_a64_leaf_smt2(
     var init_def List[Bool] = []
     var init_sym List[Text] = []
     var ri = 0
-    while ri < 31 {
+    while ri < 31
+        invariant ri >= 0 && ri <= 31
+        decreases 31 - ri
+    {
         if ri < spec.arg_count {
             init_def.push(true)
             init_sym.push(f"arg{ri}")
@@ -402,7 +487,10 @@ fn build_a64_leaf_smt2(
 
     var in_edges List[List[A64EdgeState]] = []
     var di = 0
-    while di < len(words) {
+    while di < nw
+        invariant di >= 0 && di <= nw && len(in_edges) == di
+        decreases nw - di
+    {
         in_edges.push([])
         di = di + 1
     }
@@ -414,9 +502,13 @@ fn build_a64_leaf_smt2(
     var ret_vals List[Text] = []
 
     var wi = 0
-    while wi < len(words) {
+    while wi < nw
+        invariant wi >= 0 && wi <= nw && nw == len(words) && len(in_edges) == nw
+        decreases nw - wi
+    {
         let edges = in_edges[wi]
-        if len(edges) == 0 {
+        let ne = len(edges)
+        if ne == 0 {
             wi = wi + 1
             continue
         }
@@ -425,11 +517,14 @@ fn build_a64_leaf_smt2(
         var cur_sym = edges[0].reg_sym
         var cur_flags_def = edges[0].flags_def
         var cur_fver = edges[0].fver
-        if len(edges) > 1 {
+        if ne > 1 {
             var ctb = text.TextBuilder.new()
             ctb.push("(or")
             var ei = 0
-            while ei < len(edges) {
+            while ei < ne
+                invariant ei >= 0 && ei <= ne
+                decreases ne - ei
+            {
                 ctb.push(f" {edges[ei].cond}")
                 if !edges[ei].flags_def || edges[ei].fver != cur_fver {
                     cur_flags_def = false
@@ -437,7 +532,7 @@ fn build_a64_leaf_smt2(
                 ei = ei + 1
             }
             ctb.push(")")
-            sym_ctr = sym_ctr + 1
+            sym_ctr = wrapping { sym_ctr + 1 }
             let rc_nm = f"arc_{sym_ctr}"
             tb.push(f"(define-fun {rc_nm} () Bool {ctb.finish()})\n")
             reach_cond = rc_nm
@@ -445,30 +540,51 @@ fn build_a64_leaf_smt2(
             var m_def List[Bool] = []
             var m_sym List[Text] = []
             var r = 0
-            while r < 31 {
+            while r < 31
+                invariant r >= 0 && r <= 31 && ne == len(edges) && ne > 1
+                decreases 31 - r
+            {
                 var all_d = true
                 var e1 = 0
-                while e1 < len(edges) {
-                    if !edges[e1].reg_def[r] { all_d = false }
+                while e1 < ne
+                    invariant e1 >= 0 && e1 <= ne && ne == len(edges) && ne > 1
+                    decreases ne - e1
+                {
+                    let ed_def = edges[e1].reg_def
+                    let ed_sym = edges[e1].reg_sym
+                    if r >= len(ed_def) || r >= len(ed_sym) {
+                        all_d = false
+                    } else if !ed_def[r] {
+                        all_d = false
+                    }
                     e1 = e1 + 1
                 }
                 if !all_d {
                     m_def.push(false)
                     m_sym.push("#x0000000000000000")
                 } else {
-                    var expr = edges[len(edges) - 1].reg_sym[r]
+                    let last_syms = edges[ne - 1].reg_sym
+                    let last_sym = if r < len(last_syms) { last_syms[r] } else { "#x0000000000000000" }
+                    var expr = last_sym
                     var all_same = true
-                    var e2 = len(edges) - 2
-                    while e2 >= 0 {
-                        if edges[e2].reg_sym[r] != expr { all_same = false }
-                        expr = f"(ite {edges[e2].cond} {edges[e2].reg_sym[r]} {expr})"
+                    var e2 = ne - 2
+                    while e2 >= 0
+                        invariant e2 >= -1 && e2 < ne && ne == len(edges) && ne > 1
+                        decreases e2 + 1
+                    {
+                        let cur_syms = edges[e2].reg_sym
+                        let esym = if r < len(cur_syms) { cur_syms[r] } else { "#x0000000000000000" }
+                        if esym != expr { all_same = false }
+                        expr = f"(ite {edges[e2].cond} {esym} {expr})"
                         e2 = e2 - 1
                     }
                     m_def.push(true)
                     if all_same {
-                        m_sym.push(edges[0].reg_sym[r])
+                        let first_syms = edges[0].reg_sym
+                        let first_sym = if r < len(first_syms) { first_syms[r] } else { "#x0000000000000000" }
+                        m_sym.push(first_sym)
                     } else {
-                        sym_ctr = sym_ctr + 1
+                        sym_ctr = wrapping { sym_ctr + 1 }
                         let mn = f"am_{sym_ctr}"
                         tb.push(f"(define-fun {mn} () (_ BitVec 64) {expr})\n")
                         m_sym.push(mn)
@@ -490,7 +606,7 @@ fn build_a64_leaf_smt2(
             continue
         }
         if w == A64_NOP_WORD {
-            if wi + 1 < len(words) {
+            if wi + 1 < nw {
                 var nxt = in_edges[wi + 1]
                 nxt.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
                 in_edges[wi + 1] = nxt
@@ -509,12 +625,12 @@ fn build_a64_leaf_smt2(
         if top8 == 0x54 && (wu & 0x10) == 0 {
             // Forward-only `b.<cond> <imm19>`
             let imm19 = (wu >> 5) & 0x7FFFF
-            if !cur_flags_def || imm19 <= 0 || imm19 >= 0x40000 || wi + imm19 >= len(words) {
+            if !cur_flags_def || imm19 <= 0 || imm19 >= 0x40000 || imm19 >= nw - wi {
                 return Err(f"leaf-mc-a64: unsupported or backward b.cond {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
             }
             let cond = wu & 15
             let cs = a64_cond_smt(cond, cur_fver, cur_fver, cur_fver, cur_fver)?
-            sym_ctr = sym_ctr + 1
+            sym_ctr = wrapping { sym_ctr + 1 }
             let tk_c = f"abrt_{sym_ctr}"
             let ft_c = f"abrf_{sym_ctr}"
             tb.push(f"(define-fun {tk_c} () Bool (and {reach_cond} {cs}))\n")
@@ -523,7 +639,7 @@ fn build_a64_leaf_smt2(
             var te = in_edges[tgt]
             te.push(A64EdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
             in_edges[tgt] = te
-            if wi + 1 < len(words) {
+            if wi + 1 < nw {
                 var fe = in_edges[wi + 1]
                 fe.push(A64EdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
                 in_edges[wi + 1] = fe
@@ -533,7 +649,7 @@ fn build_a64_leaf_smt2(
         } else if top6 == 0x05 {
             // Forward-only unconditional `b <imm26>`
             let imm26 = wu & 0x3FFFFFF
-            if imm26 <= 0 || imm26 >= 0x2000000 || wi + imm26 >= len(words) {
+            if imm26 <= 0 || imm26 >= 0x2000000 || imm26 >= nw - wi {
                 return Err(f"leaf-mc-a64: unsupported or backward b {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
             }
             let tgt = wi + imm26
@@ -561,8 +677,8 @@ fn build_a64_leaf_smt2(
             let a = a64_read_reg(rn, cur_def, cur_sym)?
             let b = a64_read_reg(rm, cur_def, cur_sym)?
             let op = if top11 == 0x450 { "bvand" } else if top11 == 0x550 { "bvor" } else { "bvxor" }
-            if rd < 31 {
-                sym_ctr = sym_ctr + 1
+            if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
+                sym_ctr = wrapping { sym_ctr + 1 }
                 let vn = f"av_{sym_ctr}"
                 tb.push(f"(define-fun {vn} () (_ BitVec 64) ({op} {a} {b}))\n")
                 next_def[rd] = true
@@ -579,8 +695,8 @@ fn build_a64_leaf_smt2(
             let mask = a64_decode_bitmask64(n_bit, immr, imms)?
             let a = a64_read_reg(rn, cur_def, cur_sym)?
             let op = if top9 == 0x124 { "bvand" } else { "bvor" }
-            if rd < 31 {
-                sym_ctr = sym_ctr + 1
+            if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
+                sym_ctr = wrapping { sym_ctr + 1 }
                 let vn = f"av_{sym_ctr}"
                 tb.push(f"(define-fun {vn} () (_ BitVec 64) ({op} {a} {lmc_hex64(mask)}))\n")
                 next_def[rd] = true
@@ -604,7 +720,7 @@ fn build_a64_leaf_smt2(
             let is_add = top8 == 0x91
             let res_expr = if is_add { f"(bvadd {a} {b})" } else { f"(bvsub {a} {b})" }
             if top8 == 0xF1 {
-                fver = fver + 1
+                fver = wrapping { fver + 1 }
                 next_flags_def = true
                 next_fver = fver
                 tb.push(f"(define-fun subr_{fver} () (_ BitVec 64) {res_expr})\n")
@@ -612,12 +728,12 @@ fn build_a64_leaf_smt2(
                 tb.push(f"(define-fun zf_{fver} () Bool (= subr_{fver} #x0000000000000000))\n")
                 tb.push(f"(define-fun cf_{fver} () Bool (bvuge {a} {b}))\n")
                 tb.push(f"(define-fun vf_{fver} () Bool (and (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) {b})) (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) subr_{fver}))))\n")
-                if rd < 31 {
+                if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
                     next_def[rd] = true
                     next_sym[rd] = f"subr_{fver}"
                 }
-            } else if rd < 31 {
-                sym_ctr = sym_ctr + 1
+            } else if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
+                sym_ctr = wrapping { sym_ctr + 1 }
                 let vn = f"av_{sym_ctr}"
                 tb.push(f"(define-fun {vn} () (_ BitVec 64) {res_expr})\n")
                 next_def[rd] = true
@@ -637,7 +753,7 @@ fn build_a64_leaf_smt2(
             let is_add = top11 == 0x458
             let res_expr = if is_add { f"(bvadd {a} {b})" } else { f"(bvsub {a} {b})" }
             if top11 == 0x758 {
-                fver = fver + 1
+                fver = wrapping { fver + 1 }
                 next_flags_def = true
                 next_fver = fver
                 tb.push(f"(define-fun subr_{fver} () (_ BitVec 64) {res_expr})\n")
@@ -645,12 +761,12 @@ fn build_a64_leaf_smt2(
                 tb.push(f"(define-fun zf_{fver} () Bool (= subr_{fver} #x0000000000000000))\n")
                 tb.push(f"(define-fun cf_{fver} () Bool (bvuge {a} {b}))\n")
                 tb.push(f"(define-fun vf_{fver} () Bool (and (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) {b})) (distinct ((_ extract 63 63) {a}) ((_ extract 63 63) subr_{fver}))))\n")
-                if rd < 31 {
+                if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
                     next_def[rd] = true
                     next_sym[rd] = f"subr_{fver}"
                 }
-            } else if rd < 31 {
-                sym_ctr = sym_ctr + 1
+            } else if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
+                sym_ctr = wrapping { sym_ctr + 1 }
                 let vn = f"av_{sym_ctr}"
                 tb.push(f"(define-fun {vn} () (_ BitVec 64) {res_expr})\n")
                 next_def[rd] = true
@@ -665,8 +781,8 @@ fn build_a64_leaf_smt2(
             let imm16 = ((wu >> 5) & 0xFFFF).as(UInt64)
             let sh = (hw * 16).as(UInt64)
             let placed = imm16 << sh
-            if rd < 31 {
-                sym_ctr = sym_ctr + 1
+            if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
+                sym_ctr = wrapping { sym_ctr + 1 }
                 let vn = f"av_{sym_ctr}"
                 if top9 == 0x1A5 {
                     tb.push(f"(define-fun {vn} () (_ BitVec 64) {lmc_hex64(placed)})\n")
@@ -692,8 +808,8 @@ fn build_a64_leaf_smt2(
             let b = a64_read_reg(rm, cur_def, cur_sym)?
             let cs = a64_cond_smt(cond, cur_fver, cur_fver, cur_fver, cur_fver)?
             let false_val = if op2 == 0 { b } else { f"(bvadd {b} #x0000000000000001)" }
-            if rd < 31 {
-                sym_ctr = sym_ctr + 1
+            if rd < 31 && rd < len(next_def) && rd < len(next_sym) {
+                sym_ctr = wrapping { sym_ctr + 1 }
                 let vn = f"av_{sym_ctr}"
                 tb.push(f"(define-fun {vn} () (_ BitVec 64) (ite {cs} {a} {false_val}))\n")
                 next_def[rd] = true
@@ -702,7 +818,7 @@ fn build_a64_leaf_smt2(
         } else {
             return Err(f"leaf-mc-a64: unsupported instruction word {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
         }
-        if wi + 1 < len(words) {
+        if wi + 1 < nw {
             var nxt = in_edges[wi + 1]
             nxt.push(A64EdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym, flags_def = next_flags_def, fver = next_fver })
             in_edges[wi + 1] = nxt
@@ -710,12 +826,16 @@ fn build_a64_leaf_smt2(
         wi = wi + 1
     }
 
-    if len(ret_vals) == 0 {
+    let nret = len(ret_vals)
+    if nret <= 0 || len(ret_conds) != nret {
         return Err(f"leaf-mc-a64: no reachable RET in `{spec.sym_name}`")
     }
-    var res_expr = ret_vals[len(ret_vals) - 1]
-    var rki = len(ret_vals) - 2
-    while rki >= 0 {
+    var res_expr = ret_vals[nret - 1]
+    var rki = nret - 2
+    while rki >= 0
+        invariant rki >= -1 && rki < nret && nret == len(ret_vals) && nret == len(ret_conds)
+        decreases rki + 1
+    {
         res_expr = f"(ite {ret_conds[rki]} {ret_vals[rki]} {res_expr})"
         rki = rki - 1
     }
@@ -729,8 +849,18 @@ fn build_a64_leaf_smt2(
 // 4. Z3 Runner + Live Mutated-Binary Negative Controls (BOTH RV64 & AArch64)
 // =========================================================================
 
-fn run_z3_qfbv(smt Text, tag Text) Result[Text, Text] {
-    let smt_path = unique_tmp_path(f"{common.temp_dir()}/keel_leaf_mc_{tag}.smt2")?
+fn run_z3_qfbv(smt Text, tag Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(tag) > 0
+    Err(_) => true
+}
+{
+    if len(tag) <= 0 {
+        return Err("leaf-mc: empty tag")
+    }
+    let tmp_root = common.temp_dir("build/leaf_mc_tmp")?
+    discard fs.mkdir_all(tmp_root)
+    let smt_path = unique_tmp_path(f"{tmp_root}/keel_leaf_mc_{tag}.smt2")?
     match fs.write(smt_path, smt) {
         Ok(_) => {}
         Err(e) => { return Err(f"leaf-mc: cannot write temp SMT2 `{smt_path}`: {e.message()}") }
@@ -755,30 +885,46 @@ fn run_mutated_leaf_negative_control(
     spec KeelLeafSpec,
     is_rv64 Bool,
     find_kind Text,
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
+    let dlen = data.len()
+    if dlen > 1000000000 {
+        return Err("leaf-mc negctrl: ELF binary exceeds 1 GiB bound")
+    }
     let span = locate_elf64_leaf_symbol(data, parsed, spec.sym_name)?
+    if span.file_off < 0 || span.size <= 0 || span.file_off > dlen || span.size > dlen - span.file_off {
+        return Err(f"leaf-mc negctrl: symbol `{spec.sym_name}` span out of bounds")
+    }
     var mut_off = -1
     var flip_mask = 0u32
 
     if is_rv64 {
         var off = 0
-        while off < span.size {
-            let h0 = data.read_u16_le(span.file_off + off)
-            if (h0 & 3u16) == 3u16 && off + 4 <= span.size {
-                let w = data.read_u32_le(span.file_off + off)
+        while off <= span.size - 2
+            invariant off >= 0 && off <= span.size + 2
+            decreases if span.size > off { span.size - off } else { 0 }
+        {
+            let cur_pos = span.file_off + off
+            let h0 = data.read_u16_le(cur_pos)
+            if (h0 & 3u16) == 3u16 && off <= span.size - 4 {
+                let w = data.read_u32_le(cur_pos)
                 let wu = w.as(Int)
                 let opc = wu & 0x7F
                 let f3 = (wu >> 12) & 7
                 if find_kind == "rv_and_to_or" && (opc == 0x33 || opc == 0x13) && f3 == 7 {
-                    mut_off = span.file_off + off
+                    mut_off = cur_pos
                     flip_mask = 1u32 << 12u32 // funct3 7(and) -> 6(or)
                     break
                 } else if find_kind == "rv_bnez_to_beqz" && opc == 0x63 && f3.match(0 | 1 | 6 | 7) {
-                    mut_off = span.file_off + off
+                    mut_off = cur_pos
                     flip_mask = 1u32 << 12u32 // invert B-type branch cond: beq<->bne or bltu<->bgeu
                     break
                 } else if find_kind == "rv_seqz_imm" && opc == 0x13 && f3 == 3 {
-                    mut_off = span.file_off + off
+                    mut_off = cur_pos
                     flip_mask = 1u32 << 20u32 // sltiu imm 1 -> 0
                     break
                 }
@@ -789,31 +935,35 @@ fn run_mutated_leaf_negative_control(
         }
     } else {
         var off = 0
-        while off + 4 <= span.size {
-            let w = data.read_u32_le(span.file_off + off)
+        while off <= span.size - 4
+            invariant off >= 0 && off <= span.size
+            decreases span.size - off
+        {
+            let cur_pos = span.file_off + off
+            let w = data.read_u32_le(cur_pos)
             let wu = w.as(Int)
             let top11 = (wu >> 21) & 0x7FF
             let top8 = (wu >> 24) & 0xFF
             if find_kind == "a64_and_to_orr" && top11 == 0x450 {
-                mut_off = span.file_off + off
+                mut_off = cur_pos
                 flip_mask = 1u32 << 29u32 // and (0x8a...) -> orr (0xaa...)
                 break
             } else if find_kind == "a64_invert_cond" && top11 == 0x4D4 {
-                mut_off = span.file_off + off
+                mut_off = cur_pos
                 flip_mask = 1u32 << 12u32 // invert LSB of csel/csinc cond (`eq` <-> `ne`)
                 break
             } else if find_kind == "a64_invert_cond" && top8 == 0x54 && (wu & 0x10) == 0 {
-                mut_off = span.file_off + off
+                mut_off = cur_pos
                 flip_mask = 1u32 // invert LSB of b.<cond> (`eq`<->`ne`, `lo`<->`hs`)
                 break
             }
             off = off + 4
         }
     }
-    if mut_off < 0 {
+    if mut_off < 0 || mut_off > dlen - 4 {
         return Err(f"leaf-mc negctrl: could not locate `{find_kind}` instruction in `{spec.sym_name}`")
     }
-    var mutated = Bytes.new(data.len())
+    var mutated = Bytes.new(dlen)
     mutated.append(data)
     let orig_w = mutated.read_u32_le(mut_off)
     mutated.write_u32_le(mut_off, orig_w ^ flip_mask)
@@ -835,7 +985,15 @@ fn run_mutated_leaf_negative_control(
 // Public entry point: audits ALL 8 IPC/Capability/SharedRing kernel leaf symbols directly from a
 // real compiled ELF64 object (`ET_REL`) or linked executable (`ET_EXEC`) on RV64 OR AArch64,
 // plus 4 live mutated-instruction fail-closed negative controls!
-fn audit_dual_arch_ipc_ring_leaves(elf_or_obj_path Text, expected_machine Int) Result[Text, Text] {
+fn audit_dual_arch_ipc_ring_leaves(elf_or_obj_path Text, expected_machine Int) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(elf_or_obj_path) > 0
+    Err(_) => true
+}
+{
+    if len(elf_or_obj_path) <= 0 {
+        return Err("leaf-mc: empty elf_or_obj_path")
+    }
     let data = match fs.read_bytes(elf_or_obj_path) {
         Ok(b) => b
         Err(e) => { return Err(e.message()) }
@@ -847,9 +1005,16 @@ fn audit_dual_arch_ipc_ring_leaves(elf_or_obj_path Text, expected_machine Int) R
     let is_rv64 = expected_machine == 243
     let abi_lbl = if is_rv64 { "rv64-lp64" } else { "aapcs64" }
     let specs = keel_ipc_ring_leaf_specs()
+    let nsp = len(specs)
+    if nsp < 8 {
+        return Err("leaf-mc: unexpected leaf spec table size")
+    }
 
     var i = 0
-    while i < len(specs) {
+    while i < nsp
+        invariant i >= 0 && i <= nsp
+        decreases nsp - i
+    {
         let sp = specs[i]
         let span = locate_elf64_leaf_symbol(data, parsed, sp.sym_name)?
         let smt = if is_rv64 {

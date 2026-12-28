@@ -12,7 +12,12 @@ import std.os.io
 import std.os.process
 import tools.common
 
-fn run_mcu32_self_test() Result[Int, Text] {
+fn run_mcu32_self_test() Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let cwd = env.Env.cwd()
     let tmp = unique_tmp_path(f"{cwd}/build/mcu32_selftest")?
     discard fs.mkdir_all(tmp)
@@ -62,7 +67,9 @@ fn run_mcu32_self_test() Result[Int, Text] {
     )?
     discard audit_mcu32_final_elf(data_elf, 243, "EM_RISCV")?
     let qbin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
-    let qcmd = f"{common.shell_quote(qbin)} -machine virt -bios none -nographic -m 4M -kernel {common.shell_quote(data_elf)}"
+    let qqbin = common.shell_quote(qbin)
+    let qdelf = common.shell_quote(data_elf)
+    let qcmd = f"{qqbin} -machine virt -bios none -nographic -m 4M -kernel {qdelf}"
     let wcmd = f"sh -c \"{qcmd} </dev/null 2>&1 & pid=\\$!; (sleep 10 >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
     let qres = process.Process.exec(wcmd)
     if qres.exit_code != 0 {
@@ -282,11 +289,19 @@ fn run_mcu32_self_test() Result[Int, Text] {
         Ok(b) => b
         Err(e) => { return Err(e.message()) }
     }
+    let dlen = data_bytes.len()
+    if dlen < 64 || dlen > 1000000000 {
+        discard fs.remove_dir_all(tmp)
+        return Err("selftest setup FAILED: unexpected rv32_data.elf size")
+    }
     let trunc_elf = f"{tmp}/rv32_trunc.elf"
-    let trunc_len = if data_bytes.len() > 256 { data_bytes.len() - 64 } else { 52 }
+    let trunc_len = if dlen > 256 { dlen - 64 } else { 52 }
     var tb = Bytes.with_capacity(trunc_len)
     var ti = 0
-    while ti < trunc_len {
+    while ti < trunc_len
+        invariant ti >= 0 && ti <= trunc_len && trunc_len <= dlen
+        decreases trunc_len - ti
+    {
         tb.push(data_bytes.get(ti))
         ti = ti + 1
     }
@@ -309,26 +324,39 @@ fn run_mcu32_self_test() Result[Int, Text] {
     //   8d. Unterminated SHT_STRTAB (last byte overwritten with 'A') -> REJECTED!
     //   8e. Case-insensitive RamFS symbol (`RAMFS_SHADOW`) -> REJECTED!
     let parsed_ok = ElfParsed.parse_elf32(data_bytes)?
+    let nsec = len(parsed_ok.sections)
     var sym_sec_off = -1
     var str_sec_end = -1
     var si_p = 0
-    while si_p < len(parsed_ok.sections) {
+    while si_p < nsec
+        invariant si_p >= 0 && si_p <= nsec
+        decreases nsec - si_p
+    {
         if parsed_ok.sections[si_p].sh_type == SHT_SYMTAB {
             sym_sec_off = parsed_ok.sections[si_p].offset
             let l_idx = parsed_ok.sections[si_p].link
-            str_sec_end = parsed_ok.sections[l_idx].offset + parsed_ok.sections[l_idx].size - 1
+            if l_idx >= 0 && l_idx < nsec {
+                let loff = parsed_ok.sections[l_idx].offset
+                let lsz = parsed_ok.sections[l_idx].size
+                if loff >= 0 && loff <= dlen && lsz > 0 && lsz <= dlen - loff {
+                    str_sec_end = loff + lsz - 1
+                }
+            }
         }
         si_p = si_p + 1
     }
-    if sym_sec_off < 0 || str_sec_end < 0 {
+    if sym_sec_off < 0 || sym_sec_off > dlen - 32 || str_sec_end < 0 || str_sec_end >= dlen {
         discard fs.remove_dir_all(tmp)
         return Err("selftest setup FAILED: could not locate SHT_SYMTAB/SHT_STRTAB in rv32_data.elf")
     }
 
     // 8a: Corrupt entry 0 (STN_UNDEF)
-    var b_null = Bytes.with_capacity(data_bytes.len())
+    var b_null = Bytes.with_capacity(dlen)
     var k0 = 0
-    while k0 < data_bytes.len() {
+    while k0 < dlen
+        invariant k0 >= 0 && k0 <= dlen
+        decreases dlen - k0
+    {
         b_null.push(if k0 == sym_sec_off { 1u8 } else { data_bytes.get(k0) })
         k0 = k0 + 1
     }
@@ -343,9 +371,12 @@ fn run_mcu32_self_test() Result[Int, Text] {
     }
 
     // 8b: Unnamed SHN_UNDEF symbol at entry 1
-    var b_un = Bytes.with_capacity(data_bytes.len())
+    var b_un = Bytes.with_capacity(dlen)
     var k1 = 0
-    while k1 < data_bytes.len() {
+    while k1 < dlen
+        invariant k1 >= 0 && k1 <= dlen
+        decreases dlen - k1
+    {
         let in_sym1 = k1 >= sym_sec_off + 16 && k1 < sym_sec_off + 32
         b_un.push(if in_sym1 { 0u8 } else { data_bytes.get(k1) })
         k1 = k1 + 1
@@ -361,9 +392,12 @@ fn run_mcu32_self_test() Result[Int, Text] {
     }
 
     // 8c: Out-of-range st_shndx (0x00FF) on entry 1 (making it STT_NOTYPE + valid name + bad shndx)
-    var b_sh = Bytes.with_capacity(data_bytes.len())
+    var b_sh = Bytes.with_capacity(dlen)
     var k2 = 0
-    while k2 < data_bytes.len() {
+    while k2 < dlen
+        invariant k2 >= 0 && k2 <= dlen
+        decreases dlen - k2
+    {
         let val = if k2 == sym_sec_off + 16 {
             1u8
         } else if k2 == sym_sec_off + 17 || k2 == sym_sec_off + 18 || k2 == sym_sec_off + 19 {
@@ -391,9 +425,12 @@ fn run_mcu32_self_test() Result[Int, Text] {
     }
 
     // 8d: Unterminated SHT_STRTAB (overwrite trailing NUL byte with 'A')
-    var b_st = Bytes.with_capacity(data_bytes.len())
+    var b_st = Bytes.with_capacity(dlen)
     var k3 = 0
-    while k3 < data_bytes.len() {
+    while k3 < dlen
+        invariant k3 >= 0 && k3 <= dlen
+        decreases dlen - k3
+    {
         b_st.push(if k3 == str_sec_end { 65u8 } else { data_bytes.get(k3) })
         k3 = k3 + 1
     }

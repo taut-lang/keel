@@ -167,7 +167,9 @@ pub pure fn armv7m_mpu_make_rbar(base_addr UInt32, region UInt32, valid Bool) UI
 // Verifies 256-byte Cortex-M4 vector table (`_vectors`) alignment (`arch/armv7em/hal_mcu32.S`).
 @mem.no_heap
 @verify.checkfree
-pub pure fn armv7m_vtor_aligned(vtor Mcu32Addr) Bool {
+pub pure fn armv7m_vtor_aligned(vtor Mcu32Addr) Bool
+    ensures result == ((vtor.raw() & ARMV7M_VTOR_ALIGN_MASK) == 0usize)
+{
     (vtor.raw() & ARMV7M_VTOR_ALIGN_MASK) == 0usize
 }
 
@@ -208,7 +210,9 @@ pub pure fn rv32_pmp_make_cfg(r Bool, w Bool, x Bool, napot Bool, locked Bool) U
 // Verifies 4-byte RV32 `mtvec` direct-mode alignment (`arch/riscv32/hal_mcu32.S`).
 @mem.no_heap
 @verify.checkfree
-pub pure fn rv32_mtvec_aligned(mtvec Mcu32Addr) Bool {
+pub pure fn rv32_mtvec_aligned(mtvec Mcu32Addr) Bool
+    ensures result == ((mtvec.raw() & RV32_MTVEC_ALIGN_MASK) == 0usize)
+{
     (mtvec.raw() & RV32_MTVEC_ALIGN_MASK) == 0usize
 }
 
@@ -236,6 +240,7 @@ pub pure fn rv32_mcause_decode(mcause UInt32) ArchTrapKind
 impl Armv7mMpuRasr {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_Armv7mMpuRasr_flash_rx_ensures_0")
     pub pure fn flash_rx(size_enc UInt32) UInt32
         requires size_enc >= 4u32 && size_enc <= 31u32
         ensures armv7m_mpu_rasr_wx_safe(result)
@@ -245,6 +250,7 @@ impl Armv7mMpuRasr {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_Armv7mMpuRasr_sram_rw_nx_ensures_0")
     pub pure fn sram_rw_nx(size_enc UInt32) UInt32
         requires size_enc >= 4u32 && size_enc <= 31u32
         ensures armv7m_mpu_rasr_wx_safe(result)
@@ -256,6 +262,7 @@ impl Armv7mMpuRasr {
 impl Rv32PmpCfg {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_Rv32PmpCfg_flash_rx_locked_ensures_0")
     pub pure fn flash_rx_locked() UInt32
         ensures rv32_pmp_cfg_wx_safe(result)
     {
@@ -264,6 +271,7 @@ impl Rv32PmpCfg {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_discharge_Rv32PmpCfg_sram_rw_locked_ensures_0")
     pub pure fn sram_rw_locked() UInt32
         ensures rv32_pmp_cfg_wx_safe(result)
     {

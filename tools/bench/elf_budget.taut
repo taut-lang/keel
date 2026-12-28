@@ -37,9 +37,17 @@ pub record FootprintBudget {
 }
 
 pure fn bench_read_cstr(data Bytes, start Int, limit Int) Text {
+    let n = data.len()
+    let hi = if limit < n { limit } else { n }
+    if start < 0 || start >= hi {
+        return ""
+    }
     var tb = text.TextBuilder.new()
     var i = start
-    while i < limit && i < data.len() {
+    while i < hi
+        invariant i >= start && i <= hi && hi <= n
+        decreases hi - i
+    {
         let b = data.get(i).as(Int)
         if b == 0 {
             break
@@ -54,12 +62,21 @@ fn measure_elf32_mcu32(
     label Text,
     arch Text,
     elf_path Text,
-) Result[FootprintBudget, Text] {
+) Result[FootprintBudget, Text]
+    ensures match result {
+    Ok(_) => len(elf_path) > 0
+    Err(_) => true
+}
+{
+    if len(elf_path) <= 0 {
+        return Err("FAIL-CLOSED: empty ELF32 path")
+    }
     let data = match fs.read_bytes(elf_path) {
         Ok(b) => b
         Err(e) => { return Err(f"failed to read `{elf_path}`: {e.message()}") }
     }
-    if data.len() < 52
+    let dlen = data.len()
+    if dlen < 52
         || data.get(0) != 0x7Fu8
         || data.get(1) != 69u8
         || data.get(2) != 76u8
@@ -75,37 +92,66 @@ fn measure_elf32_mcu32(
     let e_shentsize = data.read_u16_le(46).as(Int)
     let e_shnum = data.read_u16_le(48).as(Int)
     let e_shstrndx = data.read_u16_le(50).as(Int)
-    if e_shstrndx >= e_shnum || e_shentsize < 40 || e_phentsize < 32 {
+    if e_phoff < 0 || e_phoff > dlen
+        || e_shoff < 0 || e_shoff > dlen
+        || e_shstrndx < 0 || e_shstrndx >= e_shnum
+        || e_shentsize < 40 || e_shentsize > 65535
+        || e_phentsize < 32 || e_phentsize > 65535
+        || e_shnum > 65535 || e_phnum > 65535
+    {
         return Err(f"FAIL-CLOSED: malformed ELF32 header tables in `{elf_path}`")
     }
-    let shstr_off = data.read_u32_le(e_shoff + e_shstrndx * e_shentsize + 16).as(Int)
-    let shstr_sz = data.read_u32_le(e_shoff + e_shstrndx * e_shentsize + 20).as(Int)
+    let shstr_hdr = e_shoff + e_shstrndx * e_shentsize
+    if shstr_hdr < 0 || shstr_hdr > dlen - 40 {
+        return Err(f"FAIL-CLOSED: ELF32 shstrtab header out of bounds in `{elf_path}`")
+    }
+    let shstr_off = data.read_u32_le(shstr_hdr + 16).as(Int)
+    let shstr_sz = data.read_u32_le(shstr_hdr + 20).as(Int)
+    if shstr_off < 0 || shstr_sz < 0 || shstr_off > dlen || shstr_sz > dlen - shstr_off {
+        return Err(f"FAIL-CLOSED: ELF32 shstrtab range out of bounds in `{elf_path}`")
+    }
+    let shstr_end = shstr_off + shstr_sz
 
     var text_sz = 0
     var ro_sz = 0
     var data_sz = 0
     var bss_sz = 0
     var si = 0
-    while si < e_shnum {
+    while si < e_shnum
+        invariant si >= 0 && si <= e_shnum
+        invariant text_sz >= 0 && text_sz <= 1000000000
+        invariant ro_sz >= 0 && ro_sz <= 1000000000
+        invariant data_sz >= 0 && data_sz <= 1000000000
+        invariant bss_sz >= 0 && bss_sz <= 1000000000
+        decreases e_shnum - si
+    {
         let off = e_shoff + si * e_shentsize
-        if off + 40 > data.len() {
+        if off < 0 || off > dlen - 40 {
             break
         }
         let sh_name = data.read_u32_le(off).as(Int)
         let sh_flags = data.read_u32_le(off + 8).as(Int)
         let sh_size = data.read_u32_le(off + 20).as(Int)
-        if (sh_flags & BENCH_SHF_ALLOC) != 0 {
-            let nm = bench_read_cstr(data, shstr_off + sh_name, shstr_off + shstr_sz)
+        var d_text = 0
+        var d_ro = 0
+        var d_data = 0
+        var d_bss = 0
+        if (sh_flags & BENCH_SHF_ALLOC) != 0 && sh_name >= 0 && sh_name <= shstr_sz && sh_size >= 0 {
+            let nm = bench_read_cstr(data, shstr_off + sh_name, shstr_end)
             if nm == ".text" {
-                text_sz = text_sz + sh_size
+                d_text = sh_size
             } else if nm == ".rodata" {
-                ro_sz = ro_sz + sh_size
+                d_ro = sh_size
             } else if nm == ".data" {
-                data_sz = data_sz + sh_size
+                d_data = sh_size
             } else if nm == ".bss" {
-                bss_sz = bss_sz + sh_size
+                d_bss = sh_size
             }
         }
+        text_sz = if d_text >= 0 && d_text <= 1000000000 - text_sz { text_sz + d_text } else { 1000000000 }
+        ro_sz = if d_ro >= 0 && d_ro <= 1000000000 - ro_sz { ro_sz + d_ro } else { 1000000000 }
+        data_sz = if d_data >= 0 && d_data <= 1000000000 - data_sz { data_sz + d_data } else { 1000000000 }
+        bss_sz = if d_bss >= 0 && d_bss <= 1000000000 - bss_sz { bss_sz + d_bss } else { 1000000000 }
         si = si + 1
     }
 
@@ -115,9 +161,14 @@ fn measure_elf32_mcu32(
     var flash_hi = flash_origin
     var sram_hi = sram_origin
     var pi = 0
-    while pi < e_phnum {
+    while pi < e_phnum
+        invariant pi >= 0 && pi <= e_phnum
+        invariant flash_hi >= flash_origin && flash_hi <= 1000000000000
+        invariant sram_hi >= sram_origin && sram_hi <= 1000000000000
+        decreases e_phnum - pi
+    {
         let off = e_phoff + pi * e_phentsize
-        if off + 32 > data.len() {
+        if off < 0 || off > dlen - 32 {
             break
         }
         let p_type = data.read_u32_le(off).as(Int)
@@ -125,14 +176,25 @@ fn measure_elf32_mcu32(
         let p_paddr = data.read_u32_le(off + 12).as(Int)
         let p_filesz = data.read_u32_le(off + 16).as(Int)
         let p_memsz = data.read_u32_le(off + 20).as(Int)
+        var next_fhi = flash_hi
+        var next_shi = sram_hi
         if p_type == BENCH_PT_LOAD {
-            if p_filesz > 0 && p_paddr >= flash_origin && p_paddr + p_filesz > flash_hi {
-                flash_hi = p_paddr + p_filesz
+            if p_filesz > 0 && p_paddr >= flash_origin && p_paddr <= 1000000000000
+                && p_filesz <= 1000000000000 - p_paddr {
+                let end_f = p_paddr + p_filesz
+                if end_f > next_fhi {
+                    next_fhi = end_f
+                }
             }
-            if p_memsz > 0 && p_vaddr >= sram_origin && p_vaddr + p_memsz > sram_hi {
-                sram_hi = p_vaddr + p_memsz
+            if p_memsz > 0 && p_vaddr >= sram_origin && p_vaddr <= 1000000000000 && p_memsz <= 1000000000000 - p_vaddr {
+                let end_s = p_vaddr + p_memsz
+                if end_s > next_shi {
+                    next_shi = end_s
+                }
             }
         }
+        flash_hi = if next_fhi >= flash_origin && next_fhi <= 1000000000000 { next_fhi } else { flash_hi }
+        sram_hi = if next_shi >= sram_origin && next_shi <= 1000000000000 { next_shi } else { sram_hi }
         pi = pi + 1
     }
 
@@ -162,7 +224,7 @@ fn measure_elf32_mcu32(
             flash_limit = BENCH_MCU32_MAX_FLASH,
             sram_bytes = sram_sz,
             sram_limit = BENCH_MCU32_MAX_SRAM,
-            file_bytes = data.len(),
+            file_bytes = dlen,
             within_ok = ok,
     })
 }
@@ -175,12 +237,22 @@ fn measure_elf64_tier(
     elf_path Text,
     text_limit Int,
     bss_limit Int,
-) Result[FootprintBudget, Text] {
+) Result[FootprintBudget, Text]
+    ensures match result {
+    Ok(_) => len(elf_path) > 0
+    Err(_) => true
+}
+{
+    if len(elf_path) <= 0 {
+        return Err("FAIL-CLOSED: empty ELF64 path")
+    }
     let data = match fs.read_bytes(elf_path) {
         Ok(b) => b
         Err(e) => { return Err(f"failed to read `{elf_path}`: {e.message()}") }
     }
-    if data.len() < 64
+    let dlen = data.len()
+    if dlen < 64
+        || dlen > 1000000000
         || data.get(0) != 0x7Fu8
         || data.get(1) != 69u8
         || data.get(2) != 76u8
@@ -189,15 +261,35 @@ fn measure_elf64_tier(
     {
         return Err(f"FAIL-CLOSED: `{elf_path}` is not a valid ELF64 image")
     }
-    let e_shoff = data.read_u64_le(40).as(Int)
+    let e_shoff_u64 = data.read_u64_le(40)
+    if e_shoff_u64 > dlen.as(UInt64) {
+        return Err(f"FAIL-CLOSED: ELF64 shoff out of bounds in `{elf_path}`")
+    }
+    let e_shoff = e_shoff_u64.as(Int)
+    if e_shoff < 0 || e_shoff > dlen {
+        return Err(f"FAIL-CLOSED: ELF64 shoff out of range in `{elf_path}`")
+    }
     let e_shentsize = data.read_u16_le(58).as(Int)
     let e_shnum = data.read_u16_le(60).as(Int)
     let e_shstrndx = data.read_u16_le(62).as(Int)
-    if e_shstrndx >= e_shnum || e_shentsize < 64 {
+    if e_shstrndx < 0 || e_shstrndx >= e_shnum || e_shentsize < 64 || e_shentsize > 65535 || e_shnum > 65535 {
         return Err(f"FAIL-CLOSED: malformed ELF64 section table in `{elf_path}`")
     }
-    let shstr_off = data.read_u64_le(e_shoff + e_shstrndx * e_shentsize + 24).as(Int)
-    let shstr_sz = data.read_u64_le(e_shoff + e_shstrndx * e_shentsize + 32).as(Int)
+    let shstr_hdr = e_shoff + e_shstrndx * e_shentsize
+    if shstr_hdr < 0 || shstr_hdr > dlen - 64 {
+        return Err(f"FAIL-CLOSED: ELF64 shstrtab header out of bounds in `{elf_path}`")
+    }
+    let shstr_off_u64 = data.read_u64_le(shstr_hdr + 24)
+    let shstr_sz_u64 = data.read_u64_le(shstr_hdr + 32)
+    if shstr_off_u64 > dlen.as(UInt64) || shstr_sz_u64 > dlen.as(UInt64) {
+        return Err(f"FAIL-CLOSED: ELF64 shstrtab out of bounds in `{elf_path}`")
+    }
+    let shstr_off = shstr_off_u64.as(Int)
+    let shstr_sz = shstr_sz_u64.as(Int)
+    if shstr_off < 0 || shstr_off > dlen || shstr_sz < 0 || shstr_sz > dlen - shstr_off {
+        return Err(f"FAIL-CLOSED: ELF64 shstrtab range out of bounds in `{elf_path}`")
+    }
+    let shstr_end = shstr_off + shstr_sz
 
     var text_sz = 0
     var ro_sz = 0
@@ -207,21 +299,48 @@ fn measure_elf64_tier(
     var bss_sz = 0
     var ubss_sz = 0
     var si = 0
-    while si < e_shnum {
+    while si < e_shnum
+        invariant si >= 0 && si <= e_shnum
+        invariant text_sz >= 0 && text_sz <= 1000000000
+        invariant ro_sz >= 0 && ro_sz <= 1000000000
+        invariant utext_sz >= 0 && utext_sz <= 1000000000
+        invariant uro_sz >= 0 && uro_sz <= 1000000000
+        invariant data_sz >= 0 && data_sz <= 1000000000
+        invariant bss_sz >= 0 && bss_sz <= 1000000000
+        invariant ubss_sz >= 0 && ubss_sz <= 1000000000
+        decreases e_shnum - si
+    {
         let off = e_shoff + si * e_shentsize
-        if off + 64 > data.len() {
+        if off < 0 || off > dlen - 64 {
             break
         }
         let sh_name = data.read_u32_le(off).as(Int)
-        let sh_size = data.read_u64_le(off + 32).as(Int)
-        let nm = bench_read_cstr(data, shstr_off + sh_name, shstr_off + shstr_sz)
-        if nm == ".text" { text_sz = text_sz + sh_size }
-        if nm == ".rodata" { ro_sz = ro_sz + sh_size }
-        if nm == ".user.text" { utext_sz = utext_sz + sh_size }
-        if nm == ".user.rodata" { uro_sz = uro_sz + sh_size }
-        if nm == ".data" { data_sz = data_sz + sh_size }
-        if nm == ".bss" { bss_sz = bss_sz + sh_size }
-        if nm == ".user.bss" { ubss_sz = ubss_sz + sh_size }
+        let sh_size_u64 = data.read_u64_le(off + 32)
+        let sh_size = if sh_size_u64 <= 1000000000u64 { sh_size_u64.as(Int) } else { 1000000000 }
+        var d_text = 0
+        var d_ro = 0
+        var d_utext = 0
+        var d_uro = 0
+        var d_data = 0
+        var d_bss = 0
+        var d_ubss = 0
+        if sh_name >= 0 && sh_name <= shstr_sz {
+            let nm = bench_read_cstr(data, shstr_off + sh_name, shstr_end)
+            if nm == ".text" { d_text = sh_size }
+            if nm == ".rodata" { d_ro = sh_size }
+            if nm == ".user.text" { d_utext = sh_size }
+            if nm == ".user.rodata" { d_uro = sh_size }
+            if nm == ".data" { d_data = sh_size }
+            if nm == ".bss" { d_bss = sh_size }
+            if nm == ".user.bss" { d_ubss = sh_size }
+        }
+        text_sz = if d_text >= 0 && d_text <= 1000000000 - text_sz { text_sz + d_text } else { 1000000000 }
+        ro_sz = if d_ro >= 0 && d_ro <= 1000000000 - ro_sz { ro_sz + d_ro } else { 1000000000 }
+        utext_sz = if d_utext >= 0 && d_utext <= 1000000000 - utext_sz { utext_sz + d_utext } else { 1000000000 }
+        uro_sz = if d_uro >= 0 && d_uro <= 1000000000 - uro_sz { uro_sz + d_uro } else { 1000000000 }
+        data_sz = if d_data >= 0 && d_data <= 1000000000 - data_sz { data_sz + d_data } else { 1000000000 }
+        bss_sz = if d_bss >= 0 && d_bss <= 1000000000 - bss_sz { bss_sz + d_bss } else { 1000000000 }
+        ubss_sz = if d_ubss >= 0 && d_ubss <= 1000000000 - ubss_sz { ubss_sz + d_ubss } else { 1000000000 }
         si = si + 1
     }
 
@@ -246,19 +365,31 @@ fn measure_elf64_tier(
             flash_limit = text_limit,
             sram_bytes = ram_tot,
             sram_limit = bss_limit,
-            file_bytes = data.len(),
+            file_bytes = dlen,
             within_ok = ok,
     })
 }
 
-pub fn collect_footprint_budgets(cwd Text, require_all Bool) Result[List[FootprintBudget], Text] {
+pub fn collect_footprint_budgets(cwd Text, require_all Bool) Result[List[FootprintBudget], Text]
+    ensures match result {
+    Ok(_) => len(cwd) > 0
+    Err(_) => true
+}
+{
+    if len(cwd) <= 0 {
+        return Err("FAIL-CLOSED: empty cwd for footprint budgets")
+    }
     var rows List[FootprintBudget] = []
     let mcu_specs = [
         ("mcu32/riscv32", "riscv32", f"{cwd}/build/keel-mcu32-riscv32.elf"),
         ("mcu32/armv7em", "armv7em", f"{cwd}/build/keel-mcu32-armv7em.elf"),
     ]
+    let nm = len(mcu_specs)
     var mi = 0
-    while mi < len(mcu_specs) {
+    while mi < nm
+        invariant mi >= 0 && mi <= nm
+        decreases nm - mi
+    {
         let s = mcu_specs[mi]
         if fs.is_file(s.2) {
             rows.push(measure_elf32_mcu32(s.0, s.1, s.2)?)
@@ -274,8 +405,12 @@ pub fn collect_footprint_budgets(cwd Text, require_all Bool) Result[List[Footpri
         ("bare/riscv64/llvm", "riscv64", "llvm", f"{cwd}/build/keel-bare-riscv64-llvm.elf"),
         ("bare/aarch64/llvm", "aarch64", "llvm", f"{cwd}/build/keel-bare-aarch64-llvm.elf"),
     ]
+    let nb = len(bare_specs)
     var bi = 0
-    while bi < len(bare_specs) {
+    while bi < nb
+        invariant bi >= 0 && bi <= nb
+        decreases nb - bi
+    {
         let s = bare_specs[bi]
         if fs.is_file(s.3) {
             rows.push(
@@ -293,8 +428,12 @@ pub fn collect_footprint_budgets(cwd Text, require_all Bool) Result[List[Footpri
         ("micro/riscv64/llvm", "riscv64", "llvm", f"{cwd}/build/keel-riscv64-llvm.elf"),
         ("micro/aarch64/llvm", "aarch64", "llvm", f"{cwd}/build/keel-aarch64-llvm.elf"),
     ]
+    let nk = len(micro_specs)
     var ki = 0
-    while ki < len(micro_specs) {
+    while ki < nk
+        invariant ki >= 0 && ki <= nk
+        decreases nk - ki
+    {
         let s = micro_specs[ki]
         if fs.is_file(s.3) {
             rows.push(

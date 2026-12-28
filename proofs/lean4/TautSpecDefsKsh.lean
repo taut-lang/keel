@@ -606,7 +606,12 @@ theorem taut_obl_ksh_slice_in_bounds_ensures_0 (start : Int) (slice_len : Int) (
   repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
 
 def ksh_hex_nibble (n : Int) : Int :=
-  (let d := (tautBand n 15); (if (d < 10) then (48 + d) else (87 + d)))
+  (let d := (tautBand n 15); (if (d = 0) then 48 else (if (d = 1) then 49 else (if (d = 2) then 50 else (if (d = 3) then 51 else (if (d = 4) then 52 else (if (d = 5) then 53 else (if (d = 6) then 54 else (if (d = 7) then 55 else (if (d = 8) then 56 else (if (d = 9) then 57 else (if (d = 10) then 97 else (if (d = 11) then 98 else (if (d = 12) then 99 else (if (d = 13) then 100 else (if (d = 14) then 101 else 102))))))))))))))))
+
+-- Taut Obligation: ksh_hex_nibble::ensures_0 [ensures] sha256=1409fb3c6287b1b3
+theorem taut_obl_ksh_hex_nibble_ensures_0 (n : Int) : (let result := (ksh_hex_nibble n); (((result ≥ 48) ∧ (result ≤ 57)) ∨ ((result ≥ 97) ∧ (result ≤ 102)))) := by
+  dsimp only [ksh_hex_nibble]
+  repeat (first | omega | split | decide)
 
 -- Loop-invariant VC for `ksh_cstr_len` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
@@ -614,14 +619,62 @@ def ksh_hex_nibble (n : Int) : Int :=
 
 -- Loop-invariant VC for `sys_write_bytes` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
+-- Imperative/loop obligation `sys_write_bytes::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `ksh_try_puts::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `ksh_puts::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `ksh_put_dec::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `ksh_put_hex_byte::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `ksh_put_hex16::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
 -- Loop-invariant VC for `cmd_eq` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Imperative/loop obligation `cmd_eq::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_help::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 -- Loop-invariant VC for `cmd_ps` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
+-- Imperative/loop obligation `cmd_ps::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_mem::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `print_cap_kind::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
 -- Loop-invariant VC for `cmd_caps` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Imperative/loop obligation `cmd_caps::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_ls::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_cat::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_cat::ensures_1` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_ipc::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 -- Loop-invariant VC for `cmd_sched` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
+-- Imperative/loop obligation `cmd_sched::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_ring::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `bench_ring_once::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
 -- Loop-invariant VC for `cmd_bench` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Imperative/loop obligation `cmd_bench::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_driver::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `cmd_audit::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Loop-invariant VC for `user_main` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Imperative/loop obligation `user_main::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 end ksh

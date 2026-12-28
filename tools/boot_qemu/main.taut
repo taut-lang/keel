@@ -113,35 +113,44 @@ pure fn required_markers(arch Text) List[Text] {
     m
 }
 
-fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text] {
-    if arch == "riscv64" {
+fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(arch) > 0 && len(elf_path) > 0
+    Err(_) => true
+}
+{
+    if len(arch) <= 0 || len(elf_path) <= 0 {
+        return Err("empty arch or elf_path")
+    }
+    let cmd = if arch == "riscv64" {
         let bin = common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
-        Ok(f"{qbin} -machine virt -bios none -nographic -serial mon:stdio -m 128M -kernel {qelf}")
+        f"{qbin} -machine virt -bios none -nographic -serial mon:stdio -m 128M -kernel {qelf}"
     } else if arch == "aarch64" {
         let bin = common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
-        Ok(f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}")
+        f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}"
     } else if arch == "x86_64" {
         let bin = common.require_tool("qemu-system-x86_64", ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64", "qemu-system-x86_64"])?
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
-        Ok(f"{qbin} -machine pc -cpu qemu64 -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}")
+        f"{qbin} -machine pc -cpu qemu64 -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}"
     } else if arch == "riscv32" {
         let bin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
-        Ok(f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}")
+        f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}"
     } else if arch == "armv7em" {
         let bin = common.require_tool("qemu-system-arm", ["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm", "qemu-system-arm"])?
         let qbin = common.shell_quote(bin)
         let qelf = common.shell_quote(elf_path)
-        Ok(f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}")
+        f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}"
     } else {
-        Err(f"unsupported arch: {arch}")
+        return Err(f"unsupported arch: {arch}")
     }
+    if len(cmd) > 0 { Ok(cmd) } else { Err("empty qemu command") }
 }
 
 fn ensure_kernel_image(
@@ -151,7 +160,12 @@ fn ensure_kernel_image(
     profile Text,
     elf_path Text,
     force_build Bool,
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     if !force_build && fs.is_file(elf_path) {
         return Ok(0)
     }
@@ -188,7 +202,12 @@ fn ensure_kernel_image(
     Ok(0)
 }
 
-fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Result[Int, Text] {
+fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let cwd = env.Env.cwd()
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{cwd}/build/keel-bare-{arch}{suffix}.elf"
@@ -210,8 +229,12 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
     }
 
     let forbidden = ["[KEEL-BARE] FAIL", "[KEEL-BARE] TRAP"]
+    let nf = len(forbidden)
     var fi = 0
-    while fi < len(forbidden) {
+    while fi < nf
+        invariant fi >= 0 && fi <= nf
+        decreases nf - fi
+    {
         if res.output.contains(forbidden[fi]) {
             return Err(f"QEMU keel-bare {arch} ({backend}) emitted forbidden marker `{forbidden[fi]}`")
         }
@@ -219,8 +242,12 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
     }
 
     let markers = bare_required_markers(arch)
+    let nm = len(markers)
     var mi = 0
-    while mi < len(markers) {
+    while mi < nm
+        invariant mi >= 0 && mi <= nm
+        decreases nm - mi
+    {
         if !res.output.contains(markers[mi]) {
             return Err(f"QEMU keel-bare {arch} ({backend}) missing required marker: `{markers[mi]}`")
         }
@@ -231,31 +258,46 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
     Ok(0)
 }
 
-fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text] {
+fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let norm = raw.replace_all("\r\n", "\n")
-    if !norm.ends_with("\n") {
+    let nlen = len(norm)
+    if nlen == 0 || !norm.ends_with("\n") {
         return Err(f"QEMU keel-mcu32 {arch} transcript missing mandatory single trailing newline")
     }
-    let body = norm[..len(norm) - 1]
+    let body = norm[..nlen - 1]
     let lines = body.split("\n")
     let markers = mcu32_required_markers(arch)
+    let nl = len(lines)
+    let nm = len(markers)
 
     var fi = 0
-    while fi < len(lines) {
+    while fi < nl
+        invariant fi >= 0 && fi <= nl
+        decreases nl - fi
+    {
         if lines[fi].contains("[KEEL-MCU32] FAIL") || lines[fi].contains("[KEEL-MCU32] TRAP") {
             return Err(f"QEMU keel-mcu32 {arch} emitted forbidden marker line: `{lines[fi]}`")
         }
         fi = fi + 1
     }
 
-    if len(lines) != len(markers) {
+    if nl != nm {
         return Err(
-            f"QEMU keel-mcu32 {arch} transcript line count mismatch: expected exactly {len(markers)} non-blank ordered lines (no extra blank lines), got {len(lines)}"
+            f"QEMU keel-mcu32 {arch} transcript line count mismatch: expected exactly {nm} non-blank ordered lines (no extra blank lines), got {nl}"
         )
     }
     var all_pass_count = 0
     var mi = 0
-    while mi < len(markers) {
+    while mi < nm
+        invariant mi >= 0 && mi <= nm && nm == nl
+        invariant all_pass_count >= 0 && all_pass_count <= mi
+        decreases nm - mi
+    {
         if lines[mi].contains("ALL_PASS") {
             all_pass_count = all_pass_count + 1
         }
@@ -272,7 +314,12 @@ fn validate_mcu32_transcript(arch Text, raw Text) Result[Int, Text] {
     Ok(0)
 }
 
-fn run_boot_qemu_self_test() Result[Int, Text] {
+fn run_boot_qemu_self_test() Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let good_rv32 = text.join_text(mcu32_required_markers("riscv32"), "\r\n") ++ "\r\n"
     discard validate_mcu32_transcript("riscv32", good_rv32)?
 
@@ -295,6 +342,9 @@ fn run_boot_qemu_self_test() Result[Int, Text] {
 
     // Reject out-of-order marker lines
     let m = mcu32_required_markers("riscv32")
+    if len(m) < 6 {
+        return Err("boot_qemu self-test FAILED: unexpected MCU32 marker table size")
+    }
     let ooo = f"{m[0]}\n{m[2]}\n{m[1]}\n{m[3]}\n{m[4]}\n{m[5]}\n"
     match validate_mcu32_transcript("riscv32", ooo) {
         Ok(_) => { return Err("boot_qemu self-test FAILED: accepted out-of-order markers") }
@@ -329,7 +379,12 @@ fn run_boot_qemu_self_test() Result[Int, Text] {
     Ok(0)
 }
 
-fn boot_arch_mcu32(arch Text, backend Text, timeout_s Int, force_build Bool) Result[Int, Text] {
+fn boot_arch_mcu32(arch Text, backend Text, timeout_s Int, force_build Bool) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     if backend == "kova" {
         return Err(
             f"FAIL-CLOSED: `--profile mcu32 --arch {arch} --backend kova` blocked by verified upstream Stage-0 `taut 0.6.1` + `kova 1.3.4` 32-bit freestanding/`.rodata`/`kova as` gaps (zero fake fallback to LLVM; see `docs/OS_TIERS.md` §3.1)"
@@ -363,7 +418,12 @@ fn boot_arch_mcu32(arch Text, backend Text, timeout_s Int, force_build Bool) Res
     Ok(0)
 }
 
-fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text] {
+fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let cwd = env.Env.cwd()
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{cwd}/build/keel-{arch}{suffix}.elf"
@@ -403,8 +463,12 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
     }
 
     let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL", "[DRV] FAIL", "cap=40"]
+    let nf = len(forbidden)
     var fi = 0
-    while fi < len(forbidden) {
+    while fi < nf
+        invariant fi >= 0 && fi <= nf
+        decreases nf - fi
+    {
         if res.output.contains(forbidden[fi]) {
             return Err(f"QEMU {arch} ({backend}) emitted forbidden marker `{forbidden[fi]}`")
         }
@@ -412,8 +476,12 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
     }
 
     let markers = required_markers(arch)
+    let nm = len(markers)
     var mi = 0
-    while mi < len(markers) {
+    while mi < nm
+        invariant mi >= 0 && mi <= nm
+        decreases nm - mi
+    {
         if !res.output.contains(markers[mi]) {
             return Err(f"QEMU {arch} ({backend}) missing required marker: `{markers[mi]}`")
         }
@@ -425,7 +493,7 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
 }
 
 pub fn main() Int {
-    common.setup_tool_env()
+    discard common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout", "profile"])
     if parsed.has_flag("self-test") {
         match run_boot_qemu_self_test() {
@@ -483,8 +551,12 @@ pub fn main() Int {
             io.eprintln(f"ERROR: invalid --arch `{arch}` for --profile mcu32 (expected riscv32|armv7em|cortex-m4|all)")
             return 1
         }
+        let nma = len(mcu_arches)
         var mi = 0
-        while mi < len(mcu_arches) {
+        while mi < nma
+            invariant mi >= 0 && mi <= nma
+            decreases nma - mi
+        {
             match boot_arch_mcu32(mcu_arches[mi], backend, timeout_s, force_build) {
                 Ok(_) => {}
                 Err(msg) => {
@@ -509,8 +581,12 @@ pub fn main() Int {
         arches.push(arch)
     }
 
+    let na = len(arches)
     var i = 0
-    while i < len(arches) {
+    while i < na
+        invariant i >= 0 && i <= na
+        decreases na - i
+    {
         if profile == "bare" || profile == "all" {
             match boot_arch_bare(arches[i], backend, timeout_s, force_build) {
                 Ok(_) => {}

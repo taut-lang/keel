@@ -13,8 +13,8 @@
 //       valid reserved ticket `15` NEVER spuriously fails with `InvalidSlot` + R4 regression fault)
 //   12. MPSC Reservation Retry & Progress Protocol + stall fault
 
+import core
 import std.verify
-import kernel
 
 // ============================================================================
 // Model 9 (M3): MCS `SchedContext` Time-Budget, Refill & Monotonic Delegation
@@ -43,7 +43,7 @@ pub record SchedCtxModelState {
     overrun_bug   Bool
 }
 
-pub pure fn init_sched_ctx_model() SchedCtxModelState {
+pure fn init_sched_ctx_model() SchedCtxModelState {
     SchedCtxModelState {
         parent_budget = 100u64,
         parent_period = 1000u64,
@@ -57,7 +57,9 @@ pub pure fn init_sched_ctx_model() SchedCtxModelState {
     }
 }
 
-pub pure fn sched_ctx_safe_events(s SchedCtxModelState) List[SchedCtxEvent] {
+pure fn sched_ctx_safe_events(s SchedCtxModelState) List[SchedCtxEvent]
+    ensures len(result) == 7
+{
     discard s
     [
         SchedCtxEvent.Charge25,
@@ -70,7 +72,9 @@ pub pure fn sched_ctx_safe_events(s SchedCtxModelState) List[SchedCtxEvent] {
     ]
 }
 
-pub pure fn sched_ctx_fault_events(s SchedCtxModelState) List[SchedCtxEvent] {
+pure fn sched_ctx_fault_events(s SchedCtxModelState) List[SchedCtxEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         SchedCtxEvent.Charge50,
@@ -79,20 +83,137 @@ pub pure fn sched_ctx_fault_events(s SchedCtxModelState) List[SchedCtxEvent] {
     ]
 }
 
-pub pure fn inv_sched_budget_bound(s SchedCtxModelState) Bool {
-    kernel.sched_ctx_state_valid(s.parent_budget, s.parent_period, s.consumed) && !s.overrun_bug
+pure fn inv_sched_budget_bound(s SchedCtxModelState) Bool {
+    core.sched_ctx_state_valid(s.parent_budget, s.parent_period, s.consumed) && !s.overrun_bug
 }
 
-pub pure fn inv_sched_child_utilization_mono(s SchedCtxModelState) Bool {
+pure fn inv_sched_child_utilization_mono(s SchedCtxModelState) Bool {
     if !s.child_live {
         true
     } else {
-        kernel.sched_ctx_attenuated_ok(s.parent_budget, s.parent_period, s.child_budget, s.child_period)
+        core.sched_ctx_attenuated_ok(s.parent_budget, s.parent_period, s.child_budget, s.child_period)
     }
 }
 
-pub pure fn witness_sched_exhaust_refill_derive(s SchedCtxModelState) Bool {
+pure fn witness_sched_exhaust_refill_derive(s SchedCtxModelState) Bool {
     s.saw_exhaust && s.refills >= 1 && s.child_live && s.consumed == 0u64
+}
+
+pure fn sched_ctx_model_step(self_s SchedCtxModelState, ev SchedCtxEvent) Result[SchedCtxModelState, ModelReject] {
+    match ev {
+        SchedCtxEvent.Charge25 => {
+            let dec = core.sched_ctx_decide_charge(
+                self_s.parent_budget,
+                self_s.parent_period,
+                self_s.consumed,
+                25u64
+            )
+            if dec == core.SchedChargeDecision.Charged {
+                let next_c = core.sched_ctx_next_consumed_checked(
+                    self_s.parent_budget,
+                    self_s.parent_period,
+                    self_s.consumed,
+                    25u64
+                )
+                Ok(SchedCtxModelState { ..self_s, consumed = next_c })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SchedCtxEvent.Charge50 => {
+            let dec = core.sched_ctx_decide_charge(
+                self_s.parent_budget,
+                self_s.parent_period,
+                self_s.consumed,
+                50u64
+            )
+            if dec == core.SchedChargeDecision.Charged {
+                let next_c = core.sched_ctx_next_consumed_checked(
+                    self_s.parent_budget,
+                    self_s.parent_period,
+                    self_s.consumed,
+                    50u64
+                )
+                Ok(SchedCtxModelState { ..self_s, consumed = next_c })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SchedCtxEvent.ChargeOverrunAttempt => {
+            if self_s.saw_exhaust {
+                Err(ModelReject.Disabled)
+            } else {
+                let dec = core.sched_ctx_decide_charge(
+                    self_s.parent_budget,
+                    self_s.parent_period,
+                    self_s.consumed,
+                    50u64
+                )
+                if dec == core.SchedChargeDecision.BudgetExhausted {
+                    Ok(SchedCtxModelState { ..self_s, saw_exhaust = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            }
+        },
+        SchedCtxEvent.RefillEarlyAttempt => {
+            // Elapsed 999 < period 1000 MUST be rejected by `sched_ctx_can_refill`!
+            if core.sched_ctx_can_refill(self_s.parent_budget, self_s.parent_period, 999u64) {
+                Ok(SchedCtxModelState { ..self_s, overrun_bug = true })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SchedCtxEvent.RefillFullPeriod => {
+            if self_s.refills >= 2 || self_s.consumed == 0u64 {
+                Err(ModelReject.Disabled)
+            } else if core.sched_ctx_can_refill(self_s.parent_budget, self_s.parent_period, 1000u64) {
+                Ok(SchedCtxModelState { ..self_s, consumed = 0u64, refills = self_s.refills + 1 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SchedCtxEvent.DeriveChildMono => {
+            if self_s.child_live || !core.sched_ctx_params_valid(self_s.parent_budget, self_s.parent_period) {
+                Err(ModelReject.Disabled)
+            } else {
+                // Request budget=150 (> parent 100) over period=2000 -> monotonically clamped to 100/2000!
+                let cb = core.sched_ctx_attenuate_budget(
+                    self_s.parent_budget,
+                    self_s.parent_period,
+                    150u64,
+                    2000u64
+                )
+                if cb > 0u64 {
+                    Ok(SchedCtxModelState { ..self_s, child_live = true, child_budget = cb, child_period = 2000u64 })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            }
+        },
+        SchedCtxEvent.DeriveChildShorterPeriodAttempt => {
+            if !core.sched_ctx_params_valid(self_s.parent_budget, self_s.parent_period) {
+                Err(ModelReject.Disabled)
+            } else {
+                // Requesting shorter period (500 < 1000) MUST return 0 (denied)!
+                let cb = core.sched_ctx_attenuate_budget(
+                    self_s.parent_budget,
+                    self_s.parent_period,
+                    50u64,
+                    500u64
+                )
+                if cb != 0u64 {
+                    Ok(SchedCtxModelState { ..self_s, overrun_bug = true })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            }
+        },
+        SchedCtxEvent.FaultChargePastBudget => {
+            // Negative-control bug: bypass `sched_ctx_decide_charge` and charge past budget!
+            Ok(SchedCtxModelState { ..self_s, consumed = 125u64, overrun_bug = true })
+        },
+    }
 }
 
 @verify.model_check(
@@ -118,120 +239,7 @@ impl StateMachine for SchedCtxModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev SchedCtxEvent) Result[SchedCtxModelState, ModelReject] {
-        match ev {
-            SchedCtxEvent.Charge25 => {
-                let dec = kernel.sched_ctx_decide_charge(
-                    self.parent_budget,
-                    self.parent_period,
-                    self.consumed,
-                    25u64
-                )
-                if dec == kernel.SchedChargeDecision.Charged {
-                    let next_c = kernel.sched_ctx_next_consumed(
-                        self.parent_budget,
-                        self.parent_period,
-                        self.consumed,
-                        25u64
-                    )
-                    Ok(SchedCtxModelState { ..self, consumed = next_c })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SchedCtxEvent.Charge50 => {
-                let dec = kernel.sched_ctx_decide_charge(
-                    self.parent_budget,
-                    self.parent_period,
-                    self.consumed,
-                    50u64
-                )
-                if dec == kernel.SchedChargeDecision.Charged {
-                    let next_c = kernel.sched_ctx_next_consumed(
-                        self.parent_budget,
-                        self.parent_period,
-                        self.consumed,
-                        50u64
-                    )
-                    Ok(SchedCtxModelState { ..self, consumed = next_c })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SchedCtxEvent.ChargeOverrunAttempt => {
-                if self.saw_exhaust {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let dec = kernel.sched_ctx_decide_charge(
-                        self.parent_budget,
-                        self.parent_period,
-                        self.consumed,
-                        50u64
-                    )
-                    if dec == kernel.SchedChargeDecision.BudgetExhausted {
-                        Ok(SchedCtxModelState { ..self, saw_exhaust = true })
-                    } else {
-                        Err(ModelReject.Disabled)
-                    }
-                }
-            },
-            SchedCtxEvent.RefillEarlyAttempt => {
-                // Elapsed 999 < period 1000 MUST be rejected by `sched_ctx_can_refill`!
-                if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 999u64) {
-                    Ok(SchedCtxModelState { ..self, overrun_bug = true })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SchedCtxEvent.RefillFullPeriod => {
-                if self.refills >= 2 || self.consumed == 0u64 {
-                    Err(ModelReject.Disabled)
-                } else if kernel.sched_ctx_can_refill(self.parent_budget, self.parent_period, 1000u64) {
-                    Ok(SchedCtxModelState { ..self, consumed = 0u64, refills = self.refills + 1 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SchedCtxEvent.DeriveChildMono => {
-                if self.child_live || !kernel.sched_ctx_params_valid(self.parent_budget, self.parent_period) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Request budget=150 (> parent 100) over period=2000 -> monotonically clamped to 100/2000!
-                    let cb = kernel.sched_ctx_attenuate_budget(
-                        self.parent_budget,
-                        self.parent_period,
-                        150u64,
-                        2000u64
-                    )
-                    if cb > 0u64 {
-                        Ok(SchedCtxModelState { ..self, child_live = true, child_budget = cb, child_period = 2000u64 })
-                    } else {
-                        Err(ModelReject.Disabled)
-                    }
-                }
-            },
-            SchedCtxEvent.DeriveChildShorterPeriodAttempt => {
-                if !kernel.sched_ctx_params_valid(self.parent_budget, self.parent_period) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Requesting shorter period (500 < 1000) MUST return 0 (denied)!
-                    let cb = kernel.sched_ctx_attenuate_budget(
-                        self.parent_budget,
-                        self.parent_period,
-                        50u64,
-                        500u64
-                    )
-                    if cb != 0u64 {
-                        Ok(SchedCtxModelState { ..self, overrun_bug = true })
-                    } else {
-                        Err(ModelReject.Disabled)
-                    }
-                }
-            },
-            SchedCtxEvent.FaultChargePastBudget => {
-                // Negative-control bug: bypass `sched_ctx_decide_charge` and charge past budget!
-                Ok(SchedCtxModelState { ..self, consumed = 125u64, overrun_bug = true })
-            },
-        }
+        sched_ctx_model_step(self, ev)
     }
 }
 
@@ -266,7 +274,7 @@ pub record SharedRingModelState {
 
 // Seeds ring 8 slots before 32-bit `0xFFFFFFFF -> 0` rollover so filling to full capacity 16
 // (`0xFFFFFFF8 -> 0x00000008`) directly exercises wraparound, full-ring rejection, and MPSC claims!
-pub pure fn init_shared_ring_model() SharedRingModelState {
+pure fn init_shared_ring_model() SharedRingModelState {
     SharedRingModelState {
         head = 0xFFFFFFF8u64,
         tail = 0xFFFFFFF8u64,
@@ -282,7 +290,9 @@ pub pure fn init_shared_ring_model() SharedRingModelState {
     }
 }
 
-pub pure fn shared_ring_safe_events(s SharedRingModelState) List[SharedRingEvent] {
+pure fn shared_ring_safe_events(s SharedRingModelState) List[SharedRingEvent]
+    ensures len(result) == 7
+{
     discard s
     [
         SharedRingEvent.PushEntry,
@@ -295,7 +305,9 @@ pub pure fn shared_ring_safe_events(s SharedRingModelState) List[SharedRingEvent
     ]
 }
 
-pub pure fn shared_ring_fault_events(s SharedRingModelState) List[SharedRingEvent] {
+pure fn shared_ring_fault_events(s SharedRingModelState) List[SharedRingEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         SharedRingEvent.PushEntry,
@@ -304,29 +316,176 @@ pub pure fn shared_ring_fault_events(s SharedRingModelState) List[SharedRingEven
     ]
 }
 
-pub pure fn inv_ring_count_conservation(s SharedRingModelState) Bool {
-    kernel.ring_state_valid(s.head, s.tail)
-        && kernel.ring_count_raw(s.head, s.tail) == s.model_count
+pure fn inv_ring_count_conservation(s SharedRingModelState) Bool {
+    core.ring_state_valid(s.head, s.tail)
+        && core.ring_count_raw(s.head, s.tail) == s.model_count
         && !s.corrupted
 }
 
-pub pure fn inv_ring_mpsc_bounded(s SharedRingModelState) Bool {
+pure fn inv_ring_mpsc_bounded(s SharedRingModelState) Bool {
     s.model_count <= 16u64
         && s.in_flight <= 16u64
-        && kernel.ring_count_raw(s.tail, s.claim_tail) == s.in_flight
+        && core.ring_count_raw(s.tail, s.claim_tail) == s.in_flight
         && (s.model_count + s.in_flight) <= 16u64
 }
 
-pub pure fn witness_ring_reaches_full_16(s SharedRingModelState) Bool {
+pure fn witness_ring_reaches_full_16(s SharedRingModelState) Bool {
     s.model_count == 16u64 && s.in_flight == 0u64 && s.wrapped && s.saw_full_reject
 }
 
-pub pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
+pure fn witness_ring_wraparound_and_mpsc(s SharedRingModelState) Bool {
     s.wrapped
         && s.mpsc_used
         && s.saw_full_mpsc_reject
         && s.model_count == 0u64
         && s.in_flight == 0u64
+}
+
+pure fn shared_ring_model_step(self_s SharedRingModelState, ev SharedRingEvent) Result[SharedRingModelState, ModelReject] {
+    match ev {
+        SharedRingEvent.PushEntry => {
+            // Single-step SPSC push (requires no uncommitted MPSC claims ahead of tail)
+            if self_s.total_ops >= 17 || self_s.in_flight != 0u64 || self_s.model_count >= 16u64 {
+                Err(ModelReject.Disabled)
+            } else if core.ring_can_push(self_s.head, self_s.tail)
+                && core.ring_mpsc_can_claim(self_s.head, self_s.tail, self_s.claim_tail)
+                && self_s.tail <= 0xFFFFFFFFu64
+            {
+                let slot = core.ring_slot_raw(self_s.tail)
+                let next_t = core.ring_next_pos(self_s.tail)
+                let did_wrap = self_s.wrapped || next_t == 0u64
+                if slot >= 16u64 {
+                    Ok(SharedRingModelState { ..self_s, corrupted = true })
+                } else {
+                    Ok(SharedRingModelState {
+                            ..self_s,
+                            tail = next_t,
+                            claim_tail = next_t,
+                            model_count = self_s.model_count + 1u64,
+                            total_ops = self_s.total_ops + 1,
+                            wrapped = did_wrap,
+                    })
+                }
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SharedRingEvent.MpscClaimSlot => {
+            if self_s.total_ops >= 17 || self_s.in_flight >= 2u64 {
+                Err(ModelReject.Disabled)
+            } else if core.ring_mpsc_can_claim(self_s.head, self_s.tail, self_s.claim_tail)
+                && self_s.claim_tail <= 0xFFFFFFFFu64
+            {
+                let next_c = core.ring_next_pos(self_s.claim_tail)
+                let did_wrap = self_s.wrapped || next_c == 0u64
+                Ok(SharedRingModelState {
+                        ..self_s,
+                        claim_tail = next_c,
+                        in_flight = self_s.in_flight + 1u64,
+                        total_ops = self_s.total_ops + 1,
+                        wrapped = did_wrap,
+                        mpsc_used = true,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SharedRingEvent.MpscCommitClaim => {
+            if self_s.in_flight == 0u64 || self_s.model_count >= 16u64
+                || !core.ring_can_push(self_s.head, self_s.tail)
+                || self_s.tail > 0xFFFFFFFFu64
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let next_t = core.ring_next_pos(self_s.tail)
+                let did_wrap = self_s.wrapped || next_t == 0u64
+                Ok(SharedRingModelState {
+                        ..self_s,
+                        tail = next_t,
+                        model_count = self_s.model_count + 1u64,
+                        in_flight = self_s.in_flight - 1u64,
+                        wrapped = did_wrap,
+                })
+            }
+        },
+        SharedRingEvent.PopEntry => {
+            if self_s.model_count > 0u64 && core.ring_can_pop(self_s.head, self_s.tail)
+                && self_s.head <= 0xFFFFFFFFu64
+            {
+                let next_h = core.ring_next_pos(self_s.head)
+                let did_wrap = self_s.wrapped || next_h == 0u64
+                Ok(SharedRingModelState {
+                        ..self_s,
+                        head = next_h,
+                        model_count = self_s.model_count - 1u64,
+                        wrapped = did_wrap,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SharedRingEvent.RejectPushWhenFull => {
+            // Real reachable full-ring boundary test: at `model_count == 16`, a 17th push AND
+            // a 17th MPSC claim on `(self_s.head, self_s.tail, self_s.claim_tail)` MUST be rejected!
+            if self_s.model_count == 16u64 && self_s.in_flight == 0u64 && !self_s.saw_full_reject {
+                if core.ring_can_push(self_s.head, self_s.tail)
+                    || core.ring_mpsc_can_claim(self_s.head, self_s.tail, self_s.claim_tail)
+                {
+                    Ok(SharedRingModelState { ..self_s, corrupted = true })
+                } else {
+                    Ok(SharedRingModelState { ..self_s, saw_full_reject = true })
+                }
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SharedRingEvent.RejectMpscWhenFull => {
+            // Real reachable MPSC full-capacity boundary test: when `model_count + in_flight == 16`
+            // with active in-flight MPSC claims, another MPSC claim MUST be rejected!
+            if self_s.in_flight > 0u64
+                && self_s.model_count <= 16u64
+                && self_s.in_flight <= 16u64
+                && (self_s.model_count + self_s.in_flight) == 16u64
+                && !self_s.saw_full_mpsc_reject
+            {
+                if core.ring_mpsc_can_claim(self_s.head, self_s.tail, self_s.claim_tail) {
+                    Ok(SharedRingModelState { ..self_s, corrupted = true })
+                } else {
+                    Ok(SharedRingModelState { ..self_s, saw_full_mpsc_reject = true })
+                }
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SharedRingEvent.RejectPopWhenEmpty => {
+            if self_s.model_count == 0u64 && core.ring_can_pop(self_s.head, self_s.tail) {
+                Ok(SharedRingModelState { ..self_s, corrupted = true })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        SharedRingEvent.FaultPushWhenFull => {
+            // Transition-injected negative-control bug: ONLY fires when the ring has genuinely
+            // reached full capacity `16` via real pushes, omitting the `ring_can_push` guard
+            // so the push transition itself corrupts occupancy (`ring_count_raw == 17`)!
+            if self_s.model_count == 16u64
+                && self_s.in_flight == 0u64
+                && self_s.tail <= 0xFFFFFFFFu64
+                && self_s.total_ops < 100
+            {
+                let next_t = core.ring_next_pos(self_s.tail)
+                Ok(SharedRingModelState {
+                        ..self_s,
+                        tail = next_t,
+                        claim_tail = next_t,
+                        model_count = self_s.model_count + 1u64,
+                        total_ops = self_s.total_ops + 1,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -352,143 +511,7 @@ impl StateMachine for SharedRingModelState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev SharedRingEvent) Result[SharedRingModelState, ModelReject] {
-        match ev {
-            SharedRingEvent.PushEntry => {
-                // Single-step SPSC push (requires no uncommitted MPSC claims ahead of tail)
-                if self.total_ops >= 17 || self.in_flight != 0u64 || self.model_count >= 16u64 {
-                    Err(ModelReject.Disabled)
-                } else if kernel.ring_can_push(self.head, self.tail)
-                    && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
-                {
-                    let slot = kernel.ring_slot_raw(self.tail)
-                    let next_t = kernel.ring_next_pos(self.tail)
-                    let did_wrap = self.wrapped || next_t == 0u64
-                    if slot >= 16u64 {
-                        Ok(SharedRingModelState { ..self, corrupted = true })
-                    } else {
-                        Ok(SharedRingModelState {
-                                ..self,
-                                tail = next_t,
-                                claim_tail = next_t,
-                                model_count = self.model_count + 1u64,
-                                total_ops = self.total_ops + 1,
-                                wrapped = did_wrap,
-                        })
-                    }
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SharedRingEvent.MpscClaimSlot => {
-                if self.total_ops >= 17 || self.in_flight >= 2u64 {
-                    Err(ModelReject.Disabled)
-                } else if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
-                    let next_c = kernel.ring_next_pos(self.claim_tail)
-                    let did_wrap = self.wrapped || next_c == 0u64
-                    Ok(SharedRingModelState {
-                            ..self,
-                            claim_tail = next_c,
-                            in_flight = self.in_flight + 1u64,
-                            total_ops = self.total_ops + 1,
-                            wrapped = did_wrap,
-                            mpsc_used = true,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SharedRingEvent.MpscCommitClaim => {
-                if self.in_flight == 0u64 || self.model_count >= 16u64
-                    || !kernel.ring_can_push(self.head, self.tail) {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let next_t = kernel.ring_next_pos(self.tail)
-                    let did_wrap = self.wrapped || next_t == 0u64
-                    Ok(SharedRingModelState {
-                            ..self,
-                            tail = next_t,
-                            model_count = self.model_count + 1u64,
-                            in_flight = self.in_flight - 1u64,
-                            wrapped = did_wrap,
-                    })
-                }
-            },
-            SharedRingEvent.PopEntry => {
-                if self.model_count > 0u64 && kernel.ring_can_pop(self.head, self.tail) {
-                    let next_h = kernel.ring_next_pos(self.head)
-                    let did_wrap = self.wrapped || next_h == 0u64
-                    Ok(SharedRingModelState {
-                            ..self,
-                            head = next_h,
-                            model_count = self.model_count - 1u64,
-                            wrapped = did_wrap,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SharedRingEvent.RejectPushWhenFull => {
-                // Real reachable full-ring boundary test: at `model_count == 16`, a 17th push AND
-                // a 17th MPSC claim on `(self.head, self.tail, self.claim_tail)` MUST be rejected!
-                if self.model_count == 16u64 && self.in_flight == 0u64 && !self.saw_full_reject {
-                    if kernel.ring_can_push(self.head, self.tail)
-                        || kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail)
-                    {
-                        Ok(SharedRingModelState { ..self, corrupted = true })
-                    } else {
-                        Ok(SharedRingModelState { ..self, saw_full_reject = true })
-                    }
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SharedRingEvent.RejectMpscWhenFull => {
-                // Real reachable MPSC full-capacity boundary test: when `model_count + in_flight == 16`
-                // with active in-flight MPSC claims, another MPSC claim MUST be rejected!
-                if self.in_flight > 0u64
-                    && self.model_count <= 16u64
-                    && self.in_flight <= 16u64
-                    && (self.model_count + self.in_flight) == 16u64
-                    && !self.saw_full_mpsc_reject
-                {
-                    if kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim_tail) {
-                        Ok(SharedRingModelState { ..self, corrupted = true })
-                    } else {
-                        Ok(SharedRingModelState { ..self, saw_full_mpsc_reject = true })
-                    }
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SharedRingEvent.RejectPopWhenEmpty => {
-                if self.model_count == 0u64 && kernel.ring_can_pop(self.head, self.tail) {
-                    Ok(SharedRingModelState { ..self, corrupted = true })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            SharedRingEvent.FaultPushWhenFull => {
-                // Transition-injected negative-control bug: ONLY fires when the ring has genuinely
-                // reached full capacity `16` via real pushes, omitting the `ring_can_push` guard
-                // so the push transition itself corrupts occupancy (`ring_count_raw == 17`)!
-                if self.model_count == 16u64
-                    && self.in_flight == 0u64
-                    && self.tail <= 0xFFFFFFFFu64
-                    && self.total_ops < 100
-                {
-                    let next_t = kernel.ring_next_pos(self.tail)
-                    Ok(SharedRingModelState {
-                            ..self,
-                            tail = next_t,
-                            claim_tail = next_t,
-                            model_count = self.model_count + 1u64,
-                            total_ops = self.total_ops + 1,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-        }
+        shared_ring_model_step(self, ev)
     }
 }
 
@@ -500,7 +523,7 @@ impl StateMachine for SharedRingModelState {
 //   - Producer A performs 4 separate interleavable atomic loads (`LoadHead`, `LoadTail`,
 //     `LoadClaim`, and `head2` re-read inside `ProdAEvalSafe`), interleaved arbitrarily with
 //     `ConsumerPop` (`head: 0 -> 1 -> 2`) and `ProdBClaim` (`claim: 16 -> 17 -> 18`).
-//   - Safe model invokes production `kernel.ring_classify_publish_snapshot(snap_head, snap_tail,
+//   - Safe model invokes production `core.ring_classify_publish_snapshot(snap_head, snap_tail,
 //     snap_claim, self.head, ticket_a)`: a torn `(0, 15, 17)` snapshot sees `head2 = 1 != 0`,
 //     returns `RetryTorn (2)`, retries cleanly, and publishes `15 -> 16` (`Ok`).
 //   - Fault model (`FaultEvalWithoutHeadRecheck`) omits the `head2` stability re-check (passing
@@ -529,7 +552,7 @@ pub record MpscPublishTornState {
     spurious_invalid Bool
 }
 
-pub pure fn init_mpsc_publish_torn_model() MpscPublishTornState {
+pure fn init_mpsc_publish_torn_model() MpscPublishTornState {
     MpscPublishTornState {
         head = 0u64,
         tail = 15u64,
@@ -544,7 +567,9 @@ pub pure fn init_mpsc_publish_torn_model() MpscPublishTornState {
     }
 }
 
-pub pure fn mpsc_publish_safe_events(s MpscPublishTornState) List[MpscPublishEvent] {
+pure fn mpsc_publish_safe_events(s MpscPublishTornState) List[MpscPublishEvent]
+    ensures len(result) == 6
+{
     discard s
     [
         MpscPublishEvent.ProdALoadHead,
@@ -556,7 +581,9 @@ pub pure fn mpsc_publish_safe_events(s MpscPublishTornState) List[MpscPublishEve
     ]
 }
 
-pub pure fn mpsc_publish_fault_events(s MpscPublishTornState) List[MpscPublishEvent] {
+pure fn mpsc_publish_fault_events(s MpscPublishTornState) List[MpscPublishEvent]
+    ensures len(result) == 6
+{
     discard s
     [
         MpscPublishEvent.ProdALoadHead,
@@ -568,7 +595,7 @@ pub pure fn mpsc_publish_fault_events(s MpscPublishTornState) List[MpscPublishEv
     ]
 }
 
-pub pure fn inv_mpsc_valid_ticket_never_invalid(s MpscPublishTornState) Bool {
+pure fn inv_mpsc_valid_ticket_never_invalid(s MpscPublishTornState) Bool {
     !s.spurious_invalid
         && s.head <= 16u64
         && s.head <= s.tail
@@ -576,8 +603,115 @@ pub pure fn inv_mpsc_valid_ticket_never_invalid(s MpscPublishTornState) Bool {
         && s.claim <= (s.head + 16u64)
 }
 
-pub pure fn witness_mpsc_torn_retry_and_publish(s MpscPublishTornState) Bool {
+pure fn witness_mpsc_torn_retry_and_publish(s MpscPublishTornState) Bool {
     s.saw_torn_retry && s.phase == 4 && s.tail == 16u64 && s.claim >= 17u64
+}
+
+pure fn mpsc_publish_torn_step(self_s MpscPublishTornState, ev MpscPublishEvent) Result[MpscPublishTornState, ModelReject] {
+    match ev {
+        MpscPublishEvent.ConsumerPop => {
+            if self_s.head < self_s.tail && self_s.head < 2u64 {
+                Ok(MpscPublishTornState { ..self_s, head = self_s.head + 1u64 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscPublishEvent.ProdBClaim => {
+            if self_s.head <= 16u64
+                && self_s.claim < (self_s.head + 16u64)
+                && self_s.claim < 18u64
+            {
+                Ok(MpscPublishTornState { ..self_s, claim = self_s.claim + 1u64 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscPublishEvent.ProdALoadHead => {
+            if self_s.phase == 0 {
+                Ok(MpscPublishTornState { ..self_s, snap_head = self_s.head, phase = 1 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscPublishEvent.ProdALoadTail => {
+            if self_s.phase == 1 {
+                Ok(MpscPublishTornState { ..self_s, snap_tail = self_s.tail, phase = 2 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscPublishEvent.ProdALoadClaim => {
+            if self_s.phase == 2 {
+                Ok(MpscPublishTornState { ..self_s, snap_claim = self_s.claim, phase = 3 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscPublishEvent.ProdAEvalSafe => {
+            if self_s.phase != 3 || self_s.tail > 18u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                // Production 4th load (`head2 = self_s.head`) + production snapshot classifier!
+                let cls = core.ring_classify_publish_snapshot(
+                    self_s.snap_head,
+                    self_s.snap_tail,
+                    self_s.snap_claim,
+                    self_s.head,
+                    self_s.ticket_a
+                )
+                if cls == 0u64 {
+                    if self_s.tail == self_s.ticket_a {
+                        Ok(MpscPublishTornState {
+                                ..self_s,
+                                tail = self_s.tail + 1u64,
+                                phase = 4,
+                        })
+                    } else {
+                        Ok(MpscPublishTornState { ..self_s, phase = 0 })
+                    }
+                } else if cls == 1u64 {
+                    Ok(MpscPublishTornState { ..self_s, phase = 0 })
+                } else if cls == 2u64 {
+                    Ok(MpscPublishTornState { ..self_s, saw_torn_retry = true, phase = 0 })
+                } else {
+                    Ok(MpscPublishTornState { ..self_s, spurious_invalid = true })
+                }
+            }
+        },
+        MpscPublishEvent.FaultEvalWithoutHeadRecheck => {
+            // Reproduces the exact R4 bug: evaluate `(snap_head, snap_tail, snap_claim)`
+            // without re-reading `head2` (`head2 = snap_head`), causing torn `(0, 15, 17)`
+            // to spuriously fail closed with `InvalidSlot (3)` for valid ticket `15`!
+            if self_s.phase != 3 || self_s.tail > 18u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                let cls = core.ring_classify_publish_snapshot(
+                    self_s.snap_head,
+                    self_s.snap_tail,
+                    self_s.snap_claim,
+                    self_s.snap_head,
+                    self_s.ticket_a
+                )
+                if cls == 0u64 {
+                    if self_s.tail == self_s.ticket_a {
+                        Ok(MpscPublishTornState {
+                                ..self_s,
+                                tail = self_s.tail + 1u64,
+                                phase = 4,
+                        })
+                    } else {
+                        Ok(MpscPublishTornState { ..self_s, phase = 0 })
+                    }
+                } else if cls == 1u64 {
+                    Ok(MpscPublishTornState { ..self_s, phase = 0 })
+                } else if cls == 2u64 {
+                    Ok(MpscPublishTornState { ..self_s, saw_torn_retry = true, phase = 0 })
+                } else {
+                    Ok(MpscPublishTornState { ..self_s, spurious_invalid = true })
+                }
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -603,110 +737,7 @@ impl StateMachine for MpscPublishTornState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev MpscPublishEvent) Result[MpscPublishTornState, ModelReject] {
-        match ev {
-            MpscPublishEvent.ConsumerPop => {
-                if self.head < self.tail && self.head < 2u64 {
-                    Ok(MpscPublishTornState { ..self, head = self.head + 1u64 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscPublishEvent.ProdBClaim => {
-                if self.head <= 16u64
-                    && self.claim < (self.head + 16u64)
-                    && self.claim < 18u64
-                {
-                    Ok(MpscPublishTornState { ..self, claim = self.claim + 1u64 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscPublishEvent.ProdALoadHead => {
-                if self.phase == 0 {
-                    Ok(MpscPublishTornState { ..self, snap_head = self.head, phase = 1 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscPublishEvent.ProdALoadTail => {
-                if self.phase == 1 {
-                    Ok(MpscPublishTornState { ..self, snap_tail = self.tail, phase = 2 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscPublishEvent.ProdALoadClaim => {
-                if self.phase == 2 {
-                    Ok(MpscPublishTornState { ..self, snap_claim = self.claim, phase = 3 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscPublishEvent.ProdAEvalSafe => {
-                if self.phase != 3 || self.tail > 18u64 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Production 4th load (`head2 = self.head`) + production snapshot classifier!
-                    let cls = kernel.ring_classify_publish_snapshot(
-                        self.snap_head,
-                        self.snap_tail,
-                        self.snap_claim,
-                        self.head,
-                        self.ticket_a
-                    )
-                    if cls == 0u64 {
-                        if self.tail == self.ticket_a {
-                            Ok(MpscPublishTornState {
-                                    ..self,
-                                    tail = self.tail + 1u64,
-                                    phase = 4,
-                            })
-                        } else {
-                            Ok(MpscPublishTornState { ..self, phase = 0 })
-                        }
-                    } else if cls == 1u64 {
-                        Ok(MpscPublishTornState { ..self, phase = 0 })
-                    } else if cls == 2u64 {
-                        Ok(MpscPublishTornState { ..self, saw_torn_retry = true, phase = 0 })
-                    } else {
-                        Ok(MpscPublishTornState { ..self, spurious_invalid = true })
-                    }
-                }
-            },
-            MpscPublishEvent.FaultEvalWithoutHeadRecheck => {
-                // Reproduces the exact R4 bug: evaluate `(snap_head, snap_tail, snap_claim)`
-                // without re-reading `head2` (`head2 = snap_head`), causing torn `(0, 15, 17)`
-                // to spuriously fail closed with `InvalidSlot (3)` for valid ticket `15`!
-                if self.phase != 3 || self.tail > 18u64 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let cls = kernel.ring_classify_publish_snapshot(
-                        self.snap_head,
-                        self.snap_tail,
-                        self.snap_claim,
-                        self.snap_head,
-                        self.ticket_a
-                    )
-                    if cls == 0u64 {
-                        if self.tail == self.ticket_a {
-                            Ok(MpscPublishTornState {
-                                    ..self,
-                                    tail = self.tail + 1u64,
-                                    phase = 4,
-                            })
-                        } else {
-                            Ok(MpscPublishTornState { ..self, phase = 0 })
-                        }
-                    } else if cls == 1u64 {
-                        Ok(MpscPublishTornState { ..self, phase = 0 })
-                    } else if cls == 2u64 {
-                        Ok(MpscPublishTornState { ..self, saw_torn_retry = true, phase = 0 })
-                    } else {
-                        Ok(MpscPublishTornState { ..self, spurious_invalid = true })
-                    }
-                }
-            },
-        }
+        mpsc_publish_torn_step(self, ev)
     }
 }
 
@@ -744,7 +775,7 @@ pub record MpscResRetryState {
     stalled_bug    Bool
 }
 
-pub pure fn init_mpsc_res_retry_model() MpscResRetryState {
+pure fn init_mpsc_res_retry_model() MpscResRetryState {
     MpscResRetryState {
         head = 0u64,
         tail = 0u64,
@@ -758,7 +789,9 @@ pub pure fn init_mpsc_res_retry_model() MpscResRetryState {
     }
 }
 
-pub pure fn mpsc_res_retry_safe_events(s MpscResRetryState) List[MpscResRetryEvent] {
+pure fn mpsc_res_retry_safe_events(s MpscResRetryState) List[MpscResRetryEvent]
+    ensures len(result) == 7
+{
     discard s
     [
         MpscResRetryEvent.P0Claim,
@@ -771,7 +804,9 @@ pub pure fn mpsc_res_retry_safe_events(s MpscResRetryState) List[MpscResRetryEve
     ]
 }
 
-pub pure fn mpsc_res_retry_fault_events(s MpscResRetryState) List[MpscResRetryEvent] {
+pure fn mpsc_res_retry_fault_events(s MpscResRetryState) List[MpscResRetryEvent]
+    ensures len(result) == 7
+{
     discard s
     [
         MpscResRetryEvent.P0Claim,
@@ -784,23 +819,143 @@ pub pure fn mpsc_res_retry_fault_events(s MpscResRetryState) List[MpscResRetryEv
     ]
 }
 
-pub pure fn inv_mpsc_res_no_abandoned_stall(s MpscResRetryState) Bool {
+pure fn inv_mpsc_res_no_abandoned_stall(s MpscResRetryState) Bool {
     !s.stalled_bug
         && s.p0_state != 4
         && s.p1_state != 4
-        && kernel.ring_state_valid(s.head, s.tail)
+        && core.ring_state_valid(s.head, s.tail)
         && s.head <= s.tail
         && s.tail <= s.claim
         && s.claim <= 2u64
 }
 
-pub pure fn witness_mpsc_res_wouldblock_then_both_published(s MpscResRetryState) Bool {
+pure fn witness_mpsc_res_wouldblock_then_both_published(s MpscResRetryState) Bool {
     s.saw_wouldblock
         && s.p0_state == 3
         && s.p1_state == 3
         && s.tail == 2u64
         && s.claim == 2u64
         && s.head == 2u64
+}
+
+pure fn mpsc_res_retry_step(self_s MpscResRetryState, ev MpscResRetryEvent) Result[MpscResRetryState, ModelReject] {
+    match ev {
+        MpscResRetryEvent.P0Claim => {
+            if self_s.p0_state == 0 && self_s.claim < 2u64
+                && core.ring_mpsc_can_claim(self_s.head, self_s.tail, self_s.claim)
+            {
+                let next_c = core.ring_next_pos(self_s.claim)
+                Ok(MpscResRetryState {
+                        ..self_s,
+                        claim = next_c,
+                        p0_state = 1,
+                        p0_ticket = self_s.claim,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscResRetryEvent.P1Claim => {
+            if self_s.p1_state == 0 && self_s.claim < 2u64
+                && core.ring_mpsc_can_claim(self_s.head, self_s.tail, self_s.claim)
+            {
+                let next_c = core.ring_next_pos(self_s.claim)
+                Ok(MpscResRetryState {
+                        ..self_s,
+                        claim = next_c,
+                        p1_state = 1,
+                        p1_ticket = self_s.claim,
+                })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscResRetryEvent.P0Write => {
+            if self_s.p0_state == 1 {
+                Ok(MpscResRetryState { ..self_s, p0_state = 2 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscResRetryEvent.P1Write => {
+            if self_s.p1_state == 1 {
+                Ok(MpscResRetryState { ..self_s, p1_state = 2 })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscResRetryEvent.P0TryPublish => {
+            if self_s.p0_state != 2 {
+                Err(ModelReject.Disabled)
+            } else {
+                let cls = core.ring_classify_publish_snapshot(
+                    self_s.head,
+                    self_s.tail,
+                    self_s.claim,
+                    self_s.head,
+                    self_s.p0_ticket,
+                )
+                if cls == 0u64 && self_s.tail < 2u64 {
+                    Ok(MpscResRetryState {
+                            ..self_s,
+                            tail = self_s.tail + 1u64,
+                            p0_state = 3,
+                    })
+                } else if cls == 1u64 {
+                    // WouldBlock: WrittenReservation stays LIVE (p0_state == 2) for retry!
+                    Ok(MpscResRetryState { ..self_s, saw_wouldblock = true })
+                } else {
+                    Ok(MpscResRetryState { ..self_s, stalled_bug = true })
+                }
+            }
+        },
+        MpscResRetryEvent.P1TryPublish => {
+            if self_s.p1_state != 2 {
+                Err(ModelReject.Disabled)
+            } else {
+                let cls = core.ring_classify_publish_snapshot(
+                    self_s.head,
+                    self_s.tail,
+                    self_s.claim,
+                    self_s.head,
+                    self_s.p1_ticket,
+                )
+                if cls == 0u64 && self_s.tail < 2u64 {
+                    Ok(MpscResRetryState {
+                            ..self_s,
+                            tail = self_s.tail + 1u64,
+                            p1_state = 3,
+                    })
+                } else if cls == 1u64 {
+                    // WouldBlock: WrittenReservation stays LIVE (p1_state == 2) for retry!
+                    Ok(MpscResRetryState { ..self_s, saw_wouldblock = true })
+                } else {
+                    Ok(MpscResRetryState { ..self_s, stalled_bug = true })
+                }
+            }
+        },
+        MpscResRetryEvent.ConsumerPop => {
+            if self_s.head < self_s.tail && core.ring_can_pop(self_s.head, self_s.tail)
+                && self_s.head <= 0xFFFFFFFFu64
+            {
+                let next_h = core.ring_next_pos(self_s.head)
+                Ok(MpscResRetryState { ..self_s, head = next_h })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+        MpscResRetryEvent.FaultDropOnWouldBlock => {
+            // Negative-control bug: producer drops its reservation upon hitting `WouldBlock`,
+            // abandoning its slot and permanently stalling all later publishers (`E0821` target!).
+            if self_s.p1_state == 2 && self_s.tail != self_s.p1_ticket {
+                Ok(MpscResRetryState { ..self_s, p1_state = 4, stalled_bug = true })
+            } else if self_s.p0_state == 2 && self_s.tail != self_s.p0_ticket {
+                Ok(MpscResRetryState { ..self_s, p0_state = 4, stalled_bug = true })
+            } else {
+                Err(ModelReject.Disabled)
+            }
+        },
+    }
 }
 
 @verify.model_check(
@@ -826,120 +981,6 @@ impl StateMachine for MpscResRetryState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev MpscResRetryEvent) Result[MpscResRetryState, ModelReject] {
-        match ev {
-            MpscResRetryEvent.P0Claim => {
-                if self.p0_state == 0 && self.claim < 2u64
-                    && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim)
-                {
-                    let next_c = kernel.ring_next_pos(self.claim)
-                    Ok(MpscResRetryState {
-                            ..self,
-                            claim = next_c,
-                            p0_state = 1,
-                            p0_ticket = self.claim,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscResRetryEvent.P1Claim => {
-                if self.p1_state == 0 && self.claim < 2u64
-                    && kernel.ring_mpsc_can_claim(self.head, self.tail, self.claim)
-                {
-                    let next_c = kernel.ring_next_pos(self.claim)
-                    Ok(MpscResRetryState {
-                            ..self,
-                            claim = next_c,
-                            p1_state = 1,
-                            p1_ticket = self.claim,
-                    })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscResRetryEvent.P0Write => {
-                if self.p0_state == 1 {
-                    Ok(MpscResRetryState { ..self, p0_state = 2 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscResRetryEvent.P1Write => {
-                if self.p1_state == 1 {
-                    Ok(MpscResRetryState { ..self, p1_state = 2 })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscResRetryEvent.P0TryPublish => {
-                if self.p0_state != 2 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let cls = kernel.ring_classify_publish_snapshot(
-                        self.head,
-                        self.tail,
-                        self.claim,
-                        self.head,
-                        self.p0_ticket,
-                    )
-                    if cls == 0u64 && self.tail < 2u64 {
-                        Ok(MpscResRetryState {
-                                ..self,
-                                tail = self.tail + 1u64,
-                                p0_state = 3,
-                        })
-                    } else if cls == 1u64 {
-                        // WouldBlock: WrittenReservation stays LIVE (p0_state == 2) for retry!
-                        Ok(MpscResRetryState { ..self, saw_wouldblock = true })
-                    } else {
-                        Ok(MpscResRetryState { ..self, stalled_bug = true })
-                    }
-                }
-            },
-            MpscResRetryEvent.P1TryPublish => {
-                if self.p1_state != 2 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let cls = kernel.ring_classify_publish_snapshot(
-                        self.head,
-                        self.tail,
-                        self.claim,
-                        self.head,
-                        self.p1_ticket,
-                    )
-                    if cls == 0u64 && self.tail < 2u64 {
-                        Ok(MpscResRetryState {
-                                ..self,
-                                tail = self.tail + 1u64,
-                                p1_state = 3,
-                        })
-                    } else if cls == 1u64 {
-                        // WouldBlock: WrittenReservation stays LIVE (p1_state == 2) for retry!
-                        Ok(MpscResRetryState { ..self, saw_wouldblock = true })
-                    } else {
-                        Ok(MpscResRetryState { ..self, stalled_bug = true })
-                    }
-                }
-            },
-            MpscResRetryEvent.ConsumerPop => {
-                if self.head < self.tail && kernel.ring_can_pop(self.head, self.tail) {
-                    let next_h = kernel.ring_next_pos(self.head)
-                    Ok(MpscResRetryState { ..self, head = next_h })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-            MpscResRetryEvent.FaultDropOnWouldBlock => {
-                // Negative-control bug: producer drops its reservation upon hitting `WouldBlock`,
-                // abandoning its slot and permanently stalling all later publishers (`E0821` target!).
-                if self.p1_state == 2 && self.tail != self.p1_ticket {
-                    Ok(MpscResRetryState { ..self, p1_state = 4, stalled_bug = true })
-                } else if self.p0_state == 2 && self.tail != self.p0_ticket {
-                    Ok(MpscResRetryState { ..self, p0_state = 4, stalled_bug = true })
-                } else {
-                    Err(ModelReject.Disabled)
-                }
-            },
-        }
+        mpsc_res_retry_step(self, ev)
     }
 }

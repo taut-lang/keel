@@ -58,7 +58,7 @@ pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
 @mem.no_heap
 pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
     let root = sv39_build_boot_tables(info)
-    let root_pa = root.raw().as(UInt64)
+    let root_pa = root.raw().wrapping_as(UInt64)
     if root_pa == 0u64
         || (root_pa & 4095u64) != 0u64
         || root_pa > SV39_PA_MAX
@@ -104,16 +104,31 @@ pub fn arch_enter_user_check_abi(
 
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
-pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+pub fn arch_enter_user_check_abi_out(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    inout out_ok UInt64,
+) UInt64 {
+    let out_ptr = unsafe { MutPtr.of(out_ok) }
+    arch_enter_user_check_abi(user_entry, user_sp, user_scratch, out_ptr)
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) Bool
+    ensures tf.raw() != 0usize || !result
+{
     if tf.raw() == 0usize
         || (tf.raw() & 7usize) != 0usize
         || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
     {
-        return
+        return false
     }
     let off = RV64_TF_SSTATUS_OFF.as(USize)
     let saved = tf.load_word_at(off)
     tf.store_word_at(off, rv64_sstatus_sanitize_return(saved))
+    true
 }
 
 @target(os = "freestanding", arch = "riscv64")
@@ -235,16 +250,31 @@ pub fn arch_enter_user_check_abi(
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
-pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+pub fn arch_enter_user_check_abi_out(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    inout out_ok UInt64,
+) UInt64 {
+    let out_ptr = unsafe { MutPtr.of(out_ok) }
+    arch_enter_user_check_abi(user_entry, user_sp, user_scratch, out_ptr)
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) Bool
+    ensures tf.raw() != 0usize || !result
+{
     if tf.raw() == 0usize
         || (tf.raw() & 7usize) != 0usize
         || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
     {
-        return
+        return false
     }
     let off = A64_TF_SPSR_OFF.as(USize)
     let saved = tf.load_word_at(off)
     tf.store_word_at(off, a64_spsr_sanitize_el0(saved))
+    true
 }
 
 @target(os = "freestanding", arch = "aarch64")
@@ -423,12 +453,26 @@ pub fn arch_enter_user_check_abi(
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
-pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
+pub fn arch_enter_user_check_abi_out(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    inout out_ok UInt64,
+) UInt64 {
+    let out_ptr = unsafe { MutPtr.of(out_ok) }
+    arch_enter_user_check_abi(user_entry, user_sp, user_scratch, out_ptr)
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) Bool
+    ensures tf.raw() != 0usize || !result
+{
     if tf.raw() == 0usize
         || (tf.raw() & 7usize) != 0usize
         || tf.raw() > ARCH_CANONICAL_ADDR_MAX - 320usize
     {
-        return
+        return false
     }
     let cs_off = X64_TF_CS_OFF.as(USize)
     let rf_off = X64_TF_RFLAGS_OFF.as(USize)
@@ -437,6 +481,7 @@ pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
     tf.store_word_at(cs_off, SegSelector.user_code().raw().as(UInt64))
     tf.store_word_at(rf_off, x64_rflags_sanitize_user(saved_rf))
     tf.store_word_at(ss_off, SegSelector.user_data().raw().as(UInt64))
+    true
 }
 
 @target(os = "freestanding", arch = "x86_64")
@@ -560,13 +605,17 @@ pub pure fn arch_is_freestanding() Bool {
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool
+    ensures result == (rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause))
+{
     rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause)
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64
+    ensures result == 0u64 || result == 4u64
+{
     if a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause) {
         0u64
     } else {
@@ -576,22 +625,32 @@ pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
 
 @target(os = "unix")
 @mem.no_heap
-pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64
+    ensures info.raw() != 0usize || result == 0u64
+{
+    if info.raw() == 0usize {
+        return 0u64
+    }
     let root = sv39_build_boot_tables(info)
-    let root_pa = root.raw().as(UInt64)
+    let root_pa = root.raw().wrapping_as(UInt64)
     if root_pa == 0u64
         || (root_pa & 4095u64) != 0u64
         || root_pa > SV39_PA_MAX
     {
-        0u64
-    } else {
-        rv64_satp_make_sv39(root_pa, 0u64)
+        return 0u64
     }
+    let ppn = root_pa >> 12u64
+    if ppn > SV39_PPN_MAX {
+        return 0u64
+    }
+    Rv64Satp.from_ppn(ppn, Asid.from(0u64)).raw()
 }
 
 @target(os = "unix")
 @mem.no_heap
-pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64
+    ensures result == TRAP_RET_HALT_TAG
+{
     discard user_entry
     discard user_sp
     discard user_scratch
@@ -619,8 +678,28 @@ pub fn arch_enter_user_check_abi(
 
 @target(os = "unix")
 @mem.no_heap
-pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
-    discard tf
+pub fn arch_enter_user_check_abi_out(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    inout out_ok UInt64,
+) UInt64
+    ensures out_ok == 1u64
+    ensures result == TRAP_RET_HALT_TAG
+{
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    out_ok = 1u64
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) Bool
+    ensures tf.raw() != 0usize || !result
+{
+    tf.raw() != 0usize
 }
 
 @target(os = "unix")
@@ -658,13 +737,17 @@ pub pure fn arch_is_freestanding() Bool {
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
+pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool
+    ensures result == (rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause))
+{
     rv64_scause_is_ecall_u(cause) || a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause)
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
+pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64
+    ensures result == 0u64 || result == 4u64
+{
     if a64_esr_is_svc64(cause) || x64_vector_is_syscall(cause) {
         0u64
     } else {
@@ -674,22 +757,32 @@ pub pure fn arch_syscall_pc_step_for_cause(cause UInt64) UInt64 {
 
 @target(os = "windows")
 @mem.no_heap
-pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64 {
+pub fn arch_build_and_enable_mmu(info BootInfoPtr) UInt64
+    ensures info.raw() != 0usize || result == 0u64
+{
+    if info.raw() == 0usize {
+        return 0u64
+    }
     let root = sv39_build_boot_tables(info)
-    let root_pa = root.raw().as(UInt64)
+    let root_pa = root.raw().wrapping_as(UInt64)
     if root_pa == 0u64
         || (root_pa & 4095u64) != 0u64
         || root_pa > SV39_PA_MAX
     {
-        0u64
-    } else {
-        rv64_satp_make_sv39(root_pa, 0u64)
+        return 0u64
     }
+    let ppn = root_pa >> 12u64
+    if ppn > SV39_PPN_MAX {
+        return 0u64
+    }
+    Rv64Satp.from_ppn(ppn, Asid.from(0u64)).raw()
 }
 
 @target(os = "windows")
 @mem.no_heap
-pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64 {
+pub fn arch_enter_user(user_entry VirtAddr, user_sp VirtAddr, user_scratch VirtAddr) UInt64
+    ensures result == TRAP_RET_HALT_TAG
+{
     discard user_entry
     discard user_sp
     discard user_scratch
@@ -717,8 +810,28 @@ pub fn arch_enter_user_check_abi(
 
 @target(os = "windows")
 @mem.no_heap
-pub fn arch_sanitize_trap_return(tf TrapFramePtr) {
-    discard tf
+pub fn arch_enter_user_check_abi_out(
+    user_entry VirtAddr,
+    user_sp VirtAddr,
+    user_scratch VirtAddr,
+    inout out_ok UInt64,
+) UInt64
+    ensures out_ok == 1u64
+    ensures result == TRAP_RET_HALT_TAG
+{
+    discard user_entry
+    discard user_sp
+    discard user_scratch
+    out_ok = 1u64
+    TRAP_RET_HALT_TAG
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_sanitize_trap_return(tf TrapFramePtr) Bool
+    ensures tf.raw() != 0usize || !result
+{
+    tf.raw() != 0usize
 }
 
 @target(os = "windows")

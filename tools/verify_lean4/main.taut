@@ -7,8 +7,6 @@
 // Delegates comment stripping, forbidden-token scanning, multi-line `#print axioms` exact-set auditing,
 // Lake workspace checks, and D-53 non-conflating receipt emission to `taut_kit.verifykit` (`vk`).
 
-import std.crypto
-import std.encoding.json
 import std.os.args
 import std.os.env
 import std.os.fs
@@ -19,734 +17,21 @@ import taut_kit.verifykit as vk
 import tools.common
 
 // Independent expected obligation & theorem inventory floors across all 4 Keel entries (11 targets).
-const KERNEL_MIN_OBLS Int = 497
-const KERNEL_MIN_RV64_AUTO Int = 226
-const KERNEL_MIN_A64_AUTO Int = 226
-const KERNEL_MIN_X64_AUTO Int = 226
-const MCU32_MIN_OBLS Int = 462
-const MCU32_MIN_AUTO Int = 210
-const BARE_MIN_OBLS Int = 264
-const BARE_MIN_AUTO Int = 172
-const KSH_MIN_OBLS Int = 5
-const KSH_MIN_AUTO Int = 5
-const METATHEORY_MIN_THMS Int = 550
-const X64_PARITY_MIN_THMS Int = 35
-const MULTI_ENTRY_MIN_THMS Int = 346
-const TOTAL_AUDITED_MIN_THMS Int = 1550
-
-record ManifestObl {
-    obligation_id Text
-    kind          Text
-    name          Text
-    statement     Text
-    sha256        Text
-}
-
-record ParsedObl {
-    name         Text
-    header       Text
-    prev_comment Text
-    is_deferred  Bool
-    emitted_text Text
-}
-
-record PreserveResult {
-    clean_src      Text
-    manifest_obls  List[ManifestObl]
-    auto_proved    List[Text]
-    deferred_obls  List[Text]
-    stripped_stubs Int
-}
-
-record DeclUnit {
-    text           Text
-    decl_name      Text
-    obl_name       Text
-    is_auto        Bool
-    is_def         Bool
-    had_blank_next Bool
-}
-
-record SplitSpecResult {
-    common_src         Text
-    rv_delta_src       Text
-    a64_delta_src      Text
-    x64_delta_src      Text
-    common_auto        List[Text]
-    rv_delta_auto      List[Text]
-    a64_delta_auto     List[Text]
-    x64_delta_auto     List[Text]
-    common_deferred    List[Text]
-    rv_delta_deferred  List[Text]
-    a64_delta_deferred List[Text]
-    x64_delta_deferred List[Text]
-    arch_decl_count    Int
-}
-
-fn read_text(path Text) Result[Text, Text] {
-    match fs.read(path) {
-        Ok(s) => Ok(s)
-        Err(e) => Err(e.message())
-    }
-}
-
-fn write_text(path Text, content Text) Result[Int, Text] {
-    match fs.write(path, content) {
-        Ok(_) => Ok(0)
-        Err(e) => Err(e.message())
-    }
-}
-
-pure fn is_ident_char(b Int) Bool {
-    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
-}
-
-pure fn starts_decl(line Text) Bool {
-    line.starts_with("theorem ")
-        || line.starts_with("def ")
-        || line.starts_with("structure ")
-        || line.starts_with("inductive ")
-        || line.starts_with("abbrev ")
-        || line.starts_with("namespace ")
-        || line.starts_with("end ")
-        || line.starts_with("-- ")
-}
-
-pure fn extract_decl_ident(line Text, prefix Text) Option[Text] {
-    if !line.starts_with(prefix) { return None }
-    let rest = line[len(prefix)..]
-    var i = 0
-    while i < len(rest) && is_ident_char(rest.byte_at(i)) { i += 1 }
-    if i <= 0 { None } else { Some(rest[..i]) }
-}
-
-pure fn parse_theorem_name(line Text) Option[Text] {
-    extract_decl_ident(line, "theorem ")
-}
-
-pure fn parse_top_decl_name(line Text) Text {
-    for _, pfx in ["def ", "theorem ", "abbrev ", "inductive ", "structure ", "class "] {
-        match extract_decl_ident(line, pfx) {
-            Some(nm) => { return nm }
-            None => {}
-        }
-    }
-    ""
-}
-
-pure fn list_contains(xs List[Text], target Text) Bool {
-    for _, x in xs {
-        if x == target { return true }
-    }
-    false
-}
-
-pure fn has_word(s Text, word Text) Bool {
-    let n = len(s)
-    let w = len(word)
-    if w == 0 || w > n { return false }
-    var i = 0
-    while i + w <= n {
-        if s[i..i + w] == word {
-            let left_ok = i == 0 || !is_ident_char(s.byte_at(i - 1))
-            let right_ok = (i + w == n) || !is_ident_char(s.byte_at(i + w))
-            if left_ok && right_ok { return true }
-        }
-        i += 1
-    }
-    false
-}
-
-// Delegates comment stripping + forbidden-token detection (`sorry`, `admit`, `axiom`, `unsafe`,
-// `native_decide`, `implemented_by`, `Lean.trustCompiler`, `Lean.ofReduceBool`) to `taut_kit.verifykit`.
-fn check_forbidden_source(label Text, src Text) Result[Int, Text] {
-    let clean = vk.strip_lean_comments(src)
-    match vk.find_forbidden_lean_token(clean) {
-        Some(tok) => Err(f"FAIL-CLOSED: forbidden construct `{tok}` in {label}")
-        None => Ok(0)
-    }
-}
-
-// Finds the top-level `:` separating binders from the proposition (depth == 0, not `:=`).
-pure fn find_top_level_colon(s Text) Option[Int] {
-    let n = len(s)
-    var depth = 0
-    var i = 0
-    while i < n {
-        let b = s.byte_at(i)
-        if b.match(40 | 91 | 123) {
-            depth += 1
-        } else if b.match(41 | 93 | 125) {
-            if depth > 0 { depth -= 1 }
-        } else if depth == 0 && b == 58 {
-            if !(i + 1 < n && s.byte_at(i + 1) == 61) { return Some(i) }
-        }
-        i += 1
-    }
-    None
-}
-
-// Losslessly converts `theorem taut_obl_<suffix> <binders> : <prop> := by` into
-// `def taut_obl_prop_<suffix> : Prop := ∀ <binders>, <prop>` (ZERO stripped propositions!).
-fn convert_sorry_theorem_to_prop_def(header Text, thm_name Text) Result[Text, Text] {
-    if !thm_name.starts_with("taut_obl_") {
-        return Err(f"FAIL-CLOSED: unexpected non-obligation sorry theorem `{thm_name}`")
-    }
-    let prefix = f"theorem {thm_name}"
-    if !header.starts_with(prefix) {
-        return Err(f"FAIL-CLOSED: malformed theorem header for `{thm_name}`")
-    }
-    let after_name = header[len(prefix)..]
-    let colon_idx = match find_top_level_colon(after_name) {
-        Some(idx) => idx
-        None => { return Err(f"FAIL-CLOSED: missing top-level `:` in `{thm_name}` header: {header}") }
-    }
-    let binders = after_name[..colon_idx].trim()
-    let after_colon = after_name[colon_idx + 1..]
-    let assign_idx = match after_colon.find(":= by") {
-        Some(idx) => idx
-        None => { return Err(f"FAIL-CLOSED: missing `:= by` in `{thm_name}` header: {header}") }
-    }
-    let prop_expr = after_colon[..assign_idx].trim()
-    if len(prop_expr) == 0 {
-        return Err(f"FAIL-CLOSED: empty proposition body in `{thm_name}`")
-    }
-    let prop_name = thm_name.replace_first("taut_obl_", "taut_obl_prop_")
-    if len(binders) > 0 {
-        Ok(f"def {prop_name} : Prop :=\n  ∀ {binders}, {prop_expr}")
-    } else {
-        Ok(f"def {prop_name} : Prop :=\n  {prop_expr}")
-    }
-}
-
-pure fn manifest_contains_name(xs List[ManifestObl], target Text) Bool {
-    for _, x in xs {
-        if x.name == target { return true }
-    }
-    false
-}
-
-pure fn find_parsed_obl(xs List[ParsedObl], target Text) Option[ParsedObl] {
-    for _, x in xs {
-        if x.name == target { return Some(x) }
-    }
-    None
-}
-
-// Parses `lean4_manifest.json`, recomputes full 64-hex SHA-256 over each canonical `lean_statement`,
-// and rejects ANY mismatch across all 64 hex characters fail-closed.
-fn parse_export_manifest_str(raw Text, label Text) Result[List[ManifestObl], Text] {
-    let doc = match json.parse(raw) {
-        Ok(v) => v
-        Err(_) => { return Err(f"FAIL-CLOSED: invalid JSON in `{label}`") }
-    }
-    let obls_val = match doc.get("obligations") {
-        Some(v) => v
-        None => { return Err(f"FAIL-CLOSED: missing `obligations` array in `{label}`") }
-    }
-    var out List[ManifestObl] = []
-    var i = 0
-    while i < obls_val.len() {
-        let item = match obls_val.at(i) {
-            Some(v) => v
-            None => { return Err(f"FAIL-CLOSED: missing obligation entry {i} in `{label}`") }
-        }
-        let obl_id = item.get_str("obligation_id").unwrap_or("").trim()
-        let kind = item.get_str("kind").unwrap_or("").trim()
-        let nm = item.get_str("lean_theorem_name").unwrap_or("")
-        let stmt = item.get_str("lean_statement").unwrap_or("").trim()
-        let sha = item.get_str("statement_sha256").unwrap_or("").trim()
-        if len(obl_id) == 0 || len(kind) == 0 || len(nm) == 0 || len(stmt) == 0 || len(sha) != 64 {
-            return Err(f"FAIL-CLOSED: malformed manifest entry at index {i} (`{nm}`) in `{label}`")
-        }
-        let computed_sha = crypto.crypto_sha256_hex(stmt)
-        if computed_sha != sha {
-            return Err(
-                f"FAIL-CLOSED: manifest full 64-hex statement_sha256 mismatch for `{nm}` in `{label}` (computed={computed_sha}, manifest={sha})"
-            )
-        }
-        if manifest_contains_name(out, nm) {
-            return Err(f"FAIL-CLOSED: duplicate obligation `{nm}` in `{label}`")
-        }
-        out.push(ManifestObl { obligation_id = obl_id, kind, name = nm, statement = stmt, sha256 = sha })
-        i += 1
-    }
-    Ok(out)
-}
-
-fn parse_export_manifest(manifest_path Text) Result[List[ManifestObl], Text] {
-    let raw = match fs.read(manifest_path) {
-        Ok(s) => s
-        Err(e) => { return Err(f"FAIL-CLOSED: missing Lean 4 export manifest `{manifest_path}` ({e.message()})") }
-    }
-    parse_export_manifest_str(raw, manifest_path)
-}
-
-// Preserves EVERY obligation from `TautSpec.lean` with strict 1-to-1 adjacent digest-tag binding.
-fn preserve_obligations(raw_src Text, target_ns Text, manifest_obls List[ManifestObl]) Result[PreserveResult, Text] {
-    let lines = raw_src.lines()
-    var out List[Text] = []
-    var auto_proved List[Text] = []
-    var deferred_obls List[Text] = []
-    var parsed_obls List[ParsedObl] = []
-    var i = 0
-    while i < len(lines) {
-        let line = lines[i]
-        if line == "namespace boot" || line == "namespace ksh" {
-            out.push(f"namespace {target_ns}")
-            i += 1
-            continue
-        }
-        if line == "end boot" || line == "end ksh" {
-            out.push(f"end {target_ns}")
-            i += 1
-            continue
-        }
-        match parse_theorem_name(line) {
-            Some(thm_name) => {
-                let prev_comment = if i > 0 { lines[i - 1].trim() } else { "" }
-                var block List[Text] = [line]
-                i += 1
-                while i < len(lines) && !starts_decl(lines[i]) {
-                    block.push(lines[i])
-                    i += 1
-                }
-                let body_code = vk.strip_lean_comments(text.join_text(block, "\n"))
-                if has_word(body_code, "sorry") {
-                    let prop_def = convert_sorry_theorem_to_prop_def(line, thm_name)?
-                    if find_parsed_obl(parsed_obls, thm_name).is_some() {
-                        return Err(f"FAIL-CLOSED: duplicate obligation declaration `{thm_name}` in TautSpec.lean")
-                    }
-                    deferred_obls.push(thm_name)
-                    parsed_obls.push(ParsedObl {
-                            name = thm_name,
-                            header = line,
-                            prev_comment,
-                            is_deferred = true,
-                            emitted_text = prop_def,
-                    })
-                    out.push(prop_def)
-                    out.push("")
-                } else {
-                    if thm_name.starts_with("taut_obl_") {
-                        if find_parsed_obl(parsed_obls, thm_name).is_some() {
-                            return Err(f"FAIL-CLOSED: duplicate obligation declaration `{thm_name}` in TautSpec.lean")
-                        }
-                        auto_proved.push(thm_name)
-                        parsed_obls.push(ParsedObl {
-                                name = thm_name,
-                                header = line,
-                                prev_comment,
-                                is_deferred = false,
-                                emitted_text = line,
-                        })
-                    }
-                    for _, bl in block { out.push(bl) }
-                }
-            }
-            None => {
-                out.push(line)
-                i += 1
-            }
-        }
-    }
-    let clean_src = text.join_text(out, "\n") ++ "\n"
-
-    var missing_from_output = 0
-    for _, entry in manifest_obls {
-        let obl = entry.name
-        let expected_hdr = f"{entry.statement} := by"
-        let expected_comment = f"-- Taut Obligation: {entry.obligation_id} [{entry.kind}] sha256={entry.sha256[..16]}"
-        match find_parsed_obl(parsed_obls, obl) {
-            None => { missing_from_output += 1 }
-            Some(p) => {
-                if p.prev_comment != expected_comment {
-                    return Err(
-                        f"FAIL-CLOSED: adjacent digest tag mismatch for `{obl}`:\n  expected: {expected_comment}\n  actual:   {p.prev_comment}"
-                    )
-                }
-                if p.header != expected_hdr {
-                    return Err(
-                        f"FAIL-CLOSED: theorem header mismatch for `{obl}`:\n  expected: {expected_hdr}\n  actual:   {p.header}"
-                    )
-                }
-                if p.is_deferred {
-                    let expected_prop = convert_sorry_theorem_to_prop_def(expected_hdr, obl)?
-                    if p.emitted_text != expected_prop { missing_from_output += 1 }
-                } else if p.emitted_text != expected_hdr {
-                    missing_from_output += 1
-                }
-            }
-        }
-    }
-    for _, p in parsed_obls {
-        if !manifest_contains_name(manifest_obls, p.name) {
-            return Err(f"FAIL-CLOSED: parsed obligation `{p.name}` absent from lean4_manifest.json")
-        }
-    }
-    Ok(PreserveResult {
-            clean_src,
-            manifest_obls,
-            auto_proved,
-            deferred_obls,
-            stripped_stubs = missing_from_output,
-    })
-}
-
-// Fail-closed negative self-tests for manifest SHA-256 reconciliation (suffix flip, digest swap, tag swap).
-fn run_manifest_tamper_self_test(
-    raw_manifest Text,
-    raw_spec Text,
-    manifest_obls List[ManifestObl],
-) Result[Int, Text] {
-    if len(manifest_obls) < 2 {
-        return Err("FAIL-CLOSED: self-test requires >= 2 manifest obligations")
-    }
-    let e0 = manifest_obls[0]
-    let e1 = manifest_obls[1]
-    if e0.sha256 == e1.sha256 {
-        return Err("FAIL-CLOSED: self-test expects distinct digests for obligations 0 and 1")
-    }
-
-    let flipped = if e0.sha256[63..] == "0" { "1" } else { "0" }
-    let tampered_suffix = raw_manifest.replace_first(e0.sha256, e0.sha256[..63] ++ flipped)
-    if tampered_suffix == raw_manifest {
-        return Err("FAIL-CLOSED: self-test setup failed (could not corrupt digest suffix)")
-    }
-    if parse_export_manifest_str(tampered_suffix, "selftest_suffix_corrupt.json").is_ok() {
-        return Err("FAIL-CLOSED: self-test FAILED — 1-char suffix corruption in last 48 hex chars was NOT rejected!")
-    }
-
-    let tmp_tok = "__KEEL_SELFTEST_SWAP_SHA__"
-    let swapped_manifest = raw_manifest
-    .replace_first(e0.sha256, tmp_tok)
-    .replace_first(e1.sha256, e0.sha256)
-    .replace_first(tmp_tok, e1.sha256)
-    if swapped_manifest == raw_manifest {
-        return Err("FAIL-CLOSED: self-test setup failed (could not swap manifest digests)")
-    }
-    if parse_export_manifest_str(swapped_manifest, "selftest_swap_manifest.json").is_ok() {
-        return Err("FAIL-CLOSED: self-test FAILED — swapped manifest digests were NOT rejected!")
-    }
-
-    let tag0 = f"-- Taut Obligation: {e0.obligation_id} [{e0.kind}] sha256={e0.sha256[..16]}"
-    let tag1 = f"-- Taut Obligation: {e1.obligation_id} [{e1.kind}] sha256={e1.sha256[..16]}"
-    let tmp_tag = "__KEEL_SELFTEST_SWAP_TAG__"
-    let swapped_spec = raw_spec
-    .replace_first(tag0, tmp_tag)
-    .replace_first(tag1, tag0)
-    .replace_first(tmp_tag, tag1)
-    if swapped_spec == raw_spec {
-        return Err("FAIL-CLOSED: self-test setup failed (could not swap adjacent spec tags)")
-    }
-    if preserve_obligations(swapped_spec, "boot", manifest_obls).is_ok() {
-        return Err("FAIL-CLOSED: self-test FAILED — swapped adjacent obligation digest tags were NOT rejected!")
-    }
-    Ok(0)
-}
-
-// Extracts top-level public `theorem <name>` declarations (excluding `private theorem` helpers).
-pure fn extract_public_theorems(src Text) List[Text] {
-    var out List[Text] = []
-    for _, ln in src.lines() {
-        match parse_theorem_name(ln) {
-            Some(nm) => { out.push(nm) }
-            None => {}
-        }
-    }
-    out
-}
-
-// Verifies paired target specs differ ONLY in explicit `arch_*` constants/helpers and namespace name.
-fn verify_arch_spec_correspondence(
-    rv_src Text,
-    a64_src Text,
-    rv_ns Text,
-    a64_ns Text,
-) Result[Int, Text] {
-    let rv_lines = rv_src.lines()
-    let a64_lines = a64_src.lines()
-    if len(rv_lines) != len(a64_lines) {
-        return Err(
-            f"FAIL-CLOSED: {rv_ns} ({len(rv_lines)} lines) vs {a64_ns} ({len(a64_lines)} lines) Lean spec structure mismatch"
-        )
-    }
-    var diff_count = 0
-    var i = 0
-    while i < len(rv_lines) {
-        let rl = rv_lines[i]
-        let al = a64_lines[i]
-        if rl != al {
-            let prev = if i > 0 { rv_lines[i - 1] } else { "" }
-            let ok_ns = (rl == f"namespace {rv_ns}" && al == f"namespace {a64_ns}")
-                || (rl == f"end {rv_ns}" && al == f"end {a64_ns}")
-            let ok_arch = prev.starts_with("def arch_is_user_syscall_cause ")
-                || prev.starts_with("def arch_syscall_pc_step_for_cause ")
-                || prev.starts_with("def arch_uart_base ")
-                || prev.starts_with("def arch_ram_base ")
-                || prev.starts_with("def arch_ram_end ")
-                || prev.starts_with("def arch_default_frame_pool_base ")
-                || prev.starts_with("def arch_id_code ")
-            if !ok_ns && !ok_arch {
-                return Err(
-                    f"FAIL-CLOSED: unexpected non-arch divergence between {rv_ns} and {a64_ns} at line {i + 1}:\n  RV:  {rl}\n  ALT: {al}"
-                )
-            }
-            diff_count += 1
-        }
-        i += 1
-    }
-    Ok(diff_count)
-}
-
-pure fn is_col0_nonblank(line Text) Bool {
-    if len(line) == 0 { return false }
-    let b = line.byte_at(0)
-    b != 32 && b != 9
-}
-
-fn parse_namespace_units(src Text, ns Text) Result[List[DeclUnit], Text] {
-    let lines = src.lines()
-    let ns_open = f"namespace {ns}"
-    let ns_close = f"end {ns}"
-    var start_idx = -1
-    var end_idx = -1
-    for idx, ln in lines {
-        if ln == ns_open && start_idx < 0 {
-            start_idx = idx + 1
-        } else if ln == ns_close {
-            end_idx = idx
-        }
-    }
-    if start_idx < 0 || end_idx < start_idx {
-        return Err(f"FAIL-CLOSED: missing `{ns_open}` .. `{ns_close}` boundaries")
-    }
-    var units List[DeclUnit] = []
-    var k = start_idx
-    while k < end_idx && len(lines[k].trim()) == 0 { k += 1 }
-    while k < end_idx {
-        var block List[Text] = []
-        var main_line = ""
-        if lines[k].starts_with("-- Taut Obligation:") {
-            block.push(lines[k])
-            k += 1
-            if k >= end_idx {
-                return Err("FAIL-CLOSED: dangling `-- Taut Obligation:` comment at end of namespace")
-            }
-        }
-        main_line = lines[k]
-        block.push(main_line)
-        k += 1
-        while k < end_idx && !is_col0_nonblank(lines[k]) && len(lines[k].trim()) > 0 {
-            block.push(lines[k])
-            k += 1
-        }
-        var had_blank = false
-        while k < end_idx && len(lines[k].trim()) == 0 {
-            had_blank = true
-            k += 1
-        }
-        let decl_nm = parse_top_decl_name(main_line)
-        var obl_nm = ""
-        var is_auto = false
-        var is_def = false
-        if main_line.starts_with("theorem taut_obl_") {
-            obl_nm = decl_nm
-            is_auto = true
-        } else if main_line.starts_with("def taut_obl_prop_") {
-            obl_nm = decl_nm.replace_first("taut_obl_prop_", "taut_obl_")
-            is_def = true
-        }
-        units.push(DeclUnit {
-                text = text.join_text(block, "\n"),
-                decl_name = decl_nm,
-                obl_name = obl_nm,
-                is_auto,
-                is_def,
-                had_blank_next = had_blank,
-        })
-    }
-    Ok(units)
-}
-
-// Deterministically factors RV64 (`boot`), AArch64 (`boot_a64`), and x86_64 (`boot_x64`) exports into Common + thin deltas.
-fn split_shared_and_arch_deltas(
-    rv_res PreserveResult,
-    a64_res PreserveResult,
-    x64_res PreserveResult,
-) Result[SplitSpecResult, Text] {
-    let rv_units = parse_namespace_units(rv_res.clean_src, "boot")?
-    let a64_units = parse_namespace_units(a64_res.clean_src, "boot_a64")?
-    let x64_units = parse_namespace_units(x64_res.clean_src, "boot_x64")?
-    if rv_units.len() != a64_units.len() || rv_units.len() != x64_units.len() {
-        return Err(
-            f"FAIL-CLOSED: RV64 ({rv_units.len()}) vs AArch64 ({a64_units.len()}) vs x86_64 ({x64_units.len()}) declaration count mismatch"
-        )
-    }
-    let n = len(rv_units)
-    var is_arch List[Bool] = []
-    var arch_names List[Text] = []
-    var i = 0
-    while i < n {
-        if rv_units[i].text != a64_units[i].text || rv_units[i].text != x64_units[i].text {
-            is_arch.push(true)
-            for _, nm in [rv_units[i].decl_name, a64_units[i].decl_name, x64_units[i].decl_name] {
-                if len(nm) > 0 && !list_contains(arch_names, nm) { arch_names.push(nm) }
-            }
-        } else {
-            is_arch.push(false)
-        }
-        i += 1
-    }
-    var changed = true
-    while changed {
-        changed = false
-        var k = 0
-        while k < n {
-            if !is_arch[k] {
-                for _, sym in arch_names {
-                    if has_word(rv_units[k].text, sym)
-                        || has_word(a64_units[k].text, sym)
-                        || has_word(x64_units[k].text, sym)
-                    {
-                        is_arch[k] = true
-                        let dnm = rv_units[k].decl_name
-                        if len(dnm) > 0 && !list_contains(arch_names, dnm) { arch_names.push(dnm) }
-                        changed = true
-                        break
-                    }
-                }
-            }
-            k += 1
-        }
-    }
-
-    var common_blocks List[Text] = [
-        "-- Auto-generated by Taut Lean 4 Bridge (taut-lean4-bridge-v1)",
-        "-- Shared target-independent Lean 4 formal specification & proof obligations for `kernel/boot.taut`.",
-        "-- Verified byte-for-byte identical across independent `riscv64-freestanding`, `aarch64-freestanding`, and `x86_64-freestanding` exports.",
-        "set_option linter.unusedVariables false",
-        "set_option linter.unusedSimpArgs false",
-        "",
-        "namespace boot",
-        "",
-    ]
-    var rv_blocks List[Text] = [
-        "-- Auto-generated RV64 target-specific Lean 4 delta for `kernel/boot.taut` (`riscv64-freestanding`).",
-        "-- Shared target-independent definitions & obligations live in `TautSpecDefsCommon.lean`.",
-        "import TautSpecDefsCommon",
-        "",
-        "set_option linter.unusedVariables false",
-        "set_option linter.unusedSimpArgs false",
-        "",
-        "namespace boot",
-        "",
-    ]
-    var a64_blocks List[Text] = [
-        "-- Auto-generated AArch64 target-specific Lean 4 delta for `kernel/boot.taut` (`aarch64-freestanding`).",
-        "-- Shared target-independent definitions & obligations live in `TautSpecDefsCommon.lean`.",
-        "import TautSpecDefsCommon",
-        "",
-        "set_option linter.unusedVariables false",
-        "set_option linter.unusedSimpArgs false",
-        "",
-        "namespace boot_a64",
-        "open boot",
-        "",
-    ]
-    var x64_blocks List[Text] = [
-        "-- Auto-generated x86_64 target-specific Lean 4 delta for `kernel/boot.taut` (`x86_64-freestanding`).",
-        "-- Shared target-independent definitions & obligations live in `TautSpecDefsCommon.lean`.",
-        "import TautSpecDefsCommon",
-        "",
-        "set_option linter.unusedVariables false",
-        "set_option linter.unusedSimpArgs false",
-        "",
-        "namespace boot_x64",
-        "open boot",
-        "",
-    ]
-
-    var common_auto List[Text] = []
-    var rv_delta_auto List[Text] = []
-    var a64_delta_auto List[Text] = []
-    var x64_delta_auto List[Text] = []
-    var common_deferred List[Text] = []
-    var rv_delta_deferred List[Text] = []
-    var a64_delta_deferred List[Text] = []
-    var x64_delta_deferred List[Text] = []
-    var arch_decl_count = 0
-
-    var ui = 0
-    while ui < n {
-        let ru = rv_units[ui]
-        let au = a64_units[ui]
-        let xu = x64_units[ui]
-        if is_arch[ui] {
-            arch_decl_count += 1
-            rv_blocks.push(ru.text)
-            rv_blocks.push("")
-            a64_blocks.push(au.text)
-            a64_blocks.push("")
-            x64_blocks.push(xu.text)
-            x64_blocks.push("")
-            if ru.is_auto { rv_delta_auto.push(ru.obl_name) } else if ru.is_def { rv_delta_deferred.push(ru.obl_name) }
-            if au.is_auto { a64_delta_auto.push(au.obl_name) } else if au.is_def { a64_delta_deferred.push(au.obl_name) }
-            if xu.is_auto { x64_delta_auto.push(xu.obl_name) } else if xu.is_def { x64_delta_deferred.push(xu.obl_name) }
-        } else {
-            if ru.text != au.text || ru.text != xu.text {
-                return Err(f"FAIL-CLOSED: non-arch unit `{ru.decl_name}` diverged between RV64, AArch64, and x86_64")
-            }
-            common_blocks.push(ru.text)
-            if ru.had_blank_next { common_blocks.push("") }
-            if ru.is_auto { common_auto.push(ru.obl_name) } else if ru.is_def { common_deferred.push(ru.obl_name) }
-        }
-        ui += 1
-    }
-    common_blocks.push("end boot")
-    rv_blocks.push("end boot")
-    a64_blocks.push("end boot_a64")
-    x64_blocks.push("end boot_x64")
-
-    if arch_decl_count == 0
-        || rv_delta_auto.len() == 0
-        || a64_delta_auto.len() == 0
-        || x64_delta_auto.len() == 0
-        || common_auto.len() + rv_delta_auto.len() != rv_res.auto_proved.len()
-        || common_auto.len() + a64_delta_auto.len() != a64_res.auto_proved.len()
-        || common_auto.len() + x64_delta_auto.len() != x64_res.auto_proved.len()
-        || common_deferred.len() + rv_delta_deferred.len() != rv_res.deferred_obls.len()
-        || common_deferred.len() + a64_delta_deferred.len() != a64_res.deferred_obls.len()
-        || common_deferred.len() + x64_delta_deferred.len() != x64_res.deferred_obls.len()
-    {
-        return Err("FAIL-CLOSED: lossless Common/RV64/A64/x64 split obligation accounting mismatch")
-    }
-
-    let common_src = text.join_text(common_blocks, "\n") ++ "\n"
-    let rv_delta_src = text.join_text(rv_blocks, "\n") ++ "\n"
-    let a64_delta_src = text.join_text(a64_blocks, "\n") ++ "\n"
-    let x64_delta_src = text.join_text(x64_blocks, "\n") ++ "\n"
-    discard check_forbidden_source("TautSpecDefsCommon.lean", common_src)?
-    discard check_forbidden_source("TautSpecDefs.lean", rv_delta_src)?
-    discard check_forbidden_source("TautSpecDefsA64.lean", a64_delta_src)?
-    discard check_forbidden_source("TautSpecDefsX64.lean", x64_delta_src)?
-
-    Ok(SplitSpecResult {
-            common_src,
-            rv_delta_src,
-            a64_delta_src,
-            x64_delta_src,
-            common_auto,
-            rv_delta_auto,
-            a64_delta_auto,
-            x64_delta_auto,
-            common_deferred,
-            rv_delta_deferred,
-            a64_delta_deferred,
-            x64_delta_deferred,
-            arch_decl_count,
-    })
-}
+const KERNEL_MIN_OBLS Int = 560
+const KERNEL_MIN_RV64_AUTO Int = 277
+const KERNEL_MIN_A64_AUTO Int = 277
+const KERNEL_MIN_X64_AUTO Int = 277
+const MCU32_MIN_OBLS Int = 503
+const MCU32_MIN_AUTO Int = 241
+const BARE_MIN_OBLS Int = 272
+const BARE_MIN_AUTO Int = 181
+const KSH_MIN_OBLS Int = 6
+const KSH_MIN_AUTO Int = 6
+const METATHEORY_MIN_THMS Int = 567
+const X64_PARITY_MIN_THMS Int = 169
+const ISOLATION_SAFETY_MIN_THMS Int = 200
+const MULTI_ENTRY_MIN_THMS Int = 366
+const TOTAL_AUDITED_MIN_THMS Int = 2019
 
 fn export_and_preserve(
     taut Text,
@@ -755,7 +40,15 @@ fn export_and_preserve(
     target_ns Text,
     tmp_dir Text,
     out_lean Text,
-) Result[PreserveResult, Text] {
+) Result[PreserveResult, Text]
+    ensures match result {
+    Ok(_) => len(entry_path) > 0
+    Err(_) => true
+}
+{
+    if len(entry_path) <= 0 {
+        return Err("FAIL-CLOSED: empty entry path")
+    }
     discard fs.mkdir_all(tmp_dir)
     discard common.run_spawn_checked(
         taut,
@@ -771,7 +64,12 @@ fn export_and_preserve(
     Ok(res)
 }
 
-fn verify_committed_spec(committed_path Text, live_src Text, label Text, sync_mode Bool) Result[Int, Text] {
+fn verify_committed_spec(committed_path Text, live_src Text, label Text, sync_mode Bool) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     if sync_mode { discard write_text(committed_path, live_src)? }
     let committed_src = match fs.read(committed_path) {
         Ok(s) => s
@@ -790,60 +88,115 @@ fn verify_entry_pair(
     min_obls Int,
     min_auto_a Int,
     min_auto_b Int,
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n >= 0 && n >= min_obls
+    Err(_) => true
+}
+{
     let m1 = len(primary.manifest_obls)
     let m2 = len(secondary.manifest_obls)
-    let a1 = len(primary.auto_proved) + len(primary.deferred_obls)
-    let a2 = len(secondary.auto_proved) + len(secondary.deferred_obls)
+    let pa = len(primary.auto_proved)
+    let pd = len(primary.deferred_obls)
+    let sa = len(secondary.auto_proved)
+    let sd = len(secondary.deferred_obls)
+    if pa > 1000000000 || pd > 1000000000 || sa > 1000000000 || sd > 1000000000 {
+        return Err(f"FAIL-CLOSED: {label} obligation count overflow")
+    }
+    let a1 = pa + pd
+    let a2 = sa + sd
     if primary.stripped_stubs != 0 || secondary.stripped_stubs != 0 {
         return Err(f"FAIL-CLOSED: {label} had stripped obligations (p={primary.stripped_stubs}, s={secondary.stripped_stubs})")
     }
-    if m1 < min_obls || m2 < min_obls {
+    if m1 < 0 || m1 < min_obls || m2 < min_obls {
         return Err(f"FAIL-CLOSED: {label} manifest obligations below floor {min_obls} (p={m1}, s={m2})")
     }
     if m1 != m2 || a1 != m1 || a2 != m2 {
         return Err(f"FAIL-CLOSED: {label} manifest reconciliation mismatch (p={a1}/{m1}, s={a2}/{m2})")
     }
-    if len(primary.auto_proved) < min_auto_a || len(secondary.auto_proved) < min_auto_b {
+    if pa < min_auto_a || sa < min_auto_b {
         return Err(
-            f"FAIL-CLOSED: {label} auto-proved obligations below floor (p={len(primary.auto_proved)}/{min_auto_a}, s={len(secondary.auto_proved)}/{min_auto_b})"
+            f"FAIL-CLOSED: {label} auto-proved obligations below floor (p={pa}/{min_auto_a}, s={sa}/{min_auto_b})"
         )
     }
     Ok(m1)
 }
 
-fn append_discharge_examples(inout lines List[Text], deferred List[Text], ns Text, dis_prefix Text) {
-    for _, obl in deferred {
+fn append_discharge_examples(inout lines List[Text], deferred List[Text], ns Text, dis_prefix Text) Int
+    ensures result >= 0 && result == len(deferred)
+{
+    let nd = len(deferred)
+    var i = 0
+    while i < nd
+        invariant i >= 0 && i <= nd
+        decreases nd - i
+    {
+        let obl = deferred[i]
         let prop_nm = obl.replace_first("taut_obl_", "taut_obl_prop_")
         let dis_nm = obl.replace_first("taut_obl_", dis_prefix)
         lines.push(f"example : {ns}.{prop_nm} := {dis_nm}")
+        i += 1
     }
+    nd
 }
 
-fn append_axiom_checks(inout lines List[Text], inout expected List[Text], thms List[Text], ns_prefix Text) {
-    for _, thm in thms {
+fn append_axiom_checks(inout lines List[Text], inout expected List[Text], thms List[Text], ns_prefix Text) Int
+    ensures result >= 0 && result == len(thms)
+{
+    let nt = len(thms)
+    var i = 0
+    while i < nt
+        invariant i >= 0 && i <= nt
+        decreases nt - i
+    {
+        let thm = thms[i]
         let fq = if len(ns_prefix) > 0 { f"{ns_prefix}.{thm}" } else { thm }
         lines.push(f"#print axioms {fq}")
         expected.push(fq)
+        i += 1
+    }
+    nt
+}
+
+fn resolve_lean_toolchain_tool(home Text, tool Text) Option[Text]
+    ensures match result {
+    Some(_) => len(tool) > 0
+    None => true
+}
+{
+    if len(tool) <= 0 {
+        return None
+    }
+    let elan_home = env.Env.get("ELAN_HOME") ?? f"{home}/.elan"
+    let pinned_elan = f"{elan_home}/toolchains/leanprover--lean4---v4.36.0/bin/{tool}"
+    let pinned = f"{home}/.elan/toolchains/leanprover--lean4---v4.36.0/bin/{tool}"
+    let disc = vk.discover_tool_bin(tool)
+    let found = if fs.is_file(pinned_elan) {
+        Some(pinned_elan)
+    } else if fs.is_file(pinned) {
+        Some(pinned)
+    } else if !disc.is_empty() && disc != tool {
+        Some(disc)
+    } else {
+        common.find_tool([f"{elan_home}/bin/{tool}", f"{home}/.elan/bin/{tool}", tool, f"/opt/homebrew/bin/{tool}"])
+    }
+    match found {
+        Some(p) => if len(tool) > 0 { Some(p) } else { None }
+        None => None
     }
 }
 
-fn resolve_lean_toolchain_tool(home Text, tool Text) Option[Text] {
-    let elan_home = env.Env.get("ELAN_HOME") ?? f"{home}/.elan"
-    let pinned_elan = f"{elan_home}/toolchains/leanprover--lean4---v4.36.0/bin/{tool}"
-    if fs.is_file(pinned_elan) { return Some(pinned_elan) }
-    let pinned = f"{home}/.elan/toolchains/leanprover--lean4---v4.36.0/bin/{tool}"
-    if fs.is_file(pinned) { return Some(pinned) }
-    let disc = vk.discover_tool_bin(tool)
-    if !disc.is_empty() && disc != tool { return Some(disc) }
-    common.find_tool([f"{elan_home}/bin/{tool}", f"{home}/.elan/bin/{tool}", tool, f"/opt/homebrew/bin/{tool}"])
+fn run_audit(sync_mode Bool) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
 }
-
-fn run_audit(sync_mode Bool) Result[Int, Text] {
+{
     let cwd = env.Env.cwd()
     let export_dir = f"{cwd}/build/lean4_export"
     let metatheory = f"{cwd}/proofs/lean4/KeelMetatheory.lean"
     let x64_parity = f"{cwd}/proofs/lean4/KeelX86_64Parity.lean"
+    let iso_safety = f"{cwd}/proofs/lean4/KeelIsolationSafety.lean"
     let multi_discharges = f"{cwd}/proofs/lean4/KeelMultiEntryDischarges.lean"
     let home = env.Env.get("HOME").unwrap_or("")
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
@@ -1054,7 +407,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     discard write_text(defs_a64_lean, split.a64_delta_src)?
     discard write_text(defs_x64_lean, split.x64_delta_src)?
 
-    for _, spec_chk in [
+    let spec_checks = [
         (f"{cwd}/proofs/lean4/TautSpecDefsCommon.lean", split.common_src, "Shared RV64/AArch64/x86_64 kernel/boot common core"),
         (f"{cwd}/proofs/lean4/TautSpecDefs.lean", split.rv_delta_src, "RV64 kernel/boot target delta"),
         (f"{cwd}/proofs/lean4/TautSpecDefsA64.lean", split.a64_delta_src, "AArch64 kernel/boot target delta"),
@@ -1062,20 +415,30 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         (f"{cwd}/proofs/lean4/TautSpecDefsMcu32.lean", mcu_res.clean_src, "RV32 profiles/mcu32/boot"),
         (f"{cwd}/proofs/lean4/TautSpecDefsBare.lean", bare_res.clean_src, "RV64 profiles/bare/boot"),
         (f"{cwd}/proofs/lean4/TautSpecDefsKsh.lean", ksh_res.clean_src, "RV64 user/ksh"),
-    ] {
+    ]
+    let nsc = len(spec_checks)
+    var sci = 0
+    while sci < nsc
+        invariant sci >= 0 && sci <= nsc
+        decreases nsc - sci
+    {
+        let spec_chk = spec_checks[sci]
         discard verify_committed_spec(spec_chk.0, spec_chk.1, spec_chk.2, sync_mode)?
+        sci += 1
     }
 
     let meta_src = read_text(metatheory)?
     let x64_parity_src = read_text(x64_parity)?
+    let iso_src = read_text(iso_safety)?
     let multi_src = read_text(multi_discharges)?
     discard check_forbidden_source(metatheory, meta_src)?
     discard check_forbidden_source(x64_parity, x64_parity_src)?
+    discard check_forbidden_source(iso_safety, iso_src)?
     discard check_forbidden_source(multi_discharges, multi_src)?
 
-    // 1. Compile all 13 Lean modules (`0 sorry`).
+    // 1. Compile all 14 Lean modules (`0 sorry`).
     discard env.Env.set("LEAN_PATH", export_dir)
-    for _, item in [
+    let compile_items = [
         (defs_common_lean, f"{export_dir}/TautSpecDefsCommon.olean", "TautSpecDefsCommon.lean"),
         (defs_rv_lean, f"{export_dir}/TautSpecDefs.olean", "TautSpecDefs.lean"),
         (defs_a64_lean, f"{export_dir}/TautSpecDefsA64.olean", "TautSpecDefsA64.lean"),
@@ -1088,12 +451,21 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         (defs_ksh_lean, f"{export_dir}/TautSpecDefsKsh.olean", "TautSpecDefsKsh.lean"),
         (metatheory, f"{export_dir}/KeelMetatheory.olean", "KeelMetatheory.lean"),
         (x64_parity, f"{export_dir}/KeelX86_64Parity.olean", "KeelX86_64Parity.lean"),
+        (iso_safety, f"{export_dir}/KeelIsolationSafety.olean", "KeelIsolationSafety.lean"),
         (multi_discharges, f"{export_dir}/KeelMultiEntryDischarges.olean", "KeelMultiEntryDischarges.lean"),
-    ] {
+    ]
+    let nci = len(compile_items)
+    var cii = 0
+    while cii < nci
+        invariant cii >= 0 && cii <= nci
+        decreases nci - cii
+    {
+        let item = compile_items[cii]
         let out = common.run_spawn_checked(lean, ["-o", item.1, item.0], f"lean compile {item.2}", false)?
         if out.contains("uses `sorry`") {
             return Err(f"FAIL-CLOSED: {item.2} uses sorry:\n{out}")
         }
+        cii += 1
     }
 
     // 2. Verify Lake IDE/LSP workspace via `taut_kit.verifykit.verify_lake_workspace_with_bin` + `setup-file`.
@@ -1108,15 +480,23 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
                 lake,
                 true,
             )?
-            for _, proof_root in ["KeelMetatheory.lean", "KeelX86_64Parity.lean", "KeelMultiEntryDischarges.lean"] {
+            let proof_roots = ["KeelMetatheory.lean", "KeelX86_64Parity.lean", "KeelIsolationSafety.lean", "KeelMultiEntryDischarges.lean"]
+            let npr = len(proof_roots)
+            var pri = 0
+            while pri < npr
+                invariant pri >= 0 && pri <= npr
+                decreases npr - pri
+            {
+                let proof_root = proof_roots[pri]
                 discard common.run_spawn_checked(
                     lake,
                     ["-d", lake_dir, "setup-file", f"{lake_dir}/{proof_root}"],
                     f"lake setup-file {proof_root}",
                     false,
                 )?
+                pri += 1
             }
-            lake_status = "verified (`verifykit` + `lake build` + `lake setup-file` for KeelMetatheory, KeelX86_64Parity & KeelMultiEntryDischarges OK)"
+            lake_status = "verified (`verifykit` + `lake build` + `lake setup-file` for KeelMetatheory, KeelX86_64Parity, KeelIsolationSafety & KeelMultiEntryDischarges OK)"
         }
         None => {}
     }
@@ -1124,13 +504,15 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     // 3. Machine-checked exact-type discharge check + `#print axioms` exact-set audit via `verifykit`.
     let meta_thms = extract_public_theorems(meta_src)
     let x64_parity_thms = extract_public_theorems(x64_parity_src)
+    let iso_thms = extract_public_theorems(iso_src)
     let multi_thms = extract_public_theorems(multi_src)
     if meta_thms.len() < METATHEORY_MIN_THMS
         || x64_parity_thms.len() < X64_PARITY_MIN_THMS
+        || iso_thms.len() < ISOLATION_SAFETY_MIN_THMS
         || multi_thms.len() < MULTI_ENTRY_MIN_THMS
     {
         return Err(
-            f"FAIL-CLOSED: theorem floor violated (meta={meta_thms.len()}/{METATHEORY_MIN_THMS}, x64_parity={x64_parity_thms.len()}/{X64_PARITY_MIN_THMS}, multi={multi_thms.len()}/{MULTI_ENTRY_MIN_THMS})"
+            f"FAIL-CLOSED: theorem floor violated (meta={meta_thms.len()}/{METATHEORY_MIN_THMS}, x64_parity={x64_parity_thms.len()}/{X64_PARITY_MIN_THMS}, iso={iso_thms.len()}/{ISOLATION_SAFETY_MIN_THMS}, multi={multi_thms.len()}/{MULTI_ENTRY_MIN_THMS})"
         )
     }
     var audit_lines List[Text] = [
@@ -1143,28 +525,30 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         "import TautSpecDefsKsh",
         "import KeelMetatheory",
         "import KeelX86_64Parity",
+        "import KeelIsolationSafety",
         "import KeelMultiEntryDischarges",
         "",
     ]
-    append_discharge_examples(audit_lines, split.common_deferred, "boot", "keel_discharge_")
-    append_discharge_examples(audit_lines, split.rv_delta_deferred, "boot", "keel_discharge_")
-    append_discharge_examples(audit_lines, split.a64_delta_deferred, "boot_a64", "keel_discharge_a64_")
-    append_discharge_examples(audit_lines, split.x64_delta_deferred, "boot_x64", "keel_discharge_x64_")
-    append_discharge_examples(audit_lines, mcu_res.deferred_obls, "boot_mcu32", "keel_discharge_mcu32_")
-    append_discharge_examples(audit_lines, bare_res.deferred_obls, "boot_bare", "keel_discharge_bare_")
+    discard append_discharge_examples(audit_lines, split.common_deferred, "boot", "keel_discharge_")
+    discard append_discharge_examples(audit_lines, split.rv_delta_deferred, "boot", "keel_discharge_")
+    discard append_discharge_examples(audit_lines, split.a64_delta_deferred, "boot_a64", "keel_discharge_a64_")
+    discard append_discharge_examples(audit_lines, split.x64_delta_deferred, "boot_x64", "keel_discharge_x64_")
+    discard append_discharge_examples(audit_lines, mcu_res.deferred_obls, "boot_mcu32", "keel_discharge_mcu32_")
+    discard append_discharge_examples(audit_lines, bare_res.deferred_obls, "boot_bare", "keel_discharge_bare_")
     audit_lines.push("")
 
     var expected List[Text] = []
-    append_axiom_checks(audit_lines, expected, split.common_auto, "boot")
-    append_axiom_checks(audit_lines, expected, split.rv_delta_auto, "boot")
-    append_axiom_checks(audit_lines, expected, split.a64_delta_auto, "boot_a64")
-    append_axiom_checks(audit_lines, expected, split.x64_delta_auto, "boot_x64")
-    append_axiom_checks(audit_lines, expected, mcu_res.auto_proved, "boot_mcu32")
-    append_axiom_checks(audit_lines, expected, bare_res.auto_proved, "boot_bare")
-    append_axiom_checks(audit_lines, expected, ksh_res.auto_proved, "ksh")
-    append_axiom_checks(audit_lines, expected, meta_thms, "")
-    append_axiom_checks(audit_lines, expected, x64_parity_thms, "")
-    append_axiom_checks(audit_lines, expected, multi_thms, "")
+    discard append_axiom_checks(audit_lines, expected, split.common_auto, "boot")
+    discard append_axiom_checks(audit_lines, expected, split.rv_delta_auto, "boot")
+    discard append_axiom_checks(audit_lines, expected, split.a64_delta_auto, "boot_a64")
+    discard append_axiom_checks(audit_lines, expected, split.x64_delta_auto, "boot_x64")
+    discard append_axiom_checks(audit_lines, expected, mcu_res.auto_proved, "boot_mcu32")
+    discard append_axiom_checks(audit_lines, expected, bare_res.auto_proved, "boot_bare")
+    discard append_axiom_checks(audit_lines, expected, ksh_res.auto_proved, "ksh")
+    discard append_axiom_checks(audit_lines, expected, meta_thms, "")
+    discard append_axiom_checks(audit_lines, expected, x64_parity_thms, "")
+    discard append_axiom_checks(audit_lines, expected, iso_thms, "")
+    discard append_axiom_checks(audit_lines, expected, multi_thms, "")
 
     let audit_lean = f"{export_dir}/AxiomAudit.lean"
     discard write_text(audit_lean, text.join_text(audit_lines, "\n") ++ "\n")?
@@ -1181,15 +565,26 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     }
     let axiom_audit = vk.LeanAxiomAudit.parse_for_theorems(audit_proc.stdout, expected)?
     let total = axiom_audit.theorem_count()
-    let direct_auto_sum = split.common_auto.len()
-    + split.rv_delta_auto.len()
-    + split.a64_delta_auto.len()
-    + split.x64_delta_auto.len()
-    + mcu_res.auto_proved.len()
-    + bare_res.auto_proved.len()
-    + ksh_res.auto_proved.len()
-    let meta_total = meta_thms.len() + x64_parity_thms.len()
-    let expected_sum = direct_auto_sum + meta_total + multi_thms.len()
+    let c_ca = split.common_auto.len()
+    let c_ra = split.rv_delta_auto.len()
+    let c_aa = split.a64_delta_auto.len()
+    let c_xa = split.x64_delta_auto.len()
+    let c_ma = mcu_res.auto_proved.len()
+    let c_ba = bare_res.auto_proved.len()
+    let c_ka = ksh_res.auto_proved.len()
+    let c_mt = meta_thms.len()
+    let c_xp = x64_parity_thms.len()
+    let c_is = iso_thms.len()
+    let c_mu = multi_thms.len()
+    if c_ca > 100000000 || c_ra > 100000000 || c_aa > 100000000 || c_xa > 100000000
+        || c_ma > 100000000 || c_ba > 100000000 || c_ka > 100000000
+        || c_mt > 100000000 || c_xp > 100000000 || c_is > 100000000 || c_mu > 100000000
+    {
+        return Err("FAIL-CLOSED: theorem count overflow")
+    }
+    let direct_auto_sum = c_ca + c_ra + c_aa + c_xa + c_ma + c_ba + c_ka
+    let meta_total = c_mt + c_xp + c_is
+    let expected_sum = direct_auto_sum + meta_total + c_mu
     if total != expected_sum || total < TOTAL_AUDITED_MIN_THMS {
         return Err(f"FAIL-CLOSED: total audited unique theorems mismatch (audited={total}, sum={expected_sum}, floor={TOTAL_AUDITED_MIN_THMS})")
     }
@@ -1225,19 +620,20 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
         ++ "  \"total_stripped_stubs\": 0,\n"
         ++ f"  \"metatheory_theorems\": {len(meta_thms)},\n"
         ++ f"  \"x86_64_parity_theorems\": {len(x64_parity_thms)},\n"
+        ++ f"  \"isolation_safety_theorems\": {len(iso_thms)},\n"
         ++ f"  \"multi_entry_discharge_theorems\": {len(multi_thms)},\n"
         ++ f"  \"total_audited_unique_theorems\": {total}\n"
         ++ "}\n"
     discard write_text(f"{cwd}/build/lean4_receipt.json", receipt_json)?
     let d53_receipt = vk.VerificationReceipt.new("keel", "0.4.0", "live")
-    .with_layers(0, 0, 0, direct_auto_sum, meta_total + multi_thms.len(), 0, 0)
+    .with_layers(0, 0, 0, direct_auto_sum, meta_total + c_mu, 0, 0)
     .with_executed(true)
     if !d53_receipt.is_clean() {
         return Err("FAIL-CLOSED: verifykit D-53 VerificationReceipt unexpectedly marked unclean")
     }
     discard write_text(f"{cwd}/build/keel_verifykit_receipt.json", d53_receipt.to_json())?
 
-    let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0 (4/4 entries, 11/11 targets, 0 stripped): {total}/{total} clean ({len(meta_thms)} metatheory + {len(x64_parity_thms)} x86_64 parity + {len(multi_thms)} multi-entry)"
+    let expected_proc_line = f"Tier-3 Direct Lean 4 v4.36.0 (4/4 entries, 11/11 targets, 0 stripped): {total}/{total} clean ({len(meta_thms)} metatheory + {len(x64_parity_thms)} x86_64 parity + {len(iso_thms)} isolation + {len(multi_thms)} multi-entry)"
     if !sync_mode {
         let ramfs_src = read_text(f"{cwd}/core/ramfs.taut")?
         if !ramfs_src.contains(expected_proc_line) {
@@ -1255,7 +651,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
     io.println(f"        2. profiles/mcu32/boot (RV32+CM4):  {mcu_manifest_n}/{mcu_manifest_n} ({len(mcu_res.auto_proved)} auto + {len(mcu_res.deferred_obls)} exact-type Lean discharges; {mcu_arch_diffs} arch-only diffs, ADDR_WIDTH=4)")
     io.println(f"        3. profiles/bare/boot (RV64+A64+x64): {bare_manifest_n}/{bare_manifest_n} ({len(bare_res.auto_proved)} auto + {len(bare_res.deferred_obls)} exact-type Lean discharges; a64={bare_arch_diffs}/x64={bare_x64_diffs} arch-only diffs)")
     io.println(f"        4. user/ksh.taut (RV64+A64+x64):    {ksh_manifest_n}/{ksh_manifest_n} (100% auto-proved, 0 deferred, RV64==A64==x64 exact)")
-    io.println(f"        KeelMetatheory + X86_64Parity + MultiEntry: {len(meta_thms)} + {len(x64_parity_thms)} + {len(multi_thms)} theorems")
+    io.println(f"        KeelMetatheory + X86_64Parity + Isolation + MultiEntry: {len(meta_thms)} + {len(x64_parity_thms)} + {len(iso_thms)} + {len(multi_thms)} theorems")
     io.println("        Committed spec drift check:         PASS (exact match across all 7 committed TautSpecDefs*.lean incl. deduplicated Common + RV64/A64/x64 deltas)")
     io.println(f"        Lake IDE/LSP workspace:             {lake_status}")
     io.println(f"        Axiom audit (exact unique set):     {total}/{total} CLEAN via taut_kit.verifykit (0 sorryAx, 0 custom axioms)")
@@ -1264,7 +660,7 @@ fn run_audit(sync_mode Bool) Result[Int, Text] {
 }
 
 pub fn main() Int {
-    common.setup_tool_env()
+    discard common.setup_tool_env()
     let parsed = args.parse_args(common.cli_tail_args(), [])
     let sync_mode = parsed.has_flag("sync")
     discard parsed.has_flag("self-test")

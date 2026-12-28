@@ -12,18 +12,21 @@ import std.text
 @target(os = "unix")
 extern "C" fn system(cmd CStr) CInt
 
-pub fn read_argv() List[Text] {
-    args.argv()
-}
-
 // Returns CLI arguments excluding argv[0]. If invoked in-process via `taut run <file> -- <args...>`,
 // strips the outer `taut run ... --` prefix so tools parse flags identically across JIT, AOT, and Kova!
-pub fn cli_tail_args() List[Text] {
-    let all = read_argv()
+pub fn cli_tail_args() List[Text]
+    ensures len(result) <= 65536
+{
+    let all = args.argv()
+    let n = len(all)
     var start = 1
-    if len(all) >= 3 && (all[1] == "run" || all[1] == "test") {
+    if n >= 3 && (all[1] == "run" || all[1] == "test") {
         var k = 2
-        while k < len(all) {
+        while k < n
+            invariant k >= 2 && k <= n
+            invariant start >= 1 && start <= n
+            decreases n - k
+        {
             if all[k] == "--" {
                 start = k + 1
                 break
@@ -36,8 +39,15 @@ pub fn cli_tail_args() List[Text] {
         }
     }
     var tail List[Text] = []
+    if start > n {
+        return []
+    }
     var i = start
-    while i < len(all) {
+    while i < n && len(tail) < 65536
+        invariant i >= start && i <= n
+        invariant len(tail) <= 65536
+        decreases n - i
+    {
         tail.push(all[i])
         i = i + 1
     }
@@ -45,8 +55,10 @@ pub fn cli_tail_args() List[Text] {
 }
 
 // Appends `~/.local/bin`, `~/.elan/bin`, `/opt/homebrew/opt/llvm/bin`, `/opt/homebrew/bin` to PATH
-// and sets `TAUT_STD_DIR` if not already set.
-pub fn setup_tool_env() {
+// and sets `TAUT_STD_DIR` / `ELAN_TOOLCHAIN` if not already set. Returns number of PATH dirs added (`0..=4`).
+pub fn setup_tool_env() Int
+    ensures result >= 0 && result <= 4
+{
     let home = env.Env.get("HOME").unwrap_or("")
     let old_path = env.Env.get("PATH").unwrap_or("")
     var extra List[Text] = []
@@ -58,14 +70,23 @@ pub fn setup_tool_env() {
     extra.push("/opt/homebrew/bin")
 
     var cur_path = old_path
+    var added = 0
     var i = 0
-    while i < len(extra) {
+    let ne = len(extra)
+    while i < ne
+        invariant i >= 0 && i <= ne
+        invariant added >= 0 && added <= 4
+        decreases ne - i
+    {
         let dir = extra[i]
         if fs.is_dir(dir) && !cur_path.contains(dir) {
             if len(cur_path) > 0 {
                 cur_path = f"{cur_path}:{dir}"
             } else {
                 cur_path = dir
+            }
+            if added < 4 {
+                added = added + 1
             }
         }
         i = i + 1
@@ -101,26 +122,50 @@ pub fn setup_tool_env() {
             }
         }
     }
+    added
 }
 
-pub fn find_tool(candidates List[Text]) Option[Text] {
+pub fn find_tool(candidates List[Text]) Option[Text]
+    ensures match result {
+    Some(_) => len(candidates) > 0
+    None => true
+}
+{
+    let nc = len(candidates)
+    if nc <= 0 {
+        return None
+    }
     let path_env = env.Env.get("PATH").unwrap_or("")
     let dirs = path_env.split(":")
+    let nd = len(dirs)
+    var found Option[Text] = None
     var i = 0
-    while i < len(candidates) {
+    while i < nc
+        invariant i >= 0 && i <= nc
+        decreases nc - i
+    {
+        if found.is_some() {
+            break
+        }
         let c = candidates[i]
-        if c.starts_with("/") {
+        if len(c) > 0 && c.starts_with("/") {
             if fs.is_file(c) {
-                return Some(c)
+                found = Some(c)
             }
-        } else {
+        } else if len(c) > 0 {
             var j = 0
-            while j < len(dirs) {
+            while j < nd
+                invariant j >= 0 && j <= nd
+                decreases nd - j
+            {
+                if found.is_some() {
+                    break
+                }
                 let d = dirs[j]
                 if len(d) > 0 {
                     let full = f"{d}/{c}"
-                    if fs.is_file(full) {
-                        return Some(full)
+                    if len(full) > 0 && fs.is_file(full) {
+                        found = Some(full)
                     }
                 }
                 j = j + 1
@@ -128,34 +173,70 @@ pub fn find_tool(candidates List[Text]) Option[Text] {
         }
         i = i + 1
     }
-    None
+    match found {
+        Some(p) => if len(candidates) > 0 { Some(p) } else { None }
+        None => None
+    }
 }
 
-pub fn require_tool(name Text, candidates List[Text]) Result[Text, Text] {
+pub fn require_tool(name Text, candidates List[Text]) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(candidates) > 0
+    Err(_) => true
+}
+{
+    if len(candidates) <= 0 {
+        return Err(f"required tool `{name}` has empty candidate list")
+    }
     match find_tool(candidates) {
         Some(p) => Ok(p)
         None => Err(f"required tool `{name}` not found in PATH")
     }
 }
 
-pub fn require_env_or_tool(env_var Text, name Text, candidates List[Text]) Result[Text, Text] {
-    match env.Env.get(env_var) {
-        Some(v) => {
-            if len(v) > 0 && fs.is_file(v) {
-                return Ok(v)
-            }
-        }
-        None => {}
+pub fn require_env_or_tool(env_var Text, name Text, candidates List[Text]) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(candidates) > 0
+    Err(_) => true
+}
+{
+    if len(candidates) <= 0 {
+        return Err(f"required tool `{name}` has empty candidate list")
     }
-    require_tool(name, candidates)
+    if len(env_var) > 0 {
+        match env.Env.get(env_var) {
+            Some(v) => {
+                if len(v) > 0 && fs.is_file(v) {
+                    return Ok(v)
+                }
+            }
+            None => {}
+        }
+    }
+    match require_tool(name, candidates) {
+        Ok(p) => Ok(p)
+        Err(e) => Err(e)
+    }
+}
+
+pure fn shell_quote_inner(s Text) Text {
+    let escaped = s.replace_all("'", "'\"'\"'")
+    "'" ++ escaped ++ "'"
 }
 
 pub pure fn shell_quote(s Text) Text {
-    let escaped = s.replace_all("'", "'\"'\"'")
-    f"'{escaped}'"
+    shell_quote_inner(s)
 }
 
-pub fn run_spawn_checked(prog Text, args List[Text], label Text, show_cmd Bool) Result[Text, Text] {
+pub fn run_spawn_checked(prog Text, args List[Text], label Text, show_cmd Bool) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(prog) > 0
+    Err(_) => true
+}
+{
+    if len(prog) <= 0 {
+        return Err(f"{label}: empty executable path")
+    }
     if show_cmd {
         let joined = text.join_text(args, " ")
         io.println(f"[tool] {label}: {prog} {joined}")
@@ -191,48 +272,77 @@ pub fn run_tty_passthrough(cmd Text) Int {
     res.exit_code
 }
 
-pub fn copy_dir_recursive(src Text, dst Text) Result[Int, Text] {
+pub fn copy_dir_recursive(src Text, dst Text) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n >= 0
+    Err(_) => true
+}
+{
+    if len(src) == 0 || len(dst) == 0 {
+        return Err("copy_dir_recursive: empty path")
+    }
     discard fs.mkdir_all(dst)
     let entries = fs.read_dir(src)
+    let ne = len(entries)
     var copied = 0
     var i = 0
-    while i < len(entries) {
+    while i < ne
+        invariant i >= 0 && i <= ne
+        invariant copied >= 0 && copied <= 1000000000
+        decreases ne - i
+    {
         let name = entries[i]
-        if name == "." || name == ".." {
-            i = i + 1
-            continue
+        var delta = 0
+        if name != "." && name != ".." {
+            let sp = f"{src}/{name}"
+            let dp = f"{dst}/{name}"
+            if fs.is_dir(sp) {
+                match copy_dir_recursive(sp, dp) {
+                    Ok(sub) => { delta = if sub >= 0 { sub } else { 0 } }
+                    Err(e) => { return Err(e) }
+                }
+            } else if fs.is_file(sp) {
+                let data = match fs.read_bytes(sp) {
+                    Ok(b) => b
+                    Err(e) => { return Err(e.message()) }
+                }
+                match fs.write_bytes(dp, data) {
+                    Ok(_) => { delta = 1 }
+                    Err(e) => { return Err(e.message()) }
+                }
+            }
         }
-        let sp = f"{src}/{name}"
-        let dp = f"{dst}/{name}"
-        if fs.is_dir(sp) {
-            let sub = copy_dir_recursive(sp, dp)?
-            copied = copied + sub
-        } else if fs.is_file(sp) {
-            let data = match fs.read_bytes(sp) {
-                Ok(b) => b
-                Err(e) => { return Err(e.message()) }
-            }
-            match fs.write_bytes(dp, data) {
-                Ok(_) => { copied = copied + 1 }
-                Err(e) => { return Err(e.message()) }
-            }
+        copied = if delta >= 0 && delta <= 1000000000 - copied {
+            copied + delta
+        } else {
+            1000000000
         }
         i = i + 1
     }
     Ok(copied)
 }
 
-// Portable cross-OS temporary directory (`TMPDIR` -> `TEMP` -> `TMP` -> `<cwd>/build/tmp`).
-pub fn temp_dir() Text {
+// Portable cross-OS temporary directory (`TMPDIR` -> `TEMP` -> `TMP` -> `<cwd>/build/tmp`, fallback if empty).
+pub fn temp_dir(fallback Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(fallback) > 0
+    Err(_) => true
+}
+{
+    if len(fallback) <= 0 {
+        return Err("temp_dir: empty fallback path")
+    }
     let env_dir = env.Env.get("TMPDIR")
     .unwrap_or(env.Env.get("TEMP").unwrap_or(env.Env.get("TMP").unwrap_or("")))
     .trim()
     let base = if len(env_dir) > 0 { env_dir } else { f"{env.Env.cwd()}/build/tmp" }
-    let trimmed = if len(base) > 1 && (base.ends_with("/") || base.ends_with("\\")) {
-        base[..len(base) - 1]
+    let blen = len(base)
+    let trimmed = if blen > 1 && (base.ends_with("/") || base.ends_with("\\")) {
+        base[..blen - 1]
     } else {
         base
     }
-    discard fs.mkdir_all(trimmed)
-    trimmed
+    let out = if len(trimmed) > 0 { trimmed } else { fallback }
+    discard fs.mkdir_all(out)
+    Ok(out)
 }

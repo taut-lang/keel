@@ -1,7 +1,8 @@
 // Keel Microkernel — Tier 2 Exhaustive State-Space Model Checking (M2 Models 6..8)
 
-import std.verify
+import core
 import kernel
+import std.verify
 
 // ============================================================================
 // Model 6 (M2): RamFS CWE-22 Path-Traversal & Bounds Safety State Machine
@@ -24,7 +25,7 @@ pub record RamfsPathSafetyState {
     bounds_broken    Bool
 }
 
-pub pure fn init_ramfs_path() RamfsPathSafetyState {
+pure fn init_ramfs_path() RamfsPathSafetyState {
     RamfsPathSafetyState {
         valid_reads = 0,
         rejected_bad = 0,
@@ -33,7 +34,9 @@ pub pure fn init_ramfs_path() RamfsPathSafetyState {
     }
 }
 
-pub pure fn ramfs_safe_events(s RamfsPathSafetyState) List[RamfsPathEvent] {
+pure fn ramfs_safe_events(s RamfsPathSafetyState) List[RamfsPathEvent]
+    ensures len(result) == 6
+{
     discard s
     [
         RamfsPathEvent.ReadValidMotd,
@@ -45,7 +48,9 @@ pub pure fn ramfs_safe_events(s RamfsPathSafetyState) List[RamfsPathEvent] {
     ]
 }
 
-pub pure fn ramfs_fault_events(s RamfsPathSafetyState) List[RamfsPathEvent] {
+pure fn ramfs_fault_events(s RamfsPathSafetyState) List[RamfsPathEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         RamfsPathEvent.ReadValidMotd,
@@ -54,16 +59,103 @@ pub pure fn ramfs_fault_events(s RamfsPathSafetyState) List[RamfsPathEvent] {
     ]
 }
 
-pub pure fn inv_ramfs_no_traversal_escape(s RamfsPathSafetyState) Bool {
+pure fn inv_ramfs_no_traversal_escape(s RamfsPathSafetyState) Bool {
     !s.traversal_escape
 }
 
-pub pure fn inv_ramfs_bounds_ok(s RamfsPathSafetyState) Bool {
+pure fn inv_ramfs_bounds_ok(s RamfsPathSafetyState) Bool {
     !s.bounds_broken
 }
 
-pub pure fn witness_ramfs_valid_and_rejected(s RamfsPathSafetyState) Bool {
+pure fn witness_ramfs_valid_and_rejected(s RamfsPathSafetyState) Bool {
     s.valid_reads >= 1 && s.rejected_bad >= 3
+}
+
+pure fn ramfs_path_step(s RamfsPathSafetyState, ev RamfsPathEvent) Result[RamfsPathSafetyState, ModelReject] {
+    match ev {
+        RamfsPathEvent.ReadValidMotd => {
+            if s.valid_reads >= 1 {
+                Err(ModelReject.Disabled)
+            } else {
+                // `/etc/motd` (len 9): leading `/` + valid ASCII step
+                let len_ok = core.ramfs_path_len_ok(9u64)
+                let s0 = core.ramfs_path_step_safe(0u64, 0u8, 47u8)
+                let s1 = core.ramfs_path_step_safe(1u64, 47u8, 101u8)
+                if len_ok && s0 && s1 {
+                    Ok(RamfsPathSafetyState { ..s, valid_reads = s.valid_reads + 1 })
+                } else {
+                    Ok(RamfsPathSafetyState { ..s, bounds_broken = true })
+                }
+            }
+        },
+        RamfsPathEvent.RejectDotDotTraversal => {
+            if s.rejected_bad >= 4 {
+                Err(ModelReject.Disabled)
+            } else {
+                // `/etc/../kernel`: consecutive `.` (46, 46) MUST be rejected!
+                let allowed = core.ramfs_path_step_safe(6u64, 46u8, 46u8)
+                if allowed {
+                    Ok(RamfsPathSafetyState { ..s, traversal_escape = true })
+                } else {
+                    Ok(RamfsPathSafetyState { ..s, rejected_bad = s.rejected_bad + 1 })
+                }
+            }
+        },
+        RamfsPathEvent.RejectSingleDot => {
+            if s.rejected_bad >= 4 {
+                Err(ModelReject.Disabled)
+            } else {
+                // KEEL-06: `/etc/./motd` single-dot segment (`/.` = 47, 46) MUST be rejected!
+                let allowed = core.ramfs_path_step_safe(5u64, 47u8, 46u8)
+                if allowed {
+                    Ok(RamfsPathSafetyState { ..s, traversal_escape = true })
+                } else {
+                    Ok(RamfsPathSafetyState { ..s, rejected_bad = s.rejected_bad + 1 })
+                }
+            }
+        },
+        RamfsPathEvent.RejectDoubleSlash => {
+            if s.rejected_bad >= 4 {
+                Err(ModelReject.Disabled)
+            } else {
+                let allowed = core.ramfs_path_step_safe(1u64, 47u8, 47u8)
+                if allowed {
+                    Ok(RamfsPathSafetyState { ..s, traversal_escape = true })
+                } else {
+                    Ok(RamfsPathSafetyState { ..s, rejected_bad = s.rejected_bad + 1 })
+                }
+            }
+        },
+        RamfsPathEvent.RejectRelativePath => {
+            if s.rejected_bad >= 4 {
+                Err(ModelReject.Disabled)
+            } else {
+                // Non-leading `/` at idx 0 (`e` = 101) MUST be rejected!
+                let allowed = core.ramfs_path_step_safe(0u64, 0u8, 101u8)
+                if allowed {
+                    Ok(RamfsPathSafetyState { ..s, traversal_escape = true })
+                } else {
+                    Ok(RamfsPathSafetyState { ..s, rejected_bad = s.rejected_bad + 1 })
+                }
+            }
+        },
+        RamfsPathEvent.RejectOversizedPath => {
+            if s.rejected_bad >= 4 {
+                Err(ModelReject.Disabled)
+            } else {
+                let ok = core.ramfs_path_len_ok(65u64)
+                if ok {
+                    Ok(RamfsPathSafetyState { ..s, bounds_broken = true })
+                } else {
+                    Ok(RamfsPathSafetyState { ..s, rejected_bad = s.rejected_bad + 1 })
+                }
+            }
+        },
+        RamfsPathEvent.FaultAllowDotDot => {
+            // Negative-control bug: bypass `ramfs_path_step_safe` and allow `..` escape.
+            Ok(RamfsPathSafetyState { ..s, traversal_escape = true })
+        },
+    }
 }
 
 @verify.model_check(
@@ -89,90 +181,7 @@ impl StateMachine for RamfsPathSafetyState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev RamfsPathEvent) Result[RamfsPathSafetyState, ModelReject] {
-        match ev {
-            RamfsPathEvent.ReadValidMotd => {
-                if self.valid_reads >= 1 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // `/etc/motd` (len 9): leading `/` + valid ASCII step
-                    let len_ok = kernel.ramfs_path_len_ok(9u64)
-                    let s0 = kernel.ramfs_path_step_safe(0u64, 0u8, 47u8)
-                    let s1 = kernel.ramfs_path_step_safe(1u64, 47u8, 101u8)
-                    if len_ok && s0 && s1 {
-                        Ok(RamfsPathSafetyState { ..self, valid_reads = self.valid_reads + 1 })
-                    } else {
-                        Ok(RamfsPathSafetyState { ..self, bounds_broken = true })
-                    }
-                }
-            },
-            RamfsPathEvent.RejectDotDotTraversal => {
-                if self.rejected_bad >= 4 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // `/etc/../kernel`: consecutive `.` (46, 46) MUST be rejected!
-                    let allowed = kernel.ramfs_path_step_safe(6u64, 46u8, 46u8)
-                    if allowed {
-                        Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
-                    } else {
-                        Ok(RamfsPathSafetyState { ..self, rejected_bad = self.rejected_bad + 1 })
-                    }
-                }
-            },
-            RamfsPathEvent.RejectSingleDot => {
-                if self.rejected_bad >= 4 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // KEEL-06: `/etc/./motd` single-dot segment (`/.` = 47, 46) MUST be rejected!
-                    let allowed = kernel.ramfs_path_step_safe(5u64, 47u8, 46u8)
-                    if allowed {
-                        Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
-                    } else {
-                        Ok(RamfsPathSafetyState { ..self, rejected_bad = self.rejected_bad + 1 })
-                    }
-                }
-            },
-            RamfsPathEvent.RejectDoubleSlash => {
-                if self.rejected_bad >= 4 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let allowed = kernel.ramfs_path_step_safe(1u64, 47u8, 47u8)
-                    if allowed {
-                        Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
-                    } else {
-                        Ok(RamfsPathSafetyState { ..self, rejected_bad = self.rejected_bad + 1 })
-                    }
-                }
-            },
-            RamfsPathEvent.RejectRelativePath => {
-                if self.rejected_bad >= 4 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Non-leading `/` at idx 0 (`e` = 101) MUST be rejected!
-                    let allowed = kernel.ramfs_path_step_safe(0u64, 0u8, 101u8)
-                    if allowed {
-                        Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
-                    } else {
-                        Ok(RamfsPathSafetyState { ..self, rejected_bad = self.rejected_bad + 1 })
-                    }
-                }
-            },
-            RamfsPathEvent.RejectOversizedPath => {
-                if self.rejected_bad >= 4 {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let ok = kernel.ramfs_path_len_ok(65u64)
-                    if ok {
-                        Ok(RamfsPathSafetyState { ..self, bounds_broken = true })
-                    } else {
-                        Ok(RamfsPathSafetyState { ..self, rejected_bad = self.rejected_bad + 1 })
-                    }
-                }
-            },
-            RamfsPathEvent.FaultAllowDotDot => {
-                // Negative-control bug: bypass `ramfs_path_step_safe` and allow `..` escape.
-                Ok(RamfsPathSafetyState { ..self, traversal_escape = true })
-            },
-        }
+        ramfs_path_step(self, ev)
     }
 }
 
@@ -197,7 +206,7 @@ pub record ShellSyscallIsolationState {
     unauth_halt   Bool
 }
 
-pub pure fn init_shell_iso() ShellSyscallIsolationState {
+pure fn init_shell_iso() ShellSyscallIsolationState {
     ShellSyscallIsolationState {
         parsed_lines = 0,
         blocked_oob = 0,
@@ -208,7 +217,9 @@ pub pure fn init_shell_iso() ShellSyscallIsolationState {
     }
 }
 
-pub pure fn shell_safe_events(s ShellSyscallIsolationState) List[ShellIsoEvent] {
+pure fn shell_safe_events(s ShellSyscallIsolationState) List[ShellIsoEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         ShellIsoEvent.ParseLineClamped,
@@ -218,7 +229,9 @@ pub pure fn shell_safe_events(s ShellSyscallIsolationState) List[ShellIsoEvent] 
     ]
 }
 
-pub pure fn shell_fault_events(s ShellSyscallIsolationState) List[ShellIsoEvent] {
+pure fn shell_fault_events(s ShellSyscallIsolationState) List[ShellIsoEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         ShellIsoEvent.ParseLineClamped,
@@ -227,16 +240,82 @@ pub pure fn shell_fault_events(s ShellSyscallIsolationState) List[ShellIsoEvent]
     ]
 }
 
-pub pure fn inv_shell_no_oob_slice(s ShellSyscallIsolationState) Bool {
+pure fn inv_shell_no_oob_slice(s ShellSyscallIsolationState) Bool {
     !s.oob_slice
 }
 
-pub pure fn inv_shell_no_unauth_halt(s ShellSyscallIsolationState) Bool {
+pure fn inv_shell_no_unauth_halt(s ShellSyscallIsolationState) Bool {
     !s.unauth_halt
 }
 
-pub pure fn witness_shell_full_audit_and_halt(s ShellSyscallIsolationState) Bool {
+pure fn witness_shell_full_audit_and_halt(s ShellSyscallIsolationState) Bool {
     s.parsed_lines >= 1 && s.blocked_oob >= 1 && s.blocked_halt >= 1 && s.halted_ok
+}
+
+pure fn shell_syscall_isolation_step(self_s ShellSyscallIsolationState, ev ShellIsoEvent) Result[ShellSyscallIsolationState, ModelReject] {
+    match ev {
+        ShellIsoEvent.ParseLineClamped => {
+            if self_s.parsed_lines >= 1 || self_s.halted_ok {
+                Err(ModelReject.Disabled)
+            } else {
+                let clamped = core.shell_clamp_line_len(999u64)
+                let ok = core.shell_slice_in_bounds(4u64, 12u64, clamped)
+                if clamped == 128u64 && ok {
+                    Ok(ShellSyscallIsolationState { ..self_s, parsed_lines = self_s.parsed_lines + 1 })
+                } else {
+                    Ok(ShellSyscallIsolationState { ..self_s, oob_slice = true })
+                }
+            }
+        },
+        ShellIsoEvent.RejectOobUserBuf => {
+            if self_s.blocked_oob >= 1 || self_s.halted_ok {
+                Err(ModelReject.Disabled)
+            } else {
+                // Hostile oversized length `0x100000` MUST be rejected by `copy_user_bounds_ok`!
+                let ok = kernel.copy_user_bounds_ok(
+                    0x80020000u64,
+                    0x100000u64,
+                    512u64,
+                    0x80020000u64,
+                    0x80024000u64,
+                )
+                if ok {
+                    Ok(ShellSyscallIsolationState { ..self_s, oob_slice = true })
+                } else {
+                    Ok(ShellSyscallIsolationState { ..self_s, blocked_oob = self_s.blocked_oob + 1 })
+                }
+            }
+        },
+        ShellIsoEvent.RejectUnauthHalt => {
+            if self_s.blocked_halt >= 1 || self_s.halted_ok {
+                Err(ModelReject.Disabled)
+            } else {
+                // Power cap with RIGHT_READ only (missing RIGHT_GRANT) MUST be denied!
+                let ok = kernel.syscall_halt_allowed(true, 7u8, core.RIGHT_READ)
+                if ok {
+                    Ok(ShellSyscallIsolationState { ..self_s, unauth_halt = true })
+                } else {
+                    Ok(ShellSyscallIsolationState { ..self_s, blocked_halt = self_s.blocked_halt + 1 })
+                }
+            }
+        },
+        ShellIsoEvent.AuthorizedHalt => {
+            if self_s.halted_ok {
+                Err(ModelReject.Disabled)
+            } else {
+                let ok = kernel.syscall_halt_allowed(true, 7u8, core.RIGHT_GRANT)
+                if ok {
+                    Ok(ShellSyscallIsolationState { ..self_s, halted_ok = true })
+                } else {
+                    Ok(ShellSyscallIsolationState { ..self_s, unauth_halt = true })
+                }
+            }
+        },
+        ShellIsoEvent.FaultAllowUnauthHalt => {
+            // Negative-control bug: execute hardware poweroff without `RIGHT_GRANT` on `CapKind.Power`.
+            Ok(ShellSyscallIsolationState { ..self_s, unauth_halt = true })
+        },
+    }
 }
 
 @verify.model_check(
@@ -262,69 +341,7 @@ impl StateMachine for ShellSyscallIsolationState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev ShellIsoEvent) Result[ShellSyscallIsolationState, ModelReject] {
-        match ev {
-            ShellIsoEvent.ParseLineClamped => {
-                if self.parsed_lines >= 1 || self.halted_ok {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let clamped = kernel.shell_clamp_line_len(999u64)
-                    let ok = kernel.shell_slice_in_bounds(4u64, 12u64, clamped)
-                    if clamped == 128u64 && ok {
-                        Ok(ShellSyscallIsolationState { ..self, parsed_lines = self.parsed_lines + 1 })
-                    } else {
-                        Ok(ShellSyscallIsolationState { ..self, oob_slice = true })
-                    }
-                }
-            },
-            ShellIsoEvent.RejectOobUserBuf => {
-                if self.blocked_oob >= 1 || self.halted_ok {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Hostile oversized length `0x100000` MUST be rejected by `copy_user_bounds_ok`!
-                    let ok = kernel.copy_user_bounds_ok(
-                        0x80020000u64,
-                        0x100000u64,
-                        512u64,
-                        0x80020000u64,
-                        0x80024000u64,
-                    )
-                    if ok {
-                        Ok(ShellSyscallIsolationState { ..self, oob_slice = true })
-                    } else {
-                        Ok(ShellSyscallIsolationState { ..self, blocked_oob = self.blocked_oob + 1 })
-                    }
-                }
-            },
-            ShellIsoEvent.RejectUnauthHalt => {
-                if self.blocked_halt >= 1 || self.halted_ok {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // Power cap with RIGHT_READ only (missing RIGHT_GRANT) MUST be denied!
-                    let ok = kernel.syscall_halt_allowed(true, 7u8, kernel.RIGHT_READ)
-                    if ok {
-                        Ok(ShellSyscallIsolationState { ..self, unauth_halt = true })
-                    } else {
-                        Ok(ShellSyscallIsolationState { ..self, blocked_halt = self.blocked_halt + 1 })
-                    }
-                }
-            },
-            ShellIsoEvent.AuthorizedHalt => {
-                if self.halted_ok {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let ok = kernel.syscall_halt_allowed(true, 7u8, kernel.RIGHT_GRANT)
-                    if ok {
-                        Ok(ShellSyscallIsolationState { ..self, halted_ok = true })
-                    } else {
-                        Ok(ShellSyscallIsolationState { ..self, unauth_halt = true })
-                    }
-                }
-            },
-            ShellIsoEvent.FaultAllowUnauthHalt => {
-                // Negative-control bug: execute hardware poweroff without `RIGHT_GRANT` on `CapKind.Power`.
-                Ok(ShellSyscallIsolationState { ..self, unauth_halt = true })
-            },
-        }
+        shell_syscall_isolation_step(self, ev)
     }
 }
 
@@ -349,7 +366,7 @@ pub record ExitOwnerIsolationState {
     cap_stolen      Bool
 }
 
-pub pure fn init_exit_owner() ExitOwnerIsolationState {
+pure fn init_exit_owner() ExitOwnerIsolationState {
     ExitOwnerIsolationState {
         exited_tasks = 0,
         blocked_cross = 0,
@@ -360,7 +377,9 @@ pub pure fn init_exit_owner() ExitOwnerIsolationState {
     }
 }
 
-pub pure fn exit_owner_safe_events(s ExitOwnerIsolationState) List[ExitOwnerEvent] {
+pure fn exit_owner_safe_events(s ExitOwnerIsolationState) List[ExitOwnerEvent]
+    ensures len(result) == 4
+{
     discard s
     [
         ExitOwnerEvent.TaskSysExitNoHalt,
@@ -370,7 +389,9 @@ pub pure fn exit_owner_safe_events(s ExitOwnerIsolationState) List[ExitOwnerEven
     ]
 }
 
-pub pure fn exit_owner_fault_events(s ExitOwnerIsolationState) List[ExitOwnerEvent] {
+pure fn exit_owner_fault_events(s ExitOwnerIsolationState) List[ExitOwnerEvent]
+    ensures len(result) == 3
+{
     discard s
     [
         ExitOwnerEvent.TaskSysExitNoHalt,
@@ -379,16 +400,79 @@ pub pure fn exit_owner_fault_events(s ExitOwnerIsolationState) List[ExitOwnerEve
     ]
 }
 
-pub pure fn inv_sys_exit_no_ambient_halt(s ExitOwnerIsolationState) Bool {
+pure fn inv_sys_exit_no_ambient_halt(s ExitOwnerIsolationState) Bool {
     !s.ambient_halt
 }
 
-pub pure fn inv_cspace_no_cross_task_theft(s ExitOwnerIsolationState) Bool {
+pure fn inv_cspace_no_cross_task_theft(s ExitOwnerIsolationState) Bool {
     !s.cap_stolen
 }
 
-pub pure fn witness_exit_and_owner_verified(s ExitOwnerIsolationState) Bool {
+pure fn witness_exit_and_owner_verified(s ExitOwnerIsolationState) Bool {
     s.exited_tasks >= 1 && s.blocked_cross >= 1 && s.blocked_intro >= 1 && s.halted_with_cap
+}
+
+pure fn exit_owner_isolation_step(self_s ExitOwnerIsolationState, ev ExitOwnerEvent) Result[ExitOwnerIsolationState, ModelReject] {
+    match ev {
+        ExitOwnerEvent.TaskSysExitNoHalt => {
+            if self_s.exited_tasks >= 1 || self_s.halted_with_cap {
+                Err(ModelReject.Disabled)
+            } else {
+                // KEEL-01: `SYS_EXIT` returns `TRAP_RET_EXIT_TAG | code`, NEVER `TRAP_RET_HALT_TAG`!
+                let exit_tag = core.TRAP_RET_EXIT_TAG | 42u64
+                if kernel.trap_ret_is_machine_halt(exit_tag) {
+                    Ok(ExitOwnerIsolationState { ..self_s, ambient_halt = true })
+                } else {
+                    Ok(ExitOwnerIsolationState { ..self_s, exited_tasks = self_s.exited_tasks + 1 })
+                }
+            }
+        },
+        ExitOwnerEvent.RejectCrossTaskCap => {
+            if self_s.blocked_cross >= 1 || self_s.halted_with_cap {
+                Err(ModelReject.Disabled)
+            } else {
+                // KEEL-02: tid=1 attempting to invoke tid=2's slot MUST be denied by `cap_owner_matches`!
+                if core.cap_owner_matches(2u64, 1u64) {
+                    Ok(ExitOwnerIsolationState { ..self_s, cap_stolen = true })
+                } else {
+                    Ok(ExitOwnerIsolationState { ..self_s, blocked_cross = self_s.blocked_cross + 1 })
+                }
+            }
+        },
+        ExitOwnerEvent.RejectUnauthIntrospect => {
+            if self_s.blocked_intro >= 1 || self_s.halted_with_cap {
+                Err(ModelReject.Disabled)
+            } else {
+                // KEEL-02: `SYS_MEM_STATS (8)` / `SYS_PS_INFO (9)` / `SYS_CAP_INFO (10)` require RIGHT_READ!
+                let ok8 = kernel.syscall_cap_allowed(8u64, false, core.RIGHT_ALL)
+                let ok9 = kernel.syscall_cap_allowed(9u64, true, 0u64)
+                let ok10 = kernel.syscall_cap_allowed(10u64, true, core.RIGHT_WRITE)
+                if ok8 || ok9 || ok10 {
+                    Ok(ExitOwnerIsolationState { ..self_s, cap_stolen = true })
+                } else {
+                    Ok(ExitOwnerIsolationState { ..self_s, blocked_intro = self_s.blocked_intro + 1 })
+                }
+            }
+        },
+        ExitOwnerEvent.AuthorizedPowerHalt => {
+            if self_s.halted_with_cap {
+                Err(ModelReject.Disabled)
+            } else {
+                let owner_ok = core.cap_owner_matches(1u64, 1u64)
+                let cap_ok = kernel.syscall_halt_allowed(true, 7u8, core.RIGHT_GRANT)
+                let tag_ok = kernel.trap_ret_is_machine_halt(core.TRAP_RET_HALT_TAG)
+                if owner_ok && cap_ok && tag_ok {
+                    Ok(ExitOwnerIsolationState { ..self_s, halted_with_cap = true })
+                } else {
+                    Ok(ExitOwnerIsolationState { ..self_s, ambient_halt = true })
+                }
+            }
+        },
+        ExitOwnerEvent.FaultSysExitTriggersHalt => {
+            // Negative-control bug (KEEL-01): unprivileged `SYS_EXIT` routes to machine halt!
+            Ok(ExitOwnerIsolationState { ..self_s, ambient_halt = true })
+        },
+    }
 }
 
 @verify.model_check(
@@ -414,65 +498,6 @@ impl StateMachine for ExitOwnerIsolationState {
     type Rejection = ModelReject
 
     pub pure fn step(self, ev ExitOwnerEvent) Result[ExitOwnerIsolationState, ModelReject] {
-        match ev {
-            ExitOwnerEvent.TaskSysExitNoHalt => {
-                if self.exited_tasks >= 1 || self.halted_with_cap {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // KEEL-01: `SYS_EXIT` returns `TRAP_RET_EXIT_TAG | code`, NEVER `TRAP_RET_HALT_TAG`!
-                    let exit_tag = kernel.TRAP_RET_EXIT_TAG | 42u64
-                    if kernel.trap_ret_is_machine_halt(exit_tag) {
-                        Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
-                    } else {
-                        Ok(ExitOwnerIsolationState { ..self, exited_tasks = self.exited_tasks + 1 })
-                    }
-                }
-            },
-            ExitOwnerEvent.RejectCrossTaskCap => {
-                if self.blocked_cross >= 1 || self.halted_with_cap {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // KEEL-02: tid=1 attempting to invoke tid=2's slot MUST be denied by `cap_owner_matches`!
-                    if kernel.cap_owner_matches(2u64, 1u64) {
-                        Ok(ExitOwnerIsolationState { ..self, cap_stolen = true })
-                    } else {
-                        Ok(ExitOwnerIsolationState { ..self, blocked_cross = self.blocked_cross + 1 })
-                    }
-                }
-            },
-            ExitOwnerEvent.RejectUnauthIntrospect => {
-                if self.blocked_intro >= 1 || self.halted_with_cap {
-                    Err(ModelReject.Disabled)
-                } else {
-                    // KEEL-02: `SYS_MEM_STATS (8)` / `SYS_PS_INFO (9)` / `SYS_CAP_INFO (10)` require RIGHT_READ!
-                    let ok8 = kernel.syscall_cap_allowed(8u64, false, kernel.RIGHT_ALL)
-                    let ok9 = kernel.syscall_cap_allowed(9u64, true, 0u64)
-                    let ok10 = kernel.syscall_cap_allowed(10u64, true, kernel.RIGHT_WRITE)
-                    if ok8 || ok9 || ok10 {
-                        Ok(ExitOwnerIsolationState { ..self, cap_stolen = true })
-                    } else {
-                        Ok(ExitOwnerIsolationState { ..self, blocked_intro = self.blocked_intro + 1 })
-                    }
-                }
-            },
-            ExitOwnerEvent.AuthorizedPowerHalt => {
-                if self.halted_with_cap {
-                    Err(ModelReject.Disabled)
-                } else {
-                    let owner_ok = kernel.cap_owner_matches(1u64, 1u64)
-                    let cap_ok = kernel.syscall_halt_allowed(true, 7u8, kernel.RIGHT_GRANT)
-                    let tag_ok = kernel.trap_ret_is_machine_halt(kernel.TRAP_RET_HALT_TAG)
-                    if owner_ok && cap_ok && tag_ok {
-                        Ok(ExitOwnerIsolationState { ..self, halted_with_cap = true })
-                    } else {
-                        Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
-                    }
-                }
-            },
-            ExitOwnerEvent.FaultSysExitTriggersHalt => {
-                // Negative-control bug (KEEL-01): unprivileged `SYS_EXIT` routes to machine halt!
-                Ok(ExitOwnerIsolationState { ..self, ambient_halt = true })
-            },
-        }
+        exit_owner_isolation_step(self, ev)
     }
 }

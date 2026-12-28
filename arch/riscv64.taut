@@ -195,6 +195,26 @@ pub pure fn sv39_make_leaf_raw(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt6
     p0 | p1 | (masked_ppn << 10u64)
 }
 
+// Fail-closed RISC-V Sv39 4 KiB leaf PTE builder returning `0` on any W^X or invalid-leaf permission request.
+@mem.no_heap
+@verify.checkfree
+pub pure fn sv39_make_leaf_checked(ppn UInt64, r Bool, w Bool, x Bool, u Bool) UInt64
+    requires ppn <= SV39_PPN_MAX
+    ensures !(w && x) || result == 0u64
+{
+    if (w && x) || (w && !r) || (!r && !x) {
+        return 0u64
+    }
+    let rb UInt64 = if r { 1u64 } else { 0u64 }
+    let wb UInt64 = if w { 1u64 } else { 0u64 }
+    let xb UInt64 = if x { 1u64 } else { 0u64 }
+    let ub UInt64 = if u { 1u64 } else { 0u64 }
+    let masked_ppn = ppn & 0xFFFFFFFFFFFu64
+    let p0 = 1u64 | (rb << 1u64) | (wb << 2u64) | (xb << 3u64)
+    let p1 = (ub << 4u64) | (1u64 << 6u64) | (wb << 7u64)
+    wrapping { p0 | p1 | (masked_ppn << 10u64) }
+}
+
 // Register-packed `: N` `Sv39Pte` bitfield constructor proved W^X + exact PPN + valid leaf by L1 QF_BV SMT & Lean 4!
 @mem.no_heap
 @verify.checkfree
@@ -264,13 +284,19 @@ pub pure fn sv39_raw_is_wx_safe(raw UInt64) Bool
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn sv39_raw_is_user(raw UInt64) Bool {
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sv39_raw_is_user_exact")
+pub pure fn sv39_raw_is_user(raw UInt64) Bool
+    ensures result == ((raw & 16u64) != 0u64)
+{
     (raw & 16u64) != 0u64
 }
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn sv39_raw_ppn(raw UInt64) UInt64 {
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sv39_raw_ppn_bounds")
+pub pure fn sv39_raw_ppn(raw UInt64) UInt64
+    ensures result == ((raw >> 10u64) & 0xFFFFFFFFFFFu64)
+{
     (raw >> 10u64) & 0xFFFFFFFFFFFu64
 }
 
@@ -282,6 +308,9 @@ impl Sv39Pte {
         requires !(w && x)
         requires !(w && !r)
         requires r || x
+        ensures result.valid == 1u64
+        ensures result.accessed == 1u64
+        ensures result.ppn == ppn.raw().as(UInt64)
     {
         let rb UInt64 = if r { 1u64 } else { 0u64 }
         let wb UInt64 = if w { 1u64 } else { 0u64 }
@@ -304,12 +333,14 @@ impl Sv39Pte {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sv39_pte_is_wx_safe_exact")
     pub pure fn is_wx_safe(self) Bool {
         sv39_raw_is_wx_safe(self.raw())
     }
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_sv39_pte_is_valid_leaf_exact")
     pub pure fn is_valid_leaf(self) Bool {
         sv39_raw_is_valid_leaf(self.raw())
     }
@@ -341,6 +372,7 @@ pub pure fn rv64_satp_make_sv39(root_pt_pa UInt64, asid UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_rv64_satp_is_sv39_exact")
 pub pure fn rv64_satp_is_sv39(satp UInt64) Bool
     ensures result == (((satp >> 60u64) & 15u64) == 8u64)
 {
@@ -348,6 +380,18 @@ pub pure fn rv64_satp_is_sv39(satp UInt64) Bool
 }
 
 impl Rv64Satp {
+    @mem.no_heap
+    @verify.checkfree
+    pub pure fn from_ppn(ppn UInt64, asid Asid) Rv64Satp
+        requires ppn <= SV39_PPN_MAX
+    {
+        Rv64Satp {
+            ppn = ppn,
+            asid = asid.raw(),
+            mode = RV64_SATP_MODE_SV39,
+        }
+    }
+
     @mem.no_heap
     @verify.checkfree
     pub pure fn sv39(root_pt PhysAddr, asid Asid) Rv64Satp
@@ -363,6 +407,7 @@ impl Rv64Satp {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_rv64_satp_obj_is_sv39_exact")
     pub pure fn is_sv39(self) Bool {
         rv64_satp_is_sv39(self.raw())
     }
@@ -393,6 +438,7 @@ pub pure fn rv64_sstatus_sanitize_return(saved UInt64) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_rv64_sstatus_user_safe_exact")
 pub pure fn rv64_sstatus_user_safe(raw UInt64) Bool
     ensures result == ((raw & RV64_SSTATUS_RET_CLEAR_MASK) == 0u64)
 {
@@ -418,9 +464,9 @@ pub pure fn rv64_mstatus_drop_to_smode(cur UInt64) UInt64
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_rv64_scause_decode_sound")
 pub pure fn rv64_scause_decode(scause UInt64) ArchTrapKind
     ensures (result == ArchTrapKind.Syscall) == (scause == RV64_SCAUSE_ECALL_U)
-    ensures (result == ArchTrapKind.Interrupt) == ((scause >> 63u64) != 0u64)
+    ensures (result == ArchTrapKind.Interrupt) == ((scause & 0x8000000000000000u64) != 0u64)
 {
-    if (scause >> 63u64) != 0u64 {
+    if (scause & 0x8000000000000000u64) != 0u64 {
         ArchTrapKind.Interrupt
     } else if scause == RV64_SCAUSE_ECALL_U {
         ArchTrapKind.Syscall
@@ -437,10 +483,11 @@ pub pure fn rv64_scause_decode(scause UInt64) ArchTrapKind
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_rv64_scause_is_ecall_u_exact")
 pub pure fn rv64_scause_is_ecall_u(scause UInt64) Bool
     ensures result == (scause == RV64_SCAUSE_ECALL_U)
 {
-    rv64_scause_decode(scause) == ArchTrapKind.Syscall
+    scause == RV64_SCAUSE_ECALL_U
 }
 
 @mem.no_heap
@@ -506,14 +553,18 @@ fn sv39_map_l0_range(
     x Bool,
     u Bool,
 ) Bool
-    requires pt_l0_pa.raw() != 0usize
-    requires (pt_l0_pa.raw() & 4095usize) == 0usize
-    requires pt_l0_pa.raw() <= ARCH_CANONICAL_ADDR_MAX - 4096usize
-    requires !(w && x)
-    requires !(w && !r)
-    requires r || x
+    ensures start <= end || !result
 {
-    if start > end || !is_page_aligned(start) || !is_page_aligned(end) || !wx_policy_ok(w, x) {
+    if pt_l0_pa.raw() == 0usize
+        || (pt_l0_pa.raw() & 4095usize) != 0usize
+        || pt_l0_pa.raw() > ARCH_CANONICAL_ADDR_MAX - 4096usize
+        || start > end
+        || !is_page_aligned(start)
+        || !is_page_aligned(end)
+        || (w && x)
+        || (w && !r)
+        || (!r && !x)
+    {
         return false
     }
     var cur UInt64 = start
@@ -529,8 +580,12 @@ fn sv39_map_l0_range(
             return false
         }
         let idx = sv39_vpn0_raw(cur)
-        let pte = sv39_make_leaf_raw(cur >> 12u64, r, w, x, u)
-        if !sv39_raw_is_wx_safe(pte) || !sv39_raw_is_valid_leaf(pte) {
+        let ppn = cur >> 12u64
+        if idx > 511u64 || ppn > SV39_PPN_MAX {
+            return false
+        }
+        let pte = sv39_make_leaf_checked(ppn, r, w, x, u)
+        if pte == 0u64 || !sv39_raw_is_wx_safe(pte) || !sv39_raw_is_valid_leaf(pte) {
             return false
         }
         pt_write_entry(pt_l0_pa, idx, pte)

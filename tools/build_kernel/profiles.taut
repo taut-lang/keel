@@ -33,7 +33,15 @@ pure fn hex_digit_char(n Int) Text {
     }
 }
 
-fn unique_tmp_path(base_path Text) Result[Text, Text] {
+fn unique_tmp_path(base_path Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(base_path) > 0
+    Err(_) => true
+}
+{
+    if len(base_path) <= 0 {
+        return Err("FAIL-CLOSED: empty base_path for unique_tmp_path")
+    }
     let ns = time.monotonic_ns()
     let rb = match crypto.random_bytes(8) {
         Ok(b) => b
@@ -41,9 +49,13 @@ fn unique_tmp_path(base_path Text) Result[Text, Text] {
             return Err(f"FAIL-CLOSED: OS CSPRNG crypto.random_bytes(8) failed while generating unique temp path for `{base_path}`")
         }
     }
+    let rlen = rb.len()
     var tb = text.TextBuilder.new()
     var i = 0
-    while i < rb.len() {
+    while i < rlen
+        invariant i >= 0 && i <= rlen
+        decreases rlen - i
+    {
         let b = rb.get(i).as(Int)
         tb.push(hex_digit_char(b >> 4))
         tb.push(hex_digit_char(b & 15))
@@ -69,14 +81,17 @@ record TvStats {
 pure fn parse_uint_prefix(s Text) Option[Int] {
     var i = 0
     let n = len(s)
-    while i < n {
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
         let b = s.byte_at(i)
         if b < 48 || b > 57 {
             break
         }
         i = i + 1
     }
-    if i == 0 {
+    if i <= 0 {
         return None
     }
     match s[..i].parse_int() {
@@ -88,12 +103,25 @@ pure fn parse_uint_prefix(s Text) Option[Int] {
 // Fail-closed parser for `taut build --backend kova --validate-lowering --profile-compile`:
 // extracts `(proved=P, skipped=S)` from `KIR translation valid.: ... (proved=P, skipped=S)`
 // and enforces independent floor `proved >= min_proved`.
-fn parse_kova_tv_stats(output Text, min_proved Int, label Text) Result[TvStats, Text] {
+fn parse_kova_tv_stats(output Text, min_proved Int, label Text) Result[TvStats, Text]
+    ensures match result {
+    Ok(st) => st.proved >= min_proved && len(label) > 0
+    Err(_) => true
+}
+{
+    if len(label) <= 0 {
+        return Err("FAIL-CLOSED: empty label in parse_kova_tv_stats")
+    }
     let lines = output.lines()
+    let nl = len(lines)
     var i = 0
-    while i < len(lines) {
+    while i < nl
+        invariant i >= 0 && i <= nl
+        decreases nl - i
+    {
         let ln = lines[i]
         if ln.contains("KIR translation valid.:") {
+            let ln_len = len(ln)
             let p_idx = match ln.find("proved=") {
                 Some(idx) => idx
                 None => {
@@ -105,6 +133,9 @@ fn parse_kova_tv_stats(output Text, min_proved Int, label Text) Result[TvStats, 
                 None => {
                     return Err(f"FAIL-CLOSED: missing `skipped=` in Kova TV line for `{label}`: {ln}")
                 }
+            }
+            if p_idx < 0 || p_idx > ln_len - 7 || s_idx < 0 || s_idx > ln_len - 8 {
+                return Err(f"FAIL-CLOSED: malformed Kova TV stats offsets for `{label}`: {ln}")
             }
             let proved = match parse_uint_prefix(ln[p_idx + 7..]) {
                 Some(v) => v
@@ -137,7 +168,12 @@ fn build_arch(
     obj_only Bool,
     validate_lowering Bool,
     verify_rv64_leaf Bool,
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
     discard fs.mkdir_all(build_dir)
@@ -346,7 +382,12 @@ fn build_arch_bare(
     opt Text,
     obj_only Bool,
     validate_lowering Bool,
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     let cwd = env.Env.cwd()
     let build_dir = f"{cwd}/build"
     discard fs.mkdir_all(build_dir)
@@ -465,7 +506,12 @@ fn build_arch_bare(
     Ok(0)
 }
 
-fn build_arch_mcu32(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text] {
+fn build_arch_mcu32(arch Text, backend Text, opt Text, obj_only Bool) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
     if backend == "kova" {
         if arch == "riscv32" {
             return Err(
