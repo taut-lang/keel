@@ -1,0 +1,651 @@
+// Keel Core (Tier 0) — Borrow-Free SWAR64 Memory Ops, O(1) Bitwise Kernels & 2-Level Scheduler Core
+// Strictly zero kernel heap (`@mem.no_heap`), zero extra `.bss`, portable across RV64/AArch64/x86_64/MCU32:
+//   1. O(1) branch-minimal 64-bit/16-bit/4-bit bit scans (`bit_ctz64`, `bit_clz64`, `bit_msb64`,
+//      `bit_ctz16`, `bit_msb4`) & O(1) 256-frame 4-word bitmap allocator scan (`bitmap4_find_first_free`);
+//   2. Carry-free Mycroft SWAR64 byte broadcast & 8-lane equality mask (`swar64_broadcast_u8`,
+//      `swar64_byte_eq_mask8`, `swar64_has_zero_byte`, `swar64_set_byte`, `swar64_get_byte`);
+//   3. Pure O(1) 2-level 256-priority bitset + SWAR64 round-robin scheduler core (`SchedBitset.pick_tid`);
+//   4. 8x-unrolled 64-byte cache-line SWAR64 `zero_page` / `copy_page` / `zero_bytes_swar64` / `copy_bytes_swar64`.
+
+import std.ffi
+import std.mem
+import std.verify
+
+pub const SWAR64_ONES UInt64 = 0x0101010101010101u64
+pub const SWAR64_LOW7 UInt64 = 0x7F7F7F7F7F7F7F7Fu64
+pub const SWAR64_HIGHS UInt64 = 0x8080808080808080u64
+pub const SWAR64_PACK_MUL UInt64 = 0x0102040810204080u64
+pub const U64_ALL_ONES UInt64 = 0xFFFFFFFFFFFFFFFFu64
+pub const MEM_OP_MAX_BYTES USize = 0x04000000usize
+
+// ============================================================================
+// 1. O(1) Portable Bit-Scan Kernels (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// O(1) branchless count trailing zeros in a 64-bit word (`0..=63` for non-zero, `64` for `0`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_bit_ctz64_lowest_set_bit")
+pub pure fn bit_ctz64(x UInt64) Int
+    ensures result >= 0 && result <= 64
+    ensures (x == 0u64) => result == 64
+    ensures (x != 0u64) => result < 64
+{
+    if x == 0u64 {
+        64
+    } else {
+        let s32 = (((x & 0x00000000FFFFFFFFu64) == 0u64).as(UInt64) << 5u64) & 32u64
+        let v1 = x >> s32
+        let s16 = (((v1 & 0x000000000000FFFFu64) == 0u64).as(UInt64) << 4u64) & 16u64
+        let v2 = v1 >> s16
+        let s8 = (((v2 & 0x00000000000000FFu64) == 0u64).as(UInt64) << 3u64) & 8u64
+        let v3 = v2 >> s8
+        let s4 = (((v3 & 0x000000000000000Fu64) == 0u64).as(UInt64) << 2u64) & 4u64
+        let v4 = v3 >> s4
+        let s2 = (((v4 & 0x0000000000000003u64) == 0u64).as(UInt64) << 1u64) & 2u64
+        let v5 = v4 >> s2
+        let s1 = ((v5 & 1u64) == 0u64).as(UInt64) & 1u64
+        ((s32 | s16 | s8 | s4 | s2 | s1) & 63u64).as(Int)
+    }
+}
+
+// O(1) branchless count leading zeros in a 64-bit word (`0..=63` for non-zero, `64` for `0`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_bit_clz64_sound")
+pub pure fn bit_clz64(x UInt64) Int
+    ensures result >= 0 && result <= 64
+    ensures (x == 0u64) => result == 64
+    ensures (x != 0u64) => result < 64
+{
+    if x == 0u64 {
+        64
+    } else {
+        let s32 = (((x >> 32u64) != 0u64).as(UInt64) << 5u64) & 32u64
+        let v1 = x >> s32
+        let s16 = (((v1 >> 16u64) != 0u64).as(UInt64) << 4u64) & 16u64
+        let v2 = v1 >> s16
+        let s8 = (((v2 >> 8u64) != 0u64).as(UInt64) << 3u64) & 8u64
+        let v3 = v2 >> s8
+        let s4 = (((v3 >> 4u64) != 0u64).as(UInt64) << 2u64) & 4u64
+        let v4 = v3 >> s4
+        let s2 = (((v4 >> 2u64) != 0u64).as(UInt64) << 1u64) & 2u64
+        let v5 = v4 >> s2
+        let s1 = ((v5 >> 1u64) != 0u64).as(UInt64) & 1u64
+        63 - ((s32 | s16 | s8 | s4 | s2 | s1) & 63u64).as(Int)
+    }
+}
+
+// O(1) highest set bit index in a 64-bit word (`0..=63` for non-zero, `-1` for `0`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_bit_msb64_highest_set_bit")
+pub pure fn bit_msb64(x UInt64) Int
+    ensures result >= -1 && result <= 63
+    ensures (x == 0u64) => result == -1
+    ensures (x != 0u64) => result >= 0
+{
+    if x == 0u64 {
+        -1
+    } else {
+        63 - bit_clz64(x)
+    }
+}
+
+// O(1) branchless count trailing zeros in the low 16 bits (`0..=15` for non-zero low 16 bits, `16` for `0`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_bit_ctz16_lowest_set_bit")
+pub pure fn bit_ctz16(x UInt64) Int
+    ensures result >= 0 && result <= 16
+{
+    let v0 = x & 0xFFFFu64
+    if v0 == 0u64 {
+        16
+    } else {
+        let s8 = (((v0 & 0x00FFu64) == 0u64).as(UInt64) << 3u64) & 8u64
+        let v1 = v0 >> s8
+        let s4 = (((v1 & 0x000Fu64) == 0u64).as(UInt64) << 2u64) & 4u64
+        let v2 = v1 >> s4
+        let s2 = (((v2 & 0x0003u64) == 0u64).as(UInt64) << 1u64) & 2u64
+        let v3 = v2 >> s2
+        let s1 = ((v3 & 1u64) == 0u64).as(UInt64) & 1u64
+        ((s8 | s4 | s2 | s1) & 15u64).as(Int)
+    }
+}
+
+// O(1) highest set bit in the low 4 bits (`0..=3`, or `-1` if low 4 bits are all zero).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_bit_msb4_highest_set_bit")
+pub pure fn bit_msb4(x UInt64) Int
+    ensures result >= -1 && result <= 3
+{
+    let v = x & 15u64
+    if (v & 8u64) != 0u64 {
+        3
+    } else if (v & 4u64) != 0u64 {
+        2
+    } else if (v & 2u64) != 0u64 {
+        1
+    } else if (v & 1u64) != 0u64 {
+        0
+    } else {
+        -1
+    }
+}
+
+// ============================================================================
+// 2. Carry-Free Mycroft SWAR64 Lane Operations (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_broadcast_lane")
+pub pure fn swar64_broadcast_u8(b UInt64) UInt64 {
+    wrapping { (b & 255u64) * SWAR64_ONES }
+}
+
+// Strictly carry-free per-lane SWAR64 zero-byte detection: `(w & 0x7F...) + 0x7F... <= 0xFE` per lane,
+// guaranteeing zero inter-lane carry/borrow propagation across all 8 byte lanes.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_has_zero_byte_iff")
+pub pure fn swar64_has_zero_byte(w UInt64) Bool {
+    let nz = (wrapping { (w & SWAR64_LOW7) + SWAR64_LOW7 } | w) | SWAR64_LOW7
+    ((nz ^ U64_ALL_ONES) & SWAR64_HIGHS) != 0u64
+}
+
+// Strictly carry-free 8-lane equality mask (`bit k == 1` iff byte lane `k` equals `needle`).
+// Immune to the classic Mycroft `0x0100` borrow false-positive caught by Lean 4 FTDD!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_byte_eq_mask8_exact")
+pub pure fn swar64_byte_eq_mask8(word UInt64, needle_broadcast UInt64) UInt64
+    ensures result <= 255u64
+{
+    let diff = word ^ needle_broadcast
+    let nz = (wrapping { (diff & SWAR64_LOW7) + SWAR64_LOW7 } | diff) | SWAR64_LOW7
+    let hi = (nz ^ U64_ALL_ONES) & SWAR64_HIGHS
+    let lo = hi >> 7u64
+    let packed = wrapping { lo * SWAR64_PACK_MUL }
+    (packed >> 56u64) & 255u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_get_byte_bounds")
+pub pure fn swar64_get_byte(word UInt64, lane Int) UInt64
+    requires lane >= 0 && lane < 8
+    ensures result <= 255u64
+{
+    (word >> (lane * 8).as(UInt64)) & 255u64
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_set_get_byte_same")
+pub pure fn swar64_set_byte(word UInt64, lane Int, val UInt64) UInt64
+    requires lane >= 0 && lane < 8
+{
+    let sh = (lane * 8).as(UInt64)
+    let clear_mask = (255u64 << sh) ^ U64_ALL_ONES
+    (word & clear_mask) | ((val & 255u64) << sh)
+}
+
+// ============================================================================
+// 3. O(1) 4-Word (256-Frame) Bitmap Scanner (`@verify.checkfree` + Lean 4)
+// ============================================================================
+
+// Finds the lowest zero bit across 4 x 64-bit bitmap words strictly `< total`, or `-1` if full.
+// Proved in `KeelTier3VelocitySoundness.lean` to be 100% equivalent to linear scan `0..total`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_bitmap4_find_first_free_equiv_linear")
+pub pure fn bitmap4_find_first_free(
+    w0 UInt64,
+    w1 UInt64,
+    w2 UInt64,
+    w3 UInt64,
+    total Int,
+) Int
+    requires total >= 0 && total <= 256
+    ensures result >= -1 && result < 256
+    ensures result == -1 || result < total
+{
+    let f0 = w0 ^ U64_ALL_ONES
+    if f0 != 0u64 {
+        let idx = bit_ctz64(f0)
+        if idx < total { idx } else { -1 }
+    } else {
+        let f1 = w1 ^ U64_ALL_ONES
+        if f1 != 0u64 {
+            let idx = 64 + bit_ctz64(f1)
+            if idx < total { idx } else { -1 }
+        } else {
+            let f2 = w2 ^ U64_ALL_ONES
+            if f2 != 0u64 {
+                let idx = 128 + bit_ctz64(f2)
+                if idx < total { idx } else { -1 }
+            } else {
+                let f3 = w3 ^ U64_ALL_ONES
+                if f3 != 0u64 {
+                    let idx = 192 + bit_ctz64(f3)
+                    if idx < total { idx } else { -1 }
+                } else {
+                    -1
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 4. O(1) 2-Level 256-Priority Bitset + SWAR64 Round-Robin Scheduler Core
+// ============================================================================
+
+// Selects the highest set priority (`0..=255`) from the 2-level bitmap `(l1, l2_0..l2_3)`, or `-1`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_sched_bitset_pick_prio_eq_max")
+pub pure fn sched_bitset_pick_prio(
+    l1 UInt64,
+    l2_0 UInt64,
+    l2_1 UInt64,
+    l2_2 UInt64,
+    l2_3 UInt64,
+) Int
+    ensures result >= -1 && result <= 255
+{
+    let g = bit_msb4(l1)
+    if g < 0 {
+        -1
+    } else {
+        let word = if g == 3 {
+            l2_3
+        } else if g == 2 {
+            l2_2
+        } else if g == 1 {
+            l2_1
+        } else {
+            l2_0
+        }
+        let bit = bit_msb64(word)
+        if bit < 0 { -1 } else { g * 64 + bit }
+    }
+}
+
+// Rotates a 16-bit candidate task mask right by `start in 0..15` for O(1) RR tie-breaking.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_sched_bitset_rr_rotate16_exact")
+pub pure fn sched_bitset_rr_rotate16(mask UInt64, start Int) UInt64
+    requires start >= 0 && start < 16
+    ensures result <= 0xFFFFu64
+{
+    let m = mask & 0xFFFFu64
+    if start == 0 {
+        m
+    } else {
+        let lo = m >> start.as(UInt64)
+        let hi = (m << (16 - start).as(UInt64)) & 0xFFFFu64
+        (lo | hi) & 0xFFFFu64
+    }
+}
+
+// Fast 5-register-argument O(1) SWAR64 + RR scheduler tie-breaker for a known highest priority `best_p`.
+// Returns winning `tid in 0..=15`, or `-1` if no runnable task exists at `best_p`.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_sched_bitset_pick_tid_for_prio_sound")
+pub pure fn sched_bitset_pick_tid_for_prio(
+    run_mask UInt64,
+    best_p Int,
+    prio_lo UInt64,
+    prio_hi UInt64,
+    cur_tid Int,
+) Int
+    requires best_p >= 0 && best_p <= 255
+    ensures result >= -1 && result < 16
+{
+    let rm = run_mask & 0xFFFFu64
+    if rm == 0u64 {
+        -1
+    } else {
+        let needle = swar64_broadcast_u8(best_p.as(UInt64))
+        let eq_lo = swar64_byte_eq_mask8(prio_lo, needle)
+        let eq_hi = swar64_byte_eq_mask8(prio_hi, needle)
+        let cands = (eq_lo | (eq_hi << 8u64)) & rm
+        if cands == 0u64 {
+            -1
+        } else {
+            let start = if cur_tid >= 0 && cur_tid < 16 {
+                if cur_tid + 1 < 16 { cur_tid + 1 } else { 0 }
+            } else {
+                0
+            }
+            let rot = sched_bitset_rr_rotate16(cands, start)
+            let off = bit_ctz16(rot)
+            if off >= 16 {
+                -1
+            } else {
+                let sum = start + off
+                if sum >= 16 { sum - 16 } else { sum }
+            }
+        }
+    }
+}
+
+// 1-cache-line (64-byte C-ABI, 0-heap) snapshot of the 2-level 256-priority bitset + SWAR64 scheduler state.
+@ffi.repr(C)
+pub record SchedBitset {
+    pub run_mask UInt64
+    pub l1       UInt64
+    pub l2_0     UInt64
+    pub l2_1     UInt64
+    pub l2_2     UInt64
+    pub l2_3     UInt64
+    pub prio_lo  UInt64
+    pub prio_hi  UInt64
+}
+
+impl SchedBitset {
+    // Complete O(1) 2-level bitset + SWAR64 priority scheduler selection (`0` loops, `0` heap):
+    // returns the exact highest-priority runnable task id (`0..=15`) with round-robin tie-breaking
+    // starting at `(cur_tid + 1) % 16`, or `-1` if no runnable task exists.
+    @mem.no_heap
+    @verify.checkfree
+    @verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_sched_bitset_pick_tid_equiv_linear")
+    pub pure fn pick_tid(self, cur_tid Int) Int
+        ensures result >= -1 && result < 16
+    {
+        let best_p = sched_bitset_pick_prio(self.l1, self.l2_0, self.l2_1, self.l2_2, self.l2_3)
+        if best_p < 0 || best_p > 255 {
+            -1
+        } else {
+            sched_bitset_pick_tid_for_prio(self.run_mask, best_p, self.prio_lo, self.prio_hi, cur_tid)
+        }
+    }
+}
+
+// ============================================================================
+// 5. Verified SWAR64 Range, Non-Overlap & Chunk Decomposition Contracts
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_mem_op_range_valid_no_wrap")
+pub pure fn mem_op_range_valid(addr USize, byte_len USize) Bool
+    ensures !result
+    || (addr != 0usize && byte_len <= MEM_OP_MAX_BYTES && addr <= ARCH_CANONICAL_ADDR_MAX
+    && byte_len <= ARCH_CANONICAL_ADDR_MAX - addr)
+{
+    addr != 0usize
+        && byte_len <= MEM_OP_MAX_BYTES
+        && addr <= ARCH_CANONICAL_ADDR_MAX
+        && byte_len <= ARCH_CANONICAL_ADDR_MAX - addr
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_mem_ranges_disjoint_no_aliasing")
+pub pure fn mem_ranges_disjoint(dst USize, src USize, byte_len USize) Bool
+    ensures result
+    == (mem_op_range_valid(dst, byte_len) && mem_op_range_valid(src, byte_len)
+    && ((dst + byte_len <= src) || (src + byte_len <= dst)))
+{
+    mem_op_range_valid(dst, byte_len)
+        && mem_op_range_valid(src, byte_len)
+        && ((dst + byte_len <= src) || (src + byte_len <= dst))
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_split_exact")
+pub pure fn swar64_word_count(byte_len USize) USize {
+    byte_len >> 3usize
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_swar64_split_exact")
+pub pure fn swar64_tail_bytes(byte_len USize) USize
+    ensures result < 8usize
+{
+    byte_len & 7usize
+}
+
+// ============================================================================
+// 6. Minimal Audited Raw Word/Byte Accessors + 100% Safe SWAR64 Page/Buffer Ops
+// ============================================================================
+
+// Single audited byte I/O primitive (consolidated so `core/` stays strictly <= 16 audited FFI fns).
+@mem.no_heap
+fn mem_byte_io_raw(addr USize, val UInt8, is_write Bool) UInt8 {
+    unsafe {
+        if is_write {
+            addr.as(MutPtr[UInt8]).write(val)
+            val
+        } else {
+            addr.as(Ptr[UInt8]).read()
+        }
+    }
+}
+
+@mem.no_heap
+pub fn mem_read_u8(addr USize) UInt8
+    ensures addr != 0usize || result == 0u8
+{
+    if addr == 0usize {
+        return 0u8
+    }
+    mem_byte_io_raw(addr, 0u8, false)
+}
+
+@mem.no_heap
+pub fn mem_write_u8(addr USize, val UInt8) KernelErr
+    ensures result == KernelErr.Ok || result == KernelErr.Unaligned
+{
+    if addr == 0usize {
+        return KernelErr.Unaligned
+    }
+    discard mem_byte_io_raw(addr, val, true)
+    KernelErr.Ok
+}
+
+@mem.no_heap
+pub fn mem_read_u64(addr USize) UInt64 {
+    unsafe { addr.as(Ptr[UInt64]).read() }
+}
+
+@mem.no_heap
+pub fn mem_write_u64(addr USize, val UInt64) {
+    unsafe { addr.as(MutPtr[UInt64]).write(val) }
+}
+
+// Borrow-free 8x-unrolled 64-byte cache-line page ops on `PhysAddr` (`4096 B = 64 x 64 B`).
+impl PhysAddr {
+    @mem.no_heap
+    pub fn zero_page(self) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.Unaligned
+    {
+        let base = self.raw()
+        if !mem_op_range_valid(base, PAGE_SIZE) || (base & PAGE_MASK) != 0usize {
+            return KernelErr.Unaligned
+        }
+        var blk Int = 0
+        while blk < 64
+            invariant blk >= 0 && blk <= 64
+            decreases 64 - blk
+        {
+            let p = wrapping { base + (blk * 64).as(USize) }
+            mem_write_u64(p, 0u64)
+            mem_write_u64(wrapping { p + 8usize }, 0u64)
+            mem_write_u64(wrapping { p + 16usize }, 0u64)
+            mem_write_u64(wrapping { p + 24usize }, 0u64)
+            mem_write_u64(wrapping { p + 32usize }, 0u64)
+            mem_write_u64(wrapping { p + 40usize }, 0u64)
+            mem_write_u64(wrapping { p + 48usize }, 0u64)
+            mem_write_u64(wrapping { p + 56usize }, 0u64)
+            blk = blk + 1
+        }
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn copy_page_from(self, src PhysAddr) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.Unaligned || result == KernelErr.BadUserPtr
+    {
+        let d = self.raw()
+        let s = src.raw()
+        if (d & PAGE_MASK) != 0usize || (s & PAGE_MASK) != 0usize {
+            return KernelErr.Unaligned
+        }
+        if !mem_ranges_disjoint(d, s, PAGE_SIZE) {
+            return KernelErr.BadUserPtr
+        }
+        var blk Int = 0
+        while blk < 64
+            invariant blk >= 0 && blk <= 64
+            decreases 64 - blk
+        {
+            let off = (blk * 64).as(USize)
+            let ps = wrapping { s + off }
+            let pd = wrapping { d + off }
+            let w0 = mem_read_u64(ps)
+            let w1 = mem_read_u64(wrapping { ps + 8usize })
+            let w2 = mem_read_u64(wrapping { ps + 16usize })
+            let w3 = mem_read_u64(wrapping { ps + 24usize })
+            let w4 = mem_read_u64(wrapping { ps + 32usize })
+            let w5 = mem_read_u64(wrapping { ps + 40usize })
+            let w6 = mem_read_u64(wrapping { ps + 48usize })
+            let w7 = mem_read_u64(wrapping { ps + 56usize })
+            mem_write_u64(pd, w0)
+            mem_write_u64(wrapping { pd + 8usize }, w1)
+            mem_write_u64(wrapping { pd + 16usize }, w2)
+            mem_write_u64(wrapping { pd + 24usize }, w3)
+            mem_write_u64(wrapping { pd + 32usize }, w4)
+            mem_write_u64(wrapping { pd + 40usize }, w5)
+            mem_write_u64(wrapping { pd + 48usize }, w6)
+            mem_write_u64(wrapping { pd + 56usize }, w7)
+            blk = blk + 1
+        }
+        KernelErr.Ok
+    }
+}
+
+// General SWAR64 zero-fill for arbitrary alignment and byte lengths (`0..=64 MiB`).
+@mem.no_heap
+pub fn zero_bytes_swar64(dst USize, byte_len USize) KernelErr
+    ensures result == KernelErr.Ok || result == KernelErr.BadUserPtr
+{
+    if byte_len == 0usize {
+        return if dst != 0usize { KernelErr.Ok } else { KernelErr.BadUserPtr }
+    }
+    if byte_len > MEM_OP_MAX_BYTES || !mem_op_range_valid(dst, byte_len) {
+        return KernelErr.BadUserPtr
+    }
+    var off USize = 0usize
+    // Align destination pointer up to an 8-byte boundary.
+    while off < byte_len && (wrapping { dst + off } & 7usize) != 0usize
+        invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+        decreases byte_len.as(Int) - off.as(Int)
+    {
+        discard mem_write_u8(wrapping { dst + off }, 0u8)
+        off = off + 1usize
+    }
+    // 64-byte unrolled cache-line bulk loop.
+    while off + 64usize <= byte_len
+        invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+        decreases byte_len.as(Int) - off.as(Int)
+    {
+        mem_write_u64(wrapping { dst + off }, 0u64)
+        mem_write_u64(wrapping { dst + off + 8usize }, 0u64)
+        mem_write_u64(wrapping { dst + off + 16usize }, 0u64)
+        mem_write_u64(wrapping { dst + off + 24usize }, 0u64)
+        mem_write_u64(wrapping { dst + off + 32usize }, 0u64)
+        mem_write_u64(wrapping { dst + off + 40usize }, 0u64)
+        mem_write_u64(wrapping { dst + off + 48usize }, 0u64)
+        mem_write_u64(wrapping { dst + off + 56usize }, 0u64)
+        off = off + 64usize
+    }
+    // Remaining 8-byte aligned words.
+    while off + 8usize <= byte_len
+        invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+        decreases byte_len.as(Int) - off.as(Int)
+    {
+        mem_write_u64(wrapping { dst + off }, 0u64)
+        off = off + 8usize
+    }
+    // Remaining 0..7 tail bytes.
+    while off < byte_len
+        invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+        decreases byte_len.as(Int) - off.as(Int)
+    {
+        discard mem_write_u8(wrapping { dst + off }, 0u8)
+        off = off + 1usize
+    }
+    KernelErr.Ok
+}
+
+// General SWAR64 non-overlapping byte copy for arbitrary alignment and byte lengths (`0..=64 MiB`).
+@mem.no_heap
+pub fn copy_bytes_swar64(dst USize, src USize, byte_len USize) KernelErr
+    ensures result == KernelErr.Ok || result == KernelErr.BadUserPtr
+{
+    if byte_len == 0usize {
+        return if dst != 0usize && src != 0usize { KernelErr.Ok } else { KernelErr.BadUserPtr }
+    }
+    if byte_len > MEM_OP_MAX_BYTES || !mem_ranges_disjoint(dst, src, byte_len) {
+        return KernelErr.BadUserPtr
+    }
+    var off USize = 0usize
+    if (dst & 7usize) == (src & 7usize) {
+        while off < byte_len && (wrapping { dst + off } & 7usize) != 0usize
+            invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+            decreases byte_len.as(Int) - off.as(Int)
+        {
+            discard mem_write_u8(wrapping { dst + off }, mem_read_u8(wrapping { src + off }))
+            off = off + 1usize
+        }
+        while off + 64usize <= byte_len
+            invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+            decreases byte_len.as(Int) - off.as(Int)
+        {
+            let w0 = mem_read_u64(wrapping { src + off })
+            let w1 = mem_read_u64(wrapping { src + off + 8usize })
+            let w2 = mem_read_u64(wrapping { src + off + 16usize })
+            let w3 = mem_read_u64(wrapping { src + off + 24usize })
+            let w4 = mem_read_u64(wrapping { src + off + 32usize })
+            let w5 = mem_read_u64(wrapping { src + off + 40usize })
+            let w6 = mem_read_u64(wrapping { src + off + 48usize })
+            let w7 = mem_read_u64(wrapping { src + off + 56usize })
+            mem_write_u64(wrapping { dst + off }, w0)
+            mem_write_u64(wrapping { dst + off + 8usize }, w1)
+            mem_write_u64(wrapping { dst + off + 16usize }, w2)
+            mem_write_u64(wrapping { dst + off + 24usize }, w3)
+            mem_write_u64(wrapping { dst + off + 32usize }, w4)
+            mem_write_u64(wrapping { dst + off + 40usize }, w5)
+            mem_write_u64(wrapping { dst + off + 48usize }, w6)
+            mem_write_u64(wrapping { dst + off + 56usize }, w7)
+            off = off + 64usize
+        }
+        while off + 8usize <= byte_len
+            invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+            decreases byte_len.as(Int) - off.as(Int)
+        {
+            mem_write_u64(wrapping { dst + off }, mem_read_u64(wrapping { src + off }))
+            off = off + 8usize
+        }
+    }
+    if off < byte_len {
+        while off < byte_len
+            invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+            decreases byte_len.as(Int) - off.as(Int)
+        {
+            discard mem_write_u8(wrapping { dst + off }, mem_read_u8(wrapping { src + off }))
+            off = off + 1usize
+        }
+    }
+    KernelErr.Ok
+}

@@ -7,6 +7,7 @@
 //   3. Optional (`--qemu`) live QEMU boot latency + real hardware U-mode/EL0 `bench` 256-roundtrip (512 syscalls) timing;
 //   4. Writes reproducible machine-readable `build/bench_report.json`.
 
+import arch as karch
 import core
 import kernel
 import profiles.mcu32
@@ -21,6 +22,14 @@ import tools.common
 
 extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
 extern "C" fn free(ptr MutPtr[CVoid])
+
+fn bench_alloc_zeroed(nmemb USize, size USize) MutPtr[CVoid] {
+    unsafe { calloc(nmemb, size) }
+}
+
+fn bench_free_buf(ptr MutPtr[CVoid]) {
+    unsafe { free(ptr) }
+}
 
 record BenchSample {
     name     Text
@@ -50,6 +59,7 @@ pure fn format_tenths(x10 Int) Text {
 
 fn make_sample(name Text, iters Int, total_ns Int, checksum UInt64) BenchSample
     requires iters > 0 && iters <= 100000000
+    ensures result.iters == iters
 {
     let safe_ns = if total_ns > 0 && total_ns <= 100000000000000000 { total_ns } else { 1 }
     let ns_x10 = (safe_ns * 10) / iters
@@ -65,9 +75,15 @@ fn make_sample(name Text, iters Int, total_ns Int, checksum UInt64) BenchSample
 }
 
 fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
-    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_ring_spsc: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
     let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_ring_spsc")
@@ -102,20 +118,26 @@ fn bench_ring_spsc(iters Int) Result[BenchSample, Text]
         let w1 = rings.peek(core.RING_SQ_OFF, 1)
         let ae = rings.pop_advance(core.RING_SQ_OFF)
         if pe != core.KernelErr.Ok || ae != core.KernelErr.Ok || w0 != v || w1 != (v ^ 0x5A5Au64) {
-            unsafe { free(raw_ptr) }
+            bench_free_buf(raw_ptr)
             return Err(f"bench_ring_spsc invariant violation at iter {i}")
         }
         acc = wrapping { acc + w0 + w1 }
         i = i + 1
     }
     let dt = wrapping { time.monotonic_ns() - t0 }
-    unsafe { free(raw_ptr) }
+    bench_free_buf(raw_ptr)
     Ok(make_sample("SharedRing SPSC push+peek+pop (wrap-safe)", iters, dt, acc))
 }
 
 fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_ring_mpsc_linear: iters out of range")
+    }
     let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
     let raw = raw_ptr.as(USize)
     if raw == 0usize {
@@ -170,9 +192,15 @@ fn bench_ring_mpsc_linear(iters Int) Result[BenchSample, Text]
 }
 
 fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
-    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_ring_sq_cq: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
     let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_ring_sq_cq")
@@ -191,34 +219,40 @@ fn bench_ring_sq_cq(iters Int) Result[BenchSample, Text]
         let v = i.as(UInt64)
         let e1 = rings.push(core.RING_SQ_OFF, v, v)
         let e2 = rings.process_sq_to_cq_one()
-        let r0 = rings.peek(core.RING_CQ_OFF, 0)
-        let r1 = rings.peek(core.RING_CQ_OFF, 1)
-        let e3 = rings.pop_advance(core.RING_CQ_OFF)
+        var r0 UInt64 = 0u64
+        var r1 UInt64 = 0u64
+        let e3 = rings.pop_pair(core.RING_CQ_OFF, r0, r1)
         if e1 != core.KernelErr.Ok
             || e2 != core.KernelErr.Ok
             || e3 != core.KernelErr.Ok
             || r0 != v
             || r1 != (v ^ 0x5A5Au64)
         {
-            unsafe { free(raw_ptr) }
+            bench_free_buf(raw_ptr)
             return Err(f"bench_ring_sq_cq mismatch at iter {i}")
         }
         acc = wrapping { acc + r1 }
         i = i + 1
     }
     let dt = wrapping { time.monotonic_ns() - t0 }
-    unsafe { free(raw_ptr) }
+    bench_free_buf(raw_ptr)
     Ok(make_sample("SharedRing SQ->CQ submit+process+complete", iters, dt, acc))
 }
 
 fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
-    let kmem_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
-    let info_ptr = unsafe { calloc(32usize, 8usize) }
-    let tf_ptr = unsafe { calloc(16usize, 8usize) }
-    let ubuf_ptr = unsafe { calloc(16usize, 8usize) }
-    let pt_ptr = unsafe { calloc(4096usize, 8usize) }
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_syscall_ring_trap: iters out of range")
+    }
+    let kmem_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
+    let info_ptr = bench_alloc_zeroed(32usize, 8usize)
+    let tf_ptr = bench_alloc_zeroed(16usize, 8usize)
+    let ubuf_ptr = bench_alloc_zeroed(16usize, 8usize)
+    let pt_ptr = bench_alloc_zeroed(4096usize, 8usize)
     let kmem_raw = kmem_ptr.as(USize)
     let info_raw = info_ptr.as(USize)
     let tf_raw = tf_ptr.as(USize)
@@ -227,11 +261,11 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
     let info = core.BootInfoPtr.from(info_raw)
     let tf = core.TrapFramePtr.from(tf_raw)
     if kmem_raw == 0usize || ubuf_raw == 0usize || pt_raw == 0usize || !info.is_valid() || !tf.is_valid() {
-        if kmem_raw != 0usize { unsafe { free(kmem_ptr) } }
-        if info_raw != 0usize { unsafe { free(info_ptr) } }
-        if tf_raw != 0usize { unsafe { free(tf_ptr) } }
-        if ubuf_raw != 0usize { unsafe { free(ubuf_ptr) } }
-        if pt_raw != 0usize { unsafe { free(pt_ptr) } }
+        if kmem_raw != 0usize { bench_free_buf(kmem_ptr) }
+        if info_raw != 0usize { bench_free_buf(info_ptr) }
+        if tf_raw != 0usize { bench_free_buf(tf_ptr) }
+        if ubuf_raw != 0usize { bench_free_buf(ubuf_ptr) }
+        if pt_raw != 0usize { bench_free_buf(pt_ptr) }
         return Err("calloc or alignment check failed for bench_syscall_ring_trap")
     }
     let arena = core.KernelArena.from_addr(kmem_raw)
@@ -310,33 +344,35 @@ fn bench_syscall_ring_trap(iters Int) Result[BenchSample, Text]
             || a2 != err_ok
             || out_res != (v ^ 0x5A5Au64)
         {
-            unsafe {
-                free(kmem_ptr)
-                free(info_ptr)
-                free(tf_ptr)
-                free(ubuf_ptr)
-                free(pt_ptr)
-            }
+            bench_free_buf(kmem_ptr)
+            bench_free_buf(info_ptr)
+            bench_free_buf(tf_ptr)
+            bench_free_buf(ubuf_ptr)
+            bench_free_buf(pt_ptr)
             return Err(f"bench_syscall_ring_trap failed at iter {i} (a1={a1}, a2={a2})")
         }
         acc = wrapping { acc + out_res }
         i = i + 1
     }
     let dt = wrapping { time.monotonic_ns() - t0 }
-    unsafe {
-        free(kmem_ptr)
-        free(info_ptr)
-        free(tf_ptr)
-        free(ubuf_ptr)
-        free(pt_ptr)
-    }
+    bench_free_buf(kmem_ptr)
+    bench_free_buf(info_ptr)
+    bench_free_buf(tf_ptr)
+    bench_free_buf(ubuf_ptr)
+    bench_free_buf(pt_ptr)
     Ok(make_sample("TrapDispatch SYS_RING_SUBMIT+COMPLETE (2 traps)", iters, dt, acc))
 }
 
 fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
-    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_frame_alloc_free: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
     let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_frame_alloc_free")
@@ -354,26 +390,83 @@ fn bench_frame_alloc_free(iters Int) Result[BenchSample, Text]
     {
         let idx = fa.alloc()
         if idx < 0 {
-            unsafe { free(raw_ptr) }
+            bench_free_buf(raw_ptr)
             return Err(f"bench_frame_alloc_free OOM at iter {i}")
         }
         let fe = fa.free(idx)
         if fe != core.KernelErr.Ok {
-            unsafe { free(raw_ptr) }
+            bench_free_buf(raw_ptr)
             return Err(f"bench_frame_alloc_free free failed at iter {i}")
         }
         acc = wrapping { acc + idx.as(UInt64) }
         i = i + 1
     }
     let dt = wrapping { time.monotonic_ns() - t0 }
-    unsafe { free(raw_ptr) }
+    bench_free_buf(raw_ptr)
     Ok(make_sample("FrameAllocator alloc+free (256-frame bitmap)", iters, dt, acc))
 }
 
-fn bench_cspace_check(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+fn bench_frame_alloc_high_occ(iters Int) Result[BenchSample, Text]
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
-    let raw_ptr = unsafe { calloc(core.KMEM_MIN_WORDS.as(USize), 8usize) }
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_frame_alloc_high_occ: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
+    let raw = raw_ptr.as(USize)
+    if raw == 0usize {
+        return Err("calloc failed for bench_frame_alloc_high_occ")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let fa = kernel.FrameAllocator.from_arena(arena)
+    discard fa.init(core.PhysAddr.from(0x80100000usize), 256)
+    var fill = 0
+    while fill < 255
+        invariant fill >= 0 && fill <= 255
+        decreases 255 - fill
+    {
+        discard fa.alloc()
+        fill = fill + 1
+    }
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
+        let idx = fa.alloc()
+        if idx != 255 {
+            bench_free_buf(raw_ptr)
+            return Err(f"bench_frame_alloc_high_occ expected slot 255, got {idx}")
+        }
+        let fe = fa.free(idx)
+        if fe != core.KernelErr.Ok {
+            bench_free_buf(raw_ptr)
+            return Err(f"bench_frame_alloc_high_occ free failed at iter {i}")
+        }
+        acc = wrapping { acc + idx.as(UInt64) }
+        i = i + 1
+    }
+    let dt = wrapping { time.monotonic_ns() - t0 }
+    bench_free_buf(raw_ptr)
+    Ok(make_sample("FrameAllocator high-occ O(1) SWAR64 (slot 255)", iters, dt, acc))
+}
+
+fn bench_cspace_check(iters Int) Result[BenchSample, Text]
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
+{
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_cspace_check: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
     let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_cspace_check")
@@ -392,21 +485,27 @@ fn bench_cspace_check(iters Int) Result[BenchSample, Text]
     {
         let err = cs.check(1, 29, core.CapKind.SharedRing, core.RIGHT_WRITE)
         if err != core.KernelErr.Ok {
-            unsafe { free(raw_ptr) }
+            bench_free_buf(raw_ptr)
             return Err(f"bench_cspace_check denied at iter {i}")
         }
         acc = wrapping { acc + 1u64 }
         i = i + 1
     }
     let dt = wrapping { time.monotonic_ns() - t0 }
-    unsafe { free(raw_ptr) }
+    bench_free_buf(raw_ptr)
     Ok(make_sample("CSpace.check capability gate (owner+kind+rights)", iters, dt, acc))
 }
 
 fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
-    requires iters > 0 && iters <= 100000000
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
 {
-    let raw_ptr = unsafe { calloc(128usize, 4usize) }
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_mcu32_ring: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(128usize, 4usize)
     let raw = raw_ptr.as(USize)
     if raw == 0usize {
         return Err("calloc failed for bench_mcu32_ring")
@@ -428,15 +527,199 @@ fn bench_mcu32_ring(iters Int) Result[BenchSample, Text]
         let w0 = arena.ring_peek(sq, 0)
         let e2 = arena.ring_pop(sq)
         if e1 != core.KernelErr.Ok || e2 != core.KernelErr.Ok || w0 != v {
-            unsafe { free(raw_ptr) }
+            bench_free_buf(raw_ptr)
             return Err(f"bench_mcu32_ring mismatch at iter {i}")
         }
         acc = wrapping { acc + w0.as(UInt64) }
         i = i + 1
     }
     let dt = wrapping { time.monotonic_ns() - t0 }
-    unsafe { free(raw_ptr) }
+    bench_free_buf(raw_ptr)
     Ok(make_sample("Mcu32Arena refined McuRingBase push+peek+pop", iters, dt, acc))
+}
+
+fn bench_sched_bitset_o1(iters Int) Result[BenchSample, Text]
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
+{
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_sched_bitset_o1: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
+    let raw = raw_ptr.as(USize)
+    if raw == 0usize {
+        return Err("calloc failed for bench_sched_bitset_o1")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let ipc = kernel.IpcTable.from_arena(arena)
+    ipc.init()
+    var t = 0
+    while t < 16
+        invariant t >= 0 && t <= 16
+        decreases 16 - t
+    {
+        let p = if t == 6 || t == 14 { 200 } else { (t * 7) % 150 }
+        discard ipc.task_create(t, p, core.Asid.from(t.as(UInt64)))
+        t = t + 1
+    }
+    var acc UInt64 = 0u64
+    var cur = 0
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
+        let nxt = ipc.pick_next(cur)
+        if nxt.raw() != 6u64 && nxt.raw() != 14u64 {
+            bench_free_buf(raw_ptr)
+            return Err(f"bench_sched_bitset_o1 wrong pick {nxt.raw()}")
+        }
+        acc = wrapping { acc + nxt.raw() }
+        cur = nxt.raw().as(Int)
+        i = i + 1
+    }
+    let dt = wrapping { time.monotonic_ns() - t0 }
+    bench_free_buf(raw_ptr)
+    Ok(make_sample("IpcTable.pick_next O(1) 2-level bitset+SWAR64 (16 tasks)", iters, dt, acc))
+}
+
+fn bench_ipc_fastpath_rpc(iters Int) Result[BenchSample, Text]
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
+{
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_ipc_fastpath_rpc: iters out of range")
+    }
+    let raw_ptr = bench_alloc_zeroed(core.KMEM_MIN_WORDS.as(USize), 8usize)
+    let raw = raw_ptr.as(USize)
+    if raw == 0usize {
+        return Err("calloc failed for bench_ipc_fastpath_rpc")
+    }
+    let arena = core.KernelArena.from_addr(raw)
+    let cs = core.CSpace.from_arena(arena)
+    let ipc = kernel.IpcTable.from_arena(arena)
+    cs.init()
+    ipc.init()
+    discard ipc.task_create(1, 10, core.Asid.from(1u64))
+    discard ipc.task_create(2, 20, core.Asid.from(2u64))
+    discard cs.mint_root(1, 10, core.CapKind.Endpoint, 0u64, core.RIGHT_SEND, 0x1337u64)
+    discard cs.mint_root(2, 11, core.CapKind.Endpoint, 0u64, core.RIGHT_SEND | core.RIGHT_RECV, 0x42u64)
+    // Server parks once in `RecvWait`, then loops forever via `call_fastpath` + `reply_recv_fastpath`!
+    discard ipc.recv_with_cap(11, 2, true)
+
+    var acc UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var i = 0
+    while i < iters
+        invariant i >= 0 && i <= iters
+        decreases iters - i
+    {
+        let v = i.as(UInt64)
+        let e1 = ipc.call_fastpath(10, 1, v, v + 1u64, v + 2u64, v + 3u64)
+        let r0 = ipc.task_get_msg(2, 0)
+        let e2 = ipc.reply_recv_fastpath(11, 2, 1, r0 ^ 0x5A5Au64, 1u64, 2u64, 3u64)
+        let ans = ipc.task_get_msg(1, 0)
+        if e1 != core.KernelErr.Ok || e2 != core.KernelErr.Ok || ans != (v ^ 0x5A5Au64) {
+            bench_free_buf(raw_ptr)
+            return Err(f"bench_ipc_fastpath_rpc mismatch at iter {i}")
+        }
+        acc = wrapping { acc + ans }
+        i = i + 1
+    }
+    let dt = wrapping { time.monotonic_ns() - t0 }
+    bench_free_buf(raw_ptr)
+    Ok(make_sample("IpcTable Call+ReplyRecv fastpath RPC roundtrip (4-reg)", iters, dt, acc))
+}
+
+fn bench_swar64_page_ops(iters Int) Result[List[BenchSample], Text]
+    ensures match result {
+    Ok(_) => iters > 0 && iters <= 100000000
+    Err(_) => true
+}
+{
+    if iters <= 0 || iters > 100000000 {
+        return Err("bench_swar64_page_ops: iters out of range")
+    }
+    let p_raw = bench_alloc_zeroed(4096usize, 8usize)
+    let p_addr = p_raw.as(USize)
+    if p_addr == 0usize {
+        return Err("calloc failed for bench_swar64_page_ops")
+    }
+    let p_dst = bench_align_4k(p_addr)
+    let p_src = wrapping { p_dst + 4096usize }
+    let dst_pa = core.PhysAddr.from(p_dst)
+    let src_pa = core.PhysAddr.from(p_src)
+    let p_iters_raw = if iters / 5 >= 1000 { iters / 5 } else { 1000 }
+    let p_iters = if p_iters_raw < 1 { 1 } else if p_iters_raw > 100000000 { 100000000 } else { p_iters_raw }
+
+    // Seed source page with non-zero pattern
+    var s_i = 0
+    while s_i < 512
+        invariant s_i >= 0 && s_i <= 512
+        decreases 512 - s_i
+    {
+        core.mem_write_u64(wrapping { p_src + (s_i * 8).as(USize) }, wrapping { 0xA5A50000u64 + s_i.as(UInt64) })
+        s_i = s_i + 1
+    }
+
+    var acc_z UInt64 = 0u64
+    let t0 = time.monotonic_ns()
+    var z = 0
+    while z < p_iters
+        invariant z >= 0 && z <= p_iters
+        decreases p_iters - z
+    {
+        let err = dst_pa.zero_page()
+        if err != core.KernelErr.Ok {
+            bench_free_buf(p_raw)
+            return Err("bench_swar64_page_ops zero_page failed")
+        }
+        acc_z = wrapping { acc_z + core.mem_read_u64(wrapping { p_dst + ((z & 511) * 8).as(USize) }) }
+        z = z + 1
+    }
+    let dt_z = wrapping { time.monotonic_ns() - t0 }
+
+    var acc_c UInt64 = 0u64
+    let t1 = time.monotonic_ns()
+    var c = 0
+    while c < p_iters
+        invariant c >= 0 && c <= p_iters
+        decreases p_iters - c
+    {
+        let err = dst_pa.copy_page_from(src_pa)
+        if err != core.KernelErr.Ok {
+            bench_free_buf(p_raw)
+            return Err("bench_swar64_page_ops copy_page failed")
+        }
+        acc_c = wrapping { acc_c + core.mem_read_u64(wrapping { p_dst + ((c & 511) * 8).as(USize) }) }
+        c = c + 1
+    }
+    let dt_c = wrapping { time.monotonic_ns() - t1 }
+
+    var acc_pt UInt64 = 0u64
+    let t2 = time.monotonic_ns()
+    var p = 0
+    while p < p_iters
+        invariant p >= 0 && p <= p_iters
+        decreases p_iters - p
+    {
+        karch.pt_zero_pages(dst_pa, 4)
+        acc_pt = wrapping { acc_pt + core.mem_read_u64(wrapping { p_dst + ((p & 511) * 8).as(USize) }) }
+        p = p + 1
+    }
+    let dt_pt = wrapping { time.monotonic_ns() - t2 }
+
+    bench_free_buf(p_raw)
+    var out List[BenchSample] = []
+    out.push(make_sample("SWAR64 zero_page (4 KiB, 8x-unrolled)", p_iters, dt_z, acc_z))
+    out.push(make_sample("SWAR64 copy_page (4 KiB, 8x-unrolled)", p_iters, dt_c, acc_c))
+    out.push(make_sample("arch.pt_zero_pages (4x4 KiB = 16 KiB, 8x-unrolled)", p_iters, dt_pt, acc_pt))
+    Ok(out)
 }
 
 fn run_qemu_micro_bench(cwd Text, arch Text, timeout_s Int) Result[QemuBenchSample, Text]
@@ -610,8 +893,21 @@ fn run_bench() Result[Int, Text]
     samples.push(bench_ring_sq_cq(iters)?)
     samples.push(bench_syscall_ring_trap(trap_iters)?)
     samples.push(bench_frame_alloc_free(iters)?)
+    samples.push(bench_frame_alloc_high_occ(iters)?)
     samples.push(bench_cspace_check(iters)?)
     samples.push(bench_mcu32_ring(iters)?)
+    samples.push(bench_sched_bitset_o1(iters)?)
+    samples.push(bench_ipc_fastpath_rpc(iters)?)
+    let page_samples = bench_swar64_page_ops(iters)?
+    let nps = page_samples.len()
+    var psi = 0
+    while psi < nps
+        invariant psi >= 0 && psi <= nps
+        decreases nps - psi
+    {
+        samples.push(page_samples[psi])
+        psi = psi + 1
+    }
 
     io.println("[bench] Hosted Zero-Heap Kernel Microbenchmarks (Kova -O2):")
     let nsa = len(samples)

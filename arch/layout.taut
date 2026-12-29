@@ -70,18 +70,25 @@ pub fn pt_zero_pages(pt_base PhysAddr, page_count Int)
     {
         return
     }
-    let total_words = page_count * 512
-    var i Int = 0
-    while i < total_words
-        invariant i >= 0 && i <= total_words && total_words <= 4096
-        decreases total_words - i
+    let base = pt_base.raw()
+    let total_blks = page_count * 64
+    var blk Int = 0
+    while blk < total_blks
+        invariant blk >= 0 && blk <= total_blks && total_blks <= 512
+        decreases total_blks - blk
     {
+        let p = wrapping { base + (blk * 64).as(USize) }
         unsafe {
-            let off = i.as(USize) * 8usize
-            let p = (wrapping { pt_base.raw() + off }).as(MutPtr[UInt64])
-            p.write_volatile(0u64)
+            p.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 8usize }.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 16usize }.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 24usize }.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 32usize }.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 40usize }.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 48usize }.as(MutPtr[UInt64]).write(0u64)
+            wrapping { p + 56usize }.as(MutPtr[UInt64]).write(0u64)
         }
-        i = i + 1
+        blk = blk + 1
     }
 }
 

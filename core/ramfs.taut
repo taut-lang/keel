@@ -128,7 +128,7 @@ pub pure fn ramfs_entry_body(idx Int) Ptr[UInt8]
     } else if idx == 1 {
         c"Keel OS 0.4.0 (USize + @embed ROMFS + 70/30 Formal Arch) | Profiles: keel-mcu32, keel-bare, keel-micro | Heap: 0 B\n"
     } else if idx == 2 {
-        c"Tier-1 L0/L1-SMT: 0 Unknown (default checked overflow) | Native Pins: 289/289\nTier-2 ModelCheck: 54/54 exhaustive BFS (27 safety + 27 fault-injected)\nTier-3 Direct Lean 4 v4.36.0 (4/4 entries, 11/11 targets, 0 stripped): 2019/2019 clean (567 metatheory + 169 x86_64 parity + 200 isolation + 366 multi-entry)\n"
+        c"Tier-1 L0/L1-SMT: 0 Unknown (default checked overflow) | Native Pins: 313/313\nTier-2 ModelCheck: 54/54 exhaustive BFS (27 safety + 27 fault-injected)\nTier-3 Direct Lean 4 v4.36.0 (4/4 entries, 11/11 targets, 0 stripped): 2139/2139 clean (567 metatheory + 169 x86_64 parity + 200 isolation + 72 velocity + 406 multi-entry)\n"
     } else {
         c"Eliminated by Construction:\n- CWE-119/787 Buffer OOB: L0/Z3 bounds + user_buf_in_range\n- CWE-190 Int Overflow: default checked arithmetic + explicit wrapping{}\n- CWE-415/416 Double-Free/UAF: @mem.no_heap + frame bitmap\n- CWE-269 Priv Escalation: Lean 4 monotonic CSpace + SchedContext + CapGate\n- CWE-22 Path Traversal: Lean 4 ramfs_path_step_safe\n- W^X Bypass & Ring Wrap Corruption: Sv39/A64/x86_64 PTE + Arch CSR/MPU + SharedRing proofs\n"
     }
@@ -145,11 +145,7 @@ pub fn cstr_len_bounded(s Ptr[UInt8], cap UInt64) UInt64
         invariant i <= cap
         decreases cap.as(Int) - i.as(Int)
     {
-        var ch UInt8 = 0u8
-        unsafe {
-            let p = wrapping { base + i.as(USize) }.as(Ptr[UInt8])
-            ch = p.read()
-        }
+        let ch = mem_read_u8(wrapping { base + i.as(USize) })
         if ch == 0u8 {
             break
         }
@@ -162,9 +158,10 @@ pub fn cstr_len_bounded(s Ptr[UInt8], cap UInt64) UInt64
 pub fn ramfs_kbuf_matches_entry(kbuf_addr USize, path_len UInt64, idx Int) Bool
     requires idx >= 0 && idx < 4
     requires path_len >= 2u64 && path_len <= 64u64
+    ensures !result || (path_len >= 9u64 && path_len <= 16u64)
 {
     let expected_len = ramfs_entry_name_len(idx)
-    if path_len != expected_len {
+    if path_len < 9u64 || path_len > 16u64 || path_len != expected_len {
         return false
     }
     let name_base = ramfs_entry_name(idx).as(USize)
@@ -173,14 +170,8 @@ pub fn ramfs_kbuf_matches_entry(kbuf_addr USize, path_len UInt64, idx Int) Bool
         invariant i <= 64u64
         decreases 64 - i.as(Int)
     {
-        var ub UInt8 = 0u8
-        var kb UInt8 = 0u8
-        unsafe {
-            let up = wrapping { kbuf_addr + i.as(USize) }.as(Ptr[UInt8])
-            ub = up.read()
-            let kp = wrapping { name_base + i.as(USize) }.as(Ptr[UInt8])
-            kb = kp.read()
-        }
+        let ub = mem_read_u8(wrapping { kbuf_addr + i.as(USize) })
+        let kb = mem_read_u8(wrapping { name_base + i.as(USize) })
         if ub != kb {
             return false
         }
@@ -207,11 +198,7 @@ pub fn ramfs_validate_and_lookup_flat(kbuf_addr USize, path_len UInt64) Int
         invariant i <= 64u64
         decreases 64 - i.as(Int)
     {
-        var cur UInt8 = 0u8
-        unsafe {
-            let src = wrapping { kbuf_addr + i.as(USize) }.as(Ptr[UInt8])
-            cur = src.read()
-        }
+        let cur = mem_read_u8(wrapping { kbuf_addr + i.as(USize) })
         if !ramfs_path_step_safe(i, prev, cur) {
             return -2
         }

@@ -65,6 +65,29 @@ pub pure fn cap_meta_rights(meta UInt64) UInt64
     (meta >> 16u64) & 63u64
 }
 
+// Branch-minimal single-mask capability metadata fast-check (`valid=1 && kind==expected && rights⊇needed`):
+// proved in `KeelTier3VelocitySoundness.lean` to be 100% logically equivalent to the 3-step scalar check!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_cap_meta_fast_equiv_slow")
+pub pure fn cap_meta_fast_mask(needed UInt64) UInt64 {
+    1u64 | (255u64 << 8u64) | ((needed & 63u64) << 16u64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_cap_meta_fast_equiv_slow")
+pub pure fn cap_meta_fast_expected(kind UInt8, needed UInt64) UInt64 {
+    1u64 | ((kind.as(UInt64) & 255u64) << 8u64) | ((needed & 63u64) << 16u64)
+}
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_cap_meta_fast_equiv_slow")
+pub pure fn cap_meta_matches_fast(meta UInt64, kind UInt8, needed UInt64) Bool {
+    needed <= 63u64 && ((meta & cap_meta_fast_mask(needed)) == cap_meta_fast_expected(kind, needed))
+}
+
 pub const CAP_NO_PARENT UInt64 = 0xFFFFFFFFu64
 pub const CAP_NO_OWNER UInt64 = 0xFFFFFFFFu64
 
@@ -310,6 +333,7 @@ impl CSpace {
     }
 
     // Validates that `slot` holds a live capability owned by `caller_tid` of `expected_kind` with all `needed_rights`.
+    // Hot path uses branch-minimal single-mask metadata check; cold path preserves exact error precedence.
     @mem.no_heap
     pub fn check(
         self,
@@ -334,10 +358,15 @@ impl CSpace {
         }
         let arena = self.arena()
         let meta = arena.load(cap_slot_word(slot, 0))
+        let owner = cap_link_owner(arena.load(cap_slot_word(slot, 3)))
+        if cap_meta_matches_fast(meta, expected_kind.tag(), needed_rights)
+            && cap_owner_matches(owner, caller_tid.as(UInt64))
+        {
+            return KernelErr.Ok
+        }
         if !cap_meta_valid(meta) {
             return KernelErr.InvalidCap
         }
-        let owner = cap_link_owner(arena.load(cap_slot_word(slot, 3)))
         if !cap_owner_matches(owner, caller_tid.as(UInt64)) {
             return KernelErr.PermDenied
         }
@@ -347,6 +376,39 @@ impl CSpace {
         if !cap_has_rights(cap_meta_rights(meta), needed_rights) {
             return KernelErr.PermDenied
         }
+        KernelErr.Ok
+    }
+
+    // Single-pass branch-minimal Endpoint capability check + `(ep_id, badge)` extraction for IPC hot paths.
+    @mem.no_heap
+    pub fn check_and_read_ep(
+        self,
+        caller_tid Int,
+        slot Int,
+        needed_rights UInt64,
+        inout out_ep UInt64,
+        inout out_badge UInt64,
+    ) KernelErr
+        ensures (caller_tid < 0 || caller_tid >= 16) => result == KernelErr.InvalidTask
+        ensures (caller_tid >= 0 && caller_tid < 16 && (slot < 0 || slot >= 64)) => result == KernelErr.InvalidSlot
+    {
+        if caller_tid < 0 || caller_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        if slot < 0 || slot >= 64 {
+            return KernelErr.InvalidSlot
+        }
+        let chk = self.check(caller_tid, slot, CapKind.Endpoint, needed_rights)
+        if chk != KernelErr.Ok {
+            return chk
+        }
+        let arena = self.arena()
+        let ep_raw = arena.load(cap_slot_word(slot, 1))
+        if ep_raw >= 16u64 {
+            return KernelErr.InvalidSlot
+        }
+        out_ep = ep_raw
+        out_badge = arena.load(cap_slot_word(slot, 2))
         KernelErr.Ok
     }
 

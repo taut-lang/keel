@@ -358,7 +358,8 @@ pub const RING_MASK UInt64 = 15u64
 //   [816..824)  M6 SMP FIFO Ticket Spinlock table: 4 locks x 2 words (next_ticket, now_serving)
 //   [824..840)  M6 Cross-Core TLB Shootdown IPI state (8 words) + per-core TLB shadow (8 words)
 //   [840..968)  M6 Hierarchical CDT (Capability Derivation Tree): 32 nodes x 4 words
-//   [968..1024) Reserved for future Tier-3 keel-server extensions
+//   [968..976)  Tier-3 O(1) 2-Level 256-Priority Bitset + SWAR64 Scheduler Cache (1 cache line = 64 B)
+//   [976..1024) Reserved for future Tier-3 keel-server extensions
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize
 
@@ -415,6 +416,14 @@ pub const SMP_TLB_STATE_OFF Int = 824
 pub const SMP_TLB_CORES_OFF Int = 832
 pub const CDT_TABLE_OFF Int = 840
 pub const CDT_STRIDE Int = 4
+
+// Tier-3 O(1) 2-level bitset + SWAR64 priority scheduler cache in `.bss` (`kmem[968..976)`, 0 extra `.bss`).
+// @allow(prefer_ffi_repr_enum: static .bss scheduler bitset cache word offset table)
+pub const SCHED_L1_WORD Int = 968
+pub const SCHED_L2_BASE Int = 969
+pub const SCHED_RUN_MASK_WORD Int = 973
+pub const SCHED_PRIO_LO_WORD Int = 974
+pub const SCHED_PRIO_HI_WORD Int = 975
 
 // Static BootInfo descriptor layout (24 x UInt64 words in `.bss`, populated by `hal.S`).
 // @allow(prefer_ffi_repr_enum: BootInfo C-ABI word offset table matching hal.S)
@@ -784,7 +793,7 @@ impl KernelArena {
             let base_addr = self.raw().as(USize)
             let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(Ptr[UInt64])
-            p.read_volatile()
+            p.read()
         }
     }
 
@@ -796,7 +805,7 @@ impl KernelArena {
             let base_addr = self.raw().as(USize)
             let byte_off = word_idx.as(USize) * 8usize
             let p = wrapping { base_addr + byte_off }.as(MutPtr[UInt64])
-            p.write_volatile(val)
+            p.write(val)
         }
     }
 

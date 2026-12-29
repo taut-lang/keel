@@ -607,9 +607,10 @@ fn build_a64_leaf_smt2(
         }
         if w == A64_NOP_WORD {
             if wi + 1 < nw {
-                var nxt = in_edges[wi + 1]
-                nxt.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
-                in_edges[wi + 1] = nxt
+                var e_nop = in_edges[wi + 1]
+                in_edges[wi + 1] = []
+                e_nop.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+                in_edges[wi + 1] = e_nop
             }
             wi = wi + 1
             continue
@@ -636,13 +637,15 @@ fn build_a64_leaf_smt2(
             tb.push(f"(define-fun {tk_c} () Bool (and {reach_cond} {cs}))\n")
             tb.push(f"(define-fun {ft_c} () Bool (and {reach_cond} (not {cs})))\n")
             let tgt = wi + imm19
-            var te = in_edges[tgt]
-            te.push(A64EdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
-            in_edges[tgt] = te
+            var e_tk = in_edges[tgt]
+            in_edges[tgt] = []
+            e_tk.push(A64EdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+            in_edges[tgt] = e_tk
             if wi + 1 < nw {
-                var fe = in_edges[wi + 1]
-                fe.push(A64EdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
-                in_edges[wi + 1] = fe
+                var e_ft = in_edges[wi + 1]
+                in_edges[wi + 1] = []
+                e_ft.push(A64EdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+                in_edges[wi + 1] = e_ft
             }
             wi = wi + 1
             continue
@@ -653,9 +656,10 @@ fn build_a64_leaf_smt2(
                 return Err(f"leaf-mc-a64: unsupported or backward b {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
             }
             let tgt = wi + imm26
-            var te = in_edges[tgt]
-            te.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
-            in_edges[tgt] = te
+            var e_b = in_edges[tgt]
+            in_edges[tgt] = []
+            e_b.push(A64EdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym, flags_def = cur_flags_def, fver = cur_fver })
+            in_edges[tgt] = e_b
             wi = wi + 1
             continue
         }
@@ -819,9 +823,10 @@ fn build_a64_leaf_smt2(
             return Err(f"leaf-mc-a64: unsupported instruction word {lmc_hex32(w)} at +{wi * 4} in `{spec.sym_name}`")
         }
         if wi + 1 < nw {
-            var nxt = in_edges[wi + 1]
-            nxt.push(A64EdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym, flags_def = next_flags_def, fver = next_fver })
-            in_edges[wi + 1] = nxt
+            var e_nx = in_edges[wi + 1]
+            in_edges[wi + 1] = []
+            e_nx.push(A64EdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym, flags_def = next_flags_def, fver = next_fver })
+            in_edges[wi + 1] = e_nx
         }
         wi = wi + 1
     }

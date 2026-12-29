@@ -322,7 +322,7 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     }
     let mc1 = cs.mint_root(1, 10, CapKind.Endpoint, 0u64, RIGHT_SEND, 0x42u64)
     let mc2 = cs.mint_root(2, 11, CapKind.Endpoint, 0u64, RIGHT_RECV, 0u64)
-    let mc3 = cs.mint_root(2, 12, CapKind.Endpoint, 0u64, RIGHT_SEND, 0x99u64)
+    let mc3 = cs.mint_root(2, 12, CapKind.Endpoint, 0u64, RIGHT_SEND | RIGHT_RECV, 0x99u64)
     if mc1.tag() != KernelErr.Ok.tag() || mc2.tag() != KernelErr.Ok.tag() || mc3.tag() != KernelErr.Ok.tag() {
         return 43u64
     }
@@ -368,6 +368,33 @@ fn run_test_ipc_and_sched(arena KernelArena) UInt64 {
     discard ipc.task_set_prio(2, 5)
     if ipc.pick_next(1) != OptTaskId.some(TaskId.from(2u64))
         || ipc.pick_next(2) != OptTaskId.some(TaskId.from(1u64))
+    {
+        return 49u64
+    }
+    // Tier-3 Fastpath IPC (`Call` + `ReplyRecv`) + O(1) bitset / SWAR64 live reachability verification
+    let pk = swar64_set_byte(0u64, 3, 42u64)
+    let sb = SchedBitset {
+        run_mask = 1u64,
+        l1 = 1u64,
+        l2_0 = 1u64,
+        l2_1 = 0u64,
+        l2_2 = 0u64,
+        l2_3 = 0u64,
+        prio_lo = 0u64,
+        prio_hi = 0u64,
+    }
+    if ipc.recv_with_cap(12, 2, true) != KernelErr.WouldBlock
+        || ipc.call_fastpath(10, 1, 0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64) != KernelErr.Ok
+        || ipc.reply_recv_fastpath(12, 2, 1, 0xEEu64, 1u64, 2u64, 3u64) != KernelErr.Ok
+        || ipc.task_get_msg(1, 0) != 0xEEu64
+        || swar64_get_byte(pk, 3) != 42u64
+        || !swar64_has_zero_byte(pk)
+        || sched_advance_rr(15, 16) != 0
+        || sched_bitset_pick_prio(1u64, 1u64, 0u64, 0u64, 0u64) != 0
+        || sb.pick_tid(0) != 0
+        || swar64_word_count(4099usize) != 512usize
+        || swar64_tail_bytes(4099usize) != 3usize
+        || !mem_ranges_disjoint(0x1000usize, 0x2000usize, 4096usize)
     {
         return 49u64
     }
@@ -434,22 +461,18 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
     if rings.len(RING_SQ_OFF) != 3u64 {
         return 64u64
     }
-    if rings.peek(RING_SQ_OFF, 0) != 1u64
-        || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
-    {
+    var p0 UInt64 = 0u64
+    var p1 UInt64 = 0u64
+    if rings.pop_pair(RING_SQ_OFF, p0, p1).tag() != KernelErr.Ok.tag() || p0 != 1u64 {
         return 65u64
     }
-    if rings.peek(RING_SQ_OFF, 0) != 2u64
-        || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
-    {
+    if rings.pop_pair(RING_SQ_OFF, p0, p1).tag() != KernelErr.Ok.tag() || p0 != 2u64 {
         return 66u64
     }
-    if rings.peek(RING_SQ_OFF, 0) != 3u64
-        || rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.Ok.tag()
-    {
+    if rings.pop_pair(RING_SQ_OFF, p0, p1).tag() != KernelErr.Ok.tag() || p0 != 3u64 {
         return 67u64
     }
-    if rings.pop_advance(RING_SQ_OFF).tag() != KernelErr.RingEmpty.tag() {
+    if rings.pop_pair(RING_SQ_OFF, p0, p1).tag() != KernelErr.RingEmpty.tag() {
         return 68u64
     }
     rings.init_sq_cq()
@@ -483,8 +506,8 @@ fn run_test_shared_ring(arena KernelArena) UInt64 {
         return 69u64
     }
     if rings.process_sq_to_cq_one().tag() != KernelErr.Ok.tag()
-        || rings.peek(RING_CQ_OFF, 1) != (0x20u64 ^ 0x5A5Au64)
-        || rings.pop_advance(RING_CQ_OFF).tag() != KernelErr.Ok.tag()
+        || rings.pop_pair(RING_CQ_OFF, p0, p1).tag() != KernelErr.Ok.tag()
+        || p1 != (0x20u64 ^ 0x5A5Au64)
     {
         return 69u64
     }

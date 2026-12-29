@@ -512,9 +512,10 @@ fn build_rv64_leaf_smt2(
             if tgt <= si || tgt >= ndec {
                 return Err(f"leaf-mc-rv64: invalid jump target +{inst.target_off} in `{spec.sym_name}`")
             }
-            var dst_edges = in_edges[tgt]
-            dst_edges.push(RvEdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym })
-            in_edges[tgt] = dst_edges
+            var e_jmp = in_edges[tgt]
+            in_edges[tgt] = []
+            e_jmp.push(RvEdgeState { cond = reach_cond, reg_def = cur_def, reg_sym = cur_sym })
+            in_edges[tgt] = e_jmp
         } else if inst.op == RvOp.Beq
             || inst.op == RvOp.Bne
             || inst.op == RvOp.Bltu
@@ -540,12 +541,14 @@ fn build_rv64_leaf_smt2(
             let ft_c = f"brf_{sym_ctr}"
             tb.push(f"(define-fun {tk_c} () Bool (and {reach_cond} {cmp}))\n")
             tb.push(f"(define-fun {ft_c} () Bool (and {reach_cond} (not {cmp})))\n")
-            var te = in_edges[tgt]
-            te.push(RvEdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym })
-            in_edges[tgt] = te
-            var fe = in_edges[si + 1]
-            fe.push(RvEdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym })
-            in_edges[si + 1] = fe
+            var e_tk = in_edges[tgt]
+            in_edges[tgt] = []
+            e_tk.push(RvEdgeState { cond = tk_c, reg_def = cur_def, reg_sym = cur_sym })
+            in_edges[tgt] = e_tk
+            var e_ft = in_edges[si + 1]
+            in_edges[si + 1] = []
+            e_ft.push(RvEdgeState { cond = ft_c, reg_def = cur_def, reg_sym = cur_sym })
+            in_edges[si + 1] = e_ft
         } else {
             var next_def = cur_def
             var next_sym = cur_sym
@@ -638,9 +641,10 @@ fn build_rv64_leaf_smt2(
                 }
             }
             if si + 1 < ndec {
-                var nxt = in_edges[si + 1]
-                nxt.push(RvEdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym })
-                in_edges[si + 1] = nxt
+                var e_nx = in_edges[si + 1]
+                in_edges[si + 1] = []
+                e_nx.push(RvEdgeState { cond = reach_cond, reg_def = next_def, reg_sym = next_sym })
+                in_edges[si + 1] = e_nx
             }
         }
         si = si + 1

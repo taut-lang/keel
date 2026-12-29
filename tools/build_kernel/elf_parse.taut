@@ -269,12 +269,23 @@ impl ElfParsed {
             return Err("ELF e_shstrndx out of bounds")
         }
 
-        var raw_name_offs List[Int] = []
+        // Single-pass `.shstrtab` header lookup eliminates the intermediate `raw_name_offs` + `named` List clone.
+        let shstr_hdr = e_shoff + e_shstrndx * e_shentsize
+        if shstr_hdr < 0 || shstr_hdr > n - 64 {
+            return Err("ELF .shstrtab header out of bounds")
+        }
+        let shstr_off = data.read_u64_le(shstr_hdr + 24).wrapping_as(Int)
+        let shstr_size = data.read_u64_le(shstr_hdr + 32).wrapping_as(Int)
+        if shstr_off < 0 || shstr_off > n || shstr_size < 0 || shstr_size > n - shstr_off {
+            return Err("ELF .shstrtab out of bounds")
+        }
+        let shstr_end = shstr_off + shstr_size
+
         var sections List[ElfSection] = []
         var idx = 0
         while idx < e_shnum
             invariant idx >= 0 && idx <= e_shnum
-            invariant len(sections) == idx && len(raw_name_offs) == idx
+            invariant sections.len() == idx
             decreases e_shnum - idx
         {
             let off = e_shoff + idx * e_shentsize
@@ -290,9 +301,13 @@ impl ElfParsed {
             let sh_link = data.read_u32_le(off + 40).as(Int)
             let sh_info = data.read_u32_le(off + 44).as(Int)
             let sh_entsize = data.read_u64_le(off + 56).wrapping_as(Int)
-            raw_name_offs.push(sh_name)
+            let nm = if sh_name >= 0 && sh_name <= shstr_size {
+                read_cstr_from_bytes(data, shstr_off + sh_name, shstr_end)
+            } else {
+                ""
+            }
             sections.push(ElfSection {
-                    name = "",
+                    name = nm,
                     sh_type = sh_type,
                     sh_flags = sh_flags,
                     sh_addr = sh_addr,
@@ -305,46 +320,13 @@ impl ElfParsed {
             idx = idx + 1
         }
 
-        let shstr = sections[e_shstrndx]
-        if shstr.offset < 0 || shstr.offset > n || shstr.size < 0 || shstr.size > n - shstr.offset {
-            return Err("ELF .shstrtab out of bounds")
-        }
-        let shstr_end = shstr.offset + shstr.size
-        var named List[ElfSection] = []
-        let nsec = len(sections)
-        var k = 0
-        while k < nsec
-            invariant k >= 0 && k <= nsec && nsec == len(sections) && nsec == len(raw_name_offs)
-            decreases nsec - k
-        {
-            let s = sections[k]
-            let rno = raw_name_offs[k]
-            let nm = if rno >= 0 && rno <= shstr.size {
-                read_cstr_from_bytes(data, shstr.offset + rno, shstr_end)
-            } else {
-                ""
-            }
-            named.push(ElfSection {
-                    name = nm,
-                    sh_type = s.sh_type,
-                    sh_flags = s.sh_flags,
-                    sh_addr = s.sh_addr,
-                    offset = s.offset,
-                    size = s.size,
-                    link = s.link,
-                    info = s.info,
-                    entsize = s.entsize,
-            })
-            k = k + 1
-        }
-
-        if len(named) <= 0 {
+        if sections.len() <= 0 {
             return Err("ELF binary has 0 named sections")
         }
         Ok(ElfParsed {
                 e_type = e_type,
                 e_machine = e_machine,
-                sections = named,
+                sections = sections,
                 phdrs = [],
         })
     }
@@ -392,12 +374,29 @@ impl ElfParsed {
             return Err("ELF32 e_shstrndx out of bounds")
         }
 
-        var raw_name_offs List[Int] = []
+        // Single-pass `.shstrtab` validation + section name decoding (eliminates 2nd `List[ElfSection]` clone).
+        let shstr_hdr = e_shoff + e_shstrndx * e_shentsize
+        if shstr_hdr < 0 || shstr_hdr > n - 40 {
+            return Err("ELF32 section header table out of bounds")
+        }
+        let shstr_type = data.read_u32_le(shstr_hdr + 4).as(Int)
+        let shstr_off = data.read_u32_le(shstr_hdr + 16).as(Int)
+        let shstr_size = data.read_u32_le(shstr_hdr + 20).as(Int)
+        if shstr_type != SHT_STRTAB || shstr_off < 0 || shstr_off > n
+            || shstr_size <= 0 || shstr_size > n - shstr_off
+        {
+            return Err("FAIL-CLOSED: ELF32 .shstrtab is missing, wrong type, or out of bounds")
+        }
+        let shstr_last = shstr_off + shstr_size - 1
+        if data.get(shstr_off) != 0u8 || data.get(shstr_last) != 0u8 {
+            return Err("FAIL-CLOSED: ELF32 .shstrtab missing mandatory leading/trailing NUL terminator")
+        }
+
         var sections List[ElfSection] = []
         var idx = 0
         while idx < e_shnum
             invariant idx >= 0 && idx <= e_shnum
-            invariant len(sections) == idx && len(raw_name_offs) == idx
+            invariant sections.len() == idx
             decreases e_shnum - idx
         {
             let off = e_shoff + idx * e_shentsize
@@ -413,9 +412,9 @@ impl ElfParsed {
             let sh_link = data.read_u32_le(off + 24).as(Int)
             let sh_info = data.read_u32_le(off + 28).as(Int)
             let sh_entsize = data.read_u32_le(off + 36).as(Int)
-            raw_name_offs.push(sh_name)
+            let nm = read_cstr_strict(data, shstr_off, shstr_size, sh_name, ".shstrtab")?
             sections.push(ElfSection {
-                    name = "",
+                    name = nm,
                     sh_type = sh_type,
                     sh_flags = sh_flags,
                     sh_addr = sh_addr,
@@ -426,39 +425,6 @@ impl ElfParsed {
                     entsize = sh_entsize,
             })
             idx = idx + 1
-        }
-
-        let shstr = sections[e_shstrndx]
-        if shstr.sh_type != SHT_STRTAB || shstr.offset < 0 || shstr.offset > n
-            || shstr.size <= 0 || shstr.size > n - shstr.offset
-        {
-            return Err("FAIL-CLOSED: ELF32 .shstrtab is missing, wrong type, or out of bounds")
-        }
-        let shstr_last = shstr.offset + shstr.size - 1
-        if data.get(shstr.offset) != 0u8 || data.get(shstr_last) != 0u8 {
-            return Err("FAIL-CLOSED: ELF32 .shstrtab missing mandatory leading/trailing NUL terminator")
-        }
-        var named List[ElfSection] = []
-        let nsec = len(sections)
-        var k = 0
-        while k < nsec
-            invariant k >= 0 && k <= nsec && nsec == len(sections) && nsec == len(raw_name_offs)
-            decreases nsec - k
-        {
-            let s = sections[k]
-            let nm = read_cstr_strict(data, shstr.offset, shstr.size, raw_name_offs[k], ".shstrtab")?
-            named.push(ElfSection {
-                    name = nm,
-                    sh_type = s.sh_type,
-                    sh_flags = s.sh_flags,
-                    sh_addr = s.sh_addr,
-                    offset = s.offset,
-                    size = s.size,
-                    link = s.link,
-                    info = s.info,
-                    entsize = s.entsize,
-            })
-            k = k + 1
         }
 
         var phdrs List[ElfPhdr] = []
@@ -500,13 +466,13 @@ impl ElfParsed {
             }
         }
 
-        if len(named) <= 0 {
+        if sections.len() <= 0 {
             return Err("ELF32 binary has 0 named sections")
         }
         Ok(ElfParsed {
                 e_type = e_type,
                 e_machine = e_machine,
-                sections = named,
+                sections = sections,
                 phdrs = phdrs,
         })
     }
