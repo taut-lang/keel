@@ -661,35 +661,40 @@ impl SharedRingArena {
         KernelErr.Ok
     }
 
-    // Zero-copy lossless SQ -> CQ completion: publishes into CQ first, pops SQ only on `Ok`.
+    // Single-acquire-pass consumer pop reading `(out_w0, out_w1)` and advancing `head`.
+    @mem.no_heap
+    pub fn pop_pair(self, ring_off RingBase, inout out_w0 UInt64, inout out_w1 UInt64) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.RingEmpty
+    {
+        let arena = self.arena()
+        let head = arena.load_acq(ring_hdr_word(ring_off, 0))
+        let tail = arena.load_acq(ring_hdr_word(ring_off, 1))
+        if !ring_pop_ready(head, tail) || head >= RING_CURSOR_MAX { return KernelErr.RingEmpty }
+        let slot = ring_ticket_slot(head)
+        out_w0 = arena.load(ring_payload0_word(ring_off, slot))
+        out_w1 = arena.load(ring_payload1_word(ring_off, slot))
+        arena.store_rel(ring_hdr_word(ring_off, 0), ring_cursor_next(head))
+        KernelErr.Ok
+    }
+
+    // Zero-copy lossless SQ -> CQ completion: single SQ acquire pass, publishes CQ first, pops SQ only on `Ok`.
     @mem.no_heap
     pub fn process_sq_to_cq_one(self) KernelErr
-        ensures result == KernelErr.Ok
-        || result == KernelErr.RingEmpty
-        || result == KernelErr.RingFull
-        || result == KernelErr.WouldBlock
+        ensures result == KernelErr.Ok || result == KernelErr.RingEmpty
+        || result == KernelErr.RingFull || result == KernelErr.WouldBlock
     {
         let arena = self.arena()
         let sq_h = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 0))
         let sq_t = arena.load_acq(ring_hdr_word(RING_SQ_OFF, 1))
-        if !ring_pop_ready(sq_h, sq_t) {
-            return KernelErr.RingEmpty
-        }
-        let tag = self.peek(RING_SQ_OFF, 0)
-        let arg = self.peek(RING_SQ_OFF, 1)
+        if !ring_pop_ready(sq_h, sq_t) || sq_h >= RING_CURSOR_MAX { return KernelErr.RingEmpty }
+        let slot = ring_ticket_slot(sq_h)
+        let tag = arena.load(ring_payload0_word(RING_SQ_OFF, slot))
+        let arg = arena.load(ring_payload1_word(RING_SQ_OFF, slot))
         let push_err = self.push(RING_CQ_OFF, tag, arg ^ 0x5A5Au64)
-        if push_err == KernelErr.RingFull {
-            return KernelErr.RingFull
-        }
-        if push_err != KernelErr.Ok {
-            return KernelErr.WouldBlock
-        }
-        let pop_err = self.pop_advance(RING_SQ_OFF)
-        if pop_err == KernelErr.Ok {
-            KernelErr.Ok
-        } else {
-            KernelErr.RingEmpty
-        }
+        if push_err == KernelErr.RingFull { return KernelErr.RingFull }
+        if push_err != KernelErr.Ok { return KernelErr.WouldBlock }
+        arena.store_rel(ring_hdr_word(RING_SQ_OFF, 0), ring_cursor_next(sq_h))
+        KernelErr.Ok
     }
 
     // Internal Phase-3 CAS step shared by `mpsc_try_publish` and `mpsc_publish_retry`.
@@ -1227,46 +1232,21 @@ impl RingClaimTicket {
         let raw_ep = epoch.raw()
         arena.mpsc_write_raw(ring_off, ticket, epoch, w0, w1)
         out_err = arena.mpsc_publish_retry_raw(ring_off, ticket, epoch, max_tries)
-        let st UInt8 = if out_err == KernelErr.Ok {
-            1u8
-        } else if out_err == KernelErr.WouldBlock {
-            0u8
-        } else {
-            2u8
-        }
-        WrittenReservation {
-            ring = ring_off,
-            ticket = raw_t,
-            epoch = raw_ep,
-            state = st,
-        }
+        let st UInt8 = if out_err == KernelErr.Ok { 1u8 } else if out_err == KernelErr.WouldBlock { 0u8 } else { 2u8 }
+        WrittenReservation { ring = ring_off, ticket = raw_t, epoch = raw_ep, state = st }
     }
 
     // Linear-move typestate write+publish emitting explicit `out_state` (`1=published, 0=live, 2=aborted`).
     @mem.consume
     @mem.no_heap
     pub fn write_and_publish_checked(
-        self,
-        arena SharedRingArena,
-        ring_off RingBase,
-        pos UInt64,
-        epoch UInt64,
-        w0 UInt64,
-        w1 UInt64,
-        max_tries Int,
-        inout out_err KernelErr,
-        inout out_state UInt8,
+        self, arena SharedRingArena, ring_off RingBase, pos UInt64, epoch UInt64,
+        w0 UInt64, w1 UInt64, max_tries Int, inout out_err KernelErr, inout out_state UInt8,
     ) WrittenReservation
-        requires self.ring_base == ring_off
-        requires self.pos == pos
-        requires self.epoch == epoch
-        requires pos < RING_CURSOR_MAX
-        requires max_tries > 0 && max_tries <= 64
-        ensures result.ring == ring_off
-        ensures result.ticket == pos
-        ensures result.epoch == epoch
-        ensures result.state == out_state
-        ensures out_state <= 2u8
+        requires self.ring_base == ring_off && self.pos == pos && self.epoch == epoch
+        requires pos < RING_CURSOR_MAX && max_tries > 0 && max_tries <= 64
+        ensures result.ring == ring_off && result.ticket == pos && result.epoch == epoch
+        ensures result.state == out_state && out_state <= 2u8
     {
         var err = KernelErr.InvalidSlot
         if epoch >= 1u64 && epoch <= RING_EPOCH_MAX {
@@ -1275,20 +1255,9 @@ impl RingClaimTicket {
             arena.mpsc_write_raw(ring_off, ticket, ep, w0, w1)
             err = arena.mpsc_publish_retry_raw(ring_off, ticket, ep, max_tries)
         }
-        let st UInt8 = if err == KernelErr.Ok {
-            1u8
-        } else if err == KernelErr.WouldBlock {
-            0u8
-        } else {
-            2u8
-        }
+        let st UInt8 = if err == KernelErr.Ok { 1u8 } else if err == KernelErr.WouldBlock { 0u8 } else { 2u8 }
         out_err = err
         out_state = st
-        WrittenReservation {
-            ring = ring_off,
-            ticket = pos,
-            epoch = epoch,
-            state = st,
-        }
+        WrittenReservation { ring = ring_off, ticket = pos, epoch = epoch, state = st }
     }
 }

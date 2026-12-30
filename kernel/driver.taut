@@ -317,13 +317,9 @@ pub fn handle_driver_syscall(
             tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
             return trap_resume(tf)
         }
-        if rings.len(RING_SQ_OFF) == 0u64 {
-            tf.store(TF_A0, KernelErr.RingEmpty.tag().as(UInt64))
-            return trap_resume(tf)
-        }
-        let tag = rings.peek(RING_SQ_OFF, 0)
-        let arg = rings.peek(RING_SQ_OFF, 1)
-        let pop_err = rings.pop_advance(RING_SQ_OFF)
+        var tag UInt64 = 0u64
+        var arg UInt64 = 0u64
+        let pop_err = rings.pop_pair(RING_SQ_OFF, tag, arg)
         if pop_err.tag() != KernelErr.Ok.tag() {
             tf.store(TF_A0, pop_err.tag().as(UInt64))
             return trap_resume(tf)

@@ -10,6 +10,7 @@ defaultTargets = [
   "KeelMetatheory",
   "KeelX86_64Parity",
   "KeelIsolationSafety",
+  "KeelTier3VelocitySoundness",
   "KeelMultiEntryDischarges",
 ]
 
@@ -51,6 +52,10 @@ srcDir = "."
 
 [[lean_lib]]
 name = "KeelIsolationSafety"
+srcDir = "."
+
+[[lean_lib]]
+name = "KeelTier3VelocitySoundness"
 srcDir = "."
 
 [[lean_lib]]

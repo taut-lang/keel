@@ -1,0 +1,433 @@
+// Keel Tier-3 Extreme Velocity — FTDD Regression & Adversarial Negative-Control Suite
+// Locks every formally proved Pillar 1 + Pillar 2 invariant against regressions at both -O0 and -O2
+// with zero Perceus heap leaks (`live=0`).
+
+import core
+import kernel
+import std.mem
+
+extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn free(ptr MutPtr[CVoid])
+
+fn vel_alloc_words(n USize) USize
+    ensures result != 0usize
+    ensures (result & 7usize) == 0usize
+    ensures result <= core.ARCH_CANONICAL_ADDR_MAX - 8192usize
+{
+    let p = unsafe { calloc(n, 8usize) }.as(USize)
+    assert p != 0usize && (p & 7usize) == 0usize && p <= core.ARCH_CANONICAL_ADDR_MAX - 8192usize
+    p
+}
+
+fn vel_free(base USize) {
+    unsafe {
+        free(base.as(MutPtr[CVoid]))
+    }
+}
+
+fn vel_align_4k(addr USize) USize {
+    wrapping { (addr + 4095usize) & (~4095usize) }
+}
+
+@test
+fn test_tier3_bit_scans_and_swar64_no_borrow_bug() {
+    // 1. O(1) bit_ctz64 / bit_clz64 / bit_msb64 across all 64 bit positions + zero sentinel
+    assert core.bit_ctz64(0u64) == 64
+    assert core.bit_clz64(0u64) == 64
+    assert core.bit_msb64(0u64) == -1
+    var b Int = 0
+    while b < 64
+        invariant b >= 0 && b <= 64
+        decreases 64 - b
+    {
+        let bit = 1u64 << b.as(UInt64)
+        assert core.bit_ctz64(bit) == b
+        assert core.bit_msb64(bit) == b
+        assert core.bit_clz64(bit) == 63 - b
+        assert core.bit_clz64(bit) + core.bit_msb64(bit) == 63
+        b = b + 1
+    }
+    assert core.bit_ctz64(0xFFFF000000000000u64) == 48
+    assert core.bit_msb64(0xFFFF000000000000u64) == 63
+    assert core.bit_ctz16(0u64) == 16
+    assert core.bit_ctz16(0xFFFF0000u64) == 16
+    assert core.bit_ctz16(0x8000u64) == 15
+    assert core.bit_msb4(0u64) == -1
+    assert core.bit_msb4(0xF0u64) == -1
+    assert core.bit_msb4(1u64) == 0
+    assert core.bit_msb4(2u64) == 1
+    assert core.bit_msb4(4u64) == 2
+    assert core.bit_msb4(8u64) == 3
+    assert core.bit_msb4(0xFu64) == 3
+
+    // 2. FTDD REGRESSION: Lean 4 caught the classic Mycroft 0x0100 borrow-propagation false positive!
+    // Adjacent task priorities differing by 1 (e.g., lane0=10, lane1=11; or 200 & 201; or 0 & 1; or 255 & 0)
+    // MUST NEVER trigger a false match in lane k+1!
+    let adj_10_11 = core.swar64_set_byte(core.swar64_set_byte(0u64, 0, 10u64), 1, 11u64)
+    assert core.swar64_byte_eq_mask8(adj_10_11, core.swar64_broadcast_u8(10u64)) == 1u64
+    assert core.swar64_byte_eq_mask8(adj_10_11, core.swar64_broadcast_u8(11u64)) == 2u64
+
+    let adj_200_201 = core.swar64_set_byte(core.swar64_set_byte(0u64, 0, 200u64), 1, 201u64)
+    assert core.swar64_byte_eq_mask8(adj_200_201, core.swar64_broadcast_u8(200u64)) == 1u64
+    assert core.swar64_byte_eq_mask8(adj_200_201, core.swar64_broadcast_u8(201u64)) == 2u64
+
+    // All 8 lanes consecutive 0..7 + high-bit values 0x80..0x87 + 0xFF/0xFE
+    var seq_word UInt64 = 0u64
+    var hi_word UInt64 = 0u64
+    var lane Int = 0
+    while lane < 8
+        invariant lane >= 0 && lane <= 8
+        decreases 8 - lane
+    {
+        seq_word = core.swar64_set_byte(seq_word, lane, lane.as(UInt64))
+        hi_word = core.swar64_set_byte(hi_word, lane, (0x80 + lane).as(UInt64))
+        lane = lane + 1
+    }
+    lane = 0
+    while lane < 8
+        invariant lane >= 0 && lane <= 8
+        decreases 8 - lane
+    {
+        assert core.swar64_get_byte(seq_word, lane) == lane.as(UInt64)
+        assert core.swar64_get_byte(hi_word, lane) == (0x80 + lane).as(UInt64)
+        assert core.swar64_byte_eq_mask8(seq_word, core.swar64_broadcast_u8(lane.as(UInt64))) == (1u64 << lane.as(UInt64))
+        assert core.swar64_byte_eq_mask8(hi_word, core.swar64_broadcast_u8((0x80 + lane).as(UInt64))) == (1u64 << lane.as(UInt64))
+        lane = lane + 1
+    }
+    assert core.swar64_has_zero_byte(seq_word)
+    assert !core.swar64_has_zero_byte(hi_word)
+    assert !core.swar64_has_zero_byte(0x0101010101010101u64)
+    assert core.swar64_has_zero_byte(0x0101010001010101u64)
+}
+
+@test
+fn test_tier3_o1_bitset_scheduler_differential_parity() {
+    let base = vel_alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(base)
+    let ipc = kernel.IpcTable.from_arena(arena)
+    ipc.init()
+
+    // 1. Empty ready queue -> None for every cur_tid (including out-of-range negative/large cur_tid)
+    assert ipc.pick_next(0).is_none()
+    assert ipc.pick_next(15).is_none()
+    assert ipc.pick_next(-1).is_none()
+    assert ipc.pick_next(99).is_none()
+    assert ipc.pick_next(0) == ipc.pick_next_linear(0)
+
+    // 2. Adjacent-priority regression (prio 10 vs 11, 200 vs 201, 254 vs 255 across both lo & hi SWAR words!)
+    assert ipc.task_create(0, 10, kernel.Asid.from(1u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(1, 11, kernel.Asid.from(2u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(8, 200, kernel.Asid.from(3u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(9, 201, kernel.Asid.from(4u64)) == kernel.KernelErr.Ok
+    var c Int = 0
+    while c < 16
+        invariant c >= 0 && c <= 16
+        decreases 16 - c
+    {
+        assert ipc.pick_next(c) == ipc.pick_next_linear(c)
+        assert ipc.pick_next(c) == kernel.OptTaskId.some(kernel.TaskId.from(9u64))
+        c = c + 1
+    }
+
+    // 3. All 16 tasks populated across all 4 L2 priority groups (0..63, 64..127, 128..191, 192..255)
+    // with ties in highest priority testing exact RR wraparound at cur_tid = 15!
+    ipc.init()
+    var t Int = 0
+    while t < 16
+        invariant t >= 0 && t <= 16
+        decreases 16 - t
+    {
+        let p = if t.match(2 | 7 | 14) {
+            255
+        } else if t.match(1 | 9) {
+            191
+        } else if t.match(4 | 12) {
+            127
+        } else {
+            t * 3
+        }
+        assert ipc.task_create(t, p, kernel.Asid.from((t + 1).as(UInt64))) == kernel.KernelErr.Ok
+        t = t + 1
+    }
+    c = 0
+    while c < 16
+        invariant c >= 0 && c <= 16
+        decreases 16 - c
+    {
+        assert ipc.pick_next(c) == ipc.pick_next_linear(c)
+        c = c + 1
+    }
+    // Verify exact RR tie-breaking among {2, 7, 14}
+    assert ipc.pick_next(14) == kernel.OptTaskId.some(kernel.TaskId.from(2u64))
+    assert ipc.pick_next(15) == kernel.OptTaskId.some(kernel.TaskId.from(2u64))
+    assert ipc.pick_next(2) == kernel.OptTaskId.some(kernel.TaskId.from(7u64))
+    assert ipc.pick_next(7) == kernel.OptTaskId.some(kernel.TaskId.from(14u64))
+
+    // 4. Dynamic transitions: priority updates, blocking, waking, and termination keep O(1) cache exact!
+    assert ipc.task_set_prio(14, 1) == kernel.KernelErr.Ok
+    assert ipc.task_set_state(7, kernel.TaskState.BlockedRecv) == kernel.KernelErr.Ok
+    assert ipc.task_terminate(2) == kernel.KernelErr.Ok
+    c = 0
+    while c < 16
+        invariant c >= 0 && c <= 16
+        decreases 16 - c
+    {
+        assert ipc.pick_next(c) == ipc.pick_next_linear(c)
+        c = c + 1
+    }
+    // Highest remaining priority is now 191 ({1, 9})
+    assert ipc.pick_next(1) == kernel.OptTaskId.some(kernel.TaskId.from(9u64))
+    assert ipc.pick_next(9) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
+
+    // Terminate all tasks -> empty ready queue fails closed to None
+    t = 0
+    while t < 16
+        invariant t >= 0 && t <= 16
+        decreases 16 - t
+    {
+        discard ipc.task_terminate(t)
+        t = t + 1
+    }
+    assert ipc.pick_next(0).is_none()
+    assert ipc.pick_next(0) == ipc.pick_next_linear(0)
+
+    vel_free(base)
+}
+
+@test
+fn test_tier3_fastpath_ipc_roundtrip_and_negative_controls() {
+    let base = vel_alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(base)
+    let cs = kernel.CSpace.from_arena(arena)
+    let ipc = kernel.IpcTable.from_arena(arena)
+    cs.init()
+    ipc.init()
+
+    // Client=1 (prio 20), Server=2 (prio 40), Attacker=3 (prio 10)
+    assert ipc.task_create(1, 20, kernel.Asid.from(1u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(2, 40, kernel.Asid.from(2u64)) == kernel.KernelErr.Ok
+    assert ipc.task_create(3, 10, kernel.Asid.from(3u64)) == kernel.KernelErr.Ok
+
+    // Mint caps on EP 4
+    assert cs.mint_root(1, 0, kernel.CapKind.Endpoint, 4u64, kernel.RIGHT_SEND, 0xBAD01u64) == kernel.KernelErr.Ok
+    assert cs.mint_root(
+        2,
+        1,
+        kernel.CapKind.Endpoint,
+        4u64,
+        kernel.RIGHT_RECV | kernel.RIGHT_SEND,
+        0x5E202u64
+    ) == kernel.KernelErr.Ok
+    assert cs.mint_root(1, 2, kernel.CapKind.Endpoint, 4u64, kernel.RIGHT_READ, 0u64) == kernel.KernelErr.Ok
+    assert cs.mint_root(
+        2,
+        3,
+        kernel.CapKind.Endpoint,
+        5u64,
+        kernel.RIGHT_RECV | kernel.RIGHT_SEND,
+        0u64
+    ) == kernel.KernelErr.Ok
+    assert cs.mint_root(1, 4, kernel.CapKind.Frame, 4u64, kernel.RIGHT_SEND, 0u64) == kernel.KernelErr.Ok
+
+    // Negative controls BEFORE server parks:
+    // - Wrong cap kind (Frame instead of Endpoint) -> InvalidCap
+    assert ipc.call_fastpath(4, 1, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.InvalidCap
+    // - Missing RIGHT_SEND -> PermDenied
+    assert ipc.call_fastpath(2, 1, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.PermDenied
+    // - Cross-owner cap theft (attacker tid=3 using client's slot 0) -> PermDenied
+    assert ipc.call_fastpath(0, 3, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.PermDenied
+    // - Idle endpoint -> falls back to slowpath & parks client in BlockedSend (WouldBlock)
+    assert ipc.call_fastpath(0, 1, 0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend
+
+    // Server drains buffered/SendWait via slowpath recv, then parks in RecvWait on EP 4
+    assert ipc.recv_with_cap(1, 2, false) == kernel.KernelErr.Ok
+    assert ipc.task_get_state(1) == kernel.TaskState.Ready
+    assert ipc.recv_with_cap(1, 2, true) == kernel.KernelErr.WouldBlock
+    assert ipc.task_get_state(2) == kernel.TaskState.BlockedRecv
+    assert ipc.pick_next(0) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
+
+    // Self-handoff negative control: server attempting to call itself on EP 4 MUST NOT direct-handoff!
+    assert kernel.ipc_decide_call_fastpath(
+        kernel.TaskId.from(2u64),
+        kernel.TaskState.Ready,
+        kernel.OptEndpointId.none(),
+        kernel.EndpointId.from(4u64),
+        kernel.EndpointState.RecvWait,
+        kernel.OptTaskId.some(kernel.TaskId.from(2u64)),
+        kernel.TaskState.BlockedRecv,
+        kernel.OptEndpointId.some(kernel.EndpointId.from(4u64)),
+    ) == kernel.IpcCallFastDecision.FallbackSlowpath
+
+    // Direct-handoff Fastpath RPC roundtrip: CallFastpath -> ReplyRecvFastpath (10 consecutive rounds!)
+    var round UInt64 = 1u64
+    while round <= 10u64
+        invariant round >= 1u64 && round <= 11u64
+        decreases 11 - round.as(Int)
+    {
+        assert ipc.call_fastpath(0, 1, round, round + 1u64, round + 2u64, round + 3u64) == kernel.KernelErr.Ok
+        assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend
+        assert ipc.task_get_state(2) == kernel.TaskState.Ready
+        assert ipc.task_get_badge(2) == 0xBAD01u64
+        assert ipc.task_get_msg(2, 0) == round
+        assert ipc.task_get_msg(2, 3) == round + 3u64
+        assert ipc.pick_next(1) == kernel.OptTaskId.some(kernel.TaskId.from(2u64))
+
+        // Negative control: wrong endpoint (EP 5 slot 3) reply MUST NOT wake client 1!
+        assert ipc.reply_recv_fastpath(3, 2, 1, 1u64, 2u64, 3u64, 4u64) == kernel.KernelErr.InvalidTask
+        assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend
+
+        // Authorized fastpath reply_recv on EP 4 wakes client 1 & atomically re-parks server 2!
+        assert ipc.reply_recv_fastpath(
+            1,
+            2,
+            1,
+            round * 10u64,
+            round * 20u64,
+            round * 30u64,
+            round * 40u64
+        ) == kernel.KernelErr.Ok
+        assert ipc.task_get_state(1) == kernel.TaskState.Ready
+        assert ipc.task_get_state(2) == kernel.TaskState.BlockedRecv
+        assert ipc.task_get_badge(1) == 0x5E202u64
+        assert ipc.task_get_msg(1, 0) == round * 10u64
+        assert ipc.task_get_msg(1, 3) == round * 40u64
+        assert ipc.pick_next(2) == kernel.OptTaskId.some(kernel.TaskId.from(1u64))
+        round = round + 1u64
+    }
+
+    vel_free(base)
+}
+
+@test
+fn test_tier3_cap_fast_gate_and_o1_bitmap4_allocator() {
+    // 1. Branch-minimal single-mask capability gate equivalence + negative controls
+    let valid_meta = core.cap_pack_meta(true, core.CapKind.Endpoint.tag(), core.RIGHT_SEND | core.RIGHT_RECV)
+    let invalid_meta = core.cap_pack_meta(false, core.CapKind.Endpoint.tag(), core.RIGHT_ALL)
+    assert core.cap_meta_matches_fast(valid_meta, core.CapKind.Endpoint.tag(), core.RIGHT_SEND)
+    assert core.cap_meta_matches_fast(valid_meta, core.CapKind.Endpoint.tag(), core.RIGHT_SEND | core.RIGHT_RECV)
+    assert !core.cap_meta_matches_fast(valid_meta, core.CapKind.Endpoint.tag(), core.RIGHT_GRANT)
+    assert !core.cap_meta_matches_fast(valid_meta, core.CapKind.Frame.tag(), core.RIGHT_SEND)
+    assert !core.cap_meta_matches_fast(invalid_meta, core.CapKind.Endpoint.tag(), core.RIGHT_SEND)
+    assert !core.cap_meta_matches_fast(valid_meta, core.CapKind.Endpoint.tag(), 64u64)
+
+    // 2. O(1) 4-word bitmap4_find_first_free across word boundaries (0, 63, 64, 127, 128, 191, 192, 255) + OOM
+    let full = core.U64_ALL_ONES
+    assert core.bitmap4_find_first_free(0u64, full, full, full, 256) == 0
+    assert core.bitmap4_find_first_free(full ^ (1u64 << 63u64), full, full, full, 256) == 63
+    assert core.bitmap4_find_first_free(full, full ^ 1u64, full, full, 256) == 64
+    assert core.bitmap4_find_first_free(full, full ^ (1u64 << 63u64), full, full, 256) == 127
+    assert core.bitmap4_find_first_free(full, full, full ^ 1u64, full, 256) == 128
+    assert core.bitmap4_find_first_free(full, full, full ^ (1u64 << 63u64), full, 256) == 191
+    assert core.bitmap4_find_first_free(full, full, full, full ^ 1u64, 256) == 192
+    assert core.bitmap4_find_first_free(full, full, full, full ^ (1u64 << 63u64), 256) == 255
+    assert core.bitmap4_find_first_free(full, full, full, full, 256) == -1
+    // Partial total < 256 MUST fail closed to -1 when free bit is >= total!
+    assert core.bitmap4_find_first_free(full, full, full, full ^ 1u64, 192) == -1
+    assert core.bitmap4_find_first_free(full, full, full, full ^ 1u64, 193) == 192
+}
+
+@test
+fn test_tier3_swar64_mem_ops_all_sizes_and_negative_controls() {
+    let raw_a = vel_alloc_words(1536usize)
+    let raw_b = vel_alloc_words(1536usize)
+    let page_a = vel_align_4k(raw_a)
+    let page_b = vel_align_4k(raw_b)
+
+    // 1. Negative controls: null address, unaligned page, overlapping copy rejected fail-closed!
+    assert !core.mem_op_range_valid(0usize, 64usize)
+    assert !core.mem_ranges_disjoint(page_a, wrapping { page_a + 16usize }, 64usize)
+    assert !core.mem_ranges_disjoint(wrapping { page_a + 16usize }, page_a, 64usize)
+    assert core.PhysAddr.from(0usize).zero_page() == core.KernelErr.Unaligned
+    assert core.PhysAddr.from(wrapping { page_a + 1usize }).zero_page() == core.KernelErr.Unaligned
+    assert core.PhysAddr.from(page_a).copy_page_from(core.PhysAddr.from(page_a)) == core.KernelErr.BadUserPtr
+    assert core.PhysAddr.from(wrapping { page_a + 8usize }).copy_page_from(core.PhysAddr.from(page_b)) == core.KernelErr.Unaligned
+    assert core.copy_bytes_swar64(page_a, wrapping { page_a + 32usize }, 64usize) == core.KernelErr.BadUserPtr
+
+    // 2. Full 4096-byte page fill -> copy_page -> exact byte verification -> zero_page -> all-zero verification
+    var i USize = 0usize
+    while i < 4096usize
+        invariant i <= 4096usize
+        decreases 4096 - i.as(Int)
+    {
+        let v = ((i.as(UInt64) * 37u64 + 13u64) & 255u64).as(UInt8)
+        assert core.mem_write_u8(wrapping { page_a + i }, v) == core.KernelErr.Ok
+        assert core.mem_write_u8(wrapping { page_b + i }, 0xAAu8) == core.KernelErr.Ok
+        i = i + 1usize
+    }
+    assert core.PhysAddr.from(page_b).copy_page_from(core.PhysAddr.from(page_a)) == core.KernelErr.Ok
+    i = 0usize
+    while i < 4096usize
+        invariant i <= 4096usize
+        decreases 4096 - i.as(Int)
+    {
+        assert core.mem_read_u8(wrapping { page_b + i }) == core.mem_read_u8(wrapping { page_a + i })
+        i = i + 1usize
+    }
+    assert core.PhysAddr.from(page_b).zero_page() == core.KernelErr.Ok
+    i = 0usize
+    while i < 4096usize
+        invariant i <= 4096usize
+        decreases 4096 - i.as(Int)
+    {
+        assert core.mem_read_u8(wrapping { page_b + i }) == 0u8
+        i = i + 1usize
+    }
+
+    // 3. Unaligned & boundary-size SWAR64 zero/copy with canary guards before & after `[base, base + len)`!
+    let sizes = [0usize, 1usize, 7usize, 8usize, 9usize, 63usize, 64usize, 65usize, 129usize]
+    let aligns = [0usize, 1usize, 3usize, 7usize]
+    var si Int = 0
+    while si < sizes.len()
+        invariant si >= 0 && si <= sizes.len()
+        decreases sizes.len() - si
+    {
+        let sz = sizes[si]
+        var ai Int = 0
+        while ai < aligns.len()
+            invariant ai >= 0 && ai <= aligns.len()
+            decreases aligns.len() - ai
+        {
+            let al = aligns[ai]
+            let dst = wrapping { page_b + 16usize + al }
+            let src = wrapping { page_a + 16usize + al }
+            // Plant canary 0x5A around dst
+            var k USize = 0usize
+            while k < 256usize
+                invariant k <= 256usize
+                decreases 256 - k.as(Int)
+            {
+                assert core.mem_write_u8(wrapping { page_b + k }, 0x5Au8) == core.KernelErr.Ok
+                k = k + 1usize
+            }
+            assert core.copy_bytes_swar64(dst, src, sz) == core.KernelErr.Ok
+            // Check untouched prefix/suffix canaries and exact copied interior
+            assert core.mem_read_u8(wrapping { dst - 1usize }) == 0x5Au8
+            assert core.mem_read_u8(wrapping { dst + sz }) == 0x5Au8
+            var j USize = 0usize
+            while j < sz
+                invariant j <= sz
+                decreases sz.as(Int) - j.as(Int)
+            {
+                assert core.mem_read_u8(wrapping { dst + j }) == core.mem_read_u8(wrapping { src + j })
+                j = j + 1usize
+            }
+            assert core.zero_bytes_swar64(dst, sz) == core.KernelErr.Ok
+            assert core.mem_read_u8(wrapping { dst - 1usize }) == 0x5Au8
+            assert core.mem_read_u8(wrapping { dst + sz }) == 0x5Au8
+            j = 0usize
+            while j < sz
+                invariant j <= sz
+                decreases sz.as(Int) - j.as(Int)
+            {
+                assert core.mem_read_u8(wrapping { dst + j }) == 0u8
+                j = j + 1usize
+            }
+            ai = ai + 1
+        }
+        si = si + 1
+    }
+
+    vel_free(raw_a)
+    vel_free(raw_b)
+}

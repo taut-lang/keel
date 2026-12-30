@@ -497,6 +497,12 @@ def DRV_REG_DATA_IN_OFF : Int := 8
 def DRV_REG_DATA_OUT_OFF : Int := 16
 def DRV_REG_STATUS_OFF : Int := 24
 def DRV_REG_CTRL_OFF : Int := 32
+def SWAR64_ONES : Int := 72340172838076673
+def SWAR64_LOW7 : Int := 9187201950435737471
+def SWAR64_HIGHS : Int := (-9187201950435737472)
+def SWAR64_PACK_MUL : Int := 72624976668147840
+def U64_ALL_ONES : Int := (-1)
+def MEM_OP_MAX_BYTES : Int := 67108864
 def RAMFS_FILE_COUNT : Int := 4
 def RAMFS_MAX_PATH_LEN : Int := 64
 def RAMFS_MAX_READ_LEN : Int := 512
@@ -592,6 +598,11 @@ def SMP_TLB_STATE_OFF : Int := 824
 def SMP_TLB_CORES_OFF : Int := 832
 def CDT_TABLE_OFF : Int := 840
 def CDT_STRIDE : Int := 4
+def SCHED_L1_WORD : Int := 968
+def SCHED_L2_BASE : Int := 969
+def SCHED_RUN_MASK_WORD : Int := 973
+def SCHED_PRIO_LO_WORD : Int := 974
+def SCHED_PRIO_HI_WORD : Int := 975
 def BOOT_INFO_WORDS : Int := 24
 def BOOT_KMEM_BASE : Int := 0
 def BOOT_KMEM_BYTES : Int := 1
@@ -1144,6 +1155,17 @@ structure IrqAckObligation where
   irq_num : Int
   seq : Int
   pending : Bool
+  deriving Inhabited
+
+structure SchedBitset where
+  run_mask : Int
+  l1 : Int
+  l2_0 : Int
+  l2_1 : Int
+  l2_2 : Int
+  l2_3 : Int
+  prio_lo : Int
+  prio_hi : Int
   deriving Inhabited
 
 structure TlbShootdownToken where
@@ -2127,6 +2149,15 @@ def taut_obl_prop_cap_meta_rights_ensures_0 : Prop :=
 theorem taut_obl_cap_meta_rights_ensures_1 («meta» : Int) : (let result := (cap_meta_rights «meta»); (result = (tautBand (tautUshr «meta» 16) 63))) := by
   first | rfl | (dsimp only [cap_meta_rights]; rfl)
 
+def cap_meta_fast_mask (needed : Int) : Int :=
+  (tautBor (tautBor 1 (tautShl 255 8)) (tautShl (tautBand needed 63) 16))
+
+def cap_meta_fast_expected (kind : Int) (needed : Int) : Int :=
+  (tautBor (tautBor 1 (tautShl (tautBand kind 255) 8)) (tautShl (tautBand needed 63) 16))
+
+def cap_meta_matches_fast («meta» : Int) (kind : Int) (needed : Int) : Bool :=
+  ((decide (needed ≤ 63)) && ((tautBand «meta» (cap_meta_fast_mask needed)) == (cap_meta_fast_expected kind needed)))
+
 def cap_pack_link (owner_tid : Int) (parent_slot : Int) : Int :=
   (tautBor (tautShl (tautBand owner_tid 4294967295) 32) (tautBand parent_slot 4294967295))
 
@@ -2164,6 +2195,8 @@ def CSpace_from_arena (arena : Int) : Int :=
 
 def CSpace_arena (self : Int) : Int :=
   self
+
+-- Single-inout Lean 4 projection refused fail-closed for `CSpace_check_and_read_ep`: multiple `inout` parameters (2) outside single-inout scope (verified by Taut L0/L1)
 
 def CdtNodeId_index (self : Int) : Int :=
   self
@@ -2525,6 +2558,160 @@ def DriverCapTable_arena (self : Int) : Int :=
 
 -- Single-inout Lean 4 projection refused fail-closed for `DriverCapTable_irq_ack_syscall`: references unexported or impure callee `unresolved or impure call` (verified by Taut L0/L1)
 
+def bit_ctz64 (x : Int) : Int :=
+  (if (x = 0) then 64 else (let s32 := (tautBand (tautShl (if ((tautBand x 4294967295) == 0) then (1 : Int) else 0) 5) 32); let v1 := (tautUshr x s32); let s16 := (tautBand (tautShl (if ((tautBand v1 65535) == 0) then (1 : Int) else 0) 4) 16); let v2 := (tautUshr v1 s16); let s8 := (tautBand (tautShl (if ((tautBand v2 255) == 0) then (1 : Int) else 0) 3) 8); let v3 := (tautUshr v2 s8); let s4 := (tautBand (tautShl (if ((tautBand v3 15) == 0) then (1 : Int) else 0) 2) 4); let v4 := (tautUshr v3 s4); let s2 := (tautBand (tautShl (if ((tautBand v4 3) == 0) then (1 : Int) else 0) 1) 2); let v5 := (tautUshr v4 s2); let s1 := (tautBand (if ((tautBand v5 1) == 0) then (1 : Int) else 0) 1); (tautBand (tautBor (tautBor (tautBor (tautBor (tautBor s32 s16) s8) s4) s2) s1) 63)))
+
+-- Taut Obligation: bit_ctz64::ensures_0 [ensures] sha256=1e184855bba309b5
+def taut_obl_prop_bit_ctz64_ensures_0 : Prop :=
+  ∀ (x : Int), (let result := (bit_ctz64 x); ((result ≥ 0) ∧ (result ≤ 64)))
+
+-- Taut Obligation: bit_ctz64::ensures_1 [ensures] sha256=823cbdb70ed6c315
+def taut_obl_prop_bit_ctz64_ensures_1 : Prop :=
+  ∀ (x : Int), (let result := (bit_ctz64 x); ((x = 0) → (result = 64)))
+
+-- Taut Obligation: bit_ctz64::ensures_2 [ensures] sha256=dff96b357826d635
+def taut_obl_prop_bit_ctz64_ensures_2 : Prop :=
+  ∀ (x : Int), (let result := (bit_ctz64 x); ((x ≠ 0) → (result < 64)))
+
+def bit_clz64 (x : Int) : Int :=
+  (if (x = 0) then 64 else (let s32 := (tautBand (tautShl (if ((tautUshr x 32) != 0) then (1 : Int) else 0) 5) 32); let v1 := (tautUshr x s32); let s16 := (tautBand (tautShl (if ((tautUshr v1 16) != 0) then (1 : Int) else 0) 4) 16); let v2 := (tautUshr v1 s16); let s8 := (tautBand (tautShl (if ((tautUshr v2 8) != 0) then (1 : Int) else 0) 3) 8); let v3 := (tautUshr v2 s8); let s4 := (tautBand (tautShl (if ((tautUshr v3 4) != 0) then (1 : Int) else 0) 2) 4); let v4 := (tautUshr v3 s4); let s2 := (tautBand (tautShl (if ((tautUshr v4 2) != 0) then (1 : Int) else 0) 1) 2); let v5 := (tautUshr v4 s2); let s1 := (tautBand (if ((tautUshr v5 1) != 0) then (1 : Int) else 0) 1); (63 - (tautBand (tautBor (tautBor (tautBor (tautBor (tautBor s32 s16) s8) s4) s2) s1) 63))))
+
+-- Taut Obligation: bit_clz64::ensures_0 [ensures] sha256=f201e6d010406e32
+def taut_obl_prop_bit_clz64_ensures_0 : Prop :=
+  ∀ (x : Int), (let result := (bit_clz64 x); ((result ≥ 0) ∧ (result ≤ 64)))
+
+-- Taut Obligation: bit_clz64::ensures_1 [ensures] sha256=9d58a645fd6dc7de
+def taut_obl_prop_bit_clz64_ensures_1 : Prop :=
+  ∀ (x : Int), (let result := (bit_clz64 x); ((x = 0) → (result = 64)))
+
+-- Taut Obligation: bit_clz64::ensures_2 [ensures] sha256=f23513584ac6f174
+def taut_obl_prop_bit_clz64_ensures_2 : Prop :=
+  ∀ (x : Int), (let result := (bit_clz64 x); ((x ≠ 0) → (result < 64)))
+
+def bit_msb64 (x : Int) : Int :=
+  (if (x = 0) then (-1) else (63 - (bit_clz64 x)))
+
+-- Taut Obligation: bit_msb64::ensures_0 [ensures] sha256=007697c43989dcdd
+def taut_obl_prop_bit_msb64_ensures_0 : Prop :=
+  ∀ (x : Int), (let result := (bit_msb64 x); ((result ≥ (-1)) ∧ (result ≤ 63)))
+
+-- Taut Obligation: bit_msb64::ensures_1 [ensures] sha256=16ef7fac6af54e9e
+def taut_obl_prop_bit_msb64_ensures_1 : Prop :=
+  ∀ (x : Int), (let result := (bit_msb64 x); ((x = 0) → (result = (-1))))
+
+-- Taut Obligation: bit_msb64::ensures_2 [ensures] sha256=ffce47078b1338ca
+def taut_obl_prop_bit_msb64_ensures_2 : Prop :=
+  ∀ (x : Int), (let result := (bit_msb64 x); ((x ≠ 0) → (result ≥ 0)))
+
+def bit_ctz16 (x : Int) : Int :=
+  (let v0 := (tautBand x 65535); (if (v0 = 0) then 16 else (let s8 := (tautBand (tautShl (if ((tautBand v0 255) == 0) then (1 : Int) else 0) 3) 8); let v1 := (tautUshr v0 s8); let s4 := (tautBand (tautShl (if ((tautBand v1 15) == 0) then (1 : Int) else 0) 2) 4); let v2 := (tautUshr v1 s4); let s2 := (tautBand (tautShl (if ((tautBand v2 3) == 0) then (1 : Int) else 0) 1) 2); let v3 := (tautUshr v2 s2); let s1 := (tautBand (if ((tautBand v3 1) == 0) then (1 : Int) else 0) 1); (tautBand (tautBor (tautBor (tautBor s8 s4) s2) s1) 15))))
+
+-- Taut Obligation: bit_ctz16::ensures_0 [ensures] sha256=2e40e066cacebb5e
+def taut_obl_prop_bit_ctz16_ensures_0 : Prop :=
+  ∀ (x : Int), (let result := (bit_ctz16 x); ((result ≥ 0) ∧ (result ≤ 16)))
+
+def bit_msb4 (x : Int) : Int :=
+  (let v := (tautBand x 15); (if ((tautBand v 8) ≠ 0) then 3 else (if ((tautBand v 4) ≠ 0) then 2 else (if ((tautBand v 2) ≠ 0) then 1 else (if ((tautBand v 1) ≠ 0) then 0 else (-1))))))
+
+-- Taut Obligation: bit_msb4::ensures_0 [ensures] sha256=940b5c1c12445a92
+def taut_obl_prop_bit_msb4_ensures_0 : Prop :=
+  ∀ (x : Int), (let result := (bit_msb4 x); ((result ≥ (-1)) ∧ (result ≤ 3)))
+
+def swar64_broadcast_u8 (b : Int) : Int :=
+  (tautWrapMul (tautBand b (255 % 18446744073709551616)) SWAR64_ONES)
+
+def swar64_has_zero_byte (w : Int) : Bool :=
+  (let nz := (tautBor (tautBor (tautWrapAdd (tautBand w SWAR64_LOW7) SWAR64_LOW7) w) SWAR64_LOW7); ((tautBand (tautBxor nz U64_ALL_ONES) SWAR64_HIGHS) != 0))
+
+def swar64_byte_eq_mask8 (word : Int) (needle_broadcast : Int) : Int :=
+  (let diff := (tautBxor word needle_broadcast); let nz := (tautBor (tautBor (tautWrapAdd (tautBand diff SWAR64_LOW7) SWAR64_LOW7) diff) SWAR64_LOW7); let hi := (tautBand (tautBxor nz U64_ALL_ONES) SWAR64_HIGHS); let lo := (tautUshr hi 7); let packed := (tautWrapMul lo SWAR64_PACK_MUL); (tautBand (tautUshr packed 56) 255))
+
+-- Taut Obligation: swar64_byte_eq_mask8::ensures_0 [ensures] sha256=73ad87133719ecc1
+def taut_obl_prop_swar64_byte_eq_mask8_ensures_0 : Prop :=
+  ∀ (word : Int) (needle_broadcast : Int), (let result := (swar64_byte_eq_mask8 word needle_broadcast); (result ≤ 255))
+
+def swar64_get_byte (word : Int) (lane : Int) : Int :=
+  (tautBand (tautUshr word (lane * 8)) 255)
+
+-- Taut Obligation: swar64_get_byte::ensures_0 [ensures] sha256=a9896caf3f9a03ca
+def taut_obl_prop_swar64_get_byte_ensures_0 : Prop :=
+  ∀ (word : Int) (lane : Int) (h_req_0 : ((lane ≥ 0) ∧ (lane < 8))), (let result := (swar64_get_byte word lane); (result ≤ 255))
+
+def swar64_set_byte (word : Int) (lane : Int) (val : Int) : Int :=
+  (let sh := (lane * 8); let clear_mask := (tautBxor (tautShl 255 sh) U64_ALL_ONES); (tautBor (tautBand word clear_mask) (tautShl (tautBand val 255) sh)))
+
+def bitmap4_find_first_free (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (total : Int) : Int :=
+  (let f0 := (tautBxor w0 U64_ALL_ONES); (if (f0 ≠ 0) then (let idx := (bit_ctz64 f0); (if (idx < total) then idx else (-1))) else (let f1 := (tautBxor w1 U64_ALL_ONES); (if (f1 ≠ 0) then (let idx := (64 + (bit_ctz64 f1)); (if (idx < total) then idx else (-1))) else (let f2 := (tautBxor w2 U64_ALL_ONES); (if (f2 ≠ 0) then (let idx := (128 + (bit_ctz64 f2)); (if (idx < total) then idx else (-1))) else (let f3 := (tautBxor w3 U64_ALL_ONES); (if (f3 ≠ 0) then (let idx := (192 + (bit_ctz64 f3)); (if (idx < total) then idx else (-1))) else (-1)))))))))
+
+-- Taut Obligation: bitmap4_find_first_free::ensures_0 [ensures] sha256=b6bc603208e10cc1
+def taut_obl_prop_bitmap4_find_first_free_ensures_0 : Prop :=
+  ∀ (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (total : Int) (h_req_0 : ((total ≥ 0) ∧ (total ≤ 256))), (let result := (bitmap4_find_first_free w0 w1 w2 w3 total); ((result ≥ (-1)) ∧ (result < 256)))
+
+-- Taut Obligation: bitmap4_find_first_free::ensures_1 [ensures] sha256=460dc17d2f38ecb8
+def taut_obl_prop_bitmap4_find_first_free_ensures_1 : Prop :=
+  ∀ (w0 : Int) (w1 : Int) (w2 : Int) (w3 : Int) (total : Int) (h_req_0 : ((total ≥ 0) ∧ (total ≤ 256))), (let result := (bitmap4_find_first_free w0 w1 w2 w3 total); ((result = (-1)) ∨ (result < total)))
+
+def sched_bitset_pick_prio (l1 : Int) (l2_0 : Int) (l2_1 : Int) (l2_2 : Int) (l2_3 : Int) : Int :=
+  (let g := (bit_msb4 l1); (if (g < 0) then (-1) else (let word := (if (g = 3) then l2_3 else (if (g = 2) then l2_2 else (if (g = 1) then l2_1 else l2_0))); let bit := (bit_msb64 word); (if (bit < 0) then (-1) else ((g * 64) + bit)))))
+
+-- Taut Obligation: sched_bitset_pick_prio::ensures_0 [ensures] sha256=810bcb9960caafdf
+def taut_obl_prop_sched_bitset_pick_prio_ensures_0 : Prop :=
+  ∀ (l1 : Int) (l2_0 : Int) (l2_1 : Int) (l2_2 : Int) (l2_3 : Int), (let result := (sched_bitset_pick_prio l1 l2_0 l2_1 l2_2 l2_3); ((result ≥ (-1)) ∧ (result ≤ 255)))
+
+def sched_bitset_rr_rotate16 (mask : Int) (start : Int) : Int :=
+  (let m := (tautBand mask 65535); (if (start = 0) then m else (let lo := (tautUshr m start); let hi := (tautBand (tautShl m (16 - start)) 65535); (tautBand (tautBor lo hi) 65535))))
+
+-- Taut Obligation: sched_bitset_rr_rotate16::ensures_0 [ensures] sha256=f114dd98e588d117
+def taut_obl_prop_sched_bitset_rr_rotate16_ensures_0 : Prop :=
+  ∀ (mask : Int) (start : Int) (h_req_0 : ((start ≥ 0) ∧ (start < 16))), (let result := (sched_bitset_rr_rotate16 mask start); (result ≤ 65535))
+
+def sched_bitset_pick_tid_for_prio (run_mask : Int) (best_p : Int) (prio_lo : Int) (prio_hi : Int) (cur_tid : Int) : Int :=
+  (let rm := (tautBand run_mask 65535); (if (rm = 0) then (-1) else (let needle := (swar64_broadcast_u8 best_p); let eq_lo := (swar64_byte_eq_mask8 prio_lo needle); let eq_hi := (swar64_byte_eq_mask8 prio_hi needle); let cands := (tautBand (tautBor eq_lo (tautShl eq_hi 8)) rm); (if (cands = 0) then (-1) else (let start := (if ((cur_tid ≥ 0) ∧ (cur_tid < 16)) then (if ((cur_tid + 1) < 16) then (cur_tid + 1) else 0) else 0); let rot := (sched_bitset_rr_rotate16 cands start); let off := (bit_ctz16 rot); (if (off ≥ 16) then (-1) else (let sum := (start + off); (if (sum ≥ 16) then (sum - 16) else sum))))))))
+
+-- Taut Obligation: sched_bitset_pick_tid_for_prio::ensures_0 [ensures] sha256=37e579420cf37c20
+def taut_obl_prop_sched_bitset_pick_tid_for_prio_ensures_0 : Prop :=
+  ∀ (run_mask : Int) (best_p : Int) (prio_lo : Int) (prio_hi : Int) (cur_tid : Int) (h_req_0 : ((best_p ≥ 0) ∧ (best_p ≤ 255))), (let result := (sched_bitset_pick_tid_for_prio run_mask best_p prio_lo prio_hi cur_tid); ((result ≥ (-1)) ∧ (result < 16)))
+
+def SchedBitset_pick_tid (self : SchedBitset) (cur_tid : Int) : Int :=
+  (let best_p := (sched_bitset_pick_prio self.l1 self.l2_0 self.l2_1 self.l2_2 self.l2_3); (if ((best_p < 0) ∨ (best_p > 255)) then (-1) else (sched_bitset_pick_tid_for_prio self.run_mask best_p self.prio_lo self.prio_hi cur_tid)))
+
+-- Taut Obligation: SchedBitset_pick_tid::ensures_0 [ensures] sha256=bb8d4da702fe5cb5
+def taut_obl_prop_SchedBitset_pick_tid_ensures_0 : Prop :=
+  ∀ (self : SchedBitset) (cur_tid : Int), (let result := (SchedBitset_pick_tid self cur_tid); ((result ≥ (-1)) ∧ (result < 16)))
+
+def mem_op_range_valid (addr : Int) (byte_len : Int) : Bool :=
+  ((((addr != 0) && (decide (byte_len ≤ MEM_OP_MAX_BYTES))) && (decide (addr ≤ ARCH_CANONICAL_ADDR_MAX))) && (decide (byte_len ≤ (ARCH_CANONICAL_ADDR_MAX - addr))))
+
+-- Taut Obligation: mem_op_range_valid::ensures_0 [ensures] sha256=099ad31989d266e6
+theorem taut_obl_mem_op_range_valid_ensures_0 (addr : Int) (byte_len : Int) : (let result := (mem_op_range_valid addr byte_len); ((¬ result) ∨ ((((addr ≠ 0) ∧ (byte_len ≤ MEM_OP_MAX_BYTES)) ∧ (addr ≤ ARCH_CANONICAL_ADDR_MAX)) ∧ (byte_len ≤ (ARCH_CANONICAL_ADDR_MAX - addr))))) := by
+  dsimp only [mem_op_range_valid] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [ARCH_CANONICAL_ADDR_MAX, MEM_OP_MAX_BYTES] at * | intro _h | trivial)
+
+def mem_ranges_disjoint (dst : Int) (src : Int) (byte_len : Int) : Bool :=
+  (((mem_op_range_valid dst byte_len) && (mem_op_range_valid src byte_len)) && ((decide ((dst + byte_len) ≤ src)) || (decide ((src + byte_len) ≤ dst))))
+
+-- Taut Obligation: mem_ranges_disjoint::ensures_0 [ensures] sha256=8d0a07cedece19fa
+theorem taut_obl_mem_ranges_disjoint_ensures_0 (dst : Int) (src : Int) (byte_len : Int) : (let result := (mem_ranges_disjoint dst src byte_len); (result = (((mem_op_range_valid dst byte_len) && (mem_op_range_valid src byte_len)) && ((decide ((dst + byte_len) ≤ src)) || (decide ((src + byte_len) ≤ dst)))))) := by
+  first | rfl | (dsimp only [mem_ranges_disjoint]; rfl)
+
+def swar64_word_count (byte_len : Int) : Int :=
+  (tautUshr32 byte_len 3)
+
+def swar64_tail_bytes (byte_len : Int) : Int :=
+  (tautBand byte_len 7)
+
+-- Taut Obligation: swar64_tail_bytes::ensures_0 [ensures] sha256=b80020fe28f6a3b1
+def taut_obl_prop_swar64_tail_bytes_ensures_0 : Prop :=
+  ∀ (byte_len : Int), (let result := (swar64_tail_bytes byte_len); (result < 8))
+
+-- Imperative/loop obligation `mem_read_u8::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `mem_write_u8::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `zero_bytes_swar64::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Imperative/loop obligation `copy_bytes_swar64::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
 def ramfs_path_len_ok (path_len : Int) : Bool :=
   ((decide (path_len ≥ 2)) && (decide (path_len ≤ 64)))
 
@@ -2584,6 +2771,8 @@ def ramfs_entry_body (idx : Int) : Int :=
 -- Imperative/loop obligation `cstr_len_bounded::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 -- Loop-invariant VC for `ramfs_kbuf_matches_entry` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Imperative/loop obligation `ramfs_kbuf_matches_entry::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 -- Imperative/loop obligation `ramfs_validate_and_lookup_flat::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
@@ -2867,6 +3056,8 @@ def SharedRingArena_from_arena (arena : Int) : Int :=
 
 def SharedRingArena_arena (self : Int) : Int :=
   self
+
+-- Single-inout Lean 4 projection refused fail-closed for `SharedRingArena_pop_pair`: multiple `inout` parameters (2) outside single-inout scope (verified by Taut L0/L1)
 
 -- Loop-invariant VC for `SharedRingArena_mpsc_claim_raw` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 

@@ -16,6 +16,7 @@ import TautSpecDefsBare
 import TautSpecDefsKsh
 import KeelMetatheory
 import KeelX86_64Parity
+import KeelTier3VelocitySoundness
 
 set_option linter.unusedVariables false
 
@@ -2124,6 +2125,174 @@ theorem keel_discharge_mcu32_x64_idt_make_gate_lo_checked_ensures_0 :
 theorem keel_discharge_mcu32_x64_idt_make_gate_lo_checked_ensures_1 :
     boot_mcu32.taut_obl_prop_x64_idt_make_gate_lo_checked_ensures_1 :=
   keel_discharge_x64_idt_make_gate_lo_checked_ensures_1
+
+-- ============================================================================
+-- Tier-3 Extreme Velocity Multi-Entry Exact Discharges (`boot_mcu32` & `boot_bare`)
+-- ============================================================================
+
+theorem keel_discharge_mcu32_bit_ctz64_ensures_0 :
+    boot_mcu32.taut_obl_prop_bit_ctz64_ensures_0 :=
+  keel_discharge_bit_ctz64_ensures_0
+
+theorem keel_discharge_mcu32_bit_ctz64_ensures_1 :
+    boot_mcu32.taut_obl_prop_bit_ctz64_ensures_1 :=
+  keel_discharge_bit_ctz64_ensures_1
+
+theorem keel_discharge_mcu32_bit_ctz64_ensures_2 :
+    boot_mcu32.taut_obl_prop_bit_ctz64_ensures_2 :=
+  keel_discharge_bit_ctz64_ensures_2
+
+theorem keel_discharge_mcu32_bit_clz64_ensures_0 :
+    boot_mcu32.taut_obl_prop_bit_clz64_ensures_0 :=
+  keel_discharge_bit_clz64_ensures_0
+
+theorem keel_discharge_mcu32_bit_clz64_ensures_1 :
+    boot_mcu32.taut_obl_prop_bit_clz64_ensures_1 :=
+  keel_discharge_bit_clz64_ensures_1
+
+theorem keel_discharge_mcu32_bit_clz64_ensures_2 :
+    boot_mcu32.taut_obl_prop_bit_clz64_ensures_2 :=
+  keel_discharge_bit_clz64_ensures_2
+
+theorem keel_discharge_mcu32_bit_msb64_ensures_0 :
+    boot_mcu32.taut_obl_prop_bit_msb64_ensures_0 :=
+  keel_discharge_bit_msb64_ensures_0
+
+theorem keel_discharge_mcu32_bit_msb64_ensures_1 :
+    boot_mcu32.taut_obl_prop_bit_msb64_ensures_1 :=
+  keel_discharge_bit_msb64_ensures_1
+
+theorem keel_discharge_mcu32_bit_msb64_ensures_2 :
+    boot_mcu32.taut_obl_prop_bit_msb64_ensures_2 :=
+  keel_discharge_bit_msb64_ensures_2
+
+theorem keel_discharge_mcu32_bit_ctz16_ensures_0 :
+    boot_mcu32.taut_obl_prop_bit_ctz16_ensures_0 :=
+  keel_discharge_bit_ctz16_ensures_0
+
+theorem keel_discharge_mcu32_bit_msb4_ensures_0 :
+    boot_mcu32.taut_obl_prop_bit_msb4_ensures_0 :=
+  keel_discharge_bit_msb4_ensures_0
+
+theorem keel_discharge_mcu32_swar64_byte_eq_mask8_ensures_0 :
+    boot_mcu32.taut_obl_prop_swar64_byte_eq_mask8_ensures_0 :=
+  keel_discharge_swar64_byte_eq_mask8_ensures_0
+
+theorem keel_discharge_mcu32_swar64_get_byte_ensures_0 :
+    boot_mcu32.taut_obl_prop_swar64_get_byte_ensures_0 :=
+  keel_discharge_swar64_get_byte_ensures_0
+
+theorem keel_discharge_mcu32_bitmap4_find_first_free_ensures_0 :
+    boot_mcu32.taut_obl_prop_bitmap4_find_first_free_ensures_0 :=
+  keel_discharge_bitmap4_find_first_free_ensures_0
+
+theorem keel_discharge_mcu32_bitmap4_find_first_free_ensures_1 :
+    boot_mcu32.taut_obl_prop_bitmap4_find_first_free_ensures_1 :=
+  keel_discharge_bitmap4_find_first_free_ensures_1
+
+theorem keel_discharge_mcu32_sched_bitset_pick_prio_ensures_0 :
+    boot_mcu32.taut_obl_prop_sched_bitset_pick_prio_ensures_0 :=
+  keel_discharge_sched_bitset_pick_prio_ensures_0
+
+theorem keel_discharge_mcu32_sched_bitset_rr_rotate16_ensures_0 :
+    boot_mcu32.taut_obl_prop_sched_bitset_rr_rotate16_ensures_0 :=
+  keel_discharge_sched_bitset_rr_rotate16_ensures_0
+
+theorem keel_discharge_mcu32_sched_bitset_pick_tid_for_prio_ensures_0 :
+    boot_mcu32.taut_obl_prop_sched_bitset_pick_tid_for_prio_ensures_0 :=
+  keel_discharge_sched_bitset_pick_tid_for_prio_ensures_0
+
+theorem keel_discharge_mcu32_SchedBitset_pick_tid_ensures_0 :
+    boot_mcu32.taut_obl_prop_SchedBitset_pick_tid_ensures_0 := by
+  intro self cur_tid
+  exact keel_discharge_SchedBitset_pick_tid_ensures_0
+    ⟨self.run_mask, self.l1, self.l2_0, self.l2_1, self.l2_2, self.l2_3, self.prio_lo, self.prio_hi⟩ cur_tid
+
+theorem keel_discharge_mcu32_swar64_tail_bytes_ensures_0 :
+    boot_mcu32.taut_obl_prop_swar64_tail_bytes_ensures_0 :=
+  keel_discharge_swar64_tail_bytes_ensures_0
+
+theorem keel_discharge_bare_bit_ctz64_ensures_0 :
+    boot_bare.taut_obl_prop_bit_ctz64_ensures_0 :=
+  keel_discharge_bit_ctz64_ensures_0
+
+theorem keel_discharge_bare_bit_ctz64_ensures_1 :
+    boot_bare.taut_obl_prop_bit_ctz64_ensures_1 :=
+  keel_discharge_bit_ctz64_ensures_1
+
+theorem keel_discharge_bare_bit_ctz64_ensures_2 :
+    boot_bare.taut_obl_prop_bit_ctz64_ensures_2 :=
+  keel_discharge_bit_ctz64_ensures_2
+
+theorem keel_discharge_bare_bit_clz64_ensures_0 :
+    boot_bare.taut_obl_prop_bit_clz64_ensures_0 :=
+  keel_discharge_bit_clz64_ensures_0
+
+theorem keel_discharge_bare_bit_clz64_ensures_1 :
+    boot_bare.taut_obl_prop_bit_clz64_ensures_1 :=
+  keel_discharge_bit_clz64_ensures_1
+
+theorem keel_discharge_bare_bit_clz64_ensures_2 :
+    boot_bare.taut_obl_prop_bit_clz64_ensures_2 :=
+  keel_discharge_bit_clz64_ensures_2
+
+theorem keel_discharge_bare_bit_msb64_ensures_0 :
+    boot_bare.taut_obl_prop_bit_msb64_ensures_0 :=
+  keel_discharge_bit_msb64_ensures_0
+
+theorem keel_discharge_bare_bit_msb64_ensures_1 :
+    boot_bare.taut_obl_prop_bit_msb64_ensures_1 :=
+  keel_discharge_bit_msb64_ensures_1
+
+theorem keel_discharge_bare_bit_msb64_ensures_2 :
+    boot_bare.taut_obl_prop_bit_msb64_ensures_2 :=
+  keel_discharge_bit_msb64_ensures_2
+
+theorem keel_discharge_bare_bit_ctz16_ensures_0 :
+    boot_bare.taut_obl_prop_bit_ctz16_ensures_0 :=
+  keel_discharge_bit_ctz16_ensures_0
+
+theorem keel_discharge_bare_bit_msb4_ensures_0 :
+    boot_bare.taut_obl_prop_bit_msb4_ensures_0 :=
+  keel_discharge_bit_msb4_ensures_0
+
+theorem keel_discharge_bare_swar64_byte_eq_mask8_ensures_0 :
+    boot_bare.taut_obl_prop_swar64_byte_eq_mask8_ensures_0 :=
+  keel_discharge_swar64_byte_eq_mask8_ensures_0
+
+theorem keel_discharge_bare_swar64_get_byte_ensures_0 :
+    boot_bare.taut_obl_prop_swar64_get_byte_ensures_0 :=
+  keel_discharge_swar64_get_byte_ensures_0
+
+theorem keel_discharge_bare_bitmap4_find_first_free_ensures_0 :
+    boot_bare.taut_obl_prop_bitmap4_find_first_free_ensures_0 :=
+  keel_discharge_bitmap4_find_first_free_ensures_0
+
+theorem keel_discharge_bare_bitmap4_find_first_free_ensures_1 :
+    boot_bare.taut_obl_prop_bitmap4_find_first_free_ensures_1 :=
+  keel_discharge_bitmap4_find_first_free_ensures_1
+
+theorem keel_discharge_bare_sched_bitset_pick_prio_ensures_0 :
+    boot_bare.taut_obl_prop_sched_bitset_pick_prio_ensures_0 :=
+  keel_discharge_sched_bitset_pick_prio_ensures_0
+
+theorem keel_discharge_bare_sched_bitset_rr_rotate16_ensures_0 :
+    boot_bare.taut_obl_prop_sched_bitset_rr_rotate16_ensures_0 :=
+  keel_discharge_sched_bitset_rr_rotate16_ensures_0
+
+theorem keel_discharge_bare_sched_bitset_pick_tid_for_prio_ensures_0 :
+    boot_bare.taut_obl_prop_sched_bitset_pick_tid_for_prio_ensures_0 :=
+  keel_discharge_sched_bitset_pick_tid_for_prio_ensures_0
+
+theorem keel_discharge_bare_SchedBitset_pick_tid_ensures_0 :
+    boot_bare.taut_obl_prop_SchedBitset_pick_tid_ensures_0 := by
+  intro self cur_tid
+  exact keel_discharge_SchedBitset_pick_tid_ensures_0
+    ⟨self.run_mask, self.l1, self.l2_0, self.l2_1, self.l2_2, self.l2_3, self.prio_lo, self.prio_hi⟩ cur_tid
+
+theorem keel_discharge_bare_swar64_tail_bytes_ensures_0 :
+    boot_bare.taut_obl_prop_swar64_tail_bytes_ensures_0 :=
+  keel_discharge_swar64_tail_bytes_ensures_0
 
 
 

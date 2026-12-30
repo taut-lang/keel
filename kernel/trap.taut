@@ -113,7 +113,7 @@ fn trap_resume(tf TrapFramePtr) UInt64
 }
 
 // Unified per-task capability check wiring pinned `syscall_cap_allowed` + `syscall_needed_right`
-// directly into EVERY capability-gated syscall runtime path (KEEL-02 + KEEL-04).
+// directly into EVERY capability-gated syscall runtime path with single-pass CSpace validation (KEEL-02 + KEEL-04).
 @mem.no_heap
 fn trap_check_cap(
     arena KernelArena,
@@ -127,13 +127,15 @@ fn trap_check_cap(
     }
     let cs = CSpace.from_arena(arena)
     let slot = cap_slot.as(Int)
-    let valid = cs.is_valid(slot)
-    let rights = cs.get_rights(slot)
-    if !syscall_cap_allowed(op, valid, rights) {
-        return if !valid { KernelErr.InvalidCap } else { KernelErr.PermDenied }
-    }
     let needed = syscall_needed_right(op)
-    cs.check(active_tid, slot, expected_kind, needed)
+    let chk = cs.check(active_tid, slot, expected_kind, needed)
+    if chk != KernelErr.Ok {
+        return chk
+    }
+    if !syscall_cap_allowed(op, true, needed) {
+        return KernelErr.PermDenied
+    }
+    KernelErr.Ok
 }
 
 // Rejects any user buffer overlapping the unmapped user stack guard page (KEEL-07).
@@ -543,12 +545,61 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64
 
     let op = tf.load(TF_OP)
     let a0 = tf.load(TF_A0)
+    let tid_raw = info.load(BOOT_ACTIVE_TID)
+    let active_tid = if tid_raw < 16u64 { tid_raw.as(Int) } else { 0 }
+
+    // Fast jump-table dispatch for hottest ring & IPC syscalls (`SYS_RING_SUBMIT`, `SYS_RING_COMPLETE`)
+    if op == SyscallOp.RingSubmit.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let a1 = tf.load(TF_A1)
+        let a2 = tf.load(TF_A2)
+        let push_err = rings.push(RING_SQ_OFF, a1, a2)
+        let proc_err = if push_err == KernelErr.Ok {
+            rings.process_sq_to_cq_one()
+        } else {
+            KernelErr.Ok
+        }
+        let ret_err = ring_submit_classify(push_err, proc_err)
+        tf.store(TF_A0, ret_err.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+
+    if op == SyscallOp.RingComplete.tag().as(UInt64) {
+        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
+        if chk.tag() != KernelErr.Ok.tag() {
+            stat_inc(arena, STAT_CAP_DENY_COUNT)
+            tf.store(TF_A0, chk.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let a1 = tf.load(TF_A1)
+        if (a1 & 7u64) != 0u64 || !user_writable_buf_ok(info, a1, 16u64, 16u64) {
+            stat_inc(arena, STAT_BAD_PTR_COUNT)
+            tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        var tag UInt64 = 0u64
+        var res UInt64 = 0u64
+        let pop_err = rings.pop_pair(RING_CQ_OFF, tag, res)
+        if pop_err.tag() != KernelErr.Ok.tag() {
+            tf.store(TF_A0, pop_err.tag().as(UInt64))
+            return trap_resume(tf)
+        }
+        let dst = a1.wrapping_as(USize)
+        arch_write_user_u64(dst, tag)
+        arch_write_user_u64(wrapping { dst + 8usize }, res)
+        tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
+        return trap_resume(tf)
+    }
+
     let a1 = tf.load(TF_A1)
     let a2 = tf.load(TF_A2)
     let a3 = tf.load(TF_A3)
     let a4 = tf.load(TF_A4)
-    let tid_raw = info.load(BOOT_ACTIVE_TID)
-    let active_tid = if tid_raw < 16u64 { tid_raw.as(Int) } else { 0 }
 
     // 1. SYS_EXIT(code): centralized termination (`ipc.task_terminate`) marks ONLY `active_tid` Dead.
     if op == SyscallOp.Exit.tag().as(UInt64) {
@@ -810,61 +861,7 @@ pub fn keel_trap_dispatch(tf_addr USize, info_addr USize) UInt64
         return trap_resume(tf)
     }
 
-    // 16. SYS_RING_SUBMIT(cap_slot, tag, arg)
-    // Observation-sufficient return code (`ring_submit_classify`):
-    //   - `Ok`: enqueued in SQ AND completed into CQ
-    //   - `RingEnqueuedCqFull`: enqueued in SQ, CQ full/contended (caller should drain CQ, NOT resubmit!)
-    //   - `RingFull` / `WouldBlock`: rejected at SQ (request NOT enqueued; safe to retry submit)
-    if op == SyscallOp.RingSubmit.tag().as(UInt64) {
-        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
-        if chk.tag() != KernelErr.Ok.tag() {
-            stat_inc(arena, STAT_CAP_DENY_COUNT)
-            tf.store(TF_A0, chk.tag().as(UInt64))
-            return trap_resume(tf)
-        }
-        let push_err = rings.push(RING_SQ_OFF, a1, a2)
-        let proc_err = if push_err == KernelErr.Ok {
-            rings.process_sq_to_cq_one()
-        } else {
-            KernelErr.Ok
-        }
-        let ret_err = ring_submit_classify(push_err, proc_err)
-        tf.store(TF_A0, ret_err.tag().as(UInt64))
-        return trap_resume(tf)
-    }
-
-    // 17. SYS_RING_COMPLETE(cap_slot, out_buf_2_u64)
-    if op == SyscallOp.RingComplete.tag().as(UInt64) {
-        let chk = trap_check_cap(arena, active_tid, op, a0, CapKind.SharedRing)
-        if chk.tag() != KernelErr.Ok.tag() {
-            stat_inc(arena, STAT_CAP_DENY_COUNT)
-            tf.store(TF_A0, chk.tag().as(UInt64))
-            return trap_resume(tf)
-        }
-        if (a1 & 7u64) != 0u64 || !user_writable_buf_ok(info, a1, 16u64, 16u64) {
-            stat_inc(arena, STAT_BAD_PTR_COUNT)
-            tf.store(TF_A0, KernelErr.BadUserPtr.tag().as(UInt64))
-            return trap_resume(tf)
-        }
-        if rings.len(RING_CQ_OFF) == 0u64 {
-            tf.store(TF_A0, KernelErr.RingEmpty.tag().as(UInt64))
-            return trap_resume(tf)
-        }
-        let tag = rings.peek(RING_CQ_OFF, 0)
-        let res = rings.peek(RING_CQ_OFF, 1)
-        let pop_err = rings.pop_advance(RING_CQ_OFF)
-        if pop_err.tag() != KernelErr.Ok.tag() {
-            tf.store(TF_A0, pop_err.tag().as(UInt64))
-            return trap_resume(tf)
-        }
-        let dst = a1.wrapping_as(USize)
-        arch_write_user_u64(dst, tag)
-        arch_write_user_u64(wrapping { dst + 8usize }, res)
-        tf.store(TF_A0, KernelErr.Ok.tag().as(UInt64))
-        return trap_resume(tf)
-    }
-
-    // 18. M5 Tier-3 Userspace Driver Isolation Syscalls (20..27)
+    // 16. M5 Tier-3 Userspace Driver Isolation Syscalls (20..27)
     if op >= SyscallOp.DriverMmioMap.tag().as(UInt64) && op <= SyscallOp.RingDriverPostCq.tag().as(UInt64) {
         return handle_driver_syscall(arena, active_tid, tf, info, op, a0, a1, a2, a3, a4)
     }

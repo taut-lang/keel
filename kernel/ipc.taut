@@ -44,6 +44,18 @@ pub enum IpcReplyDecision {
     DeliverAndWake = 1,
 }
 
+@ffi.repr(UInt8)
+pub enum IpcCallFastDecision {
+    DirectHandoff = 0,
+    FallbackSlowpath = 1,
+}
+
+@ffi.repr(UInt8)
+pub enum IpcReplyRecvFastDecision {
+    DirectReplyAndPark = 0,
+    FallbackSlowpath = 1,
+}
+
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/KeelMetatheory.lean#keel_sched_rr_bounds")
@@ -259,6 +271,86 @@ pub pure fn ipc_decide_reply(
     }
 }
 
+// Single-source pure Direct-Handoff Fastpath IPC Call classifier (`@verify.checkfree` + Lean 4):
+// authorizes zero-copy `Call` handoff ONLY when sender is runnable with no pending ep, endpoint is
+// `RecvWait` with distinct waiting receiver (`waiter != sender`) blocked on `ep_id`.
+@deny(wildcard_match)
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_ipc_call_fastpath_sound")
+pub pure fn ipc_decide_call_fastpath(
+    sender_tid TaskId,
+    sender_state TaskState,
+    sender_pend_ep OptEndpointId,
+    ep_id EndpointId,
+    ep_state EndpointState,
+    ep_waiter_tid OptTaskId,
+    waiter_state TaskState,
+    waiter_pend_ep OptEndpointId,
+) IpcCallFastDecision
+    ensures result != IpcCallFastDecision.DirectHandoff
+    || (ipc_task_can_initiate(sender_state, sender_pend_ep)
+    && ep_state == EndpointState.RecvWait
+    && ep_waiter_tid.raw() < 16u64
+    && ep_waiter_tid.raw() != sender_tid.raw()
+    && waiter_state == TaskState.BlockedRecv
+    && waiter_pend_ep.raw() == ep_id.raw())
+{
+    match ep_state {
+        EndpointState.RecvWait => {
+            if ipc_task_can_initiate(sender_state, sender_pend_ep)
+                && ep_waiter_tid.raw() < 16u64
+                && ep_waiter_tid.raw() != sender_tid.raw()
+                && waiter_state == TaskState.BlockedRecv
+                && waiter_pend_ep.raw() == ep_id.raw()
+            {
+                IpcCallFastDecision.DirectHandoff
+            } else {
+                IpcCallFastDecision.FallbackSlowpath
+            }
+        },
+        EndpointState.Idle | EndpointState.SendWait | EndpointState.Buffered => IpcCallFastDecision.FallbackSlowpath,
+    }
+}
+
+// Single-source pure Direct-Handoff Fastpath IPC ReplyRecv classifier (`@verify.checkfree` + Lean 4):
+// authorizes atomic Reply+ParkRecv on `ep_id` ONLY when server is runnable with no pending ep,
+// `caller != target`, and `ipc_reply_endpoint_matches` holds on `ep_id`.
+@deny(wildcard_match)
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_ipc_reply_recv_fastpath_sound")
+pub pure fn ipc_decide_reply_recv_fastpath(
+    caller_tid TaskId,
+    caller_state TaskState,
+    caller_pend_ep OptEndpointId,
+    target_tid TaskId,
+    target_state TaskState,
+    target_pend_ep OptEndpointId,
+    ep_id EndpointId,
+    ep_state EndpointState,
+    ep_sender_tid OptTaskId,
+) IpcReplyRecvFastDecision
+    ensures result != IpcReplyRecvFastDecision.DirectReplyAndPark
+    || (caller_tid.raw() != target_tid.raw()
+    && ipc_task_can_initiate(caller_state, caller_pend_ep)
+    && ipc_reply_endpoint_matches(target_state, target_pend_ep, ep_state, ep_sender_tid, ep_id, target_tid))
+{
+    match ep_state {
+        EndpointState.SendWait => {
+            if caller_tid.raw() != target_tid.raw()
+                && ipc_task_can_initiate(caller_state, caller_pend_ep)
+                && ipc_reply_endpoint_matches(target_state, target_pend_ep, ep_state, ep_sender_tid, ep_id, target_tid)
+            {
+                IpcReplyRecvFastDecision.DirectReplyAndPark
+            } else {
+                IpcReplyRecvFastDecision.FallbackSlowpath
+            }
+        },
+        EndpointState.Idle | EndpointState.RecvWait | EndpointState.Buffered => IpcReplyRecvFastDecision.FallbackSlowpath,
+    }
+}
+
 @mem.no_heap
 @verify.lean("proofs/lean4/KeelIsolationSafety.lean#keel_ipc_task_word_bounds")
 pure fn task_word(tid TaskId, field Int) Int
@@ -332,6 +424,123 @@ impl IpcTable {
         arena.store(task_word(tid, 7), m3)
     }
 
+    // O(1) 2-level bitset + SWAR64 scheduler cache maintenance (`kmem[968..976)`, 0 extra `.bss`).
+    @mem.no_heap
+    fn sched_cache_set_prio_byte(self, tid TaskId, prio Int)
+        requires prio >= 0 && prio <= 255
+    {
+        let arena = self.arena()
+        let idx = tid.raw().as(Int)
+        if idx < 8 {
+            let cur = arena.load(SCHED_PRIO_LO_WORD)
+            arena.store(SCHED_PRIO_LO_WORD, swar64_set_byte(cur, idx, prio.as(UInt64)))
+        } else {
+            let cur = arena.load(SCHED_PRIO_HI_WORD)
+            arena.store(SCHED_PRIO_HI_WORD, swar64_set_byte(cur, idx - 8, prio.as(UInt64)))
+        }
+    }
+
+    // Unified O(1) bitset + SWAR64 scheduler cache add/remove (`add=true` sets, `add=false` clears).
+    @mem.no_heap
+    fn sched_cache_sync(self, tid TaskId, prio_raw UInt64, add Bool, skip_swar Bool) {
+        let p = if prio_raw <= 255u64 { prio_raw } else { 255u64 }
+        let arena = self.arena()
+        let grp_u = p >> 6u64
+        let grp = grp_u.as(Int)
+        let bit = p & 63u64
+        let l2_off = SCHED_L2_BASE + grp
+        if add {
+            let rm = arena.load(SCHED_RUN_MASK_WORD) | (1u64 << tid.raw())
+            arena.store(SCHED_RUN_MASK_WORD, rm)
+            arena.store(l2_off, arena.load(l2_off) | (1u64 << bit))
+            arena.store(SCHED_L1_WORD, arena.load(SCHED_L1_WORD) | (1u64 << grp_u))
+            return
+        }
+        let clear_tid = (1u64 << tid.raw()) ^ U64_ALL_ONES
+        let rm2 = arena.load(SCHED_RUN_MASK_WORD) & clear_tid
+        arena.store(SCHED_RUN_MASK_WORD, rm2)
+        let still = if skip_swar || (rm2 & 0xFFFFu64) == 0u64 {
+            0u64
+        } else {
+            let needle = swar64_broadcast_u8(p)
+            let p_lo = arena.load(SCHED_PRIO_LO_WORD)
+            let p_hi = arena.load(SCHED_PRIO_HI_WORD)
+            (swar64_byte_eq_mask8(p_lo, needle) | (swar64_byte_eq_mask8(p_hi, needle) << 8u64)) & rm2
+        }
+        if still == 0u64 {
+            let l2_new = arena.load(l2_off) & ((1u64 << bit) ^ U64_ALL_ONES)
+            arena.store(l2_off, l2_new)
+            if l2_new == 0u64 {
+                arena.store(SCHED_L1_WORD, arena.load(SCHED_L1_WORD) & ((1u64 << grp_u) ^ U64_ALL_ONES))
+            }
+        }
+    }
+
+    // Fused O(1) direct-handoff bitset transition (block `block_tid`, wake `wake_tid` in 1 RMW).
+    // Fast-exits with 0 L1/L2 writes on equal priority, or 3 direct stores when `wake_tid` is sole runnable.
+    @mem.no_heap
+    fn sched_cache_handoff(self, block_tid TaskId, wake_tid TaskId) {
+        let arena = self.arena()
+        let clear_b = (1u64 << block_tid.raw()) ^ U64_ALL_ONES
+        let wake_bit = 1u64 << wake_tid.raw()
+        let rm2 = (arena.load(SCHED_RUN_MASK_WORD) & clear_b) | wake_bit
+        arena.store(SCHED_RUN_MASK_WORD, rm2)
+        let bp_raw = arena.load(task_word(block_tid, 1))
+        let wp_raw = arena.load(task_word(wake_tid, 1))
+        if bp_raw == wp_raw {
+            return
+        }
+        if (rm2 & 0xFFFFu64) == wake_bit {
+            let bp = if bp_raw <= 255u64 { bp_raw } else { 255u64 }
+            let wp = if wp_raw <= 255u64 { wp_raw } else { 255u64 }
+            let b_grp = (bp >> 6u64).as(Int)
+            let w_grp = (wp >> 6u64).as(Int)
+            arena.store(SCHED_L2_BASE + b_grp, 0u64)
+            arena.store(SCHED_L2_BASE + w_grp, 1u64 << (wp & 63u64))
+            arena.store(SCHED_L1_WORD, 1u64 << (wp >> 6u64))
+            return
+        }
+        self.sched_cache_sync(wake_tid, wp_raw, true, false)
+        self.sched_cache_sync(block_tid, bp_raw, false, false)
+    }
+
+    // Shared compact state-commit for zero-copy fastpath IPC (`Call` and `ReplyRecv`).
+    @mem.no_heap
+    fn ipc_commit_handoff(
+        self,
+        block_id TaskId,
+        wake_id TaskId,
+        ep_id EndpointId,
+        is_call Bool,
+        badge UInt64,
+        m0 UInt64,
+        m1 UInt64,
+        m2 UInt64,
+        m3 UInt64,
+    ) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let arena = self.arena()
+        self.task_store_regs(wake_id, badge, m0, m1, m2, m3)
+        arena.store(task_pending_ep_word(wake_id), NO_EP_RAW)
+        arena.store(task_word(wake_id, 0), TaskState.Ready.tag().as(UInt64))
+        arena.store(task_pending_ep_word(block_id), ep_id.raw())
+        if is_call {
+            arena.store(task_word(block_id, 0), TaskState.BlockedSend.tag().as(UInt64))
+            arena.store(ep_word(ep_id, 0), EndpointState.SendWait.tag().as(UInt64))
+            arena.store(ep_word(ep_id, 1), NO_TID_RAW)
+            arena.store(ep_word(ep_id, 2), block_id.raw())
+            arena.store(ep_word(ep_id, 3), badge)
+        } else {
+            arena.store(task_word(block_id, 0), TaskState.BlockedRecv.tag().as(UInt64))
+            arena.store(ep_word(ep_id, 0), EndpointState.RecvWait.tag().as(UInt64))
+            arena.store(ep_word(ep_id, 1), block_id.raw())
+            arena.store(ep_word(ep_id, 2), NO_TID_RAW)
+        }
+        self.sched_cache_handoff(block_id, wake_id)
+        KernelErr.Ok
+    }
+
     @mem.no_heap
     pub fn ep_get_state(self, ep_id EndpointId) EndpointState
         ensures result == EndpointState.Idle || result == EndpointState.RecvWait
@@ -393,6 +602,14 @@ impl IpcTable {
             self.ep_reset(EndpointId.from(e.as(UInt64)))
             e = e + 1
         }
+        var s Int = 0
+        while s < 8
+            invariant s >= 0 && s <= 8
+            decreases 8 - s
+        {
+            arena.store(SCHED_L1_WORD + s, 0u64)
+            s = s + 1
+        }
         KernelErr.Ok
     }
 
@@ -418,6 +635,8 @@ impl IpcTable {
         arena.store(task_word(task_id, 6), 0u64)
         arena.store(task_word(task_id, 7), 0u64)
         arena.store(task_pending_ep_word(task_id), NO_EP_RAW)
+        self.sched_cache_set_prio_byte(task_id, prio)
+        self.sched_cache_sync(task_id, prio.as(UInt64), true, false)
         KernelErr.Ok
     }
 
@@ -432,6 +651,7 @@ impl IpcTable {
         }
         let dead_tid = TaskId.from(tid.as(UInt64))
         let arena = self.arena()
+        let old_prio = arena.load(task_word(dead_tid, 1))
         var e Int = 0
         while e < 16
             invariant e >= 0 && e <= 16
@@ -449,6 +669,7 @@ impl IpcTable {
         arena.store(task_pending_ep_word(dead_tid), NO_EP_RAW)
         self.task_store_regs(dead_tid, 0u64, 0u64, 0u64, 0u64, 0u64)
         arena.store(task_word(dead_tid, 0), TaskState.Dead.tag().as(UInt64))
+        self.sched_cache_sync(dead_tid, old_prio, false, false)
         KernelErr.Ok
     }
 
@@ -464,7 +685,15 @@ impl IpcTable {
             return if err == KernelErr.Ok { KernelErr.Ok } else { KernelErr.InvalidTask }
         }
         let task_id = TaskId.from(tid.as(UInt64))
-        self.arena().store(task_word(task_id, 0), state.tag().as(UInt64))
+        let arena = self.arena()
+        let old_st = TaskState.from_raw(arena.load(task_word(task_id, 0)))
+        let prio = arena.load(task_word(task_id, 1))
+        arena.store(task_word(task_id, 0), state.tag().as(UInt64))
+        if state.is_runnable() && !old_st.is_runnable() {
+            self.sched_cache_sync(task_id, prio, true, false)
+        } else if !state.is_runnable() && old_st.is_runnable() {
+            self.sched_cache_sync(task_id, prio, false, false)
+        }
         KernelErr.Ok
     }
 
@@ -476,7 +705,15 @@ impl IpcTable {
             return KernelErr.InvalidTask
         }
         let task_id = TaskId.from(tid.as(UInt64))
-        self.arena().store(task_word(task_id, 1), prio.as(UInt64))
+        let arena = self.arena()
+        let old_st = TaskState.from_raw(arena.load(task_word(task_id, 0)))
+        let old_prio = arena.load(task_word(task_id, 1))
+        arena.store(task_word(task_id, 1), prio.as(UInt64))
+        self.sched_cache_set_prio_byte(task_id, prio)
+        if old_st.is_runnable() && old_prio != prio.as(UInt64) {
+            self.sched_cache_sync(task_id, old_prio, false, false)
+            self.sched_cache_sync(task_id, prio.as(UInt64), true, false)
+        }
         KernelErr.Ok
     }
 
@@ -546,10 +783,38 @@ impl IpcTable {
         self.arena().load(task_word(task_id, 4 + reg_idx))
     }
 
-    // Deterministic O(MAX_TASKS) priority scheduler with round-robin tie-breaking starting after `cur_tid`.
-    // Returns typed `OptTaskId.none()` (zero `-1` magic sentinel) if no runnable task exists.
+    // O(1) 2-level 256-priority bitset + SWAR64 scheduler with round-robin tie-breaking after `cur_tid`.
+    // Zero loops, 5 loads in 1 L1 cache line (`kmem[968..976)`), 5 register args (0 stack spills).
     @mem.no_heap
     pub fn pick_next(self, cur_tid Int) OptTaskId
+        ensures result.raw() <= NO_TID_RAW
+    {
+        let arena = self.arena()
+        let run_mask = arena.load(SCHED_RUN_MASK_WORD)
+        if (run_mask & 0xFFFFu64) == 0u64 {
+            return OptTaskId.none()
+        }
+        let g = bit_msb4(arena.load(SCHED_L1_WORD))
+        if g < 0 || g >= 4 {
+            return OptTaskId.none()
+        }
+        let bit = bit_msb64(arena.load(SCHED_L2_BASE + g))
+        if bit < 0 || bit >= 64 {
+            return OptTaskId.none()
+        }
+        let prio_lo = arena.load(SCHED_PRIO_LO_WORD)
+        let prio_hi = arena.load(SCHED_PRIO_HI_WORD)
+        let tid_i = sched_bitset_pick_tid_for_prio(run_mask, g * 64 + bit, prio_lo, prio_hi, cur_tid)
+        if tid_i < 0 || tid_i >= 16 {
+            OptTaskId.none()
+        } else {
+            OptTaskId.some(TaskId.from(tid_i.as(UInt64)))
+        }
+    }
+
+    // Reference O(MAX_TASKS) linear priority + RR scan oracle (used for differential parity verification).
+    @mem.no_heap
+    pub fn pick_next_linear(self, cur_tid Int) OptTaskId
         ensures result.raw() <= NO_TID_RAW
     {
         let arena = self.arena()
@@ -605,28 +870,29 @@ impl IpcTable {
         }
         let sender_id = TaskId.from(sender_tid.as(UInt64))
         let cs = self.cspace()
-        let chk = cs.check(sender_tid, cap_slot, CapKind.Endpoint, RIGHT_SEND)
+        var ep_raw UInt64 = 0u64
+        var badge UInt64 = 0u64
+        let chk = cs.check_and_read_ep(sender_tid, cap_slot, RIGHT_SEND, ep_raw, badge)
         if chk != KernelErr.Ok {
             return chk
         }
-        let ep_raw = cs.get_object(cap_slot)
         if ep_raw >= 16u64 {
             return KernelErr.InvalidSlot
         }
-        let ep_id = EndpointId.from(ep_raw)
+        let ep_id = EndpointId.from(ep_raw & 15u64)
         let arena = self.arena()
-        let badge = cs.get_badge(cap_slot)
-        let sender_st = self.task_get_state(sender_tid)
-        let sender_pend = self.task_get_pending_ep(sender_tid)
+        let sender_st = TaskState.from_raw(arena.load(task_word(sender_id, 0)))
+        let sender_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(sender_id)))
         let ep_st = self.ep_get_state(ep_id)
         let ep_waiter = self.ep_get_waiter(ep_id)
-        let waiter_st = if ep_waiter.raw() < 16u64 {
-            self.task_get_state(ep_waiter.raw().as(Int))
+        let w_raw_chk = ep_waiter.raw()
+        let waiter_st = if w_raw_chk < 16u64 {
+            TaskState.from_raw(arena.load(task_word(TaskId.from(w_raw_chk & 15u64), 0)))
         } else {
             TaskState.Free
         }
-        let waiter_pend = if ep_waiter.raw() < 16u64 {
-            self.task_get_pending_ep(ep_waiter.raw().as(Int))
+        let waiter_pend = if w_raw_chk < 16u64 {
+            OptEndpointId.from_raw(arena.load(task_pending_ep_word(TaskId.from(w_raw_chk & 15u64))))
         } else {
             OptEndpointId.none()
         }
@@ -647,15 +913,12 @@ impl IpcTable {
                 if w_raw >= 16u64 {
                     return KernelErr.InvalidTask
                 }
-                let w_i = w_raw.as(Int)
-                if w_i < 0 || w_i >= 16 {
-                    return KernelErr.InvalidTask
-                }
-                let recv_id = TaskId.from(w_i.as(UInt64))
+                let recv_id = TaskId.from(w_raw)
                 self.task_store_regs(recv_id, badge, m0, m1, m2, m3)
                 arena.store(task_pending_ep_word(recv_id), NO_EP_RAW)
                 arena.store(task_word(recv_id, 0), TaskState.Ready.tag().as(UInt64))
                 arena.store(task_word(sender_id, 0), TaskState.Ready.tag().as(UInt64))
+                self.sched_cache_sync(recv_id, arena.load(task_word(recv_id, 1)), true, false)
                 self.ep_reset(ep_id)
                 KernelErr.Ok
             },
@@ -671,6 +934,7 @@ impl IpcTable {
                 arena.store(ep_word(ep_id, 1), NO_TID_RAW)
                 arena.store(ep_word(ep_id, 2), sender_id.raw())
                 arena.store(ep_word(ep_id, 3), badge)
+                self.sched_cache_sync(sender_id, arena.load(task_word(sender_id, 1)), false, false)
                 KernelErr.WouldBlock
             },
             IpcSendDecision.BufferInEndpoint => {
@@ -705,27 +969,29 @@ impl IpcTable {
         }
         let recv_id = TaskId.from(recv_tid.as(UInt64))
         let cs = self.cspace()
-        let chk = cs.check(recv_tid, cap_slot, CapKind.Endpoint, RIGHT_RECV)
+        var ep_raw UInt64 = 0u64
+        var unused_badge UInt64 = 0u64
+        let chk = cs.check_and_read_ep(recv_tid, cap_slot, RIGHT_RECV, ep_raw, unused_badge)
         if chk != KernelErr.Ok {
             return chk
         }
-        let ep_raw = cs.get_object(cap_slot)
         if ep_raw >= 16u64 {
             return KernelErr.InvalidSlot
         }
-        let ep_id = EndpointId.from(ep_raw)
+        let ep_id = EndpointId.from(ep_raw & 15u64)
         let arena = self.arena()
-        let recv_st = self.task_get_state(recv_tid)
-        let recv_pend = self.task_get_pending_ep(recv_tid)
+        let recv_st = TaskState.from_raw(arena.load(task_word(recv_id, 0)))
+        let recv_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(recv_id)))
         let ep_st = self.ep_get_state(ep_id)
         let ep_sender = self.ep_get_sender(ep_id)
-        let sender_st = if ep_sender.raw() < 16u64 {
-            self.task_get_state(ep_sender.raw().as(Int))
+        let s_raw_chk = ep_sender.raw()
+        let sender_st = if s_raw_chk < 16u64 {
+            TaskState.from_raw(arena.load(task_word(TaskId.from(s_raw_chk & 15u64), 0)))
         } else {
             TaskState.Free
         }
-        let sender_pend = if ep_sender.raw() < 16u64 {
-            self.task_get_pending_ep(ep_sender.raw().as(Int))
+        let sender_pend = if s_raw_chk < 16u64 {
+            OptEndpointId.from_raw(arena.load(task_pending_ep_word(TaskId.from(s_raw_chk & 15u64))))
         } else {
             OptEndpointId.none()
         }
@@ -756,11 +1022,7 @@ impl IpcTable {
                 if s_raw >= 16u64 {
                     return KernelErr.InvalidTask
                 }
-                let s_i = s_raw.as(Int)
-                if s_i < 0 || s_i >= 16 {
-                    return KernelErr.InvalidTask
-                }
-                let sender_id = TaskId.from(s_i.as(UInt64))
+                let sender_id = TaskId.from(s_raw)
                 let badge = arena.load(ep_word(ep_id, 3))
                 let m0 = arena.load(task_word(sender_id, 4))
                 let m1 = arena.load(task_word(sender_id, 5))
@@ -770,6 +1032,7 @@ impl IpcTable {
                 arena.store(task_pending_ep_word(sender_id), NO_EP_RAW)
                 arena.store(task_word(sender_id, 0), TaskState.Ready.tag().as(UInt64))
                 arena.store(task_word(recv_id, 0), TaskState.Ready.tag().as(UInt64))
+                self.sched_cache_sync(sender_id, arena.load(task_word(sender_id, 1)), true, false)
                 self.ep_reset(ep_id)
                 KernelErr.Ok
             },
@@ -783,6 +1046,7 @@ impl IpcTable {
                 arena.store(ep_word(ep_id, 0), EndpointState.RecvWait.tag().as(UInt64))
                 arena.store(ep_word(ep_id, 1), recv_id.raw())
                 arena.store(ep_word(ep_id, 2), NO_TID_RAW)
+                self.sched_cache_sync(recv_id, arena.load(task_word(recv_id, 1)), false, false)
                 KernelErr.WouldBlock
             },
             IpcRecvDecision.RejectWouldBlock => KernelErr.WouldBlock,
@@ -810,22 +1074,24 @@ impl IpcTable {
         if caller_tid < 0 || caller_tid >= 16 || target_tid < 0 || target_tid >= 16 {
             return KernelErr.InvalidTask
         }
+        let caller_id = TaskId.from(caller_tid.as(UInt64))
         let target_id = TaskId.from(target_tid.as(UInt64))
         let cs = self.cspace()
-        let chk = cs.check(caller_tid, cap_slot, CapKind.Endpoint, RIGHT_SEND)
+        var ep_raw UInt64 = 0u64
+        var unused_badge UInt64 = 0u64
+        let chk = cs.check_and_read_ep(caller_tid, cap_slot, RIGHT_SEND, ep_raw, unused_badge)
         if chk != KernelErr.Ok {
             return chk
         }
-        let ep_raw = cs.get_object(cap_slot)
         if ep_raw >= 16u64 {
             return KernelErr.InvalidSlot
         }
-        let ep_id = EndpointId.from(ep_raw)
+        let ep_id = EndpointId.from(ep_raw & 15u64)
         let arena = self.arena()
-        let caller_st = self.task_get_state(caller_tid)
-        let caller_pend = self.task_get_pending_ep(caller_tid)
-        let target_st = self.task_get_state(target_tid)
-        let target_pend = self.task_get_pending_ep(target_tid)
+        let caller_st = TaskState.from_raw(arena.load(task_word(caller_id, 0)))
+        let caller_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(caller_id)))
+        let target_st = TaskState.from_raw(arena.load(task_word(target_id, 0)))
+        let target_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(target_id)))
         let ep_st = self.ep_get_state(ep_id)
         let ep_sender = self.ep_get_sender(ep_id)
         let dec = ipc_decide_reply(
@@ -844,9 +1110,133 @@ impl IpcTable {
                 self.task_store_regs(target_id, badge, m0, m1, m2, m3)
                 arena.store(task_pending_ep_word(target_id), NO_EP_RAW)
                 arena.store(task_word(target_id, 0), TaskState.Ready.tag().as(UInt64))
+                self.sched_cache_sync(target_id, arena.load(task_word(target_id, 1)), true, false)
                 KernelErr.Ok
             },
             IpcReplyDecision.RejectInvalidTask => KernelErr.InvalidTask,
+        }
+    }
+
+    // Tier-3 Zero-Copy Direct-Handoff Fastpath IPC `Call`:
+    // Single CSpace validation, direct 4-register + badge handoff to waiting server, atomic
+    // `RecvWait -> SendWait` transition without `ep_reset` or second syscall; falls back cleanly
+    // to slowpath `send_with_cap(..., block_on_idle=true)` semantics when preconditions do not hold.
+    @deny(wildcard_match)
+    @mem.no_heap
+    pub fn call_fastpath(
+        self,
+        cap_slot Int,
+        sender_tid Int,
+        m0 UInt64,
+        m1 UInt64,
+        m2 UInt64,
+        m3 UInt64,
+    ) KernelErr
+        ensures (sender_tid >= 0 && sender_tid < 16) || result == KernelErr.InvalidTask
+    {
+        if sender_tid < 0 || sender_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        let sender_id = TaskId.from(sender_tid.as(UInt64))
+        let cs = self.cspace()
+        var ep_raw UInt64 = 0u64
+        var badge UInt64 = 0u64
+        let chk = cs.check_and_read_ep(sender_tid, cap_slot, RIGHT_SEND, ep_raw, badge)
+        if chk != KernelErr.Ok {
+            return chk
+        }
+        if ep_raw >= 16u64 {
+            return KernelErr.InvalidSlot
+        }
+        let ep_id = EndpointId.from(ep_raw & 15u64)
+        let arena = self.arena()
+        let ep_st_raw = arena.load(ep_word(ep_id, 0))
+        let ep_waiter = OptTaskId.from_raw(arena.load(ep_word(ep_id, 1)))
+        let w_raw = ep_waiter.raw()
+        if ep_st_raw == 1u64 && w_raw < 16u64 {
+            let recv_id = TaskId.from(w_raw & 15u64)
+            let sender_st = TaskState.from_raw(arena.load(task_word(sender_id, 0)))
+            let sender_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(sender_id)))
+            let waiter_st = TaskState.from_raw(arena.load(task_word(recv_id, 0)))
+            let waiter_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(recv_id)))
+            match ipc_decide_call_fastpath(
+                sender_id,
+                sender_st,
+                sender_pend,
+                ep_id,
+                EndpointState.RecvWait,
+                ep_waiter,
+                waiter_st,
+                waiter_pend,
+            ) {
+                IpcCallFastDecision.DirectHandoff => {
+                    return self.ipc_commit_handoff(sender_id, recv_id, ep_id, true, badge, m0, m1, m2, m3)
+                },
+                IpcCallFastDecision.FallbackSlowpath => {},
+            }
+        }
+        self.send_with_cap(cap_slot, sender_tid, m0, m1, m2, m3, true)
+    }
+
+    // Tier-3 Zero-Copy Direct-Handoff Fastpath IPC `ReplyRecv`:
+    // Single CSpace validation (`RIGHT_SEND | RIGHT_RECV`), direct 4-register + badge reply to
+    // blocked client, atomic `SendWait -> RecvWait` transition parking server for next request.
+    @deny(wildcard_match)
+    @mem.no_heap
+    pub fn reply_recv_fastpath(
+        self,
+        cap_slot Int,
+        caller_tid Int,
+        target_tid Int,
+        m0 UInt64,
+        m1 UInt64,
+        m2 UInt64,
+        m3 UInt64,
+    ) KernelErr
+        ensures (caller_tid >= 0 && caller_tid < 16 && target_tid >= 0 && target_tid < 16)
+        || result == KernelErr.InvalidTask
+    {
+        if caller_tid < 0 || caller_tid >= 16 || target_tid < 0 || target_tid >= 16 {
+            return KernelErr.InvalidTask
+        }
+        let caller_id = TaskId.from(caller_tid.as(UInt64))
+        let target_id = TaskId.from(target_tid.as(UInt64))
+        let cs = self.cspace()
+        var ep_raw UInt64 = 0u64
+        var badge UInt64 = 0u64
+        let chk = cs.check_and_read_ep(caller_tid, cap_slot, RIGHT_SEND | RIGHT_RECV, ep_raw, badge)
+        if chk != KernelErr.Ok {
+            return chk
+        }
+        if ep_raw >= 16u64 {
+            return KernelErr.InvalidSlot
+        }
+        let ep_id = EndpointId.from(ep_raw & 15u64)
+        let arena = self.arena()
+        if arena.load(ep_word(ep_id, 0)) != 2u64 {
+            return KernelErr.InvalidTask
+        }
+        let caller_st = TaskState.from_raw(arena.load(task_word(caller_id, 0)))
+        let caller_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(caller_id)))
+        let target_st = TaskState.from_raw(arena.load(task_word(target_id, 0)))
+        let target_pend = OptEndpointId.from_raw(arena.load(task_pending_ep_word(target_id)))
+        let ep_sender = OptTaskId.from_raw(arena.load(ep_word(ep_id, 2)))
+
+        match ipc_decide_reply_recv_fastpath(
+            caller_id,
+            caller_st,
+            caller_pend,
+            target_id,
+            target_st,
+            target_pend,
+            ep_id,
+            EndpointState.SendWait,
+            ep_sender,
+        ) {
+            IpcReplyRecvFastDecision.DirectReplyAndPark => {
+                self.ipc_commit_handoff(caller_id, target_id, ep_id, false, badge, m0, m1, m2, m3)
+            },
+            IpcReplyRecvFastDecision.FallbackSlowpath => KernelErr.InvalidTask,
         }
     }
 }

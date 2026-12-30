@@ -882,6 +882,7 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
         ("KeelMetatheory.lean", "KeelMetatheory.olean"),
         ("KeelX86_64Parity.lean", "KeelX86_64Parity.olean"),
         ("KeelIsolationSafety.lean", "KeelIsolationSafety.olean"),
+        ("KeelTier3VelocitySoundness.lean", "KeelTier3VelocitySoundness.olean"),
     ]
     let ni = len(items)
     var idx = 0
@@ -916,9 +917,9 @@ fn run_main() Result[Int, Text]
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
     let use_committed_specs = parsed.has_flag("use-committed-specs")
-    let min_pins = match parsed.get_int_opt("min-pins", 289) {
+    let min_pins = match parsed.get_int_opt("min-pins", 312) {
         Ok(v) => v
-        Err(_) => 289
+        Err(_) => 312
     }
 
     let cwd = env.Env.cwd()
@@ -948,6 +949,7 @@ fn run_main() Result[Int, Text]
                 || !fs.is_file(f"{export_dir}/KeelMetatheory.olean")
                 || !fs.is_file(f"{export_dir}/KeelX86_64Parity.olean")
                 || !fs.is_file(f"{export_dir}/KeelIsolationSafety.olean")
+                || !fs.is_file(f"{export_dir}/KeelTier3VelocitySoundness.olean")
             {
                 if use_committed_specs {
                     discard prepare_committed_lean_oleans(lean_bin, cwd, export_dir)?

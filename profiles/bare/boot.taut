@@ -311,6 +311,18 @@ fn bare_test_zero_heap(arena_bytes USize) UInt64 {
     if arena_bytes < KMEM_MIN_BYTES {
         return 72u64
     }
+    let pk = swar64_set_byte(0u64, 2, 15u64)
+    if swar64_get_byte(pk, 2) != 15u64
+        || !swar64_has_zero_byte(pk)
+        || bitmap4_find_first_free(U64_ALL_ONES, 0u64, 0u64, 0u64, 256) != 64
+        || sched_bitset_pick_prio(1u64, 1u64 << 15u64, 0u64, 0u64, 0u64) != 15
+        || sched_bitset_pick_tid_for_prio(4u64, 15, pk, 0u64, 0) != 2
+        || swar64_word_count(4099usize) != 512usize
+        || swar64_tail_bytes(4099usize) != 3usize
+        || !mem_ranges_disjoint(0x1000usize, 0x2000usize, 4096usize)
+    {
+        return 73u64
+    }
     0u64
 }
 
