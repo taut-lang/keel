@@ -575,23 +575,27 @@ pub fn a64_build_boot_tables(info BootInfoPtr) PhysAddr {
     let pt_base_raw = info.load(BOOT_PT_BASE)
     if pt_base_raw == 0u64
         || !is_page_aligned(pt_base_raw)
-        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 20480u64
-        || pt_base_raw > A64_PA_MAX - 20480u64
+        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 24576u64
+        || pt_base_raw > A64_PA_MAX - 24576u64
         || !boot_layout_isolated(info)
     {
         return PhysAddr.from(0usize)
     }
     let pt_base = PhysAddr.from(pt_base_raw.as(USize))
-    pt_zero_pages(pt_base, 5)
+    pt_zero_pages(pt_base, 6)
     let pt_l1 = pt_base
     let pt_l2_mmio = pt_base.add_bytes(4096usize)
     let pt_l3_uart = pt_base.add_bytes(8192usize)
     let pt_l2_ram = pt_base.add_bytes(12288usize)
     let pt_l3_ram = pt_base.add_bytes(16384usize)
+    let pt_l3_gic = pt_base.add_bytes(20480usize)
 
-    // Wire PL011 UART @ 0x0900_0000 (L1=0, L2=72, L3=0) as Device-nGnRnE EL1-only NX!
+    // Wire PL011 UART @ 0x0900_0000 (L1=0, L2=72, L3=0) & GICv2 GICD/GICC @ 0x0800_0000 / 0x0801_0000 (L1=0, L2=64, L3=0/16) as Device-nGnRnE EL1-only NX!
     pt_write_entry(pt_l1, 0u64, a64_make_table_raw(pt_l2_mmio.raw().as(UInt64)))
+    pt_write_entry(pt_l2_mmio, 64u64, a64_make_table_raw(pt_l3_gic.raw().as(UInt64)))
     pt_write_entry(pt_l2_mmio, 72u64, a64_make_table_raw(pt_l3_uart.raw().as(UInt64)))
+    pt_write_entry(pt_l3_gic, 0u64, a64_make_device_leaf_raw(0x08000u64))
+    pt_write_entry(pt_l3_gic, 16u64, a64_make_device_leaf_raw(0x08010u64))
     pt_write_entry(pt_l3_uart, 0u64, a64_make_device_leaf_raw(0x09000u64))
 
     // Wire RAM @ 0x4000_0000..0x401F_FFFF (L1=1, L2=0, L3=0..511) at exact 4 KiB W^X + PXN/UXN!
@@ -657,15 +661,25 @@ pub fn a64_build_boot_tables(info BootInfoPtr) PhysAddr {
     if !ok_kt || !ok_kr || !ok_kd || !ok_ut || !ok_ur || !ok_ud || !ok_fp {
         return PhysAddr.from(0usize)
     }
-    // KEEL-07: Explicitly unmap 4 KiB kernel & user stack guard pages so stack overflow traps cleanly!
+    // KEEL-07 + SMP: Explicitly unmap 4 KiB kernel (CPUs 0..3) & user stack guard pages so stack overflow traps cleanly!
     let kguard = info.load(BOOT_KSTACK_GUARD)
-    if kguard != 0u64
-        && is_page_aligned(kguard)
-        && (kguard >> 39u64) == 0u64
-        && sv39_vpn2_raw(kguard) == 1u64
-        && sv39_vpn1_raw(kguard) == 0u64
+    let kd_end = info.load(BOOT_KDATA_END)
+    var gcpu UInt64 = 0u64
+    while gcpu < 4u64
+        invariant gcpu <= 4u64
+        decreases 4 - gcpu.as(Int)
     {
-        pt_write_entry(pt_l3_ram, sv39_vpn0_raw(kguard), 0u64)
+        let ga = smp_cpu_guard_addr(kguard, gcpu)
+        if ga != 0u64
+            && is_page_aligned(ga)
+            && (ga >> 39u64) == 0u64
+            && sv39_vpn2_raw(ga) == 1u64
+            && sv39_vpn1_raw(ga) == 0u64
+            && (gcpu == 0u64 || ga < kd_end)
+        {
+            pt_write_entry(pt_l3_ram, sv39_vpn0_raw(ga), 0u64)
+        }
+        gcpu = gcpu + 1u64
     }
     let uguard = info.load(BOOT_USTACK_GUARD)
     if uguard != 0u64

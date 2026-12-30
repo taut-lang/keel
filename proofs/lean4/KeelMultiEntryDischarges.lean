@@ -17,6 +17,7 @@ import TautSpecDefsKsh
 import KeelMetatheory
 import KeelX86_64Parity
 import KeelTier3VelocitySoundness
+import KeelSmpMulticoreSoundness
 
 set_option linter.unusedVariables false
 
@@ -2293,6 +2294,42 @@ theorem keel_discharge_bare_SchedBitset_pick_tid_ensures_0 :
 theorem keel_discharge_bare_swar64_tail_bytes_ensures_0 :
     boot_bare.taut_obl_prop_swar64_tail_bytes_ensures_0 :=
   keel_discharge_swar64_tail_bytes_ensures_0
+
+theorem keel_discharge_mcu32_smp_ticket_stress_expected_ensures_0 :
+    boot_mcu32.taut_obl_prop_smp_ticket_stress_expected_ensures_0 :=
+  keel_discharge_smp_ticket_stress_expected_ensures_0
+
+theorem keel_discharge_mcu32_smp_ring_stress_expected_ensures_0 :
+    boot_mcu32.taut_obl_prop_smp_ring_stress_expected_ensures_0 :=
+  keel_discharge_smp_ring_stress_expected_ensures_0
+
+theorem keel_discharge_mcu32_rv64_clint_msip_addr_ensures_1 :
+    boot_mcu32.taut_obl_prop_rv64_clint_msip_addr_ensures_1 :=
+  keel_discharge_rv64_clint_msip_addr_ensures_1
+
+theorem keel_discharge_mcu32_a64_gicv2_sgir_target_word_ensures_0 :
+    boot_mcu32.taut_obl_prop_a64_gicv2_sgir_target_word_ensures_0 :=
+  keel_discharge_a64_gicv2_sgir_target_word_ensures_0
+
+theorem keel_discharge_mcu32_x64_lapic_icr_hi_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_lapic_icr_hi_ensures_0 :=
+  keel_discharge_x64_lapic_icr_hi_ensures_0
+
+theorem keel_discharge_mcu32_x64_lapic_icr_lo_fixed_ipi_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_lapic_icr_lo_fixed_ipi_ensures_0 :=
+  keel_discharge_x64_lapic_icr_lo_fixed_ipi_ensures_0
+
+theorem keel_discharge_mcu32_x64_cpuid_logical_cpus_ensures_0 :
+    boot_mcu32.taut_obl_prop_x64_cpuid_logical_cpus_ensures_0 :=
+  keel_discharge_x64_cpuid_logical_cpus_ensures_0
+
+theorem keel_discharge_bare_smp_ticket_stress_expected_ensures_0 :
+    boot_bare.taut_obl_prop_smp_ticket_stress_expected_ensures_0 :=
+  keel_discharge_smp_ticket_stress_expected_ensures_0
+
+theorem keel_discharge_bare_smp_ring_stress_expected_ensures_0 :
+    boot_bare.taut_obl_prop_smp_ring_stress_expected_ensures_0 :=
+  keel_discharge_smp_ring_stress_expected_ensures_0
 
 
 

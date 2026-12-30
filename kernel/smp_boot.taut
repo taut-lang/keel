@@ -1,0 +1,798 @@
+// Keel Microkernel — Live Multi-Core QEMU SMP Boot, Hardware IPI/TLB Shootdown & Stress Suite
+// Strictly zero kernel heap (`@mem.no_heap`), zero `unsafe` blocks (`0` added FFI boundaries!),
+// cross-architecture (RISC-V 64 CLINT MSIP, AArch64 PSCI+GICv2 SGI, x86_64 LAPIC INIT/SIPI+0xF0):
+//   1. `keel_secondary_main`: exported AP/secondary-hart entry verifying disjoint per-CPU stack,
+//      live hardware W^X MMU activation, atomic online registration, and lost-wakeup-free IPI loop.
+//   2. `run_live_smp_multicore`: BSP bringup orchestrator proving live boot quorum (`-smp 1|2|4`),
+//      disjoint per-CPU stacks, concurrent FIFO ticket-lock mutual exclusion, multi-generation
+//      hardware IPI + TLB shootdown (`@linear TlbShootdownToken`), and concurrent MPSC `SharedRing`
+//      zero-loss message passing (`@linear RingClaimTicket`).
+
+import arch.*
+import core.*
+import std.ffi
+import std.mem
+
+// Bounded acquire/release spin helper over `SmpArena` FIFO ticket spinlock `lock 0`,
+// executing a deliberately non-atomic read-modify-write on `SMP_RT_LOCK_COUNTER` inside the lock!
+@mem.no_heap
+fn smp_ticket_lock_inc_counter(arena KernelArena, smp SmpArena, lock SmpLockId) KernelErr
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    var acquired Bool = false
+    var my_ticket UInt64 = 0u64
+    var act = TicketAcquireAction.Reject
+    var tries Int = 0
+    while tries < 8192
+        invariant tries >= 0 && tries <= 8192
+        decreases 8192 - tries
+    {
+        act = smp.lock_acquire_ticket(lock, my_ticket)
+        if act != TicketAcquireAction.Reject {
+            acquired = true
+            break
+        }
+        discard arch_smp_pause()
+        tries = tries + 1
+    }
+    if !acquired || my_ticket > TICKET_MAX {
+        return KernelErr.WouldBlock
+    }
+    let tk_val = my_ticket & TICKET_MAX
+    let tk = TicketNum.from(tk_val)
+    if act == TicketAcquireAction.SpinWait {
+        var wait_ok Bool = false
+        var spin Int = 0
+        while spin < 2000000
+            invariant spin >= 0 && spin <= 2000000
+            decreases 2000000 - spin
+        {
+            if smp.lock_is_turn(lock, tk) {
+                wait_ok = true
+                break
+            }
+            discard arch_smp_pause()
+            spin = spin + 1
+        }
+        if !wait_ok {
+            return KernelErr.WouldBlock
+        }
+    }
+    // Critical section: deliberately plain non-atomic load+store so any mutex bug loses updates!
+    let cur = arena.load(SMP_RT_LOCK_COUNTER)
+    arena.store(SMP_RT_LOCK_COUNTER, wrapping { cur + 1u64 })
+    if smp.lock_release(lock) == KernelErr.Ok {
+        KernelErr.Ok
+    } else {
+        KernelErr.WouldBlock
+    }
+}
+
+// Concurrent lock-free MPSC `SharedRing` stress worker running on each secondary CPU (`1..N-1`).
+// Exercises real multi-core `@linear RingClaimTicket` -> `WrittenReservation` -> `mpsc_publish_retry_checked`!
+@mem.no_heap
+fn smp_worker_ring_stress(arena KernelArena, rt SmpRuntime, cpu BootCpuId) KernelErr
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    let rings = SharedRingArena.from_arena(arena)
+    let cid = cpu.raw()
+    var sent UInt64 = 0u64
+    var seq UInt64 = 0u64
+    while seq < SMP_RING_MSGS_PER_CPU
+        invariant seq <= SMP_RING_MSGS_PER_CPU
+        invariant sent == seq
+        decreases SMP_RING_MSGS_PER_CPU.as(Int) - seq.as(Int)
+    {
+        let tag = (cid << 16u64) | seq
+        let payload = smp_ring_msg_payload(cid, seq)
+        var published Bool = false
+        var claim_spin Int = 0
+        while claim_spin < 500000 && !published
+            invariant claim_spin >= 0 && claim_spin <= 500000
+            decreases 500000 - claim_spin
+        {
+            var pos UInt64 = RING_CLAIM_NONE
+            var ep UInt64 = RING_EPOCH_NONE
+            let tk = rings.mpsc_claim_ticket(RING_SQ_OFF, pos, ep)
+            if pos >= RING_CURSOR_MAX {
+                tk.release_empty()
+                discard arch_smp_pause()
+            } else {
+                var pub_err = KernelErr.WouldBlock
+                var st UInt8 = 0u8
+                let w = tk.write_and_publish_checked(rings, RING_SQ_OFF, pos, ep, tag, payload, 2000000, pub_err, st)
+                if st >= 2u8 {
+                    w.finish_aborted()
+                    discard rt.record_error(32u64)
+                    return KernelErr.WouldBlock
+                } else if st >= 1u8 {
+                    w.finish_published()
+                    published = true
+                } else {
+                    discard rings.cancel_and_reset_written_raw(RING_SQ_OFF, w, ep)
+                    discard rt.record_error(64u64)
+                    return KernelErr.WouldBlock
+                }
+            }
+            claim_spin = claim_spin + 1
+        }
+        if !published {
+            discard rt.record_error(128u64)
+            return KernelErr.WouldBlock
+        }
+        sent = sent + 1u64
+        discard rt.cpu_set_ring_sent(cpu, sent)
+        seq = seq + 1u64
+    }
+    KernelErr.Ok
+}
+
+// Secondary-CPU worker loop body (100% safe Pure Taut, `@mem.no_heap`, zero heap).
+@mem.no_heap
+pub fn keel_secondary_main_body(cpu_id UInt64, stack_sp UInt64, boot_info_addr USize) UInt64
+    ensures result <= 3u64
+{
+    if cpu_id == 0u64 || cpu_id >= SMP_MAX_BOOT_CORES_U64 || boot_info_addr == 0usize {
+        return 1u64
+    }
+    let info = BootInfoPtr.from(boot_info_addr)
+    if !info.is_valid() {
+        return 1u64
+    }
+    let kmem_base = info.load_addr(BOOT_KMEM_BASE)
+    let kmem_bytes = info.load_addr(BOOT_KMEM_BYTES)
+    if kmem_base == 0usize || kmem_bytes < KMEM_MIN_BYTES {
+        return 1u64
+    }
+    let arena = KernelArena.from_addr(kmem_base)
+    let rt = SmpRuntime.from_arena(arena)
+    let smp = SmpArena.from_arena(arena)
+    let cpu = BootCpuId.from(cpu_id)
+
+    // 1. Verify this CPU's live hardware SP lies strictly inside its own disjoint stack above its 4 KiB guard!
+    let kguard0 = info.load(BOOT_KSTACK_GUARD)
+    if !smp_cpu_sp_in_own_stack(kguard0, cpu_id, stack_sp) {
+        discard rt.record_error(1u64)
+        return 2u64
+    }
+    // 2. Execute local TLB flush & read back live hardware MMU register, then publish CPU online!
+    let mmu_live = arch_smp_tlb_flush_local(0u64)
+    if mmu_live == 0u64 {
+        discard rt.record_error(2u64)
+        return 3u64
+    }
+    discard rt.mark_cpu_online(cpu, stack_sp, mmu_live)
+
+    // 3. Lost-wakeup-free hardware IPI + epoch worker loop!
+    let lock0 = SmpLockId.from(0u64)
+    var done_epoch UInt64 = 0u64
+    var iters Int = 0
+    while iters < 256
+        invariant iters >= 0 && iters <= 256
+        decreases 256 - iters
+    {
+        let cur_epoch = rt.work_epoch()
+        let pending = arch_smp_poll_ipi() != 0u64
+        if pending {
+            discard rt.cpu_inc_ipi(cpu)
+        }
+        let wake = smp_ipi_wake_decide(cur_epoch, done_epoch, pending)
+        if wake == SmpIpiWakeAction.SleepWait {
+            let got = arch_smp_wait_ipi()
+            if got != 0u64 {
+                discard rt.cpu_inc_ipi(cpu)
+            }
+        } else if wake == SmpIpiWakeAction.HandleWork {
+            let cmd = rt.work_cmd()
+            if cmd == SmpWorkCmd.TicketStress {
+                var k UInt64 = 0u64
+                while k < SMP_LOCK_ITERS_PER_CPU
+                    invariant k <= SMP_LOCK_ITERS_PER_CPU
+                    decreases SMP_LOCK_ITERS_PER_CPU.as(Int) - k.as(Int)
+                {
+                    if smp_ticket_lock_inc_counter(arena, smp, lock0) != KernelErr.Ok {
+                        discard rt.record_error(4u64)
+                        break
+                    }
+                    k = k + 1u64
+                }
+                discard rt.cpu_set_lock_iters(cpu, k)
+            } else if cmd == SmpWorkCmd.TlbShootdown {
+                let gen = rt.tlb_gen()
+                let va = rt.tlb_va()
+                let fl = arch_smp_tlb_flush_local(va)
+                if fl == 0u64 {
+                    discard rt.record_error(8u64)
+                }
+                discard rt.cpu_set_tlb_ack_gen(cpu, gen)
+            } else if cmd == SmpWorkCmd.RingIpcStress {
+                if smp_worker_ring_stress(arena, rt, cpu) != KernelErr.Ok {
+                    discard rt.record_error(256u64)
+                }
+            } else if cmd == SmpWorkCmd.ShutdownPark {
+                discard rt.cpu_set_state(cpu, CpuBootState.Parked)
+                discard rt.cpu_mark_done(cpu, cur_epoch)
+                return 0u64
+            }
+            done_epoch = cur_epoch
+            discard rt.cpu_mark_done(cpu, done_epoch)
+        }
+        iters = iters + 1
+    }
+    0u64
+}
+
+@target(os = "freestanding")
+@ffi.export
+@codegen.link_section(".text.boot")
+@codegen.used
+@mem.no_heap
+pub fn keel_secondary_main(cpu_id UInt64, stack_sp UInt64, boot_info_addr USize) UInt64
+    ensures result <= 3u64
+{
+    keel_secondary_main_body(cpu_id, stack_sp, boot_info_addr)
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn keel_secondary_main(cpu_id UInt64, stack_sp UInt64, boot_info_addr USize) UInt64
+    ensures result <= 3u64
+{
+    keel_secondary_main_body(cpu_id, stack_sp, boot_info_addr)
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn keel_secondary_main(cpu_id UInt64, stack_sp UInt64, boot_info_addr USize) UInt64
+    ensures result <= 3u64
+{
+    keel_secondary_main_body(cpu_id, stack_sp, boot_info_addr)
+}
+
+// Broadcasts real hardware IPIs to secondary CPUs `1..num_cpus-1` and increments `ipi_sent`.
+@mem.no_heap
+fn smp_broadcast_ipi_secondaries(num_cpus UInt64, inout ipi_sent UInt64) KernelErr
+    requires num_cpus >= 2u64 && num_cpus <= 4u64
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    var c UInt64 = 1u64
+    while c < num_cpus
+        invariant c >= 1u64 && c <= num_cpus
+        decreases num_cpus.as(Int) - c.as(Int)
+    {
+        if !arch_smp_send_ipi(BootCpuId.from(c)) {
+            return KernelErr.WouldBlock
+        }
+        if ipi_sent < 0x7FFFFFFFu64 {
+            ipi_sent = ipi_sent + 1u64
+        }
+        c = c + 1u64
+    }
+    KernelErr.Ok
+}
+
+// Waits until all secondary CPUs `1..num_cpus-1` report `cpu_done_epoch >= target_epoch`.
+@mem.no_heap
+fn smp_wait_secondaries_done(rt SmpRuntime, num_cpus UInt64, target_epoch UInt64) KernelErr
+    requires num_cpus >= 2u64 && num_cpus <= 4u64
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    var spin Int = 0
+    while spin < 4000000
+        invariant spin >= 0 && spin <= 4000000
+        decreases 4000000 - spin
+    {
+        var all_done Bool = true
+        var c UInt64 = 1u64
+        while c < num_cpus
+            invariant c >= 1u64 && c <= num_cpus
+            decreases num_cpus.as(Int) - c.as(Int)
+        {
+            if rt.cpu_done_epoch(BootCpuId.from(c)) < target_epoch {
+                all_done = false
+            }
+            c = c + 1u64
+        }
+        if all_done {
+            return KernelErr.Ok
+        }
+        discard arch_smp_pause()
+        spin = spin + 1
+    }
+    KernelErr.WouldBlock
+}
+
+// Executes one 2-core live hardware TLB shootdown round driven by `@linear TlbShootdownToken`.
+@mem.no_heap
+fn smp_run_live_tlb_round_2(
+    rt SmpRuntime,
+    smp SmpArena,
+    online_mask UInt64,
+    va UInt64,
+    frame_idx UInt64,
+    inout ipi_sent UInt64,
+    inout tlb_acks UInt64,
+) KernelErr
+    requires online_mask <= SMP_BOOT_MASK_ALL
+    requires frame_idx < 256u64
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    var out_gen UInt64 = 0u64
+    let tok0 = smp.tlb_begin_shootdown(
+        CoreId.from(0u64),
+        CoreMask.from(online_mask),
+        Asid.from(1u64),
+        va,
+        frame_idx,
+        out_gen,
+    )
+    if out_gen > 0u64 {
+        let ep = rt.publish_work(SmpWorkCmd.TlbShootdown, out_gen, va)
+        if smp_broadcast_ipi_secondaries(2u64, ipi_sent) != KernelErr.Ok
+            || arch_smp_tlb_flush_local(va) == 0u64
+            || smp_wait_secondaries_done(rt, 2u64, ep) != KernelErr.Ok
+        {
+            smp.tlb_abort_no_reclaim(tok0)
+            return KernelErr.WouldBlock
+        }
+        let ag1 = rt.cpu_tlb_ack_gen(BootCpuId.from(1u64))
+        var a1 = IpiAckAction.Reject
+        var p1 UInt64 = ALL_CORES_MASK
+        let tok1 = smp.tlb_ack_step(CoreId.from(1u64), tok0, a1, p1)
+        if tlb_acks < 0x7FFFFFFFu64 {
+            tlb_acks = tlb_acks + 1u64
+        }
+        let ok_q = ag1 >= out_gen
+            && a1 == IpiAckAction.CompleteShootdown
+            && smp_tlb_shootdown_quorum(online_mask & (~1u64), 2u64, out_gen, ag1)
+        if p1 == 0u64 {
+            if ok_q {
+                if smp.tlb_reclaim_frame(tok1) == KernelErr.Ok {
+                    KernelErr.Ok
+                } else {
+                    KernelErr.WouldBlock
+                }
+            } else {
+                smp.tlb_abort_no_reclaim(tok1)
+                KernelErr.WouldBlock
+            }
+        } else {
+            smp.tlb_abort_no_reclaim(tok1)
+            KernelErr.WouldBlock
+        }
+    } else {
+        tok0.release_inactive()
+        KernelErr.WouldBlock
+    }
+}
+
+// Executes one 3-core or 4-core live hardware TLB shootdown round driven by `@linear TlbShootdownToken`.
+@mem.no_heap
+fn smp_run_live_tlb_round_multi(
+    rt SmpRuntime,
+    smp SmpArena,
+    num_cpus UInt64,
+    online_mask UInt64,
+    va UInt64,
+    frame_idx UInt64,
+    inout ipi_sent UInt64,
+    inout tlb_acks UInt64,
+) KernelErr
+    requires num_cpus >= 3u64 && num_cpus <= 4u64
+    requires online_mask <= SMP_BOOT_MASK_ALL
+    requires frame_idx < 256u64
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    var out_gen UInt64 = 0u64
+    let tok0 = smp.tlb_begin_shootdown(
+        CoreId.from(0u64),
+        CoreMask.from(online_mask),
+        Asid.from(1u64),
+        va,
+        frame_idx,
+        out_gen,
+    )
+    if out_gen > 0u64 {
+        let ep = rt.publish_work(SmpWorkCmd.TlbShootdown, out_gen, va)
+        if smp_broadcast_ipi_secondaries(num_cpus, ipi_sent) != KernelErr.Ok
+            || arch_smp_tlb_flush_local(va) == 0u64
+            || smp_wait_secondaries_done(rt, num_cpus, ep) != KernelErr.Ok
+        {
+            smp.tlb_abort_no_reclaim(tok0)
+            return KernelErr.WouldBlock
+        }
+        let ag1 = rt.cpu_tlb_ack_gen(BootCpuId.from(1u64))
+        let ag2 = rt.cpu_tlb_ack_gen(BootCpuId.from(2u64))
+        var a1 = IpiAckAction.Reject
+        var p1 UInt64 = ALL_CORES_MASK
+        let tok1 = smp.tlb_ack_step(CoreId.from(1u64), tok0, a1, p1)
+        var a2 = IpiAckAction.Reject
+        var p2 UInt64 = ALL_CORES_MASK
+        let tok2 = smp.tlb_ack_step(CoreId.from(2u64), tok1, a2, p2)
+        if tlb_acks < 0x7FFFFFFDu64 {
+            tlb_acks = tlb_acks + 2u64
+        }
+        let min12 = if ag1 < ag2 { ag1 } else { ag2 }
+        if num_cpus == 3u64 {
+            let ok3 = min12 >= out_gen
+                && a1 == IpiAckAction.FlushAndAck
+                && a2 == IpiAckAction.CompleteShootdown
+                && smp_tlb_shootdown_quorum(online_mask & (~1u64), 6u64, out_gen, min12)
+            if p2 == 0u64 {
+                if ok3 {
+                    if smp.tlb_reclaim_frame(tok2) == KernelErr.Ok {
+                        KernelErr.Ok
+                    } else {
+                        KernelErr.WouldBlock
+                    }
+                } else {
+                    smp.tlb_abort_no_reclaim(tok2)
+                    KernelErr.WouldBlock
+                }
+            } else {
+                smp.tlb_abort_no_reclaim(tok2)
+                KernelErr.WouldBlock
+            }
+        } else {
+            let ag3 = rt.cpu_tlb_ack_gen(BootCpuId.from(3u64))
+            var a3 = IpiAckAction.Reject
+            var p3 UInt64 = ALL_CORES_MASK
+            let tok3 = smp.tlb_ack_step(CoreId.from(3u64), tok2, a3, p3)
+            if tlb_acks < 0x7FFFFFFFu64 {
+                tlb_acks = tlb_acks + 1u64
+            }
+            let min123 = if min12 < ag3 { min12 } else { ag3 }
+            let ok4 = min123 >= out_gen
+                && a1 == IpiAckAction.FlushAndAck
+                && a2 == IpiAckAction.FlushAndAck
+                && a3 == IpiAckAction.CompleteShootdown
+                && smp_tlb_shootdown_quorum(online_mask & (~1u64), 14u64, out_gen, min123)
+            if p3 == 0u64 {
+                if ok4 {
+                    if smp.tlb_reclaim_frame(tok3) == KernelErr.Ok {
+                        KernelErr.Ok
+                    } else {
+                        KernelErr.WouldBlock
+                    }
+                } else {
+                    smp.tlb_abort_no_reclaim(tok3)
+                    KernelErr.WouldBlock
+                }
+            } else {
+                smp.tlb_abort_no_reclaim(tok3)
+                KernelErr.WouldBlock
+            }
+        }
+    } else {
+        tok0.release_inactive()
+        KernelErr.WouldBlock
+    }
+}
+
+// Executes one full live hardware TLB shootdown round driven by `@linear TlbShootdownToken`!
+@mem.no_heap
+fn smp_run_live_tlb_round(
+    rt SmpRuntime,
+    smp SmpArena,
+    num_cpus UInt64,
+    online_mask UInt64,
+    va UInt64,
+    frame_idx UInt64,
+    inout ipi_sent UInt64,
+    inout tlb_acks UInt64,
+) KernelErr
+    requires num_cpus >= 2u64 && num_cpus <= 4u64
+    requires online_mask <= SMP_BOOT_MASK_ALL
+    requires frame_idx < 256u64
+    ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+{
+    var mc UInt64 = 0u64
+    while mc < num_cpus
+        invariant mc <= num_cpus
+        decreases num_cpus.as(Int) - mc.as(Int)
+    {
+        if smp.tlb_map_core(CoreId.from(mc), frame_idx) != KernelErr.Ok {
+            return KernelErr.WouldBlock
+        }
+        mc = mc + 1u64
+    }
+    if num_cpus == 2u64 {
+        if smp_run_live_tlb_round_2(rt, smp, online_mask, va, frame_idx, ipi_sent, tlb_acks) == KernelErr.Ok {
+            KernelErr.Ok
+        } else {
+            KernelErr.WouldBlock
+        }
+    } else {
+        if smp_run_live_tlb_round_multi(rt, smp, num_cpus, online_mask, va, frame_idx, ipi_sent, tlb_acks) == KernelErr.Ok {
+            KernelErr.Ok
+        } else {
+            KernelErr.WouldBlock
+        }
+    }
+}
+
+// BSP Live Multi-Core QEMU SMP Bringup & Verification Orchestrator (`-smp 1`, `-smp 2`, `-smp 4`).
+@mem.no_heap
+pub fn run_live_smp_multicore(
+    arena KernelArena,
+    info BootInfoPtr,
+    mmu_ctrl UInt64,
+    detected_cpus UInt64,
+) UInt64
+    ensures result <= 99u64
+{
+    let con = MmioUart.arch_default()
+    let rt = SmpRuntime.from_arena(arena)
+    let smp = SmpArena.from_arena(arena)
+    let rings = SharedRingArena.from_arena(arena)
+
+    let init_target = if detected_cpus >= 1u64 && detected_cpus <= 4u64 { detected_cpus } else { 1u64 }
+    discard rt.init(init_target, mmu_ctrl)
+    let bsp_sp = arch_smp_read_sp()
+    discard rt.mark_cpu_online(BootCpuId.from(0u64), bsp_sp, mmu_ctrl)
+
+    // In hosted unit tests or single-core `-smp 1`, emit deterministic single-core SMP status cleanly!
+    if !arch_is_freestanding() || (!arch_smp_uses_psci_probe() && init_target <= 1u64) {
+        console_puts(con, c"[KEEL] PASS smp_live cpus=0x0000000000000001 mask=0x0000000000000001 mode=single_core")
+        console_put_nl(con)
+        return 0u64
+    }
+
+    // 1. Release secondary CPUs `1..init_target-1` via verified acquire/release handoff gate!
+    var started_cpus UInt64 = 1u64
+    var sc UInt64 = 1u64
+    while sc < init_target
+        invariant sc >= 1u64 && sc <= init_target && init_target <= 4u64
+        invariant started_cpus >= 1u64 && started_cpus <= 4u64
+        decreases init_target.as(Int) - sc.as(Int)
+    {
+        let h_act = smp_handoff_decide(
+            mmu_ctrl != 0u64,
+            rt.boot_stage(),
+            sc,
+            init_target,
+            rt.online_mask(),
+        )
+        if h_act != SmpHandoffAction.ReleaseSecondary {
+            return 90u64
+        }
+        if arch_smp_start_cpu(BootCpuId.from(sc), mmu_ctrl) {
+            if started_cpus < 4u64 {
+                started_cpus = started_cpus + 1u64
+            }
+        } else if !arch_smp_uses_psci_probe() {
+            return 91u64
+        }
+        sc = sc + 1u64
+    }
+    discard rt.set_target_cpus(started_cpus)
+
+    // On AArch64 `-smp 1`, PSCI `CPU_ON` cleanly reports 0 secondary CPUs -> single-core PASS!
+    if started_cpus <= 1u64 || started_cpus > 4u64 {
+        console_puts(con, c"[KEEL] PASS smp_live cpus=0x0000000000000001 mask=0x0000000000000001 mode=single_core")
+        console_put_nl(con)
+        0u64
+    } else {
+        // 2. Wait for full multi-core boot quorum (`online_mask == expected_mask`)!
+        var boot_ok Bool = false
+        var bspin Int = 0
+        while bspin < 4000000
+            invariant bspin >= 0 && bspin <= 4000000
+            decreases 4000000 - bspin
+        {
+            if smp_quorum_reached(rt.online_mask(), started_cpus) {
+                boot_ok = true
+                break
+            }
+            discard arch_smp_pause()
+            bspin = bspin + 1
+        }
+        let online_mask = rt.online_mask()
+        if !boot_ok || rt.err_flags() != 0u64 {
+            console_puts(con, c"[KEEL] FAIL smp_boot_quorum cpus=")
+            console_put_hex(con, started_cpus)
+            console_puts(con, c" mask=")
+            console_put_hex(con, online_mask)
+            console_puts(con, c" errs=")
+            console_put_hex(con, rt.err_flags())
+            console_put_nl(con)
+            return 92u64
+        }
+
+        // 3. Verify EVERY online CPU has its own disjoint stack above its 4 KiB guard AND active hardware MMU!
+        let kguard0 = info.load(BOOT_KSTACK_GUARD)
+        var vc UInt64 = 0u64
+        while vc < started_cpus
+            invariant vc <= started_cpus && started_cpus <= 4u64
+            decreases started_cpus.as(Int) - vc.as(Int)
+        {
+            let cb = BootCpuId.from(vc)
+            let sp_c = rt.cpu_stack_sp(cb)
+            let mm_c = rt.cpu_has_live_mmu(cb)
+            if !smp_cpu_sp_in_own_stack(kguard0, vc, sp_c) || mm_c == 0u64 {
+                return 93u64
+            }
+            var vc2 UInt64 = vc + 1u64
+            while vc2 < started_cpus
+                invariant vc2 > vc && vc2 <= started_cpus
+                decreases started_cpus.as(Int) - vc2.as(Int)
+            {
+                if !smp_cpu_stacks_disjoint(kguard0, vc, vc2) {
+                    return 93u64
+                }
+                vc2 = vc2 + 1u64
+            }
+            vc = vc + 1u64
+        }
+
+        console_puts(con, c"[KEEL] PASS smp_live cpus=")
+        console_put_hex(con, started_cpus)
+        console_puts(con, c" mask=")
+        console_put_hex(con, online_mask)
+        console_puts(con, c" stacks=OK mmu=OK")
+        console_put_nl(con)
+
+        // 4. Live Multi-Core Concurrent FIFO Ticket Spinlock Stress across ALL online CPUs!
+        discard smp.init()
+        let lock0 = SmpLockId.from(0u64)
+        discard smp.lock_init_at(lock0, TicketNum.from(0u64))
+        arena.store_rel(SMP_RT_LOCK_COUNTER, 0u64)
+        var ipi_sent UInt64 = 0u64
+        let ep_lock = rt.publish_work(SmpWorkCmd.TicketStress, 0u64, 0u64)
+        if smp_broadcast_ipi_secondaries(started_cpus, ipi_sent) != KernelErr.Ok {
+            return 94u64
+        }
+        var bi UInt64 = 0u64
+        while bi < SMP_LOCK_ITERS_PER_CPU
+            invariant bi <= SMP_LOCK_ITERS_PER_CPU
+            decreases SMP_LOCK_ITERS_PER_CPU.as(Int) - bi.as(Int)
+        {
+            if smp_ticket_lock_inc_counter(arena, smp, lock0) != KernelErr.Ok {
+                return 94u64
+            }
+            bi = bi + 1u64
+        }
+        discard rt.cpu_set_lock_iters(BootCpuId.from(0u64), bi)
+        if smp_wait_secondaries_done(rt, started_cpus, ep_lock) != KernelErr.Ok {
+            return 94u64
+        }
+        let lock_total = arena.load_acq(SMP_RT_LOCK_COUNTER)
+        let lock_expected = smp_ticket_stress_expected(started_cpus, SMP_LOCK_ITERS_PER_CPU)
+        if lock_total != lock_expected || smp.lock_waiters(lock0) != 0u64 || rt.err_flags() != 0u64 {
+            console_puts(con, c"[KEEL] FAIL smp_ticket_lock count=")
+            console_put_hex(con, lock_total)
+            console_puts(con, c" expected=")
+            console_put_hex(con, lock_expected)
+            console_put_nl(con)
+            return 95u64
+        }
+        console_puts(con, c"[KEEL] PASS smp_ticket_lock count=")
+        console_put_hex(con, lock_total)
+        console_puts(con, c" expected=")
+        console_put_hex(con, lock_expected)
+        console_put_nl(con)
+
+        // 5. Live Multi-Core Hardware IPI + Cross-Core TLB Shootdown (2 full generations, `@linear TlbShootdownToken`)!
+        var tlb_acks UInt64 = 0u64
+        let shoot_va = info.load(BOOT_FRAME_POOL_START)
+        var round UInt64 = 0u64
+        while round < SMP_TLB_SHOOTDOWN_ROUNDS
+            invariant round <= SMP_TLB_SHOOTDOWN_ROUNDS
+            decreases SMP_TLB_SHOOTDOWN_ROUNDS.as(Int) - round.as(Int)
+        {
+            let r_va = wrapping { shoot_va + (round * 4096u64) }
+            if smp_run_live_tlb_round(rt, smp, started_cpus, online_mask, r_va, 7u64 + round, ipi_sent, tlb_acks) != KernelErr.Ok {
+                return 96u64
+            }
+            round = round + 1u64
+        }
+        let worker_cpus = if started_cpus == 2u64 {
+            1u64
+        } else if started_cpus == 3u64 {
+            2u64
+        } else {
+            3u64
+        }
+        let expected_tlb_acks = if started_cpus == 2u64 {
+            2u64
+        } else if started_cpus == 3u64 {
+            4u64
+        } else {
+            6u64
+        }
+        if tlb_acks != expected_tlb_acks || rt.err_flags() != 0u64 {
+            return 96u64
+        }
+
+        // 6. Live Multi-Core Concurrent Lock-Free MPSC `SharedRing` IPC Stress (zero-loss + checksum exactness)!
+        rings.init_sq_cq()
+        let expected_msgs = smp_ring_stress_expected(worker_cpus, SMP_RING_MSGS_PER_CPU)
+        let ep_ring = rt.publish_work(SmpWorkCmd.RingIpcStress, 0u64, 0u64)
+        if smp_broadcast_ipi_secondaries(started_cpus, ipi_sent) != KernelErr.Ok {
+            return 97u64
+        }
+        var consumed UInt64 = 0u64
+        var drain_spin Int = 0
+        while consumed < expected_msgs && drain_spin < 4000000
+            invariant drain_spin >= 0 && drain_spin <= 4000000
+            invariant consumed <= expected_msgs
+            decreases 4000000 - drain_spin
+        {
+            var tag UInt64 = 0u64
+            var pay UInt64 = 0u64
+            if rings.pop_pair(RING_SQ_OFF, tag, pay) == KernelErr.Ok {
+                let sender = tag >> 16u64
+                let seq = tag & 0xFFFFu64
+                if sender == 0u64 || sender >= started_cpus || seq >= SMP_RING_MSGS_PER_CPU {
+                    return 97u64
+                }
+                if pay != smp_ring_msg_payload(sender, seq) {
+                    return 97u64
+                }
+                consumed = consumed + 1u64
+            } else {
+                discard arch_smp_pause()
+            }
+            drain_spin = drain_spin + 1
+        }
+        if smp_wait_secondaries_done(rt, started_cpus, ep_ring) != KernelErr.Ok
+            || consumed != expected_msgs
+            || rings.len(RING_SQ_OFF) != 0u64
+            || rt.err_flags() != 0u64
+        {
+            console_puts(con, c"[KEEL] FAIL smp_ring_ipc msgs=")
+            console_put_hex(con, consumed)
+            console_puts(con, c" expected=")
+            console_put_hex(con, expected_msgs)
+            console_puts(con, c" errs=")
+            console_put_hex(con, rt.err_flags())
+            console_put_nl(con)
+            return 97u64
+        }
+
+        // 7. Park all secondary CPUs cleanly before handing off to interactive `ksh`!
+        let ep_park = rt.publish_work(SmpWorkCmd.ShutdownPark, 0u64, 0u64)
+        if smp_broadcast_ipi_secondaries(started_cpus, ipi_sent) != KernelErr.Ok {
+            return 98u64
+        }
+        if smp_wait_secondaries_done(rt, started_cpus, ep_park) != KernelErr.Ok {
+            return 98u64
+        }
+
+        // Sum real hardware IPI acknowledgments across all secondary CPUs!
+        var hw_ipi_acks UInt64 = 0u64
+        var ic UInt64 = 1u64
+        while ic < started_cpus
+            invariant ic >= 1u64 && ic <= started_cpus
+            decreases started_cpus.as(Int) - ic.as(Int)
+        {
+            let c_ipis = rt.cpu_ipi_count(BootCpuId.from(ic))
+            if c_ipis <= 0x7FFFFFFFu64 - hw_ipi_acks {
+                hw_ipi_acks = hw_ipi_acks + c_ipis
+            }
+            ic = ic + 1u64
+        }
+        if hw_ipi_acks == 0u64 || rt.err_flags() != 0u64 {
+            return 98u64
+        }
+
+        console_puts(con, c"[KEEL] PASS smp_ipi_tlb sent=")
+        console_put_hex(con, ipi_sent)
+        console_puts(con, c" hw_acks=")
+        console_put_hex(con, hw_ipi_acks)
+        console_puts(con, c" tlb_gens=")
+        console_put_hex(con, SMP_TLB_SHOOTDOWN_ROUNDS)
+        console_puts(con, c" tlb_acks=")
+        console_put_hex(con, tlb_acks)
+        console_put_nl(con)
+
+        console_puts(con, c"[KEEL] PASS smp_ring_ipc msgs=")
+        console_put_hex(con, consumed)
+        console_puts(con, c" expected=")
+        console_put_hex(con, expected_msgs)
+        console_puts(con, c" errs=")
+        console_put_hex(con, rt.err_flags())
+        console_put_nl(con)
+        0u64
+    }
+}

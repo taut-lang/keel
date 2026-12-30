@@ -11,6 +11,7 @@ defaultTargets = [
   "KeelX86_64Parity",
   "KeelIsolationSafety",
   "KeelTier3VelocitySoundness",
+  "KeelSmpMulticoreSoundness",
   "KeelMultiEntryDischarges",
 ]
 
@@ -56,6 +57,10 @@ srcDir = "."
 
 [[lean_lib]]
 name = "KeelTier3VelocitySoundness"
+srcDir = "."
+
+[[lean_lib]]
+name = "KeelSmpMulticoreSoundness"
 srcDir = "."
 
 [[lean_lib]]

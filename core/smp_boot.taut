@@ -1,0 +1,683 @@
+// Keel Core (Tier 0 -> Tier 2 Live Multi-Core SMP Runtime & Formal Boot/IPI/Stack Contracts)
+// Strictly zero kernel heap (`@mem.no_heap`), zero dynamic allocation, zero extra `.bss` bytes:
+//   - Reuses reserved `kmem[976..1024)` (16 global control words + 4 x 8-word 64B cache-line per-CPU slots)
+//   - Partitioned 68 KiB kernel stack region: 4 disjoint CPUs each with a 4 KiB hardware guard page
+//     (CPU 0: 4 KiB guard + 28 KiB stack; CPUs 1..3: 4 KiB guard + 8 KiB stack each -> 68 KiB exact!)
+//   - Formally verified acquire/release boot handoff, lost-wakeup-free IPI epoch dispatch,
+//     generation-stamped hardware TLB shootdown quorum, ticket-lock stress exactness, and
+//     zero-loss cross-core MPSC `SharedRing` IPC accounting (pinned to `KeelSmpMulticoreSoundness.lean`).
+
+import std.ffi
+import std.mem
+import std.verify
+
+// @allow(prefer_ffi_repr_enum: SMP core limits, 68 KiB stack geometry, stress bounds, and static .bss arena word offsets)
+pub const SMP_MAX_BOOT_CORES Int = 4
+pub const SMP_MAX_BOOT_CORES_U64 UInt64 = 4u64
+pub const SMP_BOOT_MASK_ALL UInt64 = 15u64
+
+// Exact 68 KiB per-CPU kernel stack layout (`0` extra `.bss` bytes vs original 4 KiB guard + 64 KiB stack).
+pub const SMP_KSTACK_GUARD_BYTES UInt64 = 4096u64
+pub const SMP_BSP_STACK_BYTES UInt64 = 28672u64
+pub const SMP_BSP_SLOT_BYTES UInt64 = 32768u64
+pub const SMP_AP_STACK_BYTES UInt64 = 8192u64
+pub const SMP_AP_SLOT_BYTES UInt64 = 12288u64
+pub const SMP_TOTAL_STACK_REGION_BYTES UInt64 = 69632u64
+
+// Deterministic multi-core live stress counts (bounded, zero-heap, exact verification).
+pub const SMP_LOCK_ITERS_PER_CPU UInt64 = 64u64
+pub const SMP_RING_MSGS_PER_CPU UInt64 = 16u64
+pub const SMP_TLB_SHOOTDOWN_ROUNDS UInt64 = 2u64
+
+// Static `.bss` arena offsets strictly inside reserved `kmem[976..1024)` (48 words = 384 B).
+// @allow(prefer_ffi_repr_enum: static .bss SMP runtime control and per-CPU cache-line word offsets)
+pub const SMP_RT_ONLINE_MASK Int = 976
+pub const SMP_RT_TARGET_CPUS Int = 977
+pub const SMP_RT_WORK_CMD Int = 978
+pub const SMP_RT_WORK_EPOCH Int = 979
+pub const SMP_RT_TLB_GEN Int = 980
+pub const SMP_RT_TLB_VA Int = 981
+pub const SMP_RT_LOCK_COUNTER Int = 982
+pub const SMP_RT_RING_PRODUCED Int = 983
+pub const SMP_RT_RING_CONSUMED Int = 984
+pub const SMP_RT_RING_CHECKSUM Int = 985
+pub const SMP_RT_IPI_SENT_TOTAL Int = 986
+pub const SMP_RT_IPI_ACK_TOTAL Int = 987
+pub const SMP_RT_TLB_ACK_TOTAL Int = 988
+pub const SMP_RT_BOOT_STAGE Int = 989
+pub const SMP_RT_BOOT_MMU_CTRL Int = 990
+pub const SMP_RT_ERR_FLAGS Int = 991
+
+pub const SMP_CPU_SLOTS_OFF Int = 992
+pub const SMP_CPU_STRIDE Int = 8
+// @allow(prefer_ffi_repr_enum: per-CPU 64-byte cache-line field word offsets)
+pub const CPU_F_STATE Int = 0
+pub const CPU_F_STACK_SP Int = 1
+pub const CPU_F_MMU_CTRL Int = 2
+pub const CPU_F_IPI_COUNT Int = 3
+pub const CPU_F_TLB_ACK_GEN Int = 4
+pub const CPU_F_LOCK_ITERS Int = 5
+pub const CPU_F_RING_SENT Int = 6
+pub const CPU_F_DONE_EPOCH Int = 7
+
+// Bounded nominal zero-cost boot CPU identifier (`0..3`, Pass 4.4 erased to raw `u64`).
+@derive(Eq, Ord)
+@layout.niche(0xFFFFFFFFu64)
+pub type BootCpuId = UInt64 where self < 4u64
+
+// Compact 1-byte SMP multi-core bringup, work dispatch, handoff & IPI wakeup enums (`D-60`).
+@ffi.repr(UInt8)
+pub enum CpuBootState {
+    Offline = 0,
+    Booting = 1,
+    Online = 2,
+    RunningWork = 3,
+    Parked = 4,
+}
+
+@ffi.repr(UInt8)
+pub enum SmpWorkCmd {
+    Idle = 0,
+    TicketStress = 1,
+    TlbShootdown = 2,
+    RingIpcStress = 3,
+    ShutdownPark = 4,
+}
+
+@ffi.repr(UInt8)
+pub enum SmpHandoffAction {
+    Reject = 0,
+    ReleaseSecondary = 1,
+    AlreadyOnline = 2,
+}
+
+@ffi.repr(UInt8)
+pub enum SmpIpiWakeAction {
+    SleepWait = 0,
+    HandleWork = 1,
+    SpuriousClear = 2,
+}
+
+// Nominal zero-cost handle over the static `.bss` SMP multi-core runtime arena (`kmem[976..1024)`).
+pub type SmpRuntime = MutPtr[UInt64]
+
+impl BootCpuId {
+    @mem.no_heap
+    pub pure fn index(self) Int
+        ensures result >= 0 && result < 4
+    {
+        self.raw().as(Int)
+    }
+
+    @mem.no_heap
+    pub pure fn to_core_id(self) CoreId {
+        CoreId.from(self.raw())
+    }
+
+    @mem.no_heap
+    pub pure fn bit(self) UInt64
+        ensures result >= 1u64 && result <= 8u64
+    {
+        let id = self.raw()
+        if id == 0u64 {
+            1u64
+        } else if id == 1u64 {
+            2u64
+        } else if id == 2u64 {
+            4u64
+        } else {
+            8u64
+        }
+    }
+}
+
+// ============================================================================
+// Pure Formally Verified Multi-Core SMP Boot, Stack, IPI & Quorum Kernels
+// ============================================================================
+
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_boot_cpu_valid_sound")
+pub pure fn smp_boot_cpu_valid(cpu_id UInt64, max_cpus UInt64) Bool
+    ensures result == (max_cpus >= 1u64 && max_cpus <= 4u64 && cpu_id < max_cpus)
+{
+    max_cpus >= 1u64 && max_cpus <= 4u64 && cpu_id < max_cpus
+}
+
+// Exact 4 KiB-aligned hardware guard-page base for CPU `0..3` inside the 68 KiB stack region.
+// Returns `0` fail-closed on invalid `cpu_id >= 4`, null/misaligned `kguard0`, or canonical overflow.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_cpu_guard_addr_sound")
+pub pure fn smp_cpu_guard_addr(kguard0 UInt64, cpu_id UInt64) UInt64 {
+    if cpu_id >= 4u64
+        || kguard0 == 0u64
+        || (kguard0 & 4095u64) != 0u64
+        || kguard0 > 0x0000FFFF00000000u64
+    {
+        0u64
+    } else if cpu_id == 0u64 {
+        kguard0
+    } else {
+        kguard0 + SMP_BSP_SLOT_BYTES + (cpu_id - 1u64) * SMP_AP_SLOT_BYTES
+    }
+}
+
+// Exact usable stack bottom (`guard + 4096`) strictly above CPU `cpu_id`'s unmapped 4 KiB guard page.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_cpu_stack_bottom_sound")
+pub pure fn smp_cpu_stack_bottom(kguard0 UInt64, cpu_id UInt64) UInt64 {
+    let g = smp_cpu_guard_addr(kguard0, cpu_id)
+    if g == 0u64 || g > 0x0000FFFF00000000u64 + SMP_TOTAL_STACK_REGION_BYTES {
+        0u64
+    } else {
+        g + SMP_KSTACK_GUARD_BYTES
+    }
+}
+
+// Exact 16-byte-aligned stack top (`guard + 32768` for BSP, `guard + 12288` for APs 1..3).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_cpu_stack_top_sound")
+pub pure fn smp_cpu_stack_top(kguard0 UInt64, cpu_id UInt64) UInt64 {
+    let g = smp_cpu_guard_addr(kguard0, cpu_id)
+    if g == 0u64 || g > 0x0000FFFF00000000u64 + SMP_TOTAL_STACK_REGION_BYTES {
+        0u64
+    } else if cpu_id == 0u64 {
+        g + SMP_BSP_SLOT_BYTES
+    } else {
+        g + SMP_AP_SLOT_BYTES
+    }
+}
+
+// Verifies a live hardware stack pointer `sp` on `cpu_id` is 16-byte aligned and strictly inside
+// `[stack_bottom(cpu_id), stack_top(cpu_id)]` (above its 4 KiB guard page and disjoint from siblings).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_cpu_sp_in_own_stack_sound")
+pub pure fn smp_cpu_sp_in_own_stack(kguard0 UInt64, cpu_id UInt64, sp UInt64) Bool {
+    let lo = smp_cpu_stack_bottom(kguard0, cpu_id)
+    let hi = smp_cpu_stack_top(kguard0, cpu_id)
+    lo != 0u64 && hi > lo && (sp & 15u64) == 0u64 && sp >= lo && sp <= hi
+}
+
+// Pairwise stack-region disjointness predicate for two distinct boot CPUs (`[guard_a, top_a) ∩ [guard_b, top_b) = ∅`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_cpu_stacks_disjoint_sound")
+pub pure fn smp_cpu_stacks_disjoint(kguard0 UInt64, cpu_a UInt64, cpu_b UInt64) Bool {
+    let ga = smp_cpu_guard_addr(kguard0, cpu_a)
+    let ta = smp_cpu_stack_top(kguard0, cpu_a)
+    let gb = smp_cpu_guard_addr(kguard0, cpu_b)
+    let tb = smp_cpu_stack_top(kguard0, cpu_b)
+    ga != 0u64 && gb != 0u64 && ta > ga && tb > gb && (ta <= gb || tb <= ga)
+}
+
+// Exact `.bss` word offset for CPU `cpu_idx`'s private 64-byte cache-line slot (`kmem[992..1024)`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_cpu_slot_word_bounds")
+pub pure fn smp_cpu_slot_word(cpu_idx Int, field Int) Int
+    requires cpu_idx >= 0 && cpu_idx < 4 && field >= 0 && field < 8
+    ensures result >= 992 && result < 1024
+{
+    SMP_CPU_SLOTS_OFF + cpu_idx * SMP_CPU_STRIDE + field
+}
+
+// Expected online bitmask for `num_cpus in 1..=4` (`1->0x1, 2->0x3, 3->0x7, 4->0xF`, else fail-closed `0`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_expected_online_mask_sound")
+pub pure fn smp_expected_online_mask(num_cpus UInt64) UInt64
+    ensures result <= SMP_BOOT_MASK_ALL
+{
+    if num_cpus == 1u64 {
+        1u64
+    } else if num_cpus == 2u64 {
+        3u64
+    } else if num_cpus == 3u64 {
+        7u64
+    } else if num_cpus == 4u64 {
+        15u64
+    } else {
+        0u64
+    }
+}
+
+// Boot quorum predicate: true iff `1 <= num_cpus <= 4` and `online_mask` equals exact expected mask.
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_quorum_reached_sound")
+pub pure fn smp_quorum_reached(online_mask UInt64, num_cpus UInt64) Bool {
+    let exp = smp_expected_online_mask(num_cpus)
+    exp != 0u64 && online_mask == exp
+}
+
+// Acquire/release secondary-CPU boot handoff gate:
+// forbids releasing ANY secondary CPU unless BSP has already enabled hardware MMU (`mmu_ready`),
+// published the MMU root (`boot_stage >= 1`), `1 <= target_cpu < num_cpus <= 4`, and BSP bit 0 is online!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_handoff_decide_sound")
+pub pure fn smp_handoff_decide(
+    mmu_ready Bool,
+    boot_stage UInt64,
+    target_cpu UInt64,
+    num_cpus UInt64,
+    online_mask UInt64,
+) SmpHandoffAction {
+    if !mmu_ready
+        || boot_stage == 0u64
+        || num_cpus < 2u64
+        || num_cpus > 4u64
+        || target_cpu == 0u64
+        || target_cpu >= num_cpus
+        || !tlb_mask_has_core(online_mask, 0u64)
+    {
+        SmpHandoffAction.Reject
+    } else if tlb_mask_has_core(online_mask, target_cpu) {
+        SmpHandoffAction.AlreadyOnline
+    } else {
+        SmpHandoffAction.ReleaseSecondary
+    }
+}
+
+// Lost-wakeup-free IPI worker decision:
+// ALWAYS dispatches `HandleWork` whenever `work_epoch > done_epoch` (independent of whether hardware
+// IPI flag was already cleared!), preventing the classic check-then-sleep lost-IPI deadlock!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_ipi_wake_decide_sound")
+pub pure fn smp_ipi_wake_decide(
+    work_epoch UInt64,
+    done_epoch UInt64,
+    ipi_pending Bool,
+) SmpIpiWakeAction {
+    if work_epoch > done_epoch {
+        SmpIpiWakeAction.HandleWork
+    } else if ipi_pending {
+        SmpIpiWakeAction.SpuriousClear
+    } else {
+        SmpIpiWakeAction.SleepWait
+    }
+}
+
+// Generation-stamped hardware TLB shootdown quorum gate:
+// requires valid non-empty remote `target_mask <= 0xE` (no BSP bit 0), full `ack_mask == target_mask`,
+// non-zero `shootdown_gen`, AND every target CPU's ack generation `>= shootdown_gen`!
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_tlb_shootdown_quorum_sound")
+pub pure fn smp_tlb_shootdown_quorum(
+    target_mask UInt64,
+    ack_mask UInt64,
+    shootdown_gen UInt64,
+    min_ack_gen UInt64,
+) Bool {
+    target_mask != 0u64
+        && (target_mask & (~14u64)) == 0u64
+        && ack_mask == target_mask
+        && shootdown_gen > 0u64
+        && min_ack_gen >= shootdown_gen
+}
+
+// Exact expected mutual-exclusion counter total (`online_cpus * iters_per_cpu`, overflow-checked).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_ticket_stress_expected_sound")
+pub pure fn smp_ticket_stress_expected(online_cpus UInt64, iters_per_cpu UInt64) UInt64
+    ensures result <= 1048576u64
+{
+    if iters_per_cpu > 262144u64 {
+        0u64
+    } else if online_cpus == 1u64 {
+        iters_per_cpu
+    } else if online_cpus == 2u64 {
+        iters_per_cpu * 2u64
+    } else if online_cpus == 3u64 {
+        iters_per_cpu * 3u64
+    } else if online_cpus == 4u64 {
+        iters_per_cpu * 4u64
+    } else {
+        0u64
+    }
+}
+
+// Exact zero-loss multi-producer `SharedRing` message total (`worker_cpus * msgs_per_worker`).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_ring_stress_expected_sound")
+pub pure fn smp_ring_stress_expected(worker_cpus UInt64, msgs_per_worker UInt64) UInt64
+    ensures result <= 65536u64
+{
+    if msgs_per_worker > 16384u64 {
+        0u64
+    } else if worker_cpus == 1u64 {
+        msgs_per_worker
+    } else if worker_cpus == 2u64 {
+        msgs_per_worker * 2u64
+    } else if worker_cpus == 3u64 {
+        msgs_per_worker * 3u64
+    } else {
+        0u64
+    }
+}
+
+// Deterministic cross-core `SharedRing` message payload tag & integrity transform (verifies 0 corruption!).
+@mem.no_heap
+@verify.checkfree
+@verify.lean("proofs/lean4/KeelSmpMulticoreSoundness.lean#keel_smp_ring_msg_payload_sound")
+pub pure fn smp_ring_msg_payload(sender_cpu UInt64, seq UInt64) UInt64 {
+    if sender_cpu < 4u64 && seq < 1024u64 {
+        ((sender_cpu << 12u64) ^ seq) ^ 0xA5A5u64
+    } else {
+        0u64
+    }
+}
+
+@mem.no_heap
+pure fn smp_work_cmd_from_raw(raw UInt64) SmpWorkCmd {
+    if raw == 1u64 {
+        SmpWorkCmd.TicketStress
+    } else if raw == 2u64 {
+        SmpWorkCmd.TlbShootdown
+    } else if raw == 3u64 {
+        SmpWorkCmd.RingIpcStress
+    } else if raw == 4u64 {
+        SmpWorkCmd.ShutdownPark
+    } else {
+        SmpWorkCmd.Idle
+    }
+}
+
+// ============================================================================
+// OOP `SmpRuntime` Static Arena Operations (`kmem[976..1024)`, 0 heap, 0 unsafe)
+// ============================================================================
+
+impl SmpRuntime {
+    @mem.no_heap
+    pub pure fn from_arena(arena KernelArena) SmpRuntime {
+        SmpRuntime.from(arena.raw())
+    }
+
+    @mem.no_heap
+    pure fn arena(self) KernelArena {
+        KernelArena.from(self.raw())
+    }
+
+    @mem.no_heap
+    pub fn init(self, target_cpus UInt64, mmu_ctrl UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let arena = self.arena()
+        var w Int = SMP_RT_ONLINE_MASK
+        while w < 1024
+            invariant w >= SMP_RT_ONLINE_MASK && w <= 1024
+            decreases 1024 - w
+        {
+            arena.store_rel(w, 0u64)
+            w = w + 1
+        }
+        let clamped = if target_cpus >= 1u64 && target_cpus <= 4u64 { target_cpus } else { 1u64 }
+        arena.store_rel(SMP_RT_TARGET_CPUS, clamped)
+        arena.store_rel(SMP_RT_BOOT_MMU_CTRL, mmu_ctrl)
+        arena.store_rel(SMP_RT_BOOT_STAGE, 1u64)
+        KernelErr.Ok
+    }
+
+    // Lock-free atomic bitwise OR into any runtime control word in `kmem[976..992)` via `cas_acq_rel`.
+    @mem.no_heap
+    pub fn atomic_or_word(self, word_idx Int, bits UInt64) KernelErr
+        requires word_idx >= 976 && word_idx < 992
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+    {
+        let arena = self.arena()
+        var tries Int = 0
+        while tries < 256
+            invariant tries >= 0 && tries <= 256
+            decreases 256 - tries
+        {
+            let cur = arena.load_acq(word_idx)
+            let desired = cur | bits
+            if arena.cas_acq_rel(word_idx, cur, desired) {
+                return KernelErr.Ok
+            }
+            tries = tries + 1
+        }
+        KernelErr.WouldBlock
+    }
+
+    @mem.no_heap
+    pub fn mark_cpu_online(self, cpu BootCpuId, stack_sp UInt64, mmu_ctrl UInt64) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+    {
+        let arena = self.arena()
+        let idx = cpu.index()
+        arena.store_rel(smp_cpu_slot_word(idx, CPU_F_STACK_SP), stack_sp)
+        arena.store_rel(smp_cpu_slot_word(idx, CPU_F_MMU_CTRL), mmu_ctrl)
+        arena.store_rel(smp_cpu_slot_word(idx, CPU_F_STATE), CpuBootState.Online.tag().as(UInt64))
+        if self.atomic_or_word(SMP_RT_ONLINE_MASK, cpu.bit()) == KernelErr.Ok {
+            KernelErr.Ok
+        } else {
+            KernelErr.WouldBlock
+        }
+    }
+
+    @mem.no_heap
+    pub fn record_error(self, err_bit UInt64) KernelErr
+        ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
+    {
+        if self.atomic_or_word(SMP_RT_ERR_FLAGS, err_bit & 0xFFFFu64) == KernelErr.Ok {
+            KernelErr.Ok
+        } else {
+            KernelErr.WouldBlock
+        }
+    }
+
+    @mem.no_heap
+    pub fn err_flags(self) UInt64
+        ensures result <= 0xFFFFu64
+    {
+        self.arena().load_acq(SMP_RT_ERR_FLAGS) & 0xFFFFu64
+    }
+
+    @mem.no_heap
+    pub fn online_mask(self) UInt64
+        ensures result <= SMP_BOOT_MASK_ALL
+    {
+        self.arena().load_acq(SMP_RT_ONLINE_MASK) & SMP_BOOT_MASK_ALL
+    }
+
+    @mem.no_heap
+    pub fn boot_stage(self) UInt64
+        ensures result <= 15u64
+    {
+        self.arena().load_acq(SMP_RT_BOOT_STAGE) & 15u64
+    }
+
+    @mem.no_heap
+    pub fn set_boot_stage(self, stage UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        self.arena().store_rel(SMP_RT_BOOT_STAGE, stage & 15u64)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn target_cpus(self) UInt64
+        ensures result >= 1u64 && result <= 4u64
+    {
+        let raw = self.arena().load_acq(SMP_RT_TARGET_CPUS)
+        if raw >= 1u64 && raw <= 4u64 { raw } else { 1u64 }
+    }
+
+    @mem.no_heap
+    pub fn set_target_cpus(self, n UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let clamped = if n >= 1u64 && n <= 4u64 { n } else { 1u64 }
+        self.arena().store_rel(SMP_RT_TARGET_CPUS, clamped)
+        KernelErr.Ok
+    }
+
+    // Publishes a new cross-core command with release semantics BEFORE BSP sends hardware IPIs.
+    @mem.no_heap
+    pub fn publish_work(self, cmd SmpWorkCmd, tlb_gen UInt64, tlb_va UInt64) UInt64
+        ensures result >= 1u64 && result <= 0x7FFFFFFFu64
+    {
+        let arena = self.arena()
+        let prev = arena.load_acq(SMP_RT_WORK_EPOCH) & 0x7FFFFFFFu64
+        let next = if prev < 0x7FFFFFFFu64 { prev + 1u64 } else { 1u64 }
+        let clamped_gen = if tlb_gen <= TLB_GEN_MAX { tlb_gen } else { TLB_GEN_MAX }
+        arena.store_rel(SMP_RT_TLB_GEN, clamped_gen)
+        arena.store_rel(SMP_RT_TLB_VA, tlb_va & 0x0000FFFFFFFFFFFFu64)
+        arena.store_rel(SMP_RT_WORK_CMD, cmd.tag().as(UInt64))
+        arena.store_rel(SMP_RT_WORK_EPOCH, next)
+        next
+    }
+
+    @mem.no_heap
+    pub fn work_epoch(self) UInt64
+        ensures result <= 0x7FFFFFFFu64
+    {
+        self.arena().load_acq(SMP_RT_WORK_EPOCH) & 0x7FFFFFFFu64
+    }
+
+    @mem.no_heap
+    pub fn work_cmd(self) SmpWorkCmd
+        ensures result == SmpWorkCmd.Idle
+        || result == SmpWorkCmd.TicketStress
+        || result == SmpWorkCmd.TlbShootdown
+        || result == SmpWorkCmd.RingIpcStress
+        || result == SmpWorkCmd.ShutdownPark
+    {
+        smp_work_cmd_from_raw(self.arena().load_acq(SMP_RT_WORK_CMD))
+    }
+
+    @mem.no_heap
+    pub fn tlb_gen(self) UInt64
+        ensures result <= TLB_GEN_MAX
+    {
+        let raw = self.arena().load_acq(SMP_RT_TLB_GEN)
+        if raw <= TLB_GEN_MAX { raw } else { TLB_GEN_MAX }
+    }
+
+    @mem.no_heap
+    pub fn tlb_va(self) UInt64
+        ensures result <= 0x0000FFFFFFFFFFFFu64
+    {
+        self.arena().load_acq(SMP_RT_TLB_VA) & 0x0000FFFFFFFFFFFFu64
+    }
+
+    @mem.no_heap
+    pub fn cpu_stack_sp(self, cpu BootCpuId) UInt64
+        ensures result <= 0x0000FFFFFFFFFFFFu64
+    {
+        self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_STACK_SP)) & 0x0000FFFFFFFFFFFFu64
+    }
+
+    @mem.no_heap
+    pub fn cpu_has_live_mmu(self, cpu BootCpuId) UInt64
+        ensures result <= 1u64
+    {
+        if self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_MMU_CTRL)) != 0u64 {
+            1u64
+        } else {
+            0u64
+        }
+    }
+
+    @mem.no_heap
+    pub fn cpu_ipi_count(self, cpu BootCpuId) UInt64
+        ensures result <= 0x7FFFFFFFu64
+    {
+        self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_IPI_COUNT)) & 0x7FFFFFFFu64
+    }
+
+    @mem.no_heap
+    pub fn cpu_inc_ipi(self, cpu BootCpuId) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let arena = self.arena()
+        let w = smp_cpu_slot_word(cpu.index(), CPU_F_IPI_COUNT)
+        let cur = arena.load_acq(w) & 0x7FFFFFFFu64
+        let next = if cur < 0x7FFFFFFFu64 { cur + 1u64 } else { cur }
+        arena.store_rel(w, next)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn cpu_tlb_ack_gen(self, cpu BootCpuId) UInt64
+        ensures result <= TLB_GEN_MAX
+    {
+        let raw = self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_TLB_ACK_GEN))
+        if raw <= TLB_GEN_MAX { raw } else { TLB_GEN_MAX }
+    }
+
+    @mem.no_heap
+    pub fn cpu_set_tlb_ack_gen(self, cpu BootCpuId, gen UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let clamped = if gen <= TLB_GEN_MAX { gen } else { TLB_GEN_MAX }
+        self.arena().store_rel(smp_cpu_slot_word(cpu.index(), CPU_F_TLB_ACK_GEN), clamped)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn cpu_lock_iters(self, cpu BootCpuId) UInt64
+        ensures result <= SMP_LOCK_ITERS_PER_CPU
+    {
+        let raw = self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_LOCK_ITERS))
+        if raw <= SMP_LOCK_ITERS_PER_CPU { raw } else { SMP_LOCK_ITERS_PER_CPU }
+    }
+
+    @mem.no_heap
+    pub fn cpu_set_lock_iters(self, cpu BootCpuId, count UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let clamped = if count <= SMP_LOCK_ITERS_PER_CPU { count } else { SMP_LOCK_ITERS_PER_CPU }
+        self.arena().store_rel(smp_cpu_slot_word(cpu.index(), CPU_F_LOCK_ITERS), clamped)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn cpu_ring_sent(self, cpu BootCpuId) UInt64
+        ensures result <= SMP_RING_MSGS_PER_CPU
+    {
+        let raw = self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_RING_SENT))
+        if raw <= SMP_RING_MSGS_PER_CPU { raw } else { SMP_RING_MSGS_PER_CPU }
+    }
+
+    @mem.no_heap
+    pub fn cpu_set_ring_sent(self, cpu BootCpuId, count UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        let clamped = if count <= SMP_RING_MSGS_PER_CPU { count } else { SMP_RING_MSGS_PER_CPU }
+        self.arena().store_rel(smp_cpu_slot_word(cpu.index(), CPU_F_RING_SENT), clamped)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn cpu_done_epoch(self, cpu BootCpuId) UInt64
+        ensures result <= 0x7FFFFFFFu64
+    {
+        self.arena().load_acq(smp_cpu_slot_word(cpu.index(), CPU_F_DONE_EPOCH)) & 0x7FFFFFFFu64
+    }
+
+    @mem.no_heap
+    pub fn cpu_mark_done(self, cpu BootCpuId, epoch UInt64) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        self.arena().store_rel(smp_cpu_slot_word(cpu.index(), CPU_F_DONE_EPOCH), epoch)
+        KernelErr.Ok
+    }
+
+    @mem.no_heap
+    pub fn cpu_set_state(self, cpu BootCpuId, st CpuBootState) KernelErr
+        ensures result == KernelErr.Ok
+    {
+        self.arena().store_rel(smp_cpu_slot_word(cpu.index(), CPU_F_STATE), st.tag().as(UInt64))
+        KernelErr.Ok
+    }
+}

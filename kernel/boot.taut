@@ -215,6 +215,20 @@ pure fn run_test_arch_formal() UInt64
     )
         || x64_apic_eoi_decide(true, 32u8) != X64ApicEoiAction.IssueEoi
         || !x64_com1_port_in_window(X64_PORT_COM1_BASE)
+        || !smp_boot_cpu_valid(1u64, 4u64)
+        || smp_ipi_wake_decide(2u64, 1u64, false) != SmpIpiWakeAction.HandleWork
+        || rv64_clint_msip_addr(1u64) != RV64_CLINT_BASE + 4u64
+        || !rv64_mcause_is_clint_msi(RV64_MCAUSE_MSI)
+        || a64_gicv2_sgir_target_word(1u64, A64_SGI_SMP_IPI) != 0x00020001u64
+        || !a64_gicv2_iar_is_sgi(A64_SGI_SMP_IPI, A64_SGI_SMP_IPI)
+        || !a64_psci_cpu_on_valid_target(1u64, 0x40080000u64)
+        || x64_lapic_icr_hi(1u64) != 0x01000000u32
+        || x64_lapic_icr_lo_init() != 0x00004500u32
+        || x64_lapic_icr_lo_sipi(X64_AP_TRAMPOLINE_VEC) != 0x00004608u32
+        || x64_lapic_icr_lo_fixed_ipi(X64_VEC_SMP_IPI) != 0x000040F0u32
+        || x64_cpuid_logical_cpus(0x00040000u32, 0x10000000u32) != 4u64
+        || fdt_align4(5u64) != 8u64
+        || !fdt_header_valid(FDT_MAGIC, 256u32, 64u32, 128u32)
     {
         return 95u64
     }
@@ -1037,6 +1051,7 @@ pub fn keel_main_body(
         return 1u64
     }
     let arena = KernelArena.from_addr(kmem_base)
+    let detected_cpus = arch_smp_detect_cpus(dtb_addr)
 
     let r1 = run_test_mmu_wx()
     if r1 != 0u64 {
@@ -1150,6 +1165,15 @@ pub fn keel_main_body(
     console_puts(con, c"[KEEL] PASS m1_mmu_live ctrl=")
     console_put_hex(con, mmu_ctrl)
     console_put_nl(con)
+
+    // Live Multi-Core QEMU SMP Bringup, Hardware IPI/TLB Shootdown, Ticket-Lock & SharedRing Stress!
+    let r_live_smp = run_live_smp_multicore(arena, info, mmu_ctrl, detected_cpus)
+    if r_live_smp != 0u64 {
+        console_puts(con, c"[KEEL] FAIL smp_live code=")
+        console_put_hex(con, r_live_smp)
+        console_put_nl(con)
+        return r_live_smp
+    }
 
     // M2 Test: Drop into real hardware U-mode / EL0 and launch interactive `ksh` (`user/ksh.taut`)!
     let r_user = run_m2_userspace_shell(arena, info)

@@ -1157,8 +1157,9 @@ fn x64_map_pt_range(
     cur == end
 }
 
-// Builds 4-page (16 KiB) 4-level x86_64 CR3 page tables in static `.bss` pool (`__pt_pool_start`).
-// Returns 4 KiB-aligned PML4 root physical address, or `PhysAddr(0)` on any layout/W^X violation.
+// Builds 7-page (28 KiB) 4-level x86_64 CR3 page tables in static `.bss` pool (`__pt_pool_start`).
+// Maps kernel/user/frame-pool [0x2000_0000..0x2020_0000), AP trampoline 0x8000 (RX) + params 0x9000 (RW NX),
+// and Local APIC MMIO 0xFEE0_0000 (RW NX, Ring-0 only). Returns PML4 root PA, or `PhysAddr(0)` on violation.
 @mem.no_heap
 pub fn x64_build_boot_tables(info BootInfoPtr) PhysAddr {
     if info.raw() == 0usize
@@ -1170,24 +1171,35 @@ pub fn x64_build_boot_tables(info BootInfoPtr) PhysAddr {
     let pt_base_raw = info.load(BOOT_PT_BASE)
     if pt_base_raw == 0u64
         || !is_page_aligned(pt_base_raw)
-        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 16384u64
-        || pt_base_raw > X64_PA_MAX - 16384u64
+        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 28672u64
+        || pt_base_raw > X64_PA_MAX - 28672u64
         || !boot_layout_isolated(info)
     {
         return PhysAddr.from(0usize)
     }
     let pt_base = PhysAddr.from(pt_base_raw.as(USize))
-    pt_zero_pages(pt_base, 4)
+    pt_zero_pages(pt_base, 7)
     let pml4 = pt_base
     let pdpt = pt_base.add_bytes(4096usize)
     let pd = pt_base.add_bytes(8192usize)
     let pt_ram = pt_base.add_bytes(12288usize)
+    let pt_low = pt_base.add_bytes(16384usize)
+    let pd_lapic = pt_base.add_bytes(20480usize)
+    let pt_lapic = pt_base.add_bytes(24576usize)
 
-    // Wire 4-level tree: PML4[0] -> PDPT[0] -> PD[256] -> PT[0..511] (covering 0x2000_0000..0x201F_FFFF).
-    // Intermediate entries carry P|RW|US (`allow_user=true`) so each 4 KiB leaf PTE strictly enforces W^X + U/S!
+    // Wire 4-level tree:
+    //   PML4[0] -> PDPT[0] -> PD[256] -> PT_RAM (0x2000_0000..0x201F_FFFF, 4 KiB W^X + U/S)
+    //   PML4[0] -> PDPT[0] -> PD[0]   -> PT_LOW (0x0000_8000 Ring-0 RX trampoline, 0x0000_9000 Ring-0 RW NX params)
+    //   PML4[0] -> PDPT[3] -> PD_LAPIC[503] -> PT_LAPIC[0] (0xFEE0_0000 Local APIC MMIO, Ring-0 RW NX!)
     pt_write_entry(pml4, 0u64, x64_make_table_raw(pdpt.raw().as(UInt64), true))
     pt_write_entry(pdpt, 0u64, x64_make_table_raw(pd.raw().as(UInt64), true))
     pt_write_entry(pd, 256u64, x64_make_table_raw(pt_ram.raw().as(UInt64), true))
+    pt_write_entry(pd, 0u64, x64_make_table_raw(pt_low.raw().as(UInt64), false))
+    pt_write_entry(pt_low, 8u64, x64_make_leaf_raw(8u64, false, true, false))
+    pt_write_entry(pt_low, 9u64, x64_make_leaf_raw(9u64, true, false, false))
+    pt_write_entry(pdpt, 3u64, x64_make_table_raw(pd_lapic.raw().as(UInt64), false))
+    pt_write_entry(pd_lapic, 503u64, x64_make_table_raw(pt_lapic.raw().as(UInt64), false))
+    pt_write_entry(pt_lapic, 0u64, x64_make_leaf_raw(0xFEE00u64, true, false, false) | (1u64 << 4u64))
 
     let ok_kt = x64_map_pt_range(
         pt_ram,
@@ -1248,16 +1260,26 @@ pub fn x64_build_boot_tables(info BootInfoPtr) PhysAddr {
     if !ok_kt || !ok_kr || !ok_kd || !ok_ut || !ok_ur || !ok_ud || !ok_fp {
         return PhysAddr.from(0usize)
     }
-    // KEEL-07: Explicitly unmap 4 KiB kernel & user stack guard pages so stack overflow traps cleanly!
+    // KEEL-07 + SMP: Explicitly unmap 4 KiB kernel (CPUs 0..3) & user stack guard pages so stack overflow traps cleanly!
     let kguard = info.load(BOOT_KSTACK_GUARD)
-    if kguard != 0u64
-        && is_page_aligned(kguard)
-        && x64_va_is_user_canonical(kguard)
-        && x64_pml4_idx(kguard) == 0u64
-        && x64_pdpt_idx(kguard) == 0u64
-        && x64_pd_idx(kguard) == 256u64
+    let kd_end = info.load(BOOT_KDATA_END)
+    var gcpu UInt64 = 0u64
+    while gcpu < 4u64
+        invariant gcpu <= 4u64
+        decreases 4 - gcpu.as(Int)
     {
-        pt_write_entry(pt_ram, x64_pt_idx(kguard), 0u64)
+        let ga = smp_cpu_guard_addr(kguard, gcpu)
+        if ga != 0u64
+            && is_page_aligned(ga)
+            && x64_va_is_user_canonical(ga)
+            && x64_pml4_idx(ga) == 0u64
+            && x64_pdpt_idx(ga) == 0u64
+            && x64_pd_idx(ga) == 256u64
+            && (gcpu == 0u64 || ga < kd_end)
+        {
+            pt_write_entry(pt_ram, x64_pt_idx(ga), 0u64)
+        }
+        gcpu = gcpu + 1u64
     }
     let uguard = info.load(BOOT_USTACK_GUARD)
     if uguard != 0u64

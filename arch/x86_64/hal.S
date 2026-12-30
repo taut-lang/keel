@@ -266,20 +266,128 @@ _keel_cs_reloaded:
     movq    %rdx, (%r11)
     movq    %rcx, 8(%r11)
 
+    /* Install Ring-0 SMP IPI gate (vector 240 = 0xF0 -> offset 3840, type_attr=0x8E DPL=0) */
+    leaq    4096(%r10), %r11
+    addq    $3840, %r11
+    leaq    _keel_x64_ipi_entry(%rip), %rax
+    movq    %rax, %rdx
+    andq    $0xFFFF, %rdx
+    orq     $0x00080000, %rdx
+    movq    $0x8E, %rbx
+    shlq    $40, %rbx
+    orq     %rbx, %rdx
+    movq    %rax, %rbx
+    shrq    $16, %rbx
+    andq    $0xFFFF, %rbx
+    shlq    $48, %rbx
+    orq     %rbx, %rdx
+    movq    %rax, %rcx
+    shrq    $32, %rcx
+    movq    %rdx, (%r11)
+    movq    %rcx, 8(%r11)
+
     /* IDTR @ +208: limit=4095, base=__x64_tables_start + 4096 */
     leaq    4096(%r10), %r11
     movw    $4095, 208(%r10)
     movq    %r11, 210(%r10)
     lidt    208(%r10)
 
+    /* Stage W^X 16->64-bit AP trampoline at 0x8000 (RX after CR3 switch) & params at 0x9000 (RW NX) */
+    leaq    _keel_x64_ap_trampoline(%rip), %r11
+    movl    $0x8000, %eax
+    xorl    %ebx, %ebx
+13: cmpl    $105, %ebx
+    jae     14f
+    movzbq  (%r11), %rcx
+    movb    %cl, (%rax)
+    addq    $1, %r11
+    addq    $1, %rax
+    addl    $1, %ebx
+    jmp     13b
+14: movl    $0x9000, %r11d
+    movw    $23, 0(%r11)
+    movl    $0x9010, 2(%r11)
+    movq    $0, 16(%r11)
+    movq    8(%r10), %rax
+    movq    %rax, 24(%r11)
+    movq    16(%r10), %rax
+    movq    %rax, 32(%r11)
+    movq    %rdi, 40(%r11)
+    leaq    _keel_x64_ap_entry64(%rip), %rax
+    movq    %rax, 48(%r11)
+
     /* Switch CR3 to verified 4 KiB W^X+NX+U/S PML4 and enforce CR0.PG | WP */
     movq    %rdi, %cr3
     movq    %cr0, %rax
     orq     %rsi, %rax
     movq    %rax, %cr0
+    /* Enable BSP Local APIC (SVR @ 0xFEE0_00F0 |= 0x1FF) */
+    movl    $0xFEE000F0, %edx
+    movl    (%rdx), %eax
+    orl     $0x1FF, %eax
+    movl    %eax, (%rdx)
     movq    %cr3, %rax
     popq    %rbx
     ret
+
+    .balign 16
+_keel_x64_ap_entry64:
+    /* Read APIC ID & set disjoint per-CPU kernel stack BEFORE any stack push! */
+    movl    $0xFEE00020, %edx
+    movl    (%rdx), %edi
+    shrl    $24, %edi
+    testl   %edi, %edi
+    jz      _keel_park
+    cmpl    $4, %edi
+    jae     _keel_park
+    leaq    __kstack_guard_start(%rip), %rsp
+    addq    $32768, %rsp
+    movq    %rdi, %rax
+    shlq    $13, %rax
+    addq    %rax, %rsp
+    movq    %rdi, %rax
+    shlq    $12, %rax
+    addq    %rax, %rsp
+    /* Switch to permanent GDT & IDT */
+    leaq    __x64_tables_start(%rip), %r10
+    lgdt    192(%r10)
+    pushq   $0x08
+    leaq    _keel_x64_ap_cs_ok(%rip), %rax
+    pushq   %rax
+    .byte   0x48, 0xCB
+_keel_x64_ap_cs_ok:
+    movl    $0x10, %eax
+    .byte   0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, 0x8E, 0xE0, 0x8E, 0xE8
+    lidt    208(%r10)
+    /* Enable AP Local APIC (SVR @ 0xFEE0_00F0 |= 0x1FF) */
+    movl    $0xFEE000F0, %edx
+    movl    (%rdx), %eax
+    orl     $0x1FF, %eax
+    movl    %eax, (%rdx)
+    movq    %rsp, %rsi
+    leaq    __keel_boot_info(%rip), %rdx
+    call    keel_secondary_main
+    jmp     _keel_park
+
+    .balign 16
+_keel_x64_ipi_entry:
+    pushq   %rax
+    pushq   %rcx
+    pushq   %rdx
+    movl    $0xFEE00020, %edx
+    movl    (%rdx), %eax
+    shrl    $24, %eax
+    andl    $3, %eax
+    leaq    _keel_x64_ipi_pending(%rip), %rcx
+    shlq    $3, %rax
+    addq    %rax, %rcx
+    movq    $1, (%rcx)
+    movl    $0xFEE000B0, %edx
+    movl    $0, (%rdx)
+    popq    %rdx
+    popq    %rcx
+    popq    %rax
+    iretq
 
     /* `keel_arch_enter_user(entry=rdi, usp=rsi, scratch=rdx, rflags=rcx)` (`X64KernelSaveAbi=64B`) */
     .global keel_arch_enter_user
@@ -546,6 +654,119 @@ keel_x86_cpuid_ebx:
     popq    %rbx
     ret
 
+    .global keel_x86_cpuid_edx
+keel_x86_cpuid_edx:
+    pushq   %rbx
+    movl    %edi, %eax
+    movl    %esi, %ecx
+    cpuid
+    movl    %edx, %eax
+    popq    %rbx
+    ret
+
+    .global keel_arch_smp_start_cpu
+keel_arch_smp_start_cpu:
+    testq   %rdi, %rdi
+    jz      1f
+    cmpq    $4, %rdi
+    jae     1f
+    mfence
+    movl    %edi, %eax
+    shll    $24, %eax
+    movl    $0xFEE00310, %edx
+    movl    %eax, (%rdx)
+    movl    $0xFEE00300, %edx
+    movl    $0x00004500, (%rdx)
+    movl    $4096, %ecx
+2:  pause
+    subl    $1, %ecx
+    jnz     2b
+    movl    $0xFEE00310, %edx
+    movl    %eax, (%rdx)
+    movl    $0xFEE00300, %edx
+    movl    $0x00004608, (%rdx)
+    movl    $4096, %ecx
+3:  pause
+    subl    $1, %ecx
+    jnz     3b
+    xorl    %eax, %eax
+    ret
+1:  movl    $1, %eax
+    ret
+
+    .global keel_arch_smp_send_ipi
+keel_arch_smp_send_ipi:
+    cmpq    $4, %rdi
+    jae     1f
+    mfence
+    movl    %edi, %eax
+    shll    $24, %eax
+    movl    $0xFEE00310, %edx
+    movl    %eax, (%rdx)
+    movl    $0xFEE00300, %edx
+    movl    $0x000040F0, (%rdx)
+    mfence
+    xorl    %eax, %eax
+    ret
+1:  movl    $1, %eax
+    ret
+
+    .global keel_arch_smp_poll_ipi
+keel_arch_smp_poll_ipi:
+    movl    $0xFEE00020, %edx
+    movl    (%rdx), %eax
+    shrl    $24, %eax
+    andl    $3, %eax
+    leaq    _keel_x64_ipi_pending(%rip), %rcx
+    shlq    $3, %rax
+    addq    %rax, %rcx
+    xorl    %eax, %eax
+    xchgq   %rax, (%rcx)
+    ret
+
+    .global keel_arch_smp_wait_ipi
+keel_arch_smp_wait_ipi:
+    cli
+    movl    $0xFEE00020, %edx
+    movl    (%rdx), %eax
+    shrl    $24, %eax
+    andl    $3, %eax
+    leaq    _keel_x64_ipi_pending(%rip), %rcx
+    shlq    $3, %rax
+    addq    %rax, %rcx
+    xorl    %eax, %eax
+    xchgq   %rax, (%rcx)
+    testq   %rax, %rax
+    jnz     1f
+    sti
+    hlt
+    cli
+    xorl    %eax, %eax
+    xchgq   %rax, (%rcx)
+1:  ret
+
+    .global keel_arch_smp_tlb_flush_local
+keel_arch_smp_tlb_flush_local:
+    testq   %rdi, %rdi
+    jz      1f
+    invlpg  (%rdi)
+    jmp     2f
+1:  movq    %cr3, %rax
+    movq    %rax, %cr3
+2:  mfence
+    movq    %cr3, %rax
+    ret
+
+    .global keel_arch_smp_read_sp
+keel_arch_smp_read_sp:
+    leaq    8(%rsp), %rax
+    ret
+
+    .global keel_arch_smp_pause
+keel_arch_smp_pause:
+    pause
+    ret
+
     .global keel_x86_cli
 keel_x86_cli:
     cli
@@ -572,7 +793,24 @@ keel_ecall:
     .balign 8
 _keel_saved_ksp:
     .quad   0
+_keel_x64_ipi_pending:
+    .quad   0
+    .quad   0
+    .quad   0
+    .quad   0
 
     .section .rodata
 _keel_trap_msg:
     .asciz  "[KEEL] TRAP x86_64\n"
+
+    .balign 8
+_keel_x64_ap_trampoline:
+    .byte   0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0
+    .byte   0x66, 0x0F, 0x01, 0x16, 0x00, 0x90
+    .byte   0x0F, 0x20, 0xE0, 0x66, 0x0D, 0x20, 0x06, 0x00, 0x00, 0x0F, 0x22, 0xE0
+    .byte   0x66, 0xA1, 0x28, 0x90, 0x0F, 0x22, 0xD8
+    .byte   0x66, 0xB9, 0x80, 0x00, 0x00, 0xC0, 0x0F, 0x32, 0x66, 0x0D, 0x00, 0x09, 0x00, 0x00, 0x0F, 0x30
+    .byte   0x0F, 0x20, 0xC0, 0x66, 0x25, 0xF3, 0xFF, 0xFF, 0xFF, 0x66, 0x0D, 0x23, 0x00, 0x01, 0x80, 0x0F, 0x22, 0xC0
+    .byte   0x66, 0xEA, 0x50, 0x80, 0x00, 0x00, 0x08, 0x00, 0x90, 0x90, 0x90, 0x90
+    .byte   0xB8, 0x10, 0x00, 0x00, 0x00, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, 0x8E, 0xE0, 0x8E, 0xE8
+    .byte   0x48, 0x8B, 0x04, 0x25, 0x30, 0x90, 0x00, 0x00, 0xFF, 0xE0

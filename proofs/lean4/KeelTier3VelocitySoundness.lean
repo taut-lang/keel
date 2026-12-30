@@ -432,12 +432,9 @@ theorem keel_discharge_SchedBitset_pick_tid_ensures_0 :
     boot.taut_obl_prop_SchedBitset_pick_tid_ensures_0 := by
   intro self cur_tid
   dsimp only [boot.SchedBitset_pick_tid]
-  have hp := keel_discharge_sched_bitset_pick_prio_ensures_0 self.l1 self.l2_0 self.l2_1 self.l2_2 self.l2_3
-  dsimp only at hp
   split
+  · split <;> omega
   · omega
-  · exact keel_discharge_sched_bitset_pick_tid_for_prio_ensures_0
-      self.run_mask _ self.prio_lo self.prio_hi cur_tid (by omega)
 
 theorem keel_discharge_swar64_tail_bytes_ensures_0 :
     boot.taut_obl_prop_swar64_tail_bytes_ensures_0 := by
@@ -2345,32 +2342,41 @@ theorem keel_sched_bitset_pick_tid_equiv_linear
   have hbounds := keel_discharge_sched_bitset_pick_prio_ensures_0 l1 l2_0 l2_1 l2_2 l2_3
   dsimp only at hprio hbounds
   let best_p := boot.sched_bitset_pick_prio l1 l2_0 l2_1 l2_2 l2_3
-  by_cases hneg : best_p < 0 ∨ best_p > 255
-  · rw [vel_ite_pos hneg]
-    have hbm1 : best_p = -1 := by omega
-    have hall_f := hprio.1.mp hbm1
-    symm
-    exact vel_linear_scan_spec runnable prio (schedStartRR cur_tid) hall_f
-  · rw [vel_ite_neg hneg]
+  by_cases hok : best_p ≥ 0 ∧ best_p ≤ 255
+  · rw [vel_ite_pos hok]
     have hbp_ge : 0 ≤ best_p := by omega
     have hbp_lt : best_p.toNat < 256 := by omega
     have hbp_cast : (best_p.toNat : Int) = best_p := by omega
     have hopt := hprio.2 hbp_ge
-    change boot.sched_bitset_pick_tid_for_prio run_mask best_p prio_lo prio_hi cur_tid = _
-    rw [← hbp_cast]
-    exact keel_sched_bitset_pick_tid_for_prio_sound runnable prio run_mask l1 l2_0 l2_1 l2_2 l2_3 prio_lo prio_hi
-      best_p.toNat cur_tid hbp_lt hinv
-      (fun t hrt => by have := hopt.2 t hrt; omega)
-      (by rcases hopt.1 with ⟨t, hrt, hpt⟩; exact ⟨t, hrt, by omega⟩)
+    have htid_b := keel_discharge_sched_bitset_pick_tid_for_prio_ensures_0
+      run_mask best_p prio_lo prio_hi cur_tid (by omega)
+    have htid_eq : boot.sched_bitset_pick_tid_for_prio run_mask best_p prio_lo prio_hi cur_tid =
+        schedLinearPick runnable prio cur_tid := by
+      rw [← hbp_cast]
+      exact keel_sched_bitset_pick_tid_for_prio_sound runnable prio run_mask l1 l2_0 l2_1 l2_2 l2_3 prio_lo prio_hi
+        best_p.toNat cur_tid hbp_lt hinv
+        (fun t hrt => by have := hopt.2 t hrt; omega)
+        (by rcases hopt.1 with ⟨t, hrt, hpt⟩; exact ⟨t, hrt, by omega⟩)
+    dsimp only [best_p] at htid_b htid_eq ⊢
+    split
+    · exact htid_eq
+    · have : boot.sched_bitset_pick_tid_for_prio run_mask
+          (boot.sched_bitset_pick_prio l1 l2_0 l2_1 l2_2 l2_3) prio_lo prio_hi cur_tid = -1 := by omega
+      rw [← htid_eq, this]
+  · rw [vel_ite_neg hok]
+    have hbm1 : best_p = -1 := by omega
+    have hall_f := hprio.1.mp hbm1
+    symm
+    exact vel_linear_scan_spec runnable prio (schedStartRR cur_tid) hall_f
 
 theorem keel_sched_bitset_pick_tid_empty_fail_closed
     (l1 l2_0 l2_1 l2_2 l2_3 prio_lo prio_hi cur_tid : Int) :
     boot.SchedBitset_pick_tid ⟨0, l1, l2_0, l2_1, l2_2, l2_3, prio_lo, prio_hi⟩ cur_tid = -1 := by
   dsimp only [boot.SchedBitset_pick_tid, boot.sched_bitset_pick_tid_for_prio]
   split
-  · rfl
   · have hz : tautBand 0 65535 = 0 := by decide
     simp [hz]
+  · rfl
 
 theorem keel_sched_bitset_pick_tid_optimal_no_prio_inversion
     (runnable : Fin 16 → Bool) (prio : Fin 16 → Nat)

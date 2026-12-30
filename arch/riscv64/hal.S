@@ -14,9 +14,16 @@
     .type _start, @function
 _start:
     csrr    t0, mhartid
-    bnez    t0, _keel_park
+    beqz    t0, _keel_bsp_start
+    li      t1, 4
+    bgeu    t0, t1, _keel_park
+    j       _keel_rv64_secondary_wait
+
+_keel_bsp_start:
     mv      s0, t0
     mv      s1, a1
+    la      t0, _keel_mscratch
+    csrw    mscratch, t0
     la      t0, _keel_m_trap
     csrw    mtvec, t0
 
@@ -42,9 +49,12 @@ _start:
     csrw    pmpcfg0, t0
     li      t0, 0xFFFF
     csrw    medeleg, t0
-    csrw    mideleg, zero
-    csrw    mie, zero
-    csrw    sie, zero
+    li      t0, 2
+    csrw    mideleg, t0
+    li      t0, 8
+    csrw    mie, t0
+    li      t0, 2
+    csrw    sie, t0
     csrw    satp, zero
 
     /* M-mode -> S-mode drop via `mret` (matches `rv64_mstatus_drop_to_smode` in `arch/riscv64.taut`) */
@@ -62,6 +72,9 @@ _keel_smode_entry:
     la      t0, _keel_s_trap_entry
     csrw    stvec, t0
     csrw    sscratch, zero
+    li      t0, 2
+    csrw    sie, t0
+    csrc    sip, t0
 
     /* Populate `BootInfoAbi` (192B, verified by `arch/layout.taut`) */
     la      t0, __keel_boot_info
@@ -278,6 +291,30 @@ _keel_user_exit_to_kernel:
 
     .balign 4
 _keel_m_trap:
+    csrrw   t0, mscratch, t0
+    beqz    t0, _keel_s_fatal
+    sd      t1, 0(t0)
+    sd      t2, 8(t0)
+    sd      t3, 16(t0)
+    csrr    t1, mcause
+    li      t2, 1
+    slli    t2, t2, 63
+    ori     t2, t2, 3
+    bne     t1, t2, _keel_s_fatal
+    /* Hardware CLINT MSIP -> clear MSIP(hart) and inject S-mode SSIP */
+    csrr    t2, mhartid
+    li      t3, 0x02000000
+    slli    t2, t2, 2
+    add     t3, t3, t2
+    sw      zero, 0(t3)
+    li      t2, 2
+    csrs    mip, t2
+    ld      t1, 0(t0)
+    ld      t2, 8(t0)
+    ld      t3, 16(t0)
+    csrrw   t0, mscratch, t0
+    mret
+
 _keel_s_fatal:
     li      t1, 0x10000000
     la      t2, _keel_trap_msg
@@ -288,6 +325,171 @@ _keel_s_fatal:
     j       3b
 4:  li      a0, 0xEE
     j       _keel_fail_exit
+
+_keel_rv64_secondary_wait:
+    mv      s0, t0
+    la      t1, _keel_mscratch
+    slli    t2, s0, 6
+    add     t1, t1, t2
+    csrw    mscratch, t1
+    la      t1, _keel_m_trap
+    csrw    mtvec, t1
+    li      t1, 8
+    csrw    mie, t1
+_keel_rv64_sec_poll:
+    la      t1, _keel_smp_release_slots
+    slli    t2, s0, 3
+    add     t1, t1, t2
+    ld      t3, 0(t1)
+    fence   r, rw
+    bnez    t3, _keel_rv64_sec_go
+    wfi
+    j       _keel_rv64_sec_poll
+_keel_rv64_sec_go:
+    li      t1, 0x02000000
+    slli    t2, s0, 2
+    add     t1, t1, t2
+    sw      zero, 0(t1)
+    li      t0, -1
+    srli    t0, t0, 10
+    csrw    pmpaddr0, t0
+    li      t0, 0x1F
+    csrw    pmpcfg0, t0
+    li      t0, 0xFFFF
+    csrw    medeleg, t0
+    li      t0, 2
+    csrw    mideleg, t0
+    li      t0, 8
+    csrw    mie, t0
+    li      t0, 2
+    csrw    sie, t0
+    csrw    satp, zero
+    /* Disjoint per-CPU kernel stack top: guard0 + 32768 + cpu_id * 12288 */
+    la      sp, __kstack_guard_start
+    li      t1, 32768
+    add     sp, sp, t1
+    slli    t1, s0, 13
+    add     sp, sp, t1
+    slli    t1, s0, 12
+    add     sp, sp, t1
+    csrr    t0, mstatus
+    li      t1, ~((3 << 11) | (3 << 13) | (1 << 3))
+    and     t0, t0, t1
+    li      t1, (1 << 11)
+    or      t0, t0, t1
+    csrw    mstatus, t0
+    la      t0, _keel_rv64_sec_smode
+    csrw    mepc, t0
+    mret
+
+_keel_rv64_sec_smode:
+    la      t0, _keel_s_trap_entry
+    csrw    stvec, t0
+    csrw    sscratch, zero
+    li      t0, 2
+    csrw    sie, t0
+    csrc    sip, t0
+    la      t0, _keel_smp_satp
+    ld      t1, 0(t0)
+    sfence.vma zero, zero
+    csrw    satp, t1
+    sfence.vma zero, zero
+    mv      a0, s0
+    mv      a1, sp
+    la      a2, __keel_boot_info
+    call    keel_secondary_main
+    j       _keel_park
+
+    .global keel_arch_smp_start_cpu
+keel_arch_smp_start_cpu:
+    beqz    a0, 1f
+    li      t0, 4
+    bgeu    a0, t0, 1f
+    la      t1, _keel_smp_satp
+    sd      a1, 0(t1)
+    fence   rw, rw
+    la      t1, _keel_smp_release_slots
+    slli    t2, a0, 3
+    add     t1, t1, t2
+    li      t3, 1
+    sd      t3, 0(t1)
+    fence   rw, rw
+    li      t1, 0x02000000
+    slli    t2, a0, 2
+    add     t1, t1, t2
+    sw      t3, 0(t1)
+    fence   rw, rw
+    li      a0, 0
+    ret
+1:  li      a0, 1
+    ret
+
+    .global keel_arch_smp_send_ipi
+keel_arch_smp_send_ipi:
+    li      t0, 4
+    bgeu    a0, t0, 1f
+    fence   rw, rw
+    li      t1, 0x02000000
+    slli    t2, a0, 2
+    add     t1, t1, t2
+    li      t3, 1
+    sw      t3, 0(t1)
+    fence   rw, rw
+    li      a0, 0
+    ret
+1:  li      a0, 1
+    ret
+
+    .global keel_arch_smp_poll_ipi
+keel_arch_smp_poll_ipi:
+    csrr    t1, sip
+    andi    t1, t1, 2
+    beqz    t1, 1f
+    li      t0, 2
+    csrc    sip, t0
+    li      a0, 1
+    ret
+1:  li      a0, 0
+    ret
+
+    .global keel_arch_smp_wait_ipi
+keel_arch_smp_wait_ipi:
+    csrr    t1, sip
+    andi    t1, t1, 2
+    bnez    t1, 1f
+    wfi
+    csrr    t1, sip
+    andi    t1, t1, 2
+1:  beqz    t1, 2f
+    li      t0, 2
+    csrc    sip, t0
+    li      a0, 1
+    ret
+2:  li      a0, 0
+    ret
+
+    .global keel_arch_smp_tlb_flush_local
+keel_arch_smp_tlb_flush_local:
+    beqz    a0, 1f
+    sfence.vma a0, zero
+    j       2f
+1:  sfence.vma zero, zero
+2:  fence   rw, rw
+    csrr    a0, satp
+    ret
+
+    .global keel_arch_smp_read_sp
+keel_arch_smp_read_sp:
+    mv      a0, sp
+    ret
+
+    .global keel_arch_smp_pause
+keel_arch_smp_pause:
+    nop
+    nop
+    nop
+    nop
+    ret
 
 _keel_park:
     wfi
@@ -305,6 +507,18 @@ keel_ecall:
     mv      a4, a5
     ecall
     ret
+
+    .section .data
+    .balign 64
+_keel_mscratch:
+    .space 256
+_keel_smp_satp:
+    .quad 0
+_keel_smp_release_slots:
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
 
     .section .bss
     .balign 8

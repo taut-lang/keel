@@ -492,6 +492,9 @@ pure fn expected_safety_models() List[Text] {
         "keel_smp_ticket_lock_safe",
         "keel_smp_tlb_shootdown_safe",
         "keel_cdt_transitive_revoke_safe",
+        "keel_smp_multicore_boot_safe",
+        "keel_smp_ipi_wakeup_safe",
+        "keel_smp_4core_tlb_gen_safe",
         "keel_x64_irq_sched_safe",
         "keel_x64_cr3_tlb_shootdown_safe",
         "keel_x64_cap_ring3_isolation_safe",
@@ -524,6 +527,9 @@ pure fn expected_fault_models() List[Text] {
         "keel_smp_ticket_lock_fault_skip_turn",
         "keel_smp_tlb_shootdown_fault_early_reclaim",
         "keel_cdt_fault_shallow_revoke",
+        "keel_smp_multicore_boot_fault_premature_release",
+        "keel_smp_ipi_wakeup_fault_lost_wakeup",
+        "keel_smp_4core_tlb_gen_fault_stale_gen_ack",
         "keel_x64_irq_sched_fault_preempt_masked",
         "keel_x64_cr3_tlb_fault_stale_switch",
         "keel_x64_cap_ring3_fault_noncanonical_iret",
@@ -556,7 +562,7 @@ impl ModelCheckInventory {
         if len(verify_dir) <= 0 {
             return Err("ModelCheckInventory.collect: empty verify_dir")
         }
-        let req_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut", "model_check_x86_64.taut"]
+        let req_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut", "model_check_smp.taut", "model_check_x86_64.taut"]
         let nrf = len(req_files)
         var ri = 0
         while ri < nrf
@@ -690,7 +696,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text]
     }
     let exp_total = nes + nef
     let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
-    let suites = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut", "verify/model_check_x86_64.taut"]
+    let suites = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut", "verify/model_check_smp.taut", "verify/model_check_x86_64.taut"]
     let nsu = len(suites)
     var ridx = 0
     while ridx < nsu
@@ -757,7 +763,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text]
         ridx = ridx + 1
     }
     io.println(
-        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({nes} safety + {nef} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6,_x86_64}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({nes} safety + {nef} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6,_smp,_x86_64}}.taut)"
     )
     Ok(exp_total)
 }
@@ -883,6 +889,7 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
         ("KeelX86_64Parity.lean", "KeelX86_64Parity.olean"),
         ("KeelIsolationSafety.lean", "KeelIsolationSafety.olean"),
         ("KeelTier3VelocitySoundness.lean", "KeelTier3VelocitySoundness.olean"),
+        ("KeelSmpMulticoreSoundness.lean", "KeelSmpMulticoreSoundness.olean"),
     ]
     let ni = len(items)
     var idx = 0
@@ -917,9 +924,9 @@ fn run_main() Result[Int, Text]
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
     let use_committed_specs = parsed.has_flag("use-committed-specs")
-    let min_pins = match parsed.get_int_opt("min-pins", 312) {
+    let min_pins = match parsed.get_int_opt("min-pins", 339) {
         Ok(v) => v
-        Err(_) => 312
+        Err(_) => 339
     }
 
     let cwd = env.Env.cwd()
@@ -950,6 +957,7 @@ fn run_main() Result[Int, Text]
                 || !fs.is_file(f"{export_dir}/KeelX86_64Parity.olean")
                 || !fs.is_file(f"{export_dir}/KeelIsolationSafety.olean")
                 || !fs.is_file(f"{export_dir}/KeelTier3VelocitySoundness.olean")
+                || !fs.is_file(f"{export_dir}/KeelSmpMulticoreSoundness.olean")
             {
                 if use_committed_specs {
                     discard prepare_committed_lean_oleans(lean_bin, cwd, export_dir)?

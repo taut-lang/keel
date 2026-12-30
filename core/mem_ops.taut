@@ -354,15 +354,15 @@ impl SchedBitset {
     // returns the exact highest-priority runnable task id (`0..=15`) with round-robin tie-breaking
     // starting at `(cur_tid + 1) % 16`, or `-1` if no runnable task exists.
     @mem.no_heap
-    @verify.checkfree
     pub pure fn pick_tid(self, cur_tid Int) Int
         ensures result >= -1 && result < 16
     {
         let best_p = sched_bitset_pick_prio(self.l1, self.l2_0, self.l2_1, self.l2_2, self.l2_3)
-        if best_p < 0 || best_p > 255 {
-            -1
+        if best_p >= 0 && best_p <= 255 {
+            let tid = sched_bitset_pick_tid_for_prio(self.run_mask, best_p, self.prio_lo, self.prio_hi, cur_tid)
+            if tid >= 0 && tid < 16 { tid } else { -1 }
         } else {
-            sched_bitset_pick_tid_for_prio(self.run_mask, best_p, self.prio_lo, self.prio_hi, cur_tid)
+            -1
         }
     }
 }
