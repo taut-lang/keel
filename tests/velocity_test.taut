@@ -210,9 +210,23 @@ fn test_tier3_fastpath_ipc_roundtrip_and_negative_controls() {
 
     // Mint caps on EP 4
     assert cs.mint_root(1, 0, kernel.CapKind.Endpoint, 4u64, kernel.RIGHT_SEND, 0xBAD01u64) == kernel.KernelErr.Ok
-    assert cs.mint_root(2, 1, kernel.CapKind.Endpoint, 4u64, kernel.RIGHT_RECV | kernel.RIGHT_SEND, 0x5E202u64) == kernel.KernelErr.Ok
+    assert cs.mint_root(
+        2,
+        1,
+        kernel.CapKind.Endpoint,
+        4u64,
+        kernel.RIGHT_RECV | kernel.RIGHT_SEND,
+        0x5E202u64
+    ) == kernel.KernelErr.Ok
     assert cs.mint_root(1, 2, kernel.CapKind.Endpoint, 4u64, kernel.RIGHT_READ, 0u64) == kernel.KernelErr.Ok
-    assert cs.mint_root(2, 3, kernel.CapKind.Endpoint, 5u64, kernel.RIGHT_RECV | kernel.RIGHT_SEND, 0u64) == kernel.KernelErr.Ok
+    assert cs.mint_root(
+        2,
+        3,
+        kernel.CapKind.Endpoint,
+        5u64,
+        kernel.RIGHT_RECV | kernel.RIGHT_SEND,
+        0u64
+    ) == kernel.KernelErr.Ok
     assert cs.mint_root(1, 4, kernel.CapKind.Frame, 4u64, kernel.RIGHT_SEND, 0u64) == kernel.KernelErr.Ok
 
     // Negative controls BEFORE server parks:
@@ -264,7 +278,15 @@ fn test_tier3_fastpath_ipc_roundtrip_and_negative_controls() {
         assert ipc.task_get_state(1) == kernel.TaskState.BlockedSend
 
         // Authorized fastpath reply_recv on EP 4 wakes client 1 & atomically re-parks server 2!
-        assert ipc.reply_recv_fastpath(1, 2, 1, round * 10u64, round * 20u64, round * 30u64, round * 40u64) == kernel.KernelErr.Ok
+        assert ipc.reply_recv_fastpath(
+            1,
+            2,
+            1,
+            round * 10u64,
+            round * 20u64,
+            round * 30u64,
+            round * 40u64
+        ) == kernel.KernelErr.Ok
         assert ipc.task_get_state(1) == kernel.TaskState.Ready
         assert ipc.task_get_state(2) == kernel.TaskState.BlockedRecv
         assert ipc.task_get_badge(1) == 0x5E202u64

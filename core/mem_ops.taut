@@ -391,7 +391,7 @@ pub pure fn mem_op_range_valid(addr USize, byte_len USize) Bool
 @verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_mem_ranges_disjoint_no_aliasing")
 pub pure fn mem_ranges_disjoint(dst USize, src USize, byte_len USize) Bool
     ensures result
-    == (mem_op_range_valid(dst, byte_len) && mem_op_range_valid(src, byte_len)
+== (mem_op_range_valid(dst, byte_len) && mem_op_range_valid(src, byte_len)
     && ((dst + byte_len <= src) || (src + byte_len <= dst)))
 {
     mem_op_range_valid(dst, byte_len)
@@ -548,8 +548,8 @@ pub fn zero_bytes_swar64(dst USize, byte_len USize) KernelErr
     var off USize = 0usize
     // Align destination pointer up to an 8-byte boundary.
     while off < byte_len && (wrapping { dst + off } & 7usize) != 0usize
-        invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
-        decreases byte_len.as(Int) - off.as(Int)
+    invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+    decreases byte_len.as(Int) - off.as(Int)
     {
         discard mem_write_u8(wrapping { dst + off }, 0u8)
         off = off + 1usize
@@ -602,8 +602,8 @@ pub fn copy_bytes_swar64(dst USize, src USize, byte_len USize) KernelErr
     var off USize = 0usize
     if (dst & 7usize) == (src & 7usize) {
         while off < byte_len && (wrapping { dst + off } & 7usize) != 0usize
-            invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
-            decreases byte_len.as(Int) - off.as(Int)
+        invariant off <= byte_len && byte_len <= MEM_OP_MAX_BYTES
+        decreases byte_len.as(Int) - off.as(Int)
         {
             discard mem_write_u8(wrapping { dst + off }, mem_read_u8(wrapping { src + off }))
             off = off + 1usize
