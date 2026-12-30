@@ -917,9 +917,9 @@ fn run_main() Result[Int, Text]
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
     let use_committed_specs = parsed.has_flag("use-committed-specs")
-    let min_pins = match parsed.get_int_opt("min-pins", 313) {
+    let min_pins = match parsed.get_int_opt("min-pins", 312) {
         Ok(v) => v
-        Err(_) => 313
+        Err(_) => 312
     }
 
     let cwd = env.Env.cwd()

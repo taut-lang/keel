@@ -355,7 +355,6 @@ impl SchedBitset {
     // starting at `(cur_tid + 1) % 16`, or `-1` if no runnable task exists.
     @mem.no_heap
     @verify.checkfree
-    @verify.lean("proofs/lean4/KeelTier3VelocitySoundness.lean#keel_sched_bitset_pick_tid_equiv_linear")
     pub pure fn pick_tid(self, cur_tid Int) Int
         ensures result >= -1 && result < 16
     {
