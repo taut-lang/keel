@@ -128,6 +128,34 @@ pure fn required_markers(arch Text, smp Int) List[Text] {
     m
 }
 
+fn qemu_cmdline_with_bin(arch Text, bin Text, elf_path Text, smp Int) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(arch) > 0 && len(bin) > 0 && len(elf_path) > 0
+    Err(_) => true
+}
+{
+    if len(arch) <= 0 || len(bin) <= 0 || len(elf_path) <= 0 {
+        return Err("empty arch, bin, or elf_path")
+    }
+    let smp_flag = if smp > 1 && smp <= 4 { f" -smp {smp}" } else { "" }
+    let qbin = common.shell_quote(bin)
+    let qelf = common.shell_quote(elf_path)
+    let cmd = if arch == "riscv64" {
+        f"{qbin} -machine virt -bios none{smp_flag} -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    } else if arch == "aarch64" {
+        f"{qbin} -machine virt -cpu cortex-a72{smp_flag} -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    } else if arch == "x86_64" {
+        f"{qbin} -machine pc -cpu qemu64{smp_flag} -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}"
+    } else if arch == "riscv32" {
+        f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}"
+    } else if arch == "armv7em" {
+        f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}"
+    } else {
+        return Err(f"unsupported arch: {arch}")
+    }
+    if len(cmd) > 0 { Ok(cmd) } else { Err("empty qemu command") }
+}
+
 fn qemu_cmdline(arch Text, elf_path Text, smp Int) Result[Text, Text]
     ensures match result {
     Ok(_) => len(arch) > 0 && len(elf_path) > 0
@@ -137,35 +165,20 @@ fn qemu_cmdline(arch Text, elf_path Text, smp Int) Result[Text, Text]
     if len(arch) <= 0 || len(elf_path) <= 0 {
         return Err("empty arch or elf_path")
     }
-    let smp_flag = if smp > 1 && smp <= 4 { f" -smp {smp}" } else { "" }
-    let cmd = if arch == "riscv64" {
-        let bin = common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine virt -bios none{smp_flag} -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    let bin = if arch == "riscv64" {
+        common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
     } else if arch == "aarch64" {
-        let bin = common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine virt -cpu cortex-a72{smp_flag} -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+        common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
     } else if arch == "x86_64" {
-        let bin = common.require_tool("qemu-system-x86_64", ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64", "qemu-system-x86_64"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine pc -cpu qemu64{smp_flag} -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}"
+        common.require_tool("qemu-system-x86_64", ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64", "qemu-system-x86_64"])?
     } else if arch == "riscv32" {
-        let bin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}"
+        common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
     } else if arch == "armv7em" {
-        let bin = common.require_tool("qemu-system-arm", ["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm", "qemu-system-arm"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}"
+        common.require_tool("qemu-system-arm", ["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm", "qemu-system-arm"])?
     } else {
         return Err(f"unsupported arch: {arch}")
     }
+    let cmd = qemu_cmdline_with_bin(arch, bin, elf_path, smp)?
     if len(cmd) > 0 { Ok(cmd) } else { Err("empty qemu command") }
 }
 
@@ -198,7 +211,7 @@ fn ensure_kernel_image(
         }
         return Ok(0)
     }
-    let home = env.Env.get("HOME").unwrap_or("")
+    let home = env.Env.get("HOME") ?? ""
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
     discard env.Env.set("KEEL_ARCH", arch)
     discard env.Env.set("KEEL_BACKEND", backend)
@@ -391,10 +404,10 @@ fn run_boot_qemu_self_test() Result[Int, Text]
         Err(_) => {}
     }
 
-    // Verify multi-core SMP QEMU cmdline flags & strict `-smp 1`/`-smp 2`/`-smp 4` markers
-    let cmd_rv4 = qemu_cmdline("riscv64", "build/keel-riscv64.elf", 4)?
-    let cmd_a64_2 = qemu_cmdline("aarch64", "build/keel-aarch64.elf", 2)?
-    let cmd_x64_4 = qemu_cmdline("x86_64", "build/keel-x86_64.elf", 4)?
+    // Verify multi-core SMP QEMU cmdline flags & strict `-smp 1`/`-smp 2`/`-smp 4` markers (QEMU-free host safe!)
+    let cmd_rv4 = qemu_cmdline_with_bin("riscv64", "qemu-system-riscv64", "build/keel-riscv64.elf", 4)?
+    let cmd_a64_2 = qemu_cmdline_with_bin("aarch64", "qemu-system-aarch64", "build/keel-aarch64.elf", 2)?
+    let cmd_x64_4 = qemu_cmdline_with_bin("x86_64", "qemu-system-x86_64", "build/keel-x86_64.elf", 4)?
     if !cmd_rv4.contains("-smp 4") || !cmd_a64_2.contains("-smp 2") || !cmd_x64_4.contains("-smp 4") {
         return Err("boot_qemu self-test FAILED: qemu_cmdline missing expected -smp flag")
     }
@@ -534,8 +547,8 @@ pub fn main() Int {
             }
         }
     }
-    let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
-    let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
+    let default_arch = env.Env.get("KEEL_ARCH") ?? "all"
+    let default_profile = env.Env.get("KEEL_PROFILE") ?? "micro"
     let arch = parsed.get_opt_or("arch", default_arch)
     let profile = parsed.get_opt_or("profile", default_profile)
     let backend = match parsed.get_opt("backend") {
@@ -545,8 +558,8 @@ pub fn main() Int {
             None => if profile == "mcu32" { "llvm" } else { "kova" }
         }
     }
-    let interactive = parsed.has_flag("interactive") || env.Env.get("KEEL_INTERACTIVE").unwrap_or("0") == "1"
-    let force_build = parsed.has_flag("build") || env.Env.get("KEEL_BUILD").unwrap_or("0") == "1"
+    let interactive = parsed.has_flag("interactive") || (env.Env.get("KEEL_INTERACTIVE") ?? "0") == "1"
+    let force_build = parsed.has_flag("build") || (env.Env.get("KEEL_BUILD") ?? "0") == "1"
     let default_smp = match env.Env.get("KEEL_SMP") {
         Some(v) => match v.parse_int() {
             Ok(n) => if n.match(1 | 2 | 4) { n } else { 1 }
