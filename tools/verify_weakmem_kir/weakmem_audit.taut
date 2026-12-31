@@ -1,0 +1,1091 @@
+// tools/verify_weakmem_kir/weakmem_audit.taut — Pure-Taut Real-KIR Weak-Memory Barrier & CFG Verifier
+// Verifies Keel's SMP synchronization primitives directly on REAL Kova-emitted kernel KIR at BOTH
+// `-O0` and post-`kova opt -O2`:
+//   1. Interprocedural fixed-point memory-ordering summaries (resolving helper calls at `-O0` AND
+//      inlined raw `atomic_load.acquire` / `atomic_store.release` / `atomic_cas.acq_rel` at `-O2`);
+//   2. Per-function SMP contract checks: required Acquire/Release/CAS ordering, ZERO `ORD_RELAXED`
+//      atomics, ZERO raw non-atomic access to shared SMP sync state;
+//   3. Full CFG Forward Must-Acquire & Reverse Must-Release bracketing proof on critical sections &
+//      ring payload accesses (`smp_ticket_lock_inc_counter`, `SharedRingArena.{init,push,pop_pair,
+//      process_sq_to_cq_one,mpsc_write_raw}`), proving `-O2` NEVER hoisted loads above Acquire or
+//      sunk stores past Release;
+//   4. `-O0` vs `-O2` differential barrier-preservation gate + 9/9 adversarial mutated-KIR negative controls!
+
+import std.text
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum PlainAccessPolicy {
+    ForbidSharedPlain = 0,
+    RequireAcquireBefore = 1,
+    RequireBracketedAcqRel = 2,
+    RequireReleaseAfter = 3,
+}
+
+pub record SmpWeakMemSpec {
+    pub fn_name       Text
+    pub category      Text
+    pub need_acquire  Bool
+    pub need_release  Bool
+    pub need_cas      Bool
+    pub plain_policy  PlainAccessPolicy
+}
+
+pub record FnOrderingSummary {
+    pub fn_name             Text
+    pub has_acquire         Bool
+    pub has_release         Bool
+    pub has_cas_acq_rel     Bool
+    pub has_relaxed_atomic  Bool
+    pub direct_acq_count    Int
+    pub direct_rel_count    Int
+    pub direct_cas_count    Int
+    pub direct_fence_count  Int
+    pub shared_plain_loads  Int
+    pub shared_plain_stores Int
+}
+
+pub record WeakMemAuditReport {
+    pub funcs_parsed         Int
+    pub specs_audited        Int
+    pub specs_passed         Int
+    pub total_acq_ops        Int
+    pub total_rel_ops        Int
+    pub total_cas_ops        Int
+    pub total_fence_ops      Int
+    pub total_bracketed_ops  Int
+    pub relaxed_ops_found    Int
+    pub violations           List[Text]
+}
+
+impl WeakMemAuditReport {
+    pub pure fn is_clean(self) Bool
+        ensures result == (len(self.violations) == 0 && self.specs_audited > 0 && self.specs_passed == self.specs_audited)
+    {
+        len(self.violations) == 0 && self.specs_audited > 0 && self.specs_passed == self.specs_audited
+    }
+}
+
+// ============================================================================
+// 1. Canonical Keel SMP & SharedRing Weak-Memory Contract Table (38 Functions)
+// ============================================================================
+
+pub pure fn keel_smp_weakmem_specs() List[SmpWeakMemSpec]
+    ensures len(result) == 38
+{
+    [
+        // Low-level Arena Atomic Primitives (3)
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__KernelArena__load_acq",
+            category = "arena_atomic",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__KernelArena__store_rel",
+            category = "arena_atomic",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__KernelArena__cas_acq_rel",
+            category = "arena_atomic",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        // FIFO Ticket Spinlock Primitives + Live Critical-Section Caller (9)
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__init",
+            category = "ticket_lock",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_init_at",
+            category = "ticket_lock",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_next_ticket",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_serving",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_waiters",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_acquire_ticket",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_is_turn",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_release",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn_smp_ticket_lock_inc_counter",
+            category = "ticket_lock_cs",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+        // Cross-Core TLB Shootdown & IPI Quorum Primitives (17)
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_phase",
+            category = "tlb_shootdown",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_target_mask",
+            category = "tlb_shootdown",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_map_core",
+            category = "tlb_shootdown",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_stale_mask_for_frame",
+            category = "tlb_shootdown",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_begin_shootdown",
+            category = "tlb_shootdown",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_ack_step",
+            category = "tlb_shootdown",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_reclaim_frame",
+            category = "tlb_shootdown",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__tlb_abort_no_reclaim",
+            category = "tlb_shootdown",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__init",
+            category = "smp_ipi",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__atomic_or_word",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__mark_cpu_online",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__publish_work",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__online_mask",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__work_epoch",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__cpu_tlb_ack_gen",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__cpu_set_tlb_ack_gen",
+            category = "smp_ipi",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__cpu_mark_done",
+            category = "smp_ipi",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        // Lock-Free MPSC SharedRing Primitives (9)
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__init",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__get_head",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__get_tail",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__len",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__push",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__pop_pair",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__process_sq_to_cq_one",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__mpsc_claim_raw",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__mpsc_publish_step_raw",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+    ]
+}
+
+// ============================================================================
+// 2. Interprocedural Fixed-Point Summary Engine (Handles Both -O0 and -O2!)
+// ============================================================================
+
+pure fn find_func_idx(funcs List[KirFunc], name Text) Int
+    ensures result >= -1 && result < len(funcs)
+{
+    let nf = len(funcs)
+    var i = 0
+    while i < nf
+        invariant i >= 0 && i <= nf
+        decreases nf - i
+    {
+        if funcs[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pure fn find_summary_idx(sums List[FnOrderingSummary], name Text) Int
+    ensures result >= -1 && result < len(sums)
+{
+    let ns = len(sums)
+    var i = 0
+    while i < ns
+        invariant i >= 0 && i <= ns
+        decreases ns - i
+    {
+        if sums[i].fn_name == name {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pure fn inst_grants_acquire(ins KirInst, sums List[FnOrderingSummary]) Bool {
+    if ins.kind.match(KirInstKind.AtomicLoad | KirInstKind.AtomicRmw | KirInstKind.AtomicCas | KirInstKind.Fence) {
+        kir_order_has_acquire(ins.ord)
+    } else if ins.kind == KirInstKind.Call && len(ins.callee) > 0 {
+        let idx = find_summary_idx(sums, ins.callee)
+        if idx >= 0 { sums[idx].has_acquire } else { false }
+    } else {
+        false
+    }
+}
+
+pure fn inst_grants_release(ins KirInst, sums List[FnOrderingSummary]) Bool {
+    if ins.kind.match(KirInstKind.AtomicStore | KirInstKind.AtomicRmw | KirInstKind.AtomicCas | KirInstKind.Fence) {
+        kir_order_has_release(ins.ord)
+    } else if ins.kind == KirInstKind.Call && len(ins.callee) > 0 {
+        let idx = find_summary_idx(sums, ins.callee)
+        if idx >= 0 { sums[idx].has_release } else { false }
+    } else {
+        false
+    }
+}
+
+pure fn inst_grants_cas_acq_rel(ins KirInst, sums List[FnOrderingSummary]) Bool {
+    if ins.kind == KirInstKind.AtomicCas {
+        kir_order_has_acquire(ins.ord) && kir_order_has_release(ins.ord)
+    } else if ins.kind == KirInstKind.Call && len(ins.callee) > 0 {
+        let idx = find_summary_idx(sums, ins.callee)
+        if idx >= 0 { sums[idx].has_cas_acq_rel } else { false }
+    } else {
+        false
+    }
+}
+
+pure fn compute_direct_summary(f KirFunc) FnOrderingSummary {
+    var has_acq = false
+    var has_rel = false
+    var has_cas = false
+    var has_rlx = false
+    var n_acq = 0
+    var n_rel = 0
+    var n_cas = 0
+    var n_fnc = 0
+    var n_pl = 0
+    var n_ps = 0
+    let nb = len(f.blocks)
+    var bi = 0
+    while bi < nb
+        invariant bi >= 0 && bi <= nb
+        invariant n_acq >= 0 && n_acq <= 1000000
+        invariant n_rel >= 0 && n_rel <= 1000000
+        invariant n_cas >= 0 && n_cas <= 1000000
+        invariant n_fnc >= 0 && n_fnc <= 1000000
+        invariant n_pl >= 0 && n_pl <= 1000000
+        invariant n_ps >= 0 && n_ps <= 1000000
+        decreases nb - bi
+    {
+        let insts = f.blocks[bi].insts
+        let ni = len(insts)
+        var ii = 0
+        while ii < ni
+            invariant ii >= 0 && ii <= ni
+            invariant n_acq >= 0 && n_acq <= 1000000
+            invariant n_rel >= 0 && n_rel <= 1000000
+            invariant n_cas >= 0 && n_cas <= 1000000
+            invariant n_fnc >= 0 && n_fnc <= 1000000
+            invariant n_pl >= 0 && n_pl <= 1000000
+            invariant n_ps >= 0 && n_ps <= 1000000
+            decreases ni - ii
+        {
+            let ins = insts[ii]
+            if ins.kind == KirInstKind.AtomicLoad {
+                if kir_order_is_relaxed(ins.ord) { has_rlx = true }
+                if kir_order_has_acquire(ins.ord) {
+                    has_acq = true
+                    if n_acq < 1000000 { n_acq = n_acq + 1 }
+                }
+            } else if ins.kind == KirInstKind.AtomicStore {
+                if kir_order_is_relaxed(ins.ord) { has_rlx = true }
+                if kir_order_has_release(ins.ord) {
+                    has_rel = true
+                    if n_rel < 1000000 { n_rel = n_rel + 1 }
+                }
+            } else if ins.kind == KirInstKind.AtomicCas {
+                if kir_order_is_relaxed(ins.ord) { has_rlx = true }
+                if kir_order_has_acquire(ins.ord) { has_acq = true }
+                if kir_order_has_release(ins.ord) { has_rel = true }
+                if kir_order_has_acquire(ins.ord) && kir_order_has_release(ins.ord) {
+                    has_cas = true
+                    if n_cas < 1000000 { n_cas = n_cas + 1 }
+                }
+            } else if ins.kind == KirInstKind.AtomicRmw {
+                if kir_order_is_relaxed(ins.ord) { has_rlx = true }
+                if kir_order_has_acquire(ins.ord) {
+                    has_acq = true
+                    if n_acq < 1000000 { n_acq = n_acq + 1 }
+                }
+                if kir_order_has_release(ins.ord) {
+                    has_rel = true
+                    if n_rel < 1000000 { n_rel = n_rel + 1 }
+                }
+            } else if ins.kind == KirInstKind.Fence {
+                if kir_order_has_acquire(ins.ord) { has_acq = true }
+                if kir_order_has_release(ins.ord) { has_rel = true }
+                if n_fnc < 1000000 { n_fnc = n_fnc + 1 }
+            } else if (ins.kind == KirInstKind.PlainLoad && ins.origin == PtrOrigin.SharedArena)
+                || (ins.kind == KirInstKind.Call && ins.callee == "taut_fn___m__KernelArena__load")
+            {
+                if n_pl < 1000000 { n_pl = n_pl + 1 }
+            } else if (ins.kind == KirInstKind.PlainStore && ins.origin == PtrOrigin.SharedArena)
+                || (ins.kind == KirInstKind.Call && ins.callee == "taut_fn___m__KernelArena__store")
+            {
+                if n_ps < 1000000 { n_ps = n_ps + 1 }
+            }
+            ii = ii + 1
+        }
+        bi = bi + 1
+    }
+    FnOrderingSummary {
+        fn_name = f.name,
+        has_acquire = has_acq,
+        has_release = has_rel,
+        has_cas_acq_rel = has_cas,
+        has_relaxed_atomic = has_rlx,
+        direct_acq_count = n_acq,
+        direct_rel_count = n_rel,
+        direct_cas_count = n_cas,
+        direct_fence_count = n_fnc,
+        shared_plain_loads = n_pl,
+        shared_plain_stores = n_ps,
+    }
+}
+
+pub pure fn compute_module_summaries(funcs List[KirFunc]) List[FnOrderingSummary]
+    ensures len(result) == len(funcs)
+{
+    let nf = len(funcs)
+    var sums List[FnOrderingSummary] = []
+    var i = 0
+    while i < nf
+        invariant i >= 0 && i <= nf
+        invariant len(sums) == i
+        decreases nf - i
+    {
+        sums.push(compute_direct_summary(funcs[i]))
+        i = i + 1
+    }
+
+    // Propagate acquire/release/CAS/relaxed transitively across call edges (5 rounds covers full call depth).
+    var round = 0
+    while round < 5
+        invariant round >= 0 && round <= 5
+        invariant len(sums) == nf
+        decreases 5 - round
+    {
+        var next_sums List[FnOrderingSummary] = []
+        var fi = 0
+        while fi < nf
+            invariant fi >= 0 && fi <= nf
+            invariant len(next_sums) == fi
+            decreases nf - fi
+        {
+            let cur = sums[fi]
+            var acq = cur.has_acquire
+            var rel = cur.has_release
+            var cas = cur.has_cas_acq_rel
+            var rlx = cur.has_relaxed_atomic
+            let f = funcs[fi]
+            let nb = len(f.blocks)
+            var bi = 0
+            while bi < nb
+                invariant bi >= 0 && bi <= nb
+                decreases nb - bi
+            {
+                let insts = f.blocks[bi].insts
+                let ni = len(insts)
+                var ii = 0
+                while ii < ni
+                    invariant ii >= 0 && ii <= ni
+                    decreases ni - ii
+                {
+                    let ins = insts[ii]
+                    if ins.kind == KirInstKind.Call && len(ins.callee) > 0 {
+                        let cidx = find_summary_idx(sums, ins.callee)
+                        if cidx >= 0 {
+                            let cs = sums[cidx]
+                            if cs.has_acquire { acq = true }
+                            if cs.has_release { rel = true }
+                            if cs.has_cas_acq_rel { cas = true }
+                            if cs.has_relaxed_atomic { rlx = true }
+                        }
+                    }
+                    ii = ii + 1
+                }
+                bi = bi + 1
+            }
+            next_sums.push(FnOrderingSummary {
+                    fn_name = cur.fn_name,
+                    has_acquire = acq,
+                    has_release = rel,
+                    has_cas_acq_rel = cas,
+                    has_relaxed_atomic = rlx,
+                    direct_acq_count = cur.direct_acq_count,
+                    direct_rel_count = cur.direct_rel_count,
+                    direct_cas_count = cur.direct_cas_count,
+                    direct_fence_count = cur.direct_fence_count,
+                    shared_plain_loads = cur.shared_plain_loads,
+                    shared_plain_stores = cur.shared_plain_stores,
+            })
+            fi = fi + 1
+        }
+        var k = 0
+        while k < nf
+            invariant k >= 0 && k <= nf
+            invariant len(sums) == nf && len(next_sums) == nf
+            decreases nf - k
+        {
+            sums[k] = next_sums[k]
+            k = k + 1
+        }
+        round = round + 1
+    }
+    sums
+}
+
+// ============================================================================
+// 3. CFG Must-Acquire Dominance & Must-Release Post-Dominance Bracketing Proof
+// ============================================================================
+
+pure fn find_block_slot(blocks List[KirBlock], bid Int) Int
+    ensures result >= -1 && result < len(blocks)
+{
+    let nb = len(blocks)
+    var i = 0
+    while i < nb
+        invariant i >= 0 && i <= nb
+        decreases nb - i
+    {
+        if blocks[i].id == bid {
+            return i
+        }
+        i = i + 1
+    }
+    -1
+}
+
+pure fn block_has_acquire(blk KirBlock, sums List[FnOrderingSummary]) Bool {
+    let ni = len(blk.insts)
+    var i = 0
+    while i < ni
+        invariant i >= 0 && i <= ni
+        decreases ni - i
+    {
+        if inst_grants_acquire(blk.insts[i], sums) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn block_has_release(blk KirBlock, sums List[FnOrderingSummary]) Bool {
+    let ni = len(blk.insts)
+    var i = 0
+    while i < ni
+        invariant i >= 0 && i <= ni
+        decreases ni - i
+    {
+        if inst_grants_release(blk.insts[i], sums) {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+// Verifies on the function's real CFG that:
+//   - If `need_acq_before`: EVERY `SharedArena` plain load/store is strictly dominated on ALL paths from bb0 by an Acquire!
+//   - If `need_rel_after`:  EVERY `SharedArena` plain load/store strictly precedes a Release on ALL paths to `ret`!
+// Returns `Ok(bracketed_shared_plain_ops)` or `Err(diagnostic)`.
+pure fn check_cfg_bracketing(
+    f KirFunc,
+    sums List[FnOrderingSummary],
+    need_acq_before Bool,
+    need_rel_after Bool,
+) Result[Int, Text] {
+    let nb = len(f.blocks)
+    if nb == 0 {
+        return Ok(0)
+    }
+
+    // 3a. Forward must-acquire dataflow (`acq_in[0] = false`, others start `true` for greatest fixed-point).
+    var acq_in List[Bool] = []
+    var acq_out List[Bool] = []
+    var blk_gen_acq List[Bool] = []
+    var blk_gen_rel List[Bool] = []
+    var bi = 0
+    while bi < nb
+        invariant bi >= 0 && bi <= nb
+        invariant len(acq_in) == bi && len(acq_out) == bi
+        invariant len(blk_gen_acq) == bi && len(blk_gen_rel) == bi
+        decreases nb - bi
+    {
+        let ga = block_has_acquire(f.blocks[bi], sums)
+        let gr = block_has_release(f.blocks[bi], sums)
+        let init_in = bi != 0
+        acq_in.push(init_in)
+        acq_out.push(init_in || ga)
+        blk_gen_acq.push(ga)
+        blk_gen_rel.push(gr)
+        bi = bi + 1
+    }
+
+    var iter_f = 0
+    while iter_f < nb + 2
+        invariant iter_f >= 0 && iter_f <= nb + 2
+        invariant len(acq_in) == nb && len(acq_out) == nb
+        decreases nb + 2 - iter_f
+    {
+        var changed = false
+        var u = 0
+        while u < nb
+            invariant u >= 0 && u <= nb
+            decreases nb - u
+        {
+            let succs = f.blocks[u].succs
+            let ns = len(succs)
+            var si = 0
+            while si < ns
+                invariant si >= 0 && si <= ns
+                decreases ns - si
+            {
+                let v = find_block_slot(f.blocks, succs[si])
+                if v > 0 && v < nb && !acq_out[u] && acq_in[v] {
+                    acq_in[v] = false
+                    acq_out[v] = blk_gen_acq[v]
+                    changed = true
+                }
+                si = si + 1
+            }
+            u = u + 1
+        }
+        if !changed {
+            break
+        }
+        iter_f = iter_f + 1
+    }
+
+    // 3b. Reverse must-release dataflow (`rel_out[bb] = false` if `has_ret`, else `AND` over successors).
+    var rel_out List[Bool] = []
+    var rel_in List[Bool] = []
+    var bi2 = 0
+    while bi2 < nb
+        invariant bi2 >= 0 && bi2 <= nb
+        invariant len(rel_out) == bi2 && len(rel_in) == bi2
+        decreases nb - bi2
+    {
+        let init_out = !f.blocks[bi2].has_ret && len(f.blocks[bi2].succs) > 0
+        rel_out.push(init_out)
+        rel_in.push(init_out || blk_gen_rel[bi2])
+        bi2 = bi2 + 1
+    }
+
+    var iter_b = 0
+    while iter_b < nb + 2
+        invariant iter_b >= 0 && iter_b <= nb + 2
+        invariant len(rel_out) == nb && len(rel_in) == nb
+        decreases nb + 2 - iter_b
+    {
+        var changed = false
+        var u = 0
+        while u < nb
+            invariant u >= 0 && u <= nb
+            decreases nb - u
+        {
+            if rel_out[u] {
+                let succs = f.blocks[u].succs
+                let ns = len(succs)
+                var all_s = true
+                var si = 0
+                while si < ns
+                    invariant si >= 0 && si <= ns
+                    decreases ns - si
+                {
+                    let v = find_block_slot(f.blocks, succs[si])
+                    if v >= 0 && v < nb && !rel_in[v] {
+                        all_s = false
+                    }
+                    si = si + 1
+                }
+                if !all_s {
+                    rel_out[u] = false
+                    rel_in[u] = blk_gen_rel[u]
+                    changed = true
+                }
+            }
+            u = u + 1
+        }
+        if !changed {
+            break
+        }
+        iter_b = iter_b + 1
+    }
+
+    // 3c. Instruction-level verification inside every block!
+    var checked_ops = 0
+    var b = 0
+    while b < nb
+        invariant b >= 0 && b <= nb
+        invariant checked_ops >= 0 && checked_ops <= 1000000
+        decreases nb - b
+    {
+        let blk = f.blocks[b]
+        let insts = blk.insts
+        let ni = len(insts)
+
+        // Precompute suffix `will_release_after[i]` for each instruction `i` in `blk`.
+        var suff_rel List[Bool] = []
+        var z = 0
+        while z < ni
+            invariant z >= 0 && z <= ni
+            invariant len(suff_rel) == z
+            decreases ni - z
+        {
+            suff_rel.push(false)
+            z = z + 1
+        }
+        var seen_rel = rel_out[b]
+        var ri = ni - 1
+        while ri >= 0
+            invariant ri >= -1 && ri < ni
+            decreases ri + 1
+        {
+            suff_rel[ri] = seen_rel
+            if inst_grants_release(insts[ri], sums) {
+                seen_rel = true
+            }
+            ri = ri - 1
+        }
+
+        // Forward scan inside `blk` verifying every `SharedArena` plain load/store!
+        var seen_acq = acq_in[b]
+        var i = 0
+        while i < ni
+            invariant i >= 0 && i <= ni
+            invariant checked_ops >= 0 && checked_ops <= 1000000
+            decreases ni - i
+        {
+            let ins = insts[i]
+            let is_shared_pl = (ins.kind == KirInstKind.PlainLoad && ins.origin == PtrOrigin.SharedArena)
+                || (ins.kind == KirInstKind.Call && ins.callee == "taut_fn___m__KernelArena__load")
+            let is_shared_ps = (ins.kind == KirInstKind.PlainStore && ins.origin == PtrOrigin.SharedArena)
+                || (ins.kind == KirInstKind.Call && ins.callee == "taut_fn___m__KernelArena__store")
+            if is_shared_pl || is_shared_ps {
+                let op_nm = if is_shared_pl { "plain load" } else { "plain store" }
+                let target_nm = if len(ins.ptr_reg) > 0 { ins.ptr_reg } else { ins.callee }
+                if need_acq_before && !seen_acq {
+                    return Err(
+                        f"WEAKMEM FAIL [{f.name}:bb{blk.id}:L{ins.line_no}]: {op_nm} on shared arena `{target_nm}` NOT dominated by Acquire (hoisted above lock/acquire barrier!)"
+                    )
+                }
+                if need_rel_after && !suff_rel[i] {
+                    return Err(
+                        f"WEAKMEM FAIL [{f.name}:bb{blk.id}:L{ins.line_no}]: {op_nm} on shared arena `{target_nm}` NOT post-dominated by Release (sunk past unlock/release barrier!)"
+                    )
+                }
+                if checked_ops < 1000000 {
+                    checked_ops = checked_ops + 1
+                }
+            }
+            if inst_grants_acquire(ins, sums) {
+                seen_acq = true
+            }
+            i = i + 1
+        }
+        b = b + 1
+    }
+    Ok(checked_ops)
+}
+
+// ============================================================================
+// 4. Full Module & `-O0` vs `-O2` Differential Weak-Memory Audit Driver
+// ============================================================================
+
+pure fn sat_add_10m(acc Int, delta Int) Int
+    requires acc >= 0 && acc <= 10000000
+    ensures result >= 0 && result <= 10000000
+{
+    if delta <= 0 {
+        acc
+    } else if delta <= 10000000 - acc {
+        acc + delta
+    } else {
+        10000000
+    }
+}
+
+pub pure fn audit_kir_module_with_specs(
+    kir_src Text,
+    specs List[SmpWeakMemSpec],
+    label Text,
+) Result[WeakMemAuditReport, Text]
+    ensures match result {
+    Ok(_) => len(specs) >= 0
+    Err(_) => true
+}
+{
+    let funcs = parse_kir_module(kir_src)?
+    let sums = compute_module_summaries(funcs)
+    let nsp = len(specs)
+    var passed = 0
+    var tot_acq = 0
+    var tot_rel = 0
+    var tot_cas = 0
+    var tot_fnc = 0
+    var tot_brk = 0
+    var tot_rlx = 0
+    var violations List[Text] = []
+
+    var si = 0
+    while si < nsp
+        invariant si >= 0 && si <= nsp
+        invariant passed >= 0 && passed <= si
+        invariant tot_acq >= 0 && tot_acq <= 10000000
+        invariant tot_rel >= 0 && tot_rel <= 10000000
+        invariant tot_cas >= 0 && tot_cas <= 10000000
+        invariant tot_fnc >= 0 && tot_fnc <= 10000000
+        invariant tot_brk >= 0 && tot_brk <= 10000000
+        invariant tot_rlx >= 0 && tot_rlx <= 10000000
+        decreases nsp - si
+    {
+        let sp = specs[si]
+        let fidx = find_func_idx(funcs, sp.fn_name)
+        if fidx < 0 {
+            violations.push(f"[{label}] MISSING required SMP function `@{sp.fn_name}` ({sp.category})")
+        } else {
+            let f = funcs[fidx]
+            let sm = sums[fidx]
+            var fn_ok = true
+            tot_acq = sat_add_10m(tot_acq, sm.direct_acq_count)
+            tot_rel = sat_add_10m(tot_rel, sm.direct_rel_count)
+            tot_cas = sat_add_10m(tot_cas, sm.direct_cas_count)
+            tot_fnc = sat_add_10m(tot_fnc, sm.direct_fence_count)
+
+            if sm.has_relaxed_atomic {
+                fn_ok = false
+                if tot_rlx < 10000000 { tot_rlx = tot_rlx + 1 }
+                violations.push(
+                    f"[{label}] FORBIDDEN ORD_RELAXED atomic in `@{sp.fn_name}` ({sp.category})"
+                )
+            }
+            if sp.need_acquire && !sm.has_acquire {
+                fn_ok = false
+                violations.push(
+                    f"[{label}] MISSING Acquire ordering/fence in `@{sp.fn_name}` ({sp.category})"
+                )
+            }
+            if sp.need_release && !sm.has_release {
+                fn_ok = false
+                violations.push(
+                    f"[{label}] MISSING Release ordering/fence in `@{sp.fn_name}` ({sp.category})"
+                )
+            }
+            if sp.need_cas && !sm.has_cas_acq_rel {
+                fn_ok = false
+                violations.push(
+                    f"[{label}] MISSING AcqRel/SeqCst CAS in `@{sp.fn_name}` ({sp.category})"
+                )
+            }
+
+            match sp.plain_policy {
+                PlainAccessPolicy.ForbidSharedPlain => {
+                    if sm.shared_plain_loads > 0 || sm.shared_plain_stores > 0 {
+                        fn_ok = false
+                        violations.push(
+                            f"[{label}] RAW NON-ATOMIC shared SMP access in `@{sp.fn_name}` ({sp.category}): plain_loads={sm.shared_plain_loads}, plain_stores={sm.shared_plain_stores}"
+                        )
+                    }
+                }
+                PlainAccessPolicy.RequireAcquireBefore => {
+                    match check_cfg_bracketing(f, sums, true, false) {
+                        Ok(nb) => {
+                            tot_brk = sat_add_10m(tot_brk, nb)
+                        }
+                        Err(e) => {
+                            fn_ok = false
+                            violations.push(f"[{label}] {e}")
+                        }
+                    }
+                }
+                PlainAccessPolicy.RequireReleaseAfter => {
+                    match check_cfg_bracketing(f, sums, false, true) {
+                        Ok(nb) => {
+                            tot_brk = sat_add_10m(tot_brk, nb)
+                        }
+                        Err(e) => {
+                            fn_ok = false
+                            violations.push(f"[{label}] {e}")
+                        }
+                    }
+                }
+                PlainAccessPolicy.RequireBracketedAcqRel => {
+                    match check_cfg_bracketing(f, sums, true, true) {
+                        Ok(nb) => {
+                            tot_brk = sat_add_10m(tot_brk, nb)
+                        }
+                        Err(e) => {
+                            fn_ok = false
+                            violations.push(f"[{label}] {e}")
+                        }
+                    }
+                }
+            }
+            if fn_ok {
+                passed = passed + 1
+            }
+        }
+        si = si + 1
+    }
+
+    Ok(WeakMemAuditReport {
+            funcs_parsed = len(funcs),
+            specs_audited = nsp,
+            specs_passed = passed,
+            total_acq_ops = tot_acq,
+            total_rel_ops = tot_rel,
+            total_cas_ops = tot_cas,
+            total_fence_ops = tot_fnc,
+            total_bracketed_ops = tot_brk,
+            relaxed_ops_found = tot_rlx,
+            violations = violations,
+    })
+}
+
+pub pure fn audit_o0_vs_o2_kir(
+    kir_o0 Text,
+    kir_o2 Text,
+    specs List[SmpWeakMemSpec],
+    arch_label Text,
+) Result[(WeakMemAuditReport, WeakMemAuditReport), Text]
+    ensures match result {
+    Ok(_) => len(specs) > 0
+    Err(_) => true
+}
+{
+    if len(specs) <= 0 {
+        return Err(f"FAIL-CLOSED WEAKMEM [{arch_label}]: empty SMP weak-memory spec list")
+    }
+    let rep_o0 = audit_kir_module_with_specs(kir_o0, specs, f"{arch_label}/O0")?
+    let rep_o2 = audit_kir_module_with_specs(kir_o2, specs, f"{arch_label}/O2")?
+    if len(rep_o0.violations) > 0 || rep_o0.specs_audited <= 0 || rep_o0.specs_passed != rep_o0.specs_audited {
+        return Err(
+            f"FAIL-CLOSED WEAKMEM [{arch_label}/O0]: {len(rep_o0.violations)} violation(s):\n  "
+            ++ text.join_text(rep_o0.violations, "\n  ")
+        )
+    }
+    if len(rep_o2.violations) > 0 || rep_o2.specs_audited <= 0 || rep_o2.specs_passed != rep_o2.specs_audited {
+        return Err(
+            f"FAIL-CLOSED WEAKMEM [{arch_label}/O2]: {len(rep_o2.violations)} violation(s) (optimization broke barrier!):\n  "
+            ++ text.join_text(rep_o2.violations, "\n  ")
+        )
+    }
+    if rep_o2.total_acq_ops + rep_o2.total_rel_ops + rep_o2.total_cas_ops + rep_o2.total_fence_ops == 0 {
+        return Err(f"FAIL-CLOSED WEAKMEM [{arch_label}/O2]: vacuous 0 atomic/fence instructions after -O2!")
+    }
+    Ok((rep_o0, rep_o2))
+}

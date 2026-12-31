@@ -74,10 +74,10 @@ jobs:
           key: taut-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.taut_cache_key }}-lean4-${{ hashFiles('taut.toml') }}-${{ github.sha }}
 
   # ===========================================================================
-  # Linux x86_64 Shard B: Policy, Hygiene, Fmt, Lint+DAG, Tier-1/2 (60/60), Pins (339/339), Unit Tests & Coverage
+  # Linux x86_64 Shard B: Policy, Hygiene, Fmt, Lint+DAG, Tier-1/2 (68/68), Pins (339/339 + 18 Pure-Taut), WeakMem KIR, Unit Tests & Coverage
   # ===========================================================================
   linux-x86_64-verify-modelcheck-lint:
-    name: Linux x86_64 Shard B — Verify, ModelCheck 60/60, Pins 339/339, Lint, Unit Tests & Coverage
+    name: Linux x86_64 Shard B — Verify, ModelCheck 68/68, Pins 339/339, WeakMem KIR, Lint, Unit Tests & Coverage
     runs-on: ubuntu-24.04
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
@@ -132,6 +132,7 @@ jobs:
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           taut build tools/check_pins/main.taut --opt O2 -o build/tools/check_pins
           taut build tools/check_proof_coverage/main.taut --opt O2 -o build/tools/check_proof_coverage
+          taut build tools/verify_weakmem_kir/main.taut --opt O2 -o build/tools/verify_weakmem_kir
 
       - name: A-12 Per-Package 100% Proof-Coverage Lock & Shrink-Only Ratchet Gate
         shell: bash
@@ -188,7 +189,7 @@ jobs:
           taut check --warn-redundant-checks user/ksh.taut --target aarch64-freestanding
           taut check --warn-redundant-checks user/ksh.taut --target x86_64-freestanding
 
-      - name: Tier-2 Exhaustive State-Space Model Checking (60/60 Models + Fault Injection incl. x86_64 & SMP) & Native Pins (339/339 + Tamper & Linear Self-Tests)
+      - name: Tier-2 Exhaustive State-Space Model Checking (68/68 Models + Fault Injection incl. SMP Liveness & WeakMem) & Native Pins (339/339 + 18 Pure-Taut)
         shell: bash
         run: |
           set -euo pipefail
@@ -201,10 +202,12 @@ jobs:
             verify/model_check_m5.taut \
             verify/model_check_m6.taut \
             verify/model_check_x86_64.taut \
-            verify/model_check_smp.taut; do
+            verify/model_check_smp.taut \
+            verify/model_check_smp_liveness.taut; do
             taut check --warn-redundant-checks "$mc"
           done
           ./build/tools/check_pins --use-committed-specs --min-pins 339 --self-test
+          ./build/tools/verify_weakmem_kir --arch all3
 
       - name: Hosted Kernel, Tiered OS, MCU32 & x86_64 Unit Tests (Kova + LLVM AOT, 42/42 live=0)
         shell: bash
@@ -339,7 +342,7 @@ jobs:
   # Linux ARM64: Native AArch64 Host Verification, Live QEMU 12/12 & Unit Tests (`taut-ci-env`)
   # ===========================================================================
   linux-arm64:
-    name: Linux ARM64 (taut-ci-env, ModelCheck 60/60, ELF32+ELF64 12/12 + Live SMP -smp 2/-smp 4 QEMU, Unit Tests 42/42)
+    name: Linux ARM64 (taut-ci-env, ModelCheck 68/68, ELF32+ELF64 12/12 + Live SMP -smp 2/-smp 4 QEMU, Unit Tests 43/43)
     runs-on: ubuntu-24.04-arm
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
@@ -402,7 +405,7 @@ jobs:
           taut build tools/lint_hygiene/main.taut --opt O2 -o build/tools/lint_hygiene
           taut build tools/bench/main.taut --opt O2 -o build/tools/bench
 
-      - name: Hygiene, Formatting, Style Lint & Tier-2 ModelCheck (60/60 incl. x86_64 & SMP)
+      - name: Hygiene, Formatting, Style Lint & Tier-2 ModelCheck (68/68 incl. x86_64, SMP & Liveness)
         shell: bash
         env:
           LINT_BIN: ${{ steps.toolchain.outputs.lint-style-bin }}
@@ -422,7 +425,8 @@ jobs:
             verify/model_check_m5.taut \
             verify/model_check_m6.taut \
             verify/model_check_x86_64.taut \
-            verify/model_check_smp.taut; do
+            verify/model_check_smp.taut \
+            verify/model_check_smp_liveness.taut; do
             taut modelcheck "$mc"
           done
 

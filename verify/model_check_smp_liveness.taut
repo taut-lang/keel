@@ -1,0 +1,1108 @@
+// Keel Microkernel (P1-3 SMP Liveness & Weak-Memory) — Tier 2 Exhaustive State-Space Model Checking (Models 31–34)
+//
+// Models 4 formally verified SMP liveness & weak-memory protocols + 4 paired fault-injected negative controls
+// (8/8 new; 68/68 total across `verify/model_check*.taut`):
+//   31. 3-Core FIFO Ticket-Lock Bounded-Wait Starvation-Freedom vs Unfair TASLock
+//       (`keel_smp_ticket_liveness_safe` with `deadlock_free = true` +
+//        `keel_smp_ticket_liveness_fault_tas_starvation`):
+//       Proves Core 1 NEVER waits through `>= N - 1` (`>= 2`) unlocks without acquiring the lock
+//       (`inv_ticket_liveness_bounded_wait`), rank `dist(c1_ticket, serving)` strictly decreases on
+//       every release, and Core 2 NEVER overtakes Core 1 (`inv_ticket_liveness_no_overtake`);
+//       pairs with an unfair Test-And-Set (`TASLock`) fault where Core 0 repeatedly reacquires while
+//       Core 1 waits forever, caught directly by `inv_ticket_liveness_bounded_wait`.
+//   32. 4-Core TLB Shootdown Quorum Bounded Progress & Odd/Even Gen Zero-ABA (`DEF-367` Generalized)
+//       (`keel_smp_tlb_liveness_safe` with `deadlock_free = true` +
+//        `keel_smp_tlb_liveness_fault_odd_even_aba`):
+//       Cycles across 3 consecutive generations (`gen = 1` odd -> `2` even -> `3` odd), proving
+//       remaining unacked peers `popcount(target_mask & ~ack_mask)` strictly decreases to `0` in
+//       `<= num_online - 1 = 3` steps with zero livelock and zero odd/even generation ABA;
+//       pairs with a 1-bit parity-only gen check (`gen % 2 == ack_gen % 2`) accepting Core 3's stale
+//       gen-1 ack during gen-3, caught directly by `inv_tlb_liveness_zero_odd_even_aba`.
+//   33. MPSC `SharedRing` Wait-Free Progress & Bounded-Capacity Non-Corruption
+//       (`keel_smp_ring_liveness_safe` with `deadlock_free = true` +
+//        `keel_smp_ring_liveness_fault_slot_overwrite`):
+//       Models 2 concurrent MPSC producers + 1 wait-free consumer calling Keel's real `core.ring_*`
+//       kernels, verifying bounded publish wait (`<= 1` prior producer), cursor monotonicity, and
+//       disjoint in-flight slot ownership; pairs with a capacity-check bypass overwriting an
+//       unconsumed slot, caught directly by `inv_ring_liveness_no_slot_corruption`.
+//   34. SMP Weak-Memory Message-Passing (`MP`) Release/Acquire Store-Buffer Ordering
+//       (`keel_smp_weakmem_mp_safe` with `deadlock_free = true` +
+//        `keel_smp_weakmem_mp_fault_relaxed_reorder`):
+//       Models CPU 0's out-of-order store buffer draining payload (`work_cmd`) and flag (`work_epoch`)
+//       to shared coherence memory while CPU 1 polls `work_epoch` with Acquire and reads `work_cmd`;
+//       proves Release-Acquire prevents CPU 1 from ever observing `work_epoch == 1 && work_cmd == 0`;
+//       pairs with downgrading Release -> Relaxed allowing out-of-order store-buffer drain, caught
+//       directly by `inv_weakmem_mp_no_stale_payload`.
+
+import core
+import std.ffi
+import std.verify
+
+// ============================================================================
+// Model 31: FIFO Ticket-Lock Bounded-Wait Starvation-Freedom vs Unfair TASLock
+//           (`deadlock_free = true`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum LivenessLockRole {
+    Idle = 0,
+    Waiting = 1,
+    Holding = 2,
+}
+
+pub enum TicketLivenessEvent {
+    C0Acquire,
+    C0Release,
+    C1Acquire,
+    C1Enter,
+    C1Release,
+    C2Acquire,
+    C2Enter,
+    C2Release,
+    FaultTasC0UnfairReacquire,
+}
+
+pub record TicketLivenessState {
+    serving         UInt64
+    next_ticket     UInt64
+    c0_role         LivenessLockRole
+    c0_ticket       UInt64
+    c1_role         LivenessLockRole
+    c1_ticket       UInt64
+    c2_role         LivenessLockRole
+    c2_ticket       UInt64
+    c1_wait_unlocks Int
+    c1_init_rank    Int
+    c1_entered      Bool
+    c2_overtook_c1  Bool
+    saw_wrap_fair   Bool
+}
+
+pure fn ticket_liveness_dist(ticket UInt64, serving UInt64) Int
+    ensures result >= 0 && result <= 9
+{
+    if ticket > core.TICKET_MAX || serving > core.TICKET_MAX {
+        9
+    } else {
+        let d = core.ticket_waiters_count(serving, ticket)
+        if d > 9u64 { 9 } else { d.as(Int) }
+    }
+}
+
+pure fn init_ticket_liveness() TicketLivenessState {
+    TicketLivenessState {
+        serving = 0xFFFFFFFEu64,
+        next_ticket = 0xFFFFFFFEu64,
+        c0_role = LivenessLockRole.Idle,
+        c0_ticket = 0u64,
+        c1_role = LivenessLockRole.Idle,
+        c1_ticket = 0u64,
+        c2_role = LivenessLockRole.Idle,
+        c2_ticket = 0u64,
+        c1_wait_unlocks = 0,
+        c1_init_rank = 0,
+        c1_entered = false,
+        c2_overtook_c1 = false,
+        saw_wrap_fair = false,
+    }
+}
+
+pure fn ticket_liveness_safe_events(s TicketLivenessState) List[TicketLivenessEvent]
+    ensures len(result) == 8
+{
+    discard s
+    [
+        TicketLivenessEvent.C0Acquire,
+        TicketLivenessEvent.C0Release,
+        TicketLivenessEvent.C1Acquire,
+        TicketLivenessEvent.C1Enter,
+        TicketLivenessEvent.C1Release,
+        TicketLivenessEvent.C2Acquire,
+        TicketLivenessEvent.C2Enter,
+        TicketLivenessEvent.C2Release,
+    ]
+}
+
+pure fn ticket_liveness_fault_events(s TicketLivenessState) List[TicketLivenessEvent]
+    ensures len(result) == 4
+{
+    discard s
+    [
+        TicketLivenessEvent.C0Acquire,
+        TicketLivenessEvent.C1Acquire,
+        TicketLivenessEvent.C0Release,
+        TicketLivenessEvent.FaultTasC0UnfairReacquire,
+    ]
+}
+
+// Bounded-wait starvation-freedom invariant:
+// While Core 1 waits in a 3-core system (`N = 3`), Core 1 NEVER experiences `>= N - 1 = 2`
+// unlocks without reaching rank 0, AND while still not at rank 0 its wait count is `< 2`!
+// Furthermore, `dist(c1_ticket, serving) + c1_wait_unlocks == c1_init_rank` holds identically!
+pure fn inv_ticket_liveness_bounded_wait(s TicketLivenessState) Bool {
+    if s.c1_role == LivenessLockRole.Waiting {
+        let d = ticket_liveness_dist(s.c1_ticket, s.serving)
+        s.c1_wait_unlocks <= 2 && d <= 2 && (d + s.c1_wait_unlocks == s.c1_init_rank)
+    } else {
+        s.c1_wait_unlocks <= 2
+    }
+}
+
+pure fn inv_ticket_liveness_no_overtake(s TicketLivenessState) Bool {
+    !s.c2_overtook_c1
+}
+
+pure fn inv_ticket_liveness_mutex(s TicketLivenessState) Bool {
+    let h0 = if s.c0_role == LivenessLockRole.Holding { 1 } else { 0 }
+    let h1 = if s.c1_role == LivenessLockRole.Holding { 1 } else { 0 }
+    let h2 = if s.c2_role == LivenessLockRole.Holding { 1 } else { 0 }
+    h0 + h1 + h2 <= 1
+}
+
+pure fn witness_ticket_liveness_fair_wrap(s TicketLivenessState) Bool {
+    s.c1_entered && s.saw_wrap_fair
+}
+
+pure fn ticket_liveness_rebase(ns UInt64, nt UInt64, all_idle Bool) (UInt64, UInt64) {
+    if all_idle && ns == 2u64 && nt == 2u64 {
+        (0xFFFFFFFEu64, 0xFFFFFFFEu64)
+    } else {
+        (ns, nt)
+    }
+}
+
+pure fn ticket_liveness_step(self_s TicketLivenessState, ev TicketLivenessEvent) Result[TicketLivenessState, ModelReject] {
+    match ev {
+        TicketLivenessEvent.C0Acquire => {
+            if self_s.c0_role != LivenessLockRole.Idle || self_s.next_ticket == 2u64
+                || self_s.next_ticket > core.TICKET_MAX
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = core.ticket_lock_acquire_step(self_s.serving, self_s.next_ticket)
+                match act {
+                    core.TicketAcquireAction.EnterNow => {
+                        let my_t = self_s.next_ticket
+                        let nxt = core.ticket_next(my_t)
+                        Ok(TicketLivenessState {
+                                ..self_s,
+                                next_ticket = nxt,
+                                c0_role = LivenessLockRole.Holding,
+                                c0_ticket = my_t,
+                                saw_wrap_fair = self_s.saw_wrap_fair || nxt == 0u64,
+                        })
+                    },
+                    core.TicketAcquireAction.SpinWait => Err(ModelReject.Disabled),
+                    core.TicketAcquireAction.Reject => Err(ModelReject.Disabled),
+                }
+            }
+        },
+        TicketLivenessEvent.C0Release => {
+            if self_s.c0_role != LivenessLockRole.Holding || self_s.serving > core.TICKET_MAX
+                || self_s.next_ticket > core.TICKET_MAX
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let ns = core.ticket_lock_release(self_s.serving, self_s.next_ticket)
+                let all_idle = self_s.c1_role == LivenessLockRole.Idle && self_s.c2_role == LivenessLockRole.Idle
+                let (fs, fn_) = ticket_liveness_rebase(ns, self_s.next_ticket, all_idle)
+                let w1 = if self_s.c1_role == LivenessLockRole.Waiting && self_s.c1_wait_unlocks < 10 {
+                    self_s.c1_wait_unlocks + 1
+                } else {
+                    self_s.c1_wait_unlocks
+                }
+                Ok(TicketLivenessState {
+                        ..self_s,
+                        serving = fs,
+                        next_ticket = fn_,
+                        c0_role = LivenessLockRole.Idle,
+                        c0_ticket = 0u64,
+                        c1_wait_unlocks = w1,
+                })
+            }
+        },
+        TicketLivenessEvent.C1Acquire => {
+            if self_s.c1_role != LivenessLockRole.Idle || self_s.next_ticket == 2u64
+                || self_s.next_ticket > core.TICKET_MAX
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = core.ticket_lock_acquire_step(self_s.serving, self_s.next_ticket)
+                match act {
+                    core.TicketAcquireAction.EnterNow => {
+                        let my_t = self_s.next_ticket
+                        let nxt = core.ticket_next(my_t)
+                        Ok(TicketLivenessState {
+                                ..self_s,
+                                next_ticket = nxt,
+                                c1_role = LivenessLockRole.Holding,
+                                c1_ticket = my_t,
+                                c1_wait_unlocks = 0,
+                                c1_init_rank = 0,
+                                c1_entered = true,
+                                saw_wrap_fair = self_s.saw_wrap_fair || nxt == 0u64,
+                        })
+                    },
+                    core.TicketAcquireAction.SpinWait => {
+                        let my_t = self_s.next_ticket
+                        let nxt = core.ticket_next(my_t)
+                        let r0 = ticket_liveness_dist(my_t, self_s.serving)
+                        Ok(TicketLivenessState {
+                                ..self_s,
+                                next_ticket = nxt,
+                                c1_role = LivenessLockRole.Waiting,
+                                c1_ticket = my_t,
+                                c1_wait_unlocks = 0,
+                                c1_init_rank = r0,
+                                saw_wrap_fair = self_s.saw_wrap_fair || nxt == 0u64,
+                        })
+                    },
+                    core.TicketAcquireAction.Reject => Err(ModelReject.Disabled),
+                }
+            }
+        },
+        TicketLivenessEvent.C1Enter => {
+            if self_s.c1_role != LivenessLockRole.Waiting
+                || !core.ticket_lock_can_enter(self_s.c1_ticket, self_s.serving, self_s.next_ticket)
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(TicketLivenessState {
+                        ..self_s,
+                        c1_role = LivenessLockRole.Holding,
+                        c1_entered = true,
+                })
+            }
+        },
+        TicketLivenessEvent.C1Release => {
+            if self_s.c1_role != LivenessLockRole.Holding || self_s.serving > core.TICKET_MAX
+                || self_s.next_ticket > core.TICKET_MAX
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let ns = core.ticket_lock_release(self_s.serving, self_s.next_ticket)
+                let all_idle = self_s.c0_role == LivenessLockRole.Idle && self_s.c2_role == LivenessLockRole.Idle
+                let (fs, fn_) = ticket_liveness_rebase(ns, self_s.next_ticket, all_idle)
+                Ok(TicketLivenessState {
+                        ..self_s,
+                        serving = fs,
+                        next_ticket = fn_,
+                        c1_role = LivenessLockRole.Idle,
+                        c1_ticket = 0u64,
+                        c1_wait_unlocks = 0,
+                        c1_init_rank = 0,
+                })
+            }
+        },
+        TicketLivenessEvent.C2Acquire => {
+            if self_s.c2_role != LivenessLockRole.Idle || self_s.next_ticket == 2u64
+                || self_s.next_ticket > core.TICKET_MAX
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = core.ticket_lock_acquire_step(self_s.serving, self_s.next_ticket)
+                match act {
+                    core.TicketAcquireAction.EnterNow => {
+                        let my_t = self_s.next_ticket
+                        let nxt = core.ticket_next(my_t)
+                        Ok(TicketLivenessState {
+                                ..self_s,
+                                next_ticket = nxt,
+                                c2_role = LivenessLockRole.Holding,
+                                c2_ticket = my_t,
+                                saw_wrap_fair = self_s.saw_wrap_fair || nxt == 0u64,
+                        })
+                    },
+                    core.TicketAcquireAction.SpinWait => {
+                        let my_t = self_s.next_ticket
+                        let nxt = core.ticket_next(my_t)
+                        Ok(TicketLivenessState {
+                                ..self_s,
+                                next_ticket = nxt,
+                                c2_role = LivenessLockRole.Waiting,
+                                c2_ticket = my_t,
+                                saw_wrap_fair = self_s.saw_wrap_fair || nxt == 0u64,
+                        })
+                    },
+                    core.TicketAcquireAction.Reject => Err(ModelReject.Disabled),
+                }
+            }
+        },
+        TicketLivenessEvent.C2Enter => {
+            if self_s.c2_role != LivenessLockRole.Waiting
+                || !core.ticket_lock_can_enter(self_s.c2_ticket, self_s.serving, self_s.next_ticket)
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let overtook = self_s.c1_role == LivenessLockRole.Waiting
+                    && ticket_liveness_dist(self_s.c1_ticket, self_s.serving)
+                < ticket_liveness_dist(self_s.c2_ticket, self_s.serving)
+                Ok(TicketLivenessState {
+                        ..self_s,
+                        c2_role = LivenessLockRole.Holding,
+                        c2_overtook_c1 = self_s.c2_overtook_c1 || overtook,
+                })
+            }
+        },
+        TicketLivenessEvent.C2Release => {
+            if self_s.c2_role != LivenessLockRole.Holding || self_s.serving > core.TICKET_MAX
+                || self_s.next_ticket > core.TICKET_MAX
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let ns = core.ticket_lock_release(self_s.serving, self_s.next_ticket)
+                let all_idle = self_s.c0_role == LivenessLockRole.Idle && self_s.c1_role == LivenessLockRole.Idle
+                let (fs, fn_) = ticket_liveness_rebase(ns, self_s.next_ticket, all_idle)
+                let w1 = if self_s.c1_role == LivenessLockRole.Waiting && self_s.c1_wait_unlocks < 10 {
+                    self_s.c1_wait_unlocks + 1
+                } else {
+                    self_s.c1_wait_unlocks
+                }
+                Ok(TicketLivenessState {
+                        ..self_s,
+                        serving = fs,
+                        next_ticket = fn_,
+                        c2_role = LivenessLockRole.Idle,
+                        c2_ticket = 0u64,
+                        c1_wait_unlocks = w1,
+                })
+            }
+        },
+        TicketLivenessEvent.FaultTasC0UnfairReacquire => {
+            if self_s.c0_role != LivenessLockRole.Idle || self_s.c1_role != LivenessLockRole.Waiting {
+                Err(ModelReject.Disabled)
+            } else {
+                // Red-Formal TASLock fault: unfair test-and-set lets Core 0 grab the lock again
+                // and complete extra release cycles while Core 1 remains starved (`c1_wait_unlocks >= 3`)!
+                let w1 = if self_s.c1_wait_unlocks < 10 { self_s.c1_wait_unlocks + 2 } else { 10 }
+                Ok(TicketLivenessState {
+                        ..self_s,
+                        c0_role = LivenessLockRole.Holding,
+                        c1_wait_unlocks = w1,
+                })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_ticket_liveness_safe",
+    init = init_ticket_liveness,
+    events = ticket_liveness_safe_events,
+    invariants = [inv_ticket_liveness_bounded_wait, inv_ticket_liveness_no_overtake, inv_ticket_liveness_mutex],
+    witnesses = [witness_ticket_liveness_fair_wrap],
+    deadlock_free = true,
+    max_states = 4096
+)
+@verify.model_check(
+    name = "keel_smp_ticket_liveness_fault_tas_starvation",
+    baseline = keel_smp_ticket_liveness_safe,
+    fault_action = FaultTasC0UnfairReacquire,
+    init = init_ticket_liveness,
+    events = ticket_liveness_fault_events,
+    invariants = [inv_ticket_liveness_bounded_wait, inv_ticket_liveness_no_overtake, inv_ticket_liveness_mutex],
+    expect_violation = "inv_ticket_liveness_bounded_wait",
+    max_states = 512
+)
+impl StateMachine for TicketLivenessState {
+    type Event = TicketLivenessEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev TicketLivenessEvent) Result[TicketLivenessState, ModelReject] {
+        ticket_liveness_step(self, ev)
+    }
+}
+
+// ============================================================================
+// Model 32: 4-Core TLB Shootdown Quorum Bounded Progress & Odd/Even Gen Zero-ABA
+//           (`deadlock_free = true`)
+// ============================================================================
+
+pub enum TlbLivenessEvent {
+    StartNextGen,
+    Peer1Ack,
+    Peer2Ack,
+    Peer3Ack,
+    CompleteAndRecycle,
+    FaultParityOnlyOddGenAba,
+}
+
+pub record TlbLivenessState {
+    phase           core.ShootdownPhase
+    gen             UInt64
+    ack_mask        UInt64
+    c1_ack_gen      UInt64
+    c2_ack_gen      UInt64
+    c3_ack_gen      UInt64
+    ack_steps       Int
+    reclaimed_count Int
+    aba_accepted    Bool
+}
+
+pure fn popcount_remote3(target_mask UInt64, ack_mask UInt64) Int
+    ensures result >= 0 && result <= 3
+{
+    let rem = target_mask & (~ack_mask)
+    let b1 = if (rem & 2u64) != 0u64 { 1 } else { 0 }
+    let b2 = if (rem & 4u64) != 0u64 { 1 } else { 0 }
+    let b3 = if (rem & 8u64) != 0u64 { 1 } else { 0 }
+    b1 + b2 + b3
+}
+
+pure fn min3_gen(a UInt64, b UInt64, c UInt64) UInt64
+    ensures result <= a && result <= b && result <= c
+{
+    let ab = if a < b { a } else { b }
+    if ab < c { ab } else { c }
+}
+
+pure fn init_tlb_liveness() TlbLivenessState {
+    TlbLivenessState {
+        phase = core.ShootdownPhase.Idle,
+        gen = 0u64,
+        ack_mask = 0u64,
+        c1_ack_gen = 0u64,
+        c2_ack_gen = 0u64,
+        c3_ack_gen = 0u64,
+        ack_steps = 0,
+        reclaimed_count = 0,
+        aba_accepted = false,
+    }
+}
+
+pure fn tlb_liveness_safe_events(s TlbLivenessState) List[TlbLivenessEvent]
+    ensures len(result) == 5
+{
+    discard s
+    [
+        TlbLivenessEvent.StartNextGen,
+        TlbLivenessEvent.Peer1Ack,
+        TlbLivenessEvent.Peer2Ack,
+        TlbLivenessEvent.Peer3Ack,
+        TlbLivenessEvent.CompleteAndRecycle,
+    ]
+}
+
+pure fn tlb_liveness_fault_events(s TlbLivenessState) List[TlbLivenessEvent]
+    ensures len(result) == 6
+{
+    discard s
+    [
+        TlbLivenessEvent.StartNextGen,
+        TlbLivenessEvent.Peer1Ack,
+        TlbLivenessEvent.Peer2Ack,
+        TlbLivenessEvent.Peer3Ack,
+        TlbLivenessEvent.CompleteAndRecycle,
+        TlbLivenessEvent.FaultParityOnlyOddGenAba,
+    ]
+}
+
+pure fn inv_tlb_liveness_bounded_progress(s TlbLivenessState) Bool {
+    if s.phase == core.ShootdownPhase.PendingIpi {
+        let rem = popcount_remote3(14u64, s.ack_mask)
+        rem >= 1 && rem <= 3 && s.ack_steps <= 2 && (rem + s.ack_steps == 3)
+    } else if s.phase == core.ShootdownPhase.FlushedReady {
+        popcount_remote3(14u64, s.ack_mask) == 0 && s.ack_steps == 3
+    } else {
+        s.ack_steps == 0
+    }
+}
+
+pure fn inv_tlb_liveness_zero_odd_even_aba(s TlbLivenessState) Bool {
+    !s.aba_accepted
+        && (s.phase != core.ShootdownPhase.FlushedReady
+        || (s.gen > 0u64 && s.c1_ack_gen == s.gen && s.c2_ack_gen == s.gen && s.c3_ack_gen == s.gen))
+}
+
+pure fn witness_tlb_liveness_3gens_odd_even_odd(s TlbLivenessState) Bool {
+    s.gen == 3u64 && s.reclaimed_count >= 3 && s.phase == core.ShootdownPhase.Idle
+}
+
+pure fn tlb_liveness_step(self_s TlbLivenessState, ev TlbLivenessEvent) Result[TlbLivenessState, ModelReject] {
+    match ev {
+        TlbLivenessEvent.StartNextGen => {
+            if self_s.phase != core.ShootdownPhase.Idle {
+                Err(ModelReject.Disabled)
+            } else {
+                let next_ph = core.tlb_shootdown_begin(self_s.phase, self_s.gen, 0u64, 15u64, 7u64)
+                if next_ph != core.ShootdownPhase.PendingIpi {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let next_g = if self_s.gen < 3u64 { self_s.gen + 1u64 } else { 1u64 }
+                    let r1 = if next_g == 1u64 { 0u64 } else { self_s.c1_ack_gen }
+                    let r2 = if next_g == 1u64 { 0u64 } else { self_s.c2_ack_gen }
+                    let r3 = if next_g == 1u64 { 0u64 } else { self_s.c3_ack_gen }
+                    Ok(TlbLivenessState {
+                            ..self_s,
+                            phase = next_ph,
+                            gen = next_g,
+                            ack_mask = 0u64,
+                            c1_ack_gen = r1,
+                            c2_ack_gen = r2,
+                            c3_ack_gen = r3,
+                            ack_steps = 0,
+                    })
+                }
+            }
+        },
+        TlbLivenessEvent.Peer1Ack => {
+            let act = core.tlb_shootdown_core_ack(self_s.phase, 14u64, self_s.ack_mask, 1u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(TlbLivenessState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 2u64,
+                        c1_ack_gen = self_s.gen,
+                        ack_steps = self_s.ack_steps + 1,
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(TlbLivenessState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 2u64,
+                        c1_ack_gen = self_s.gen,
+                        ack_steps = self_s.ack_steps + 1,
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        TlbLivenessEvent.Peer2Ack => {
+            let act = core.tlb_shootdown_core_ack(self_s.phase, 14u64, self_s.ack_mask, 2u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(TlbLivenessState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 4u64,
+                        c2_ack_gen = self_s.gen,
+                        ack_steps = self_s.ack_steps + 1,
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(TlbLivenessState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 4u64,
+                        c2_ack_gen = self_s.gen,
+                        ack_steps = self_s.ack_steps + 1,
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        TlbLivenessEvent.Peer3Ack => {
+            let act = core.tlb_shootdown_core_ack(self_s.phase, 14u64, self_s.ack_mask, 3u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(TlbLivenessState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 8u64,
+                        c3_ack_gen = self_s.gen,
+                        ack_steps = self_s.ack_steps + 1,
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(TlbLivenessState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 8u64,
+                        c3_ack_gen = self_s.gen,
+                        ack_steps = self_s.ack_steps + 1,
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        TlbLivenessEvent.CompleteAndRecycle => {
+            let mn = min3_gen(self_s.c1_ack_gen, self_s.c2_ack_gen, self_s.c3_ack_gen)
+            if self_s.phase != core.ShootdownPhase.FlushedReady
+                || !core.smp_tlb_shootdown_quorum(14u64, self_s.ack_mask, self_s.gen, mn)
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let rc = if self_s.reclaimed_count < 3 { self_s.reclaimed_count + 1 } else { 3 }
+                Ok(TlbLivenessState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.Idle,
+                        ack_mask = 0u64,
+                        ack_steps = 0,
+                        reclaimed_count = rc,
+                })
+            }
+        },
+        TlbLivenessEvent.FaultParityOnlyOddGenAba => {
+            // DEF-367 1-bit odd/even parity ABA fault: during gen=3 (odd), accepts Peer 3's
+            // stale gen=1 (odd!) or gen=2 acknowledgment without full monotonic gen check!
+            if self_s.phase != core.ShootdownPhase.PendingIpi
+                || self_s.gen != 3u64
+                || self_s.ack_mask != 6u64
+                || self_s.c3_ack_gen >= 3u64
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(TlbLivenessState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = 14u64,
+                        ack_steps = 3,
+                        aba_accepted = true,
+                })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_tlb_liveness_safe",
+    init = init_tlb_liveness,
+    events = tlb_liveness_safe_events,
+    invariants = [inv_tlb_liveness_bounded_progress, inv_tlb_liveness_zero_odd_even_aba],
+    witnesses = [witness_tlb_liveness_3gens_odd_even_odd],
+    deadlock_free = true,
+    max_states = 2048
+)
+@verify.model_check(
+    name = "keel_smp_tlb_liveness_fault_odd_even_aba",
+    baseline = keel_smp_tlb_liveness_safe,
+    fault_action = FaultParityOnlyOddGenAba,
+    init = init_tlb_liveness,
+    events = tlb_liveness_fault_events,
+    invariants = [inv_tlb_liveness_bounded_progress, inv_tlb_liveness_zero_odd_even_aba],
+    expect_violation = "inv_tlb_liveness_zero_odd_even_aba",
+    max_states = 2048
+)
+impl StateMachine for TlbLivenessState {
+    type Event = TlbLivenessEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev TlbLivenessEvent) Result[TlbLivenessState, ModelReject] {
+        tlb_liveness_step(self, ev)
+    }
+}
+
+// ============================================================================
+// Model 33: MPSC SharedRing Wait-Free Progress & Bounded-Capacity Non-Corruption
+//           (`deadlock_free = true`)
+// ============================================================================
+
+pub enum RingLivenessEvent {
+    Prod0Claim,
+    Prod0Publish,
+    Prod1Claim,
+    Prod1Publish,
+    ConsumerDequeue,
+    FaultOverwriteUnconsumedSlot,
+}
+
+pub record RingLivenessState {
+    head           UInt64
+    tail           UInt64
+    claim          UInt64
+    epoch          UInt64
+    p0_inflight    Bool
+    p0_ticket      UInt64
+    p1_inflight    Bool
+    p1_ticket      UInt64
+    dequeued_count Int
+    slot_corrupted Bool
+}
+
+pure fn init_ring_liveness() RingLivenessState {
+    RingLivenessState {
+        head = 0u64,
+        tail = 0u64,
+        claim = 0u64,
+        epoch = 1u64,
+        p0_inflight = false,
+        p0_ticket = 0u64,
+        p1_inflight = false,
+        p1_ticket = 0u64,
+        dequeued_count = 0,
+        slot_corrupted = false,
+    }
+}
+
+pure fn ring_liveness_safe_events(s RingLivenessState) List[RingLivenessEvent]
+    ensures len(result) == 5
+{
+    discard s
+    [
+        RingLivenessEvent.Prod0Claim,
+        RingLivenessEvent.Prod0Publish,
+        RingLivenessEvent.Prod1Claim,
+        RingLivenessEvent.Prod1Publish,
+        RingLivenessEvent.ConsumerDequeue,
+    ]
+}
+
+pure fn ring_liveness_fault_events(s RingLivenessState) List[RingLivenessEvent]
+    ensures len(result) == 6
+{
+    discard s
+    [
+        RingLivenessEvent.Prod0Claim,
+        RingLivenessEvent.Prod0Publish,
+        RingLivenessEvent.Prod1Claim,
+        RingLivenessEvent.Prod1Publish,
+        RingLivenessEvent.ConsumerDequeue,
+        RingLivenessEvent.FaultOverwriteUnconsumedSlot,
+    ]
+}
+
+pure fn inv_ring_liveness_cursors_bounded(s RingLivenessState) Bool {
+    s.head <= s.tail
+        && s.tail <= s.claim
+        && s.head <= s.claim
+        && (s.claim - s.head) <= 2u64
+        && (s.tail - s.head) <= 2u64
+}
+
+pure fn inv_ring_liveness_no_slot_corruption(s RingLivenessState) Bool {
+    let disj = !s.p0_inflight || !s.p1_inflight
+        || core.ring_slot_raw(s.p0_ticket) != core.ring_slot_raw(s.p1_ticket)
+    let p0_ok = !s.p0_inflight || (s.p0_ticket >= s.tail && s.p0_ticket < s.claim && (s.p0_ticket - s.tail) <= 1u64)
+    let p1_ok = !s.p1_inflight || (s.p1_ticket >= s.tail && s.p1_ticket < s.claim && (s.p1_ticket - s.tail) <= 1u64)
+    !s.slot_corrupted && disj && p0_ok && p1_ok
+}
+
+pure fn witness_ring_liveness_concurrent_drain(s RingLivenessState) Bool {
+    s.dequeued_count >= 3 && s.head == s.tail && s.tail == s.claim
+}
+
+pure fn ring_liveness_step(self_s RingLivenessState, ev RingLivenessEvent) Result[RingLivenessState, ModelReject] {
+    match ev {
+        RingLivenessEvent.Prod0Claim => {
+            let cls = core.ring_claim_snapshot_classify(self_s.head, self_s.tail, self_s.claim, self_s.head)
+            if self_s.p0_inflight || cls != 0u64 || self_s.claim < self_s.head
+                || (self_s.claim - self_s.head) >= 2u64 || self_s.claim >= 4u64
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(RingLivenessState {
+                        ..self_s,
+                        claim = core.ring_cursor_next(self_s.claim),
+                        p0_inflight = true,
+                        p0_ticket = self_s.claim,
+                })
+            }
+        },
+        RingLivenessEvent.Prod0Publish => {
+            if !self_s.p0_inflight || self_s.tail >= core.RING_CURSOR_MAX {
+                Err(ModelReject.Disabled)
+            } else {
+                let cls = core.ring_classify_publish_snapshot_branded(
+                    self_s.head,
+                    self_s.tail,
+                    self_s.claim,
+                    self_s.head,
+                    self_s.epoch,
+                    self_s.epoch,
+                    self_s.p0_ticket,
+                    self_s.epoch,
+                )
+                if cls != 0u64 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(RingLivenessState {
+                            ..self_s,
+                            tail = core.ring_cursor_next(self_s.tail),
+                            p0_inflight = false,
+                            p0_ticket = 0u64,
+                    })
+                }
+            }
+        },
+        RingLivenessEvent.Prod1Claim => {
+            let cls = core.ring_claim_snapshot_classify(self_s.head, self_s.tail, self_s.claim, self_s.head)
+            if self_s.p1_inflight || cls != 0u64 || self_s.claim < self_s.head
+                || (self_s.claim - self_s.head) >= 2u64 || self_s.claim >= 4u64
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(RingLivenessState {
+                        ..self_s,
+                        claim = core.ring_cursor_next(self_s.claim),
+                        p1_inflight = true,
+                        p1_ticket = self_s.claim,
+                })
+            }
+        },
+        RingLivenessEvent.Prod1Publish => {
+            if !self_s.p1_inflight || self_s.tail >= core.RING_CURSOR_MAX {
+                Err(ModelReject.Disabled)
+            } else {
+                let cls = core.ring_classify_publish_snapshot_branded(
+                    self_s.head,
+                    self_s.tail,
+                    self_s.claim,
+                    self_s.head,
+                    self_s.epoch,
+                    self_s.epoch,
+                    self_s.p1_ticket,
+                    self_s.epoch,
+                )
+                if cls != 0u64 {
+                    Err(ModelReject.Disabled)
+                } else {
+                    Ok(RingLivenessState {
+                            ..self_s,
+                            tail = core.ring_cursor_next(self_s.tail),
+                            p1_inflight = false,
+                            p1_ticket = 0u64,
+                    })
+                }
+            }
+        },
+        RingLivenessEvent.ConsumerDequeue => {
+            if !core.ring_pop_ready(self_s.head, self_s.tail) || self_s.head >= core.RING_CURSOR_MAX {
+                if self_s.head == 4u64 && self_s.tail == 4u64 && self_s.claim == 4u64
+                    && !self_s.p0_inflight && !self_s.p1_inflight
+                {
+                    // Clean cyclic rebase after draining 4 messages across 2-slot window
+                    Ok(RingLivenessState {
+                            ..self_s,
+                            head = 0u64,
+                            tail = 0u64,
+                            claim = 0u64,
+                    })
+                } else {
+                    Err(ModelReject.Disabled)
+                }
+            } else {
+                let dq = if self_s.dequeued_count < 4 { self_s.dequeued_count + 1 } else { 4 }
+                Ok(RingLivenessState {
+                        ..self_s,
+                        head = core.ring_cursor_next(self_s.head),
+                        dequeued_count = dq,
+                })
+            }
+        },
+        RingLivenessEvent.FaultOverwriteUnconsumedSlot => {
+            if self_s.p0_inflight || self_s.claim < self_s.head || (self_s.claim - self_s.head) < 2u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                // Fault injection: ignores ring capacity bound and overwrites an unconsumed slot!
+                Ok(RingLivenessState {
+                        ..self_s,
+                        slot_corrupted = true,
+                })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_ring_liveness_safe",
+    init = init_ring_liveness,
+    events = ring_liveness_safe_events,
+    invariants = [inv_ring_liveness_cursors_bounded, inv_ring_liveness_no_slot_corruption],
+    witnesses = [witness_ring_liveness_concurrent_drain],
+    deadlock_free = true,
+    max_states = 2048
+)
+@verify.model_check(
+    name = "keel_smp_ring_liveness_fault_slot_overwrite",
+    baseline = keel_smp_ring_liveness_safe,
+    fault_action = FaultOverwriteUnconsumedSlot,
+    init = init_ring_liveness,
+    events = ring_liveness_fault_events,
+    invariants = [inv_ring_liveness_cursors_bounded, inv_ring_liveness_no_slot_corruption],
+    expect_violation = "inv_ring_liveness_no_slot_corruption",
+    max_states = 2048
+)
+impl StateMachine for RingLivenessState {
+    type Event = RingLivenessEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev RingLivenessEvent) Result[RingLivenessState, ModelReject] {
+        ring_liveness_step(self, ev)
+    }
+}
+
+// ============================================================================
+// Model 34: SMP Weak-Memory Message-Passing (`MP`) Release/Acquire Ordering
+//           (`deadlock_free = true`)
+// ============================================================================
+
+pub enum WeakMemMpEvent {
+    Cpu0WritePayloadToSb,
+    Cpu0PublishEpochRelease,
+    SbDrainPayloadInOrder,
+    SbDrainEpochAfterPayload,
+    Cpu1AcquireEpochAndReadPayload,
+    ResetMpRound,
+    FaultRelaxedDrainEpochBeforePayload,
+}
+
+pub record WeakMemMpState {
+    sb_payload_pending Bool
+    sb_epoch_pending   Bool
+    mem_payload        Int
+    mem_epoch          Int
+    cpu1_observed_ep   Int
+    cpu1_observed_pay  Int
+    rounds_ok          Int
+}
+
+pure fn init_weakmem_mp() WeakMemMpState {
+    WeakMemMpState {
+        sb_payload_pending = false,
+        sb_epoch_pending = false,
+        mem_payload = 0,
+        mem_epoch = 0,
+        cpu1_observed_ep = 0,
+        cpu1_observed_pay = 0,
+        rounds_ok = 0,
+    }
+}
+
+pure fn weakmem_mp_safe_events(s WeakMemMpState) List[WeakMemMpEvent]
+    ensures len(result) == 6
+{
+    discard s
+    [
+        WeakMemMpEvent.Cpu0WritePayloadToSb,
+        WeakMemMpEvent.Cpu0PublishEpochRelease,
+        WeakMemMpEvent.SbDrainPayloadInOrder,
+        WeakMemMpEvent.SbDrainEpochAfterPayload,
+        WeakMemMpEvent.Cpu1AcquireEpochAndReadPayload,
+        WeakMemMpEvent.ResetMpRound,
+    ]
+}
+
+pure fn weakmem_mp_fault_events(s WeakMemMpState) List[WeakMemMpEvent]
+    ensures len(result) == 5
+{
+    discard s
+    [
+        WeakMemMpEvent.Cpu0WritePayloadToSb,
+        WeakMemMpEvent.Cpu0PublishEpochRelease,
+        WeakMemMpEvent.FaultRelaxedDrainEpochBeforePayload,
+        WeakMemMpEvent.Cpu1AcquireEpochAndReadPayload,
+        WeakMemMpEvent.ResetMpRound,
+    ]
+}
+
+pure fn inv_weakmem_mp_no_stale_payload(s WeakMemMpState) Bool {
+    !(s.cpu1_observed_ep == 1 && s.cpu1_observed_pay == 0)
+}
+
+pure fn inv_weakmem_mp_mem_monotone(s WeakMemMpState) Bool {
+    s.mem_epoch >= 0 && s.mem_epoch <= 1 && s.mem_payload >= 0 && s.mem_payload <= 1
+}
+
+pure fn witness_weakmem_mp_round_passed(s WeakMemMpState) Bool {
+    s.rounds_ok >= 1 && s.cpu1_observed_ep == 1 && s.cpu1_observed_pay == 1
+}
+
+pure fn weakmem_mp_step(self_s WeakMemMpState, ev WeakMemMpEvent) Result[WeakMemMpState, ModelReject] {
+    match ev {
+        WeakMemMpEvent.Cpu0WritePayloadToSb => {
+            if self_s.sb_payload_pending || self_s.mem_payload != 0 || self_s.mem_epoch != 0
+                || self_s.cpu1_observed_ep != 0
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(WeakMemMpState { ..self_s, sb_payload_pending = true })
+            }
+        },
+        WeakMemMpEvent.Cpu0PublishEpochRelease => {
+            if (!self_s.sb_payload_pending && self_s.mem_payload == 0)
+                || self_s.sb_epoch_pending
+                || self_s.mem_epoch != 0
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(WeakMemMpState { ..self_s, sb_epoch_pending = true })
+            }
+        },
+        WeakMemMpEvent.SbDrainPayloadInOrder => {
+            if !self_s.sb_payload_pending {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(WeakMemMpState {
+                        ..self_s,
+                        sb_payload_pending = false,
+                        mem_payload = 1,
+                })
+            }
+        },
+        WeakMemMpEvent.SbDrainEpochAfterPayload => {
+            // Release store ordering: epoch can ONLY drain to coherence memory AFTER payload drained!
+            if !self_s.sb_epoch_pending || self_s.sb_payload_pending || self_s.mem_payload == 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(WeakMemMpState {
+                        ..self_s,
+                        sb_epoch_pending = false,
+                        mem_epoch = 1,
+                })
+            }
+        },
+        WeakMemMpEvent.Cpu1AcquireEpochAndReadPayload => {
+            if self_s.mem_epoch != 1 || self_s.cpu1_observed_ep != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                let rok = if self_s.mem_payload == 1 && self_s.rounds_ok < 2 {
+                    self_s.rounds_ok + 1
+                } else {
+                    self_s.rounds_ok
+                }
+                Ok(WeakMemMpState {
+                        ..self_s,
+                        cpu1_observed_ep = self_s.mem_epoch,
+                        cpu1_observed_pay = self_s.mem_payload,
+                        rounds_ok = rok,
+                })
+            }
+        },
+        WeakMemMpEvent.ResetMpRound => {
+            if self_s.cpu1_observed_ep != 1 || self_s.sb_payload_pending || self_s.sb_epoch_pending {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(WeakMemMpState {
+                        sb_payload_pending = false,
+                        sb_epoch_pending = false,
+                        mem_payload = 0,
+                        mem_epoch = 0,
+                        cpu1_observed_ep = 0,
+                        cpu1_observed_pay = 0,
+                        rounds_ok = self_s.rounds_ok,
+                })
+            }
+        },
+        WeakMemMpEvent.FaultRelaxedDrainEpochBeforePayload => {
+            // Weak-memory fault: Relaxed store omits Release fence, letting CPU 0 drain `epoch = 1`
+            // to coherence memory BEFORE `payload = 1` leaves CPU 0's store buffer!
+            if !self_s.sb_epoch_pending || !self_s.sb_payload_pending || self_s.mem_epoch != 0 {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(WeakMemMpState {
+                        ..self_s,
+                        sb_epoch_pending = false,
+                        mem_epoch = 1,
+                })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_weakmem_mp_safe",
+    init = init_weakmem_mp,
+    events = weakmem_mp_safe_events,
+    invariants = [inv_weakmem_mp_no_stale_payload, inv_weakmem_mp_mem_monotone],
+    witnesses = [witness_weakmem_mp_round_passed],
+    deadlock_free = true,
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_smp_weakmem_mp_fault_relaxed_reorder",
+    baseline = keel_smp_weakmem_mp_safe,
+    fault_action = FaultRelaxedDrainEpochBeforePayload,
+    init = init_weakmem_mp,
+    events = weakmem_mp_fault_events,
+    invariants = [inv_weakmem_mp_no_stale_payload, inv_weakmem_mp_mem_monotone],
+    expect_violation = "inv_weakmem_mp_no_stale_payload",
+    max_states = 512
+)
+impl StateMachine for WeakMemMpState {
+    type Event = WeakMemMpEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev WeakMemMpEvent) Result[WeakMemMpState, ModelReject] {
+        weakmem_mp_step(self, ev)
+    }
+}

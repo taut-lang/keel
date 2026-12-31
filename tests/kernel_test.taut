@@ -2137,3 +2137,86 @@ fn test_live_smp_multicore_contracts_and_hw_encoders() {
     free_buf(info_raw)
     free_buf(kmem_raw)
 }
+
+@test
+fn test_smp_p1_3_arena_release_init_and_fifo_liveness() {
+    // Regression test for FTDD-caught `SmpArena.init` release-initialization fix + FIFO ticket
+    // bounded-wait liveness across 4 cores including `u32` ticket wraparound (`0xFFFFFFFE -> 1`).
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let smp = kernel.SmpArena.from_arena(arena)
+    let lock0 = kernel.SmpLockId.from(0u64)
+
+    // Seed dirty non-zero values before calling `SmpArena.init()` to verify every lock & TLB slot is release-zeroed.
+    arena.store_rel(816, 0xDEADu64)
+    arena.store_rel(817, 0xBEEFu64)
+    arena.store_rel(824, 99u64)
+    assert smp.init() == kernel.KernelErr.Ok
+    assert smp.lock_next_ticket(lock0) == 0u64
+    assert smp.lock_serving(lock0) == 0u64
+    assert smp.lock_waiters(lock0) == 0u64
+    assert smp.tlb_phase() == kernel.ShootdownPhase.Idle
+    assert smp.tlb_target_mask() == 0u64
+    assert smp.tlb_ack_mask() == 0u64
+
+    // Verify FIFO ticket bounded-wait across `u32` wraparound (`0xFFFFFFFE`, `0xFFFFFFFF`, `0`, `1`):
+    // each unlock strictly decreases every waiter's mod-2^32 distance by 1 with zero overtaking.
+    assert smp.lock_init_at(lock0, kernel.TicketNum.from(0xFFFFFFFEu64)) == kernel.KernelErr.Ok
+    var t0 UInt64 = 0u64
+    var t1 UInt64 = 0u64
+    var t2 UInt64 = 0u64
+    var t3 UInt64 = 0u64
+    assert smp.lock_acquire_ticket(lock0, t0) == kernel.TicketAcquireAction.EnterNow
+    assert smp.lock_acquire_ticket(lock0, t1) == kernel.TicketAcquireAction.SpinWait
+    assert smp.lock_acquire_ticket(lock0, t2) == kernel.TicketAcquireAction.SpinWait
+    assert smp.lock_acquire_ticket(lock0, t3) == kernel.TicketAcquireAction.SpinWait
+    assert t0 == 0xFFFFFFFEu64 && t1 == 0xFFFFFFFFu64 && t2 == 0u64 && t3 == 1u64
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t0))
+    assert !smp.lock_is_turn(lock0, kernel.TicketNum.from(t1))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t1))
+    assert !smp.lock_is_turn(lock0, kernel.TicketNum.from(t2))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t2))
+    assert !smp.lock_is_turn(lock0, kernel.TicketNum.from(t3))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t3))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_waiters(lock0) == 0u64
+
+    // Verify 4-core TLB shootdown quorum bounded termination across consecutive odd/even generations.
+    let c0 = kernel.CoreId.from(0u64)
+    let c1 = kernel.CoreId.from(1u64)
+    let c2 = kernel.CoreId.from(2u64)
+    let c3 = kernel.CoreId.from(3u64)
+    let mask4 = kernel.CoreMask.from(15u64)
+    var g1 UInt64 = 0u64
+    var tok1 = smp.tlb_begin_shootdown(c0, mask4, kernel.Asid.from(1u64), 0x80200000u64, 3u64, g1)
+    assert g1 == 1u64
+    assert smp.tlb_ack_core(c1, tok1) == kernel.IpiAckAction.FlushAndAck
+    assert smp.tlb_ack_core(c2, tok1) == kernel.IpiAckAction.FlushAndAck
+    let fin1 = smp.tlb_ack_core(c3, tok1)
+    assert fin1 == kernel.IpiAckAction.CompleteShootdown
+    if fin1 == kernel.IpiAckAction.CompleteShootdown {
+        assert smp.tlb_reclaim_frame(tok1) == kernel.KernelErr.Ok
+    } else {
+        discard smp.tlb_abort_no_reclaim(tok1)
+    }
+
+    var g2 UInt64 = 0u64
+    var tok2 = smp.tlb_begin_shootdown(c0, mask4, kernel.Asid.from(1u64), 0x80201000u64, 4u64, g2)
+    assert g2 == 2u64
+    assert smp.tlb_ack_core(c1, tok2) == kernel.IpiAckAction.FlushAndAck
+    // Duplicate ack from Core 1 does NOT decrease remaining unacked quorum (`AlreadyAcked`)!
+    assert smp.tlb_ack_core(c1, tok2) == kernel.IpiAckAction.AlreadyAcked
+    assert smp.tlb_ack_core(c2, tok2) == kernel.IpiAckAction.FlushAndAck
+    let fin2 = smp.tlb_ack_core(c3, tok2)
+    assert fin2 == kernel.IpiAckAction.CompleteShootdown
+    if fin2 == kernel.IpiAckAction.CompleteShootdown {
+        assert smp.tlb_reclaim_frame(tok2) == kernel.KernelErr.Ok
+    } else {
+        discard smp.tlb_abort_no_reclaim(tok2)
+    }
+
+    free_buf(kmem_raw)
+}

@@ -466,7 +466,7 @@ impl TargetCoverageReport {
 // ============================================================================
 
 pure fn required_keel_packages() List[Text]
-    ensures len(result) == 15
+    ensures len(result) == 17
 {
     [
         "core",
@@ -476,6 +476,7 @@ pure fn required_keel_packages() List[Text]
         "profiles/mcu32",
         "user",
         "verify",
+        "proofs",
         "tools/common",
         "tools/bench",
         "tools/boot_qemu",
@@ -484,6 +485,7 @@ pure fn required_keel_packages() List[Text]
         "tools/lint_hygiene",
         "tools/verify_lean4",
         "tools/check_proof_coverage",
+        "tools/verify_weakmem_kir",
     ]
 }
 
@@ -660,7 +662,7 @@ fn run_gate() Result[Int, Text]
     let manifest = RatchetManifest.parse(cur_raw)?
     let n_req = check_manifest_covers_all_required(manifest)?
     io.println(
-        f"[proof-coverage] PASS A-12 manifest `{manifest_path}`: {len(manifest.locked)} LOCKED_100 targets ({n_req}/15 required), {len(manifest.allowlist)} ALLOWLIST entries"
+        f"[proof-coverage] PASS A-12 manifest `{manifest_path}`: {len(manifest.locked)} LOCKED_100 targets ({n_req}/17 required), {len(manifest.allowlist)} ALLOWLIST entries"
     )
 
     // Optional `--check-ratchet <base>` (alias `--base-manifest <base>`)

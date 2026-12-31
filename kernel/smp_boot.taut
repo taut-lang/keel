@@ -19,23 +19,18 @@ import std.mem
 fn smp_ticket_lock_inc_counter(arena KernelArena, smp SmpArena, lock SmpLockId) KernelErr
     ensures result == KernelErr.Ok || result == KernelErr.WouldBlock
 {
-    var acquired Bool = false
     var my_ticket UInt64 = 0u64
-    var act = TicketAcquireAction.Reject
+    var act = smp.lock_acquire_ticket(lock, my_ticket)
     var tries Int = 0
-    while tries < 8192
-        invariant tries >= 0 && tries <= 8192
-        decreases 8192 - tries
+    while act == TicketAcquireAction.Reject && tries < 8191
+        invariant tries >= 0 && tries <= 8191
+        decreases 8191 - tries
     {
-        act = smp.lock_acquire_ticket(lock, my_ticket)
-        if act != TicketAcquireAction.Reject {
-            acquired = true
-            break
-        }
         discard arch_smp_pause()
+        act = smp.lock_acquire_ticket(lock, my_ticket)
         tries = tries + 1
     }
-    if !acquired || my_ticket > TICKET_MAX {
+    if act == TicketAcquireAction.Reject || my_ticket > TICKET_MAX {
         return KernelErr.WouldBlock
     }
     let tk_val = my_ticket & TICKET_MAX
