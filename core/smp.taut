@@ -624,7 +624,9 @@ impl SmpArena {
         KernelArena.from(self.raw())
     }
 
-    // Zero-initializes all 4 SMP ticket spinlocks and the cross-core TLB shootdown state (`kmem[816..840)`).
+    // Release-initializes all 4 SMP ticket spinlocks and the cross-core TLB shootdown state
+    // (`kmem[816..840)`), ensuring weakly-ordered secondary cores observe zeroed lock/TLB state
+    // prior to any subsequent IPI/epoch publication (FTDD weak-memory fix caught by `verify_weakmem_kir`).
     @mem.no_heap
     pub fn init(self) KernelErr
         ensures result == KernelErr.Ok
@@ -635,8 +637,8 @@ impl SmpArena {
             invariant li >= 0 && li <= 4
             decreases 4 - li
         {
-            arena.store(smp_lock_word(li, 0), 0u64)
-            arena.store(smp_lock_word(li, 1), 0u64)
+            arena.store_rel(smp_lock_word(li, 0), 0u64)
+            arena.store_rel(smp_lock_word(li, 1), 0u64)
             li = li + 1
         }
         var fi Int = 0
@@ -644,12 +646,12 @@ impl SmpArena {
             invariant fi >= 0 && fi <= 8
             decreases 8 - fi
         {
-            arena.store(smp_tlb_state_word(fi), 0u64)
-            arena.store(smp_tlb_core_word(fi), TLB_NO_FRAME_RAW)
+            arena.store_rel(smp_tlb_state_word(fi), 0u64)
+            arena.store_rel(smp_tlb_core_word(fi), TLB_NO_FRAME_RAW)
             fi = fi + 1
         }
-        arena.store(smp_tlb_state_word(4), TLB_NO_FRAME_RAW)
-        arena.store(smp_tlb_state_word(7), CORE_ID_NONE_RAW)
+        arena.store_rel(smp_tlb_state_word(4), TLB_NO_FRAME_RAW)
+        arena.store_rel(smp_tlb_state_word(7), CORE_ID_NONE_RAW)
         KernelErr.Ok
     }
 

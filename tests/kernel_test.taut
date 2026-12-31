@@ -1998,3 +1998,225 @@ fn test_m6_cdt_hierarchical_derivation_and_transitive_revoke() {
 
     free_buf(kmem_raw)
 }
+
+@test
+fn test_live_smp_multicore_contracts_and_hw_encoders() {
+    let kmem_raw = alloc_words(1024usize)
+    let info_raw = alloc_words(32usize)
+    let fdt_raw = alloc_words(64usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let rt = kernel.SmpRuntime.from_arena(arena)
+
+    // Canary strictly below `kmem[976..1024)` verifies `SmpRuntime` never touches `kmem[0..976)`!
+    let pre_canary = 0xCAFEBABE12345678u64
+    arena.store(975, pre_canary)
+
+    // 1. Per-CPU 68 KiB stack & 4 KiB guard-page disjointness (+0 B .bss)
+    let kg0 = 0x80040000u64
+    assert kernel.SMP_KSTACK_GUARD_BYTES + kernel.SMP_BSP_STACK_BYTES == kernel.SMP_BSP_SLOT_BYTES
+    assert kernel.SMP_KSTACK_GUARD_BYTES + kernel.SMP_AP_STACK_BYTES == kernel.SMP_AP_SLOT_BYTES
+    assert kernel.SMP_BSP_SLOT_BYTES + 3u64 * kernel.SMP_AP_SLOT_BYTES == kernel.SMP_TOTAL_STACK_REGION_BYTES
+    assert kernel.smp_cpu_guard_addr(kg0, 0u64) == kg0
+    assert kernel.smp_cpu_guard_addr(kg0, 1u64) == kg0 + 32768u64
+    assert kernel.smp_cpu_guard_addr(kg0, 2u64) == kg0 + 45056u64
+    assert kernel.smp_cpu_guard_addr(kg0, 3u64) == kg0 + 57344u64
+    assert kernel.smp_cpu_guard_addr(kg0, 4u64) == 0u64
+    assert kernel.smp_cpu_guard_addr(0u64, 0u64) == 0u64
+    assert kernel.smp_cpu_guard_addr(kg0 + 16u64, 0u64) == 0u64
+
+    var c1 UInt64 = 0u64
+    while c1 < 4u64
+        invariant c1 <= 4u64
+        decreases 4 - c1.as(Int)
+    {
+        let top_c = kernel.smp_cpu_stack_top(kg0, c1)
+        let bot_c = kernel.smp_cpu_stack_bottom(kg0, c1)
+        assert kernel.smp_cpu_sp_in_own_stack(kg0, c1, top_c)
+        assert kernel.smp_cpu_sp_in_own_stack(kg0, c1, bot_c)
+        // Guard page & misaligned SP MUST fail closed!
+        assert !kernel.smp_cpu_sp_in_own_stack(kg0, c1, kernel.smp_cpu_guard_addr(kg0, c1))
+        assert !kernel.smp_cpu_sp_in_own_stack(kg0, c1, top_c - 8u64)
+        var c2 UInt64 = 0u64
+        while c2 < 4u64
+            invariant c2 <= 4u64
+            decreases 4 - c2.as(Int)
+        {
+            if c1 == c2 {
+                assert !kernel.smp_cpu_stacks_disjoint(kg0, c1, c2)
+            } else {
+                assert kernel.smp_cpu_stacks_disjoint(kg0, c1, c2)
+                assert !kernel.smp_cpu_sp_in_own_stack(kg0, c2, top_c)
+            }
+            c2 = c2 + 1u64
+        }
+        c1 = c1 + 1u64
+    }
+
+    // 2. Boot handoff gate, quorum bitmasks, lost-wakeup-free IPI & TLB shootdown quorum
+    assert kernel.smp_boot_cpu_valid(0u64, 4u64)
+    assert kernel.smp_boot_cpu_valid(3u64, 4u64)
+    assert !kernel.smp_boot_cpu_valid(4u64, 4u64)
+    assert kernel.smp_expected_online_mask(1u64) == 1u64
+    assert kernel.smp_expected_online_mask(2u64) == 3u64
+    assert kernel.smp_expected_online_mask(4u64) == 15u64
+    assert kernel.smp_expected_online_mask(5u64) == 0u64
+    assert kernel.smp_quorum_reached(15u64, 4u64)
+    assert !kernel.smp_quorum_reached(7u64, 4u64)
+    assert kernel.smp_handoff_decide(false, 1u64, 1u64, 4u64, 1u64) == kernel.SmpHandoffAction.Reject
+    assert kernel.smp_handoff_decide(true, 0u64, 1u64, 4u64, 1u64) == kernel.SmpHandoffAction.Reject
+    assert kernel.smp_handoff_decide(true, 1u64, 0u64, 4u64, 1u64) == kernel.SmpHandoffAction.Reject
+    assert kernel.smp_handoff_decide(true, 1u64, 1u64, 4u64, 1u64) == kernel.SmpHandoffAction.ReleaseSecondary
+    assert kernel.smp_handoff_decide(true, 1u64, 1u64, 4u64, 3u64) == kernel.SmpHandoffAction.AlreadyOnline
+    assert kernel.smp_ipi_wake_decide(2u64, 1u64, false) == kernel.SmpIpiWakeAction.HandleWork
+    assert kernel.smp_ipi_wake_decide(1u64, 1u64, true) == kernel.SmpIpiWakeAction.SpuriousClear
+    assert kernel.smp_ipi_wake_decide(1u64, 1u64, false) == kernel.SmpIpiWakeAction.SleepWait
+    assert kernel.smp_tlb_shootdown_quorum(14u64, 14u64, 2u64, 2u64)
+    assert !kernel.smp_tlb_shootdown_quorum(14u64, 6u64, 2u64, 2u64)
+    assert !kernel.smp_tlb_shootdown_quorum(14u64, 14u64, 2u64, 1u64)
+    assert !kernel.smp_tlb_shootdown_quorum(15u64, 15u64, 2u64, 2u64)
+    assert kernel.smp_ticket_stress_expected(4u64, 64u64) == 256u64
+    assert kernel.smp_ring_stress_expected(3u64, 16u64) == 48u64
+    assert kernel.smp_ring_msg_payload(1u64, 5u64) != 0u64
+    assert kernel.smp_ring_msg_payload(1u64, 5u64) != kernel.smp_ring_msg_payload(2u64, 5u64)
+    assert kernel.smp_ring_msg_payload(4u64, 0u64) == 0u64
+
+    // 3. Cross-architecture hardware SMP/IPI register encoders (RV64 CLINT, AArch64 PSCI+GICv2, x86_64 LAPIC+CPUID)
+    assert kernel.rv64_clint_msip_addr(0u64) == 0x02000000u64
+    assert kernel.rv64_clint_msip_addr(3u64) == 0x0200000Cu64
+    assert kernel.rv64_clint_msip_addr(4u64) == 0u64
+    assert kernel.rv64_mcause_is_clint_msi(kernel.RV64_MCAUSE_MSI)
+    assert !kernel.rv64_mcause_is_clint_msi(0u64)
+    assert kernel.a64_gicv2_sgir_target_word(1u64, 1u64) == 0x00020001u64
+    assert kernel.a64_gicv2_sgir_target_word(3u64, 1u64) == 0x00080001u64
+    assert kernel.a64_gicv2_sgir_target_word(4u64, 1u64) == 0u64
+    assert kernel.a64_gicv2_iar_is_sgi(1u64, 1u64)
+    assert !kernel.a64_gicv2_iar_is_sgi(1023u64, 1u64)
+    assert kernel.a64_psci_cpu_on_valid_target(1u64, 0x40080000u64)
+    assert !kernel.a64_psci_cpu_on_valid_target(0u64, 0x40080000u64)
+    assert !kernel.a64_psci_cpu_on_valid_target(1u64, 0x40080002u64)
+    assert kernel.x64_lapic_icr_hi(2u64) == 0x02000000u32
+    assert kernel.x64_lapic_icr_hi(4u64) == 0u32
+    assert kernel.x64_lapic_icr_lo_init() == 0x00004500u32
+    assert kernel.x64_lapic_icr_lo_sipi(kernel.X64_AP_TRAMPOLINE_VEC) == 0x00004608u32
+    assert kernel.x64_lapic_icr_lo_fixed_ipi(kernel.X64_VEC_SMP_IPI) == 0x000040F0u32
+    assert kernel.x64_lapic_icr_lo_fixed_ipi(31u8) == 0u32
+    assert kernel.x64_cpuid_logical_cpus(0x00040800u32, 0x10000000u32) == 4u64
+    assert kernel.x64_cpuid_logical_cpus(0x00040800u32, 0u32) == 1u64
+    assert kernel.fdt_align4(41u64) == 44u64
+    assert kernel.fdt_align4(44u64) == 44u64
+    assert kernel.fdt_header_valid(kernel.FDT_MAGIC, 256u32, 40u32, 128u32)
+    assert !kernel.fdt_header_valid(0u32, 256u32, 40u32, 128u32)
+    assert kernel.fdt_count_cpus(0usize) == 1u64
+    assert kernel.fdt_count_cpus(fdt_raw) == 1u64
+
+    // 4. `SmpRuntime` live arena operations (`kmem[976..1024)`) + `keel_secondary_main` fail-closed checks
+    assert rt.init(4u64, 0x800000000008002Au64) == kernel.KernelErr.Ok
+    assert rt.target_cpus() == 4u64
+    assert rt.boot_stage() == 1u64
+    assert rt.mark_cpu_online(kernel.BootCpuId.from(0u64), kernel.smp_cpu_stack_top(kg0, 0u64), 1u64)
+    == kernel.KernelErr.Ok
+    assert rt.mark_cpu_online(kernel.BootCpuId.from(1u64), kernel.smp_cpu_stack_top(kg0, 1u64), 1u64)
+    == kernel.KernelErr.Ok
+    assert rt.online_mask() == 3u64
+    assert rt.cpu_has_live_mmu(kernel.BootCpuId.from(1u64)) == 1u64
+    assert rt.publish_work(kernel.SmpWorkCmd.TlbShootdown, 1u64, 0x80200000u64) == 1u64
+    assert rt.work_cmd() == kernel.SmpWorkCmd.TlbShootdown
+    assert rt.tlb_gen() == 1u64
+    assert rt.tlb_va() == 0x80200000u64
+    assert rt.publish_work(kernel.SmpWorkCmd.TlbShootdown, 2u64, 0x80201000u64) == 2u64
+    assert rt.tlb_gen() == 2u64
+    assert rt.tlb_va() == 0x80201000u64
+    assert rt.publish_work(kernel.SmpWorkCmd.TlbShootdown, 3u64, 0x80202000u64) == 3u64
+    assert rt.tlb_gen() == 3u64
+    assert kernel.keel_secondary_main(0u64, 0u64, info_raw) == 1u64
+    assert kernel.keel_secondary_main(4u64, 0u64, info_raw) == 1u64
+    assert kernel.keel_secondary_main(1u64, 0u64, 0usize) == 1u64
+    assert arena.load(975) == pre_canary
+
+    free_buf(fdt_raw)
+    free_buf(info_raw)
+    free_buf(kmem_raw)
+}
+
+@test
+fn test_smp_p1_3_arena_release_init_and_fifo_liveness() {
+    // Regression test for FTDD-caught `SmpArena.init` release-initialization fix + FIFO ticket
+    // bounded-wait liveness across 4 cores including `u32` ticket wraparound (`0xFFFFFFFE -> 1`).
+    let kmem_raw = alloc_words(1024usize)
+    let arena = kernel.KernelArena.from_addr(kmem_raw)
+    let smp = kernel.SmpArena.from_arena(arena)
+    let lock0 = kernel.SmpLockId.from(0u64)
+
+    // Seed dirty non-zero values before calling `SmpArena.init()` to verify every lock & TLB slot is release-zeroed.
+    arena.store_rel(816, 0xDEADu64)
+    arena.store_rel(817, 0xBEEFu64)
+    arena.store_rel(824, 99u64)
+    assert smp.init() == kernel.KernelErr.Ok
+    assert smp.lock_next_ticket(lock0) == 0u64
+    assert smp.lock_serving(lock0) == 0u64
+    assert smp.lock_waiters(lock0) == 0u64
+    assert smp.tlb_phase() == kernel.ShootdownPhase.Idle
+    assert smp.tlb_target_mask() == 0u64
+    assert smp.tlb_ack_mask() == 0u64
+
+    // Verify FIFO ticket bounded-wait across `u32` wraparound (`0xFFFFFFFE`, `0xFFFFFFFF`, `0`, `1`):
+    // each unlock strictly decreases every waiter's mod-2^32 distance by 1 with zero overtaking.
+    assert smp.lock_init_at(lock0, kernel.TicketNum.from(0xFFFFFFFEu64)) == kernel.KernelErr.Ok
+    var t0 UInt64 = 0u64
+    var t1 UInt64 = 0u64
+    var t2 UInt64 = 0u64
+    var t3 UInt64 = 0u64
+    assert smp.lock_acquire_ticket(lock0, t0) == kernel.TicketAcquireAction.EnterNow
+    assert smp.lock_acquire_ticket(lock0, t1) == kernel.TicketAcquireAction.SpinWait
+    assert smp.lock_acquire_ticket(lock0, t2) == kernel.TicketAcquireAction.SpinWait
+    assert smp.lock_acquire_ticket(lock0, t3) == kernel.TicketAcquireAction.SpinWait
+    assert t0 == 0xFFFFFFFEu64 && t1 == 0xFFFFFFFFu64 && t2 == 0u64 && t3 == 1u64
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t0))
+    assert !smp.lock_is_turn(lock0, kernel.TicketNum.from(t1))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t1))
+    assert !smp.lock_is_turn(lock0, kernel.TicketNum.from(t2))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t2))
+    assert !smp.lock_is_turn(lock0, kernel.TicketNum.from(t3))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_is_turn(lock0, kernel.TicketNum.from(t3))
+    assert smp.lock_release(lock0) == kernel.KernelErr.Ok
+    assert smp.lock_waiters(lock0) == 0u64
+
+    // Verify 4-core TLB shootdown quorum bounded termination across consecutive odd/even generations.
+    let c0 = kernel.CoreId.from(0u64)
+    let c1 = kernel.CoreId.from(1u64)
+    let c2 = kernel.CoreId.from(2u64)
+    let c3 = kernel.CoreId.from(3u64)
+    let mask4 = kernel.CoreMask.from(15u64)
+    var g1 UInt64 = 0u64
+    var tok1 = smp.tlb_begin_shootdown(c0, mask4, kernel.Asid.from(1u64), 0x80200000u64, 3u64, g1)
+    assert g1 == 1u64
+    assert smp.tlb_ack_core(c1, tok1) == kernel.IpiAckAction.FlushAndAck
+    assert smp.tlb_ack_core(c2, tok1) == kernel.IpiAckAction.FlushAndAck
+    let fin1 = smp.tlb_ack_core(c3, tok1)
+    assert fin1 == kernel.IpiAckAction.CompleteShootdown
+    if fin1 == kernel.IpiAckAction.CompleteShootdown {
+        assert smp.tlb_reclaim_frame(tok1) == kernel.KernelErr.Ok
+    } else {
+        discard smp.tlb_abort_no_reclaim(tok1)
+    }
+
+    var g2 UInt64 = 0u64
+    var tok2 = smp.tlb_begin_shootdown(c0, mask4, kernel.Asid.from(1u64), 0x80201000u64, 4u64, g2)
+    assert g2 == 2u64
+    assert smp.tlb_ack_core(c1, tok2) == kernel.IpiAckAction.FlushAndAck
+    // Duplicate ack from Core 1 does NOT decrease remaining unacked quorum (`AlreadyAcked`)!
+    assert smp.tlb_ack_core(c1, tok2) == kernel.IpiAckAction.AlreadyAcked
+    assert smp.tlb_ack_core(c2, tok2) == kernel.IpiAckAction.FlushAndAck
+    let fin2 = smp.tlb_ack_core(c3, tok2)
+    assert fin2 == kernel.IpiAckAction.CompleteShootdown
+    if fin2 == kernel.IpiAckAction.CompleteShootdown {
+        assert smp.tlb_reclaim_frame(tok2) == kernel.KernelErr.Ok
+    } else {
+        discard smp.tlb_abort_no_reclaim(tok2)
+    }
+
+    free_buf(kmem_raw)
+}

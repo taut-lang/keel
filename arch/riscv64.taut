@@ -608,28 +608,32 @@ pub fn sv39_build_boot_tables(info BootInfoPtr) PhysAddr {
     let pt_base_raw = info.load(BOOT_PT_BASE)
     if pt_base_raw == 0u64
         || !is_page_aligned(pt_base_raw)
-        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 24576u64
-        || pt_base_raw > SV39_PA_MAX - 24576u64
+        || pt_base_raw > ARCH_CANONICAL_ADDR_MAX.as(UInt64) - 28672u64
+        || pt_base_raw > SV39_PA_MAX - 28672u64
         || !boot_layout_isolated(info)
     {
         return PhysAddr.from(0usize)
     }
     let pt_base = PhysAddr.from(pt_base_raw.as(USize))
-    pt_zero_pages(pt_base, 6)
+    pt_zero_pages(pt_base, 7)
     let pt_root = pt_base
     let pt_l1_mmio = pt_base.add_bytes(4096usize)
     let pt_l0_test = pt_base.add_bytes(8192usize)
     let pt_l0_uart = pt_base.add_bytes(12288usize)
     let pt_l1_ram = pt_base.add_bytes(16384usize)
     let pt_l0_ram = pt_base.add_bytes(20480usize)
+    let pt_l0_clint = pt_base.add_bytes(24576usize)
 
-    // Wire MMIO tree: 0x0010_0000 (SiFive finisher) and 0x1000_0000 (NS16550A UART), kernel-only RW!
+    // Wire MMIO tree: 0x0010_0000 (SiFive finisher), 0x0200_0000 (CLINT MSIP IPI), and 0x1000_0000 (NS16550A UART), kernel-only RW!
     pt_write_entry(pt_root, 0u64, sv39_make_branch_raw(pt_l1_mmio.raw().as(UInt64)))
     pt_write_entry(pt_l1_mmio, 0u64, sv39_make_branch_raw(pt_l0_test.raw().as(UInt64)))
+    pt_write_entry(pt_l1_mmio, 16u64, sv39_make_branch_raw(pt_l0_clint.raw().as(UInt64)))
     pt_write_entry(pt_l1_mmio, 128u64, sv39_make_branch_raw(pt_l0_uart.raw().as(UInt64)))
     let test_pte = sv39_make_leaf_raw(0x100u64, true, true, false, false)
+    let clint_pte = sv39_make_leaf_raw(0x2000u64, true, true, false, false)
     let uart_pte = sv39_make_leaf_raw(0x10000u64, true, true, false, false)
     pt_write_entry(pt_l0_test, 256u64, test_pte)
+    pt_write_entry(pt_l0_clint, 0u64, clint_pte)
     pt_write_entry(pt_l0_uart, 0u64, uart_pte)
 
     // Wire RAM tree: 0x8000_0000..0x801F_FFFF at exact 4 KiB W^X + U/K granularity!
@@ -701,15 +705,25 @@ pub fn sv39_build_boot_tables(info BootInfoPtr) PhysAddr {
     if !ok_kt || !ok_kr || !ok_kd || !ok_ut || !ok_ur || !ok_ud || !ok_fp {
         return PhysAddr.from(0usize)
     }
-    // KEEL-07: Explicitly unmap 4 KiB kernel & user stack guard pages so stack overflow traps cleanly!
+    // KEEL-07 + SMP: Explicitly unmap 4 KiB kernel (CPUs 0..3) & user stack guard pages so stack overflow traps cleanly!
     let kguard = info.load(BOOT_KSTACK_GUARD)
-    if kguard != 0u64
-        && is_page_aligned(kguard)
-        && (kguard >> 39u64) == 0u64
-        && sv39_vpn2_raw(kguard) == 2u64
-        && sv39_vpn1_raw(kguard) == 0u64
+    let kd_end = info.load(BOOT_KDATA_END)
+    var gcpu UInt64 = 0u64
+    while gcpu < 4u64
+        invariant gcpu <= 4u64
+        decreases 4 - gcpu.as(Int)
     {
-        pt_write_entry(pt_l0_ram, sv39_vpn0_raw(kguard), 0u64)
+        let ga = smp_cpu_guard_addr(kguard, gcpu)
+        if ga != 0u64
+            && is_page_aligned(ga)
+            && (ga >> 39u64) == 0u64
+            && sv39_vpn2_raw(ga) == 2u64
+            && sv39_vpn1_raw(ga) == 0u64
+            && (gcpu == 0u64 || ga < kd_end)
+        {
+            pt_write_entry(pt_l0_ram, sv39_vpn0_raw(ga), 0u64)
+        }
+        gcpu = gcpu + 1u64
     }
     let uguard = info.load(BOOT_USTACK_GUARD)
     if uguard != 0u64

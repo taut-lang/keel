@@ -797,7 +797,7 @@ impl SharedRingArena {
         epoch RingEpoch,
         max_tries Int,
     ) KernelErr
-        requires max_tries > 0 && max_tries <= 64
+        requires max_tries > 0 && max_tries <= 4000000
         ensures result == KernelErr.Ok || result == KernelErr.WouldBlock || result == KernelErr.InvalidSlot
     {
         var i Int = 0
@@ -1244,7 +1244,7 @@ impl RingClaimTicket {
         w0 UInt64, w1 UInt64, max_tries Int, inout out_err KernelErr, inout out_state UInt8,
     ) WrittenReservation
         requires self.ring_base == ring_off && self.pos == pos && self.epoch == epoch
-        requires pos < RING_CURSOR_MAX && max_tries > 0 && max_tries <= 64
+        requires pos < RING_CURSOR_MAX && max_tries > 0 && max_tries <= 4000000
         ensures result.ring == ring_off && result.ticket == pos && result.epoch == epoch
         ensures result.state == out_state && out_state <= 2u8
     {

@@ -1,0 +1,270 @@
+// tools/verify_weakmem_kir/weakmem_negctrl.taut — Adversarial Mutated-KIR Negative-Control Suite
+// Proves fail-closed rejection across 9 unit mutated-KIR exploits (relaxed downgrade, barrier DCE,
+// hoisted CS load, sunk CS store, non-atomic shared SMP init, SharedRing payload hoist/release drop)
+// AND 6 live mutations applied directly to REAL compiled `-O2` Keel SMP kernel KIR!
+
+import std.text
+
+pure fn sample_clean_smp_kir() Text {
+    "fn @taut_fn___m__SmpArena__lock_acquire_ticket(i64, i64, ptr<as0>) -> (i64) cc(c) {\n"
+        ++ "bb0(i64 %v0, i64 %v1, ptr<as0> %v2):\n"
+        ++ "    %v3 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v4 = atomic_load.acquire.i64 %v3\n"
+        ++ "    %v5 = atomic_cas.acq_rel.i64 %v3, %v4, %v1\n"
+        ++ "    store %v2, %v4, align 8\n"
+        ++ "    ret %v5\n"
+        ++ "}\n"
+        ++ "fn @taut_fn___m__SmpArena__lock_is_turn(i64, i64, i64) -> (i1) cc(c) {\n"
+        ++ "bb0(i64 %v0, i64 %v1, i64 %v2):\n"
+        ++ "    %v3 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v4 = atomic_load.acquire.i64 %v3\n"
+        ++ "    ret %v4\n"
+        ++ "}\n"
+        ++ "fn @taut_fn___m__SmpArena__lock_release(i64, i64) -> (i64) cc(c) {\n"
+        ++ "bb0(i64 %v0, i64 %v1):\n"
+        ++ "    %v2 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v3 = atomic_load.acquire.i64 %v2\n"
+        ++ "    atomic_store.release.i64 %v2, %v1\n"
+        ++ "    ret %v3\n"
+        ++ "}\n"
+        ++ "fn @taut_fn___m__SmpArena__init(i64) -> (i64) cc(c) {\n"
+        ++ "bb0(i64 %v0):\n"
+        ++ "    %v1 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v2 = const.i64 0\n"
+        ++ "    atomic_store.release.i64 %v1, %v2\n"
+        ++ "    ret %v2\n"
+        ++ "}\n"
+        ++ "fn @taut_fn___m__SmpRuntime__publish_work(i64, i64, i64, i64) -> (i64) cc(c) {\n"
+        ++ "bb0(i64 %v0, i64 %v1, i64 %v2, i64 %v3):\n"
+        ++ "    %v4 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v5 = atomic_load.acquire.i64 %v4\n"
+        ++ "    atomic_store.release.i64 %v4, %v1\n"
+        ++ "    ret %v5\n"
+        ++ "}\n"
+        ++ "fn @taut_fn_smp_ticket_lock_inc_counter(i64, i64, i64) -> (i64) cc(c) {\n"
+        ++ "bb0(i64 %v0, i64 %v1, i64 %v2):\n"
+        ++ "    %v3 = stack_slot.ptr<as0> 8, align 8\n"
+        ++ "    %v4 = call.i64 @taut_fn___m__SmpArena__lock_acquire_ticket(%v1, %v2, %v3)\n"
+        ++ "    %v5 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v6 = load.i64 %v5, align 8\n"
+        ++ "    store %v5, %v6, align 8\n"
+        ++ "    %v7 = call.i64 @taut_fn___m__SmpArena__lock_release(%v1, %v2)\n"
+        ++ "    ret %v7\n"
+        ++ "}\n"
+        ++ "fn @taut_fn___m__SharedRingArena__pop_pair(i64, i64, ptr<as0>, ptr<as0>) -> (i64) cc(c) {\n"
+        ++ "bb0(i64 %v0, i64 %v1, ptr<as0> %v2, ptr<as0> %v3):\n"
+        ++ "    %v4 = bitcast.ptr<as0> %v0\n"
+        ++ "    %v5 = atomic_load.acquire.i64 %v4\n"
+        ++ "    %v6 = load.i64 %v4, align 8\n"
+        ++ "    store %v2, %v6, align 8\n"
+        ++ "    atomic_store.release.i64 %v4, %v5\n"
+        ++ "    ret %v5\n"
+        ++ "}\n"
+}
+
+pure fn selftest_specs() List[SmpWeakMemSpec]
+    ensures len(result) == 7
+{
+    [
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_acquire_ticket",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_is_turn",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = false,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__lock_release",
+            category = "ticket_lock",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpArena__init",
+            category = "ticket_lock",
+            need_acquire = false,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SmpRuntime__publish_work",
+            category = "smp_ipi",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.ForbidSharedPlain,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn_smp_ticket_lock_inc_counter",
+            category = "ticket_lock_cs",
+            need_acquire = true,
+            need_release = true,
+            need_cas = true,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+        SmpWeakMemSpec {
+            fn_name = "taut_fn___m__SharedRingArena__pop_pair",
+            category = "shared_ring",
+            need_acquire = true,
+            need_release = true,
+            need_cas = false,
+            plain_policy = PlainAccessPolicy.RequireBracketedAcqRel,
+        },
+    ]
+}
+
+// Runs positive baseline + 9 adversarial mutated-KIR negative controls proving fail-closed rejection!
+pub pure fn run_weakmem_self_test() Result[Int, Text]
+    ensures match result {
+    Ok(n) => n == 9
+    Err(_) => true
+}
+{
+    let clean = sample_clean_smp_kir()
+    let specs = selftest_specs()
+
+    // Positive control: clean -O0 == -O2 baseline MUST pass.
+    discard audit_o0_vs_o2_kir(clean, clean, specs, "selftest")?
+
+    // NC1: Downgrade `atomic_load.acquire` -> `atomic_load.relaxed` in `lock_is_turn`
+    let nc1 = clean.replace_first(
+        "fn @taut_fn___m__SmpArena__lock_is_turn(i64, i64, i64) -> (i1) cc(c) {\nbb0(i64 %v0, i64 %v1, i64 %v2):\n    %v3 = bitcast.ptr<as0> %v0\n    %v4 = atomic_load.acquire.i64 %v3",
+        "fn @taut_fn___m__SmpArena__lock_is_turn(i64, i64, i64) -> (i1) cc(c) {\nbb0(i64 %v0, i64 %v1, i64 %v2):\n    %v3 = bitcast.ptr<as0> %v0\n    %v4 = atomic_load.relaxed.i64 %v3",
+    )
+    if nc1 == clean || audit_o0_vs_o2_kir(clean, nc1, specs, "nc1").is_ok() {
+        return Err("NC1 FAIL: downgraded atomic_load.acquire -> relaxed was NOT rejected!")
+    }
+
+    // NC2: Downgrade `atomic_store.release` -> `atomic_store.relaxed` in `lock_release`
+    let nc2 = clean.replace_first(
+        "atomic_store.release.i64 %v2, %v1",
+        "atomic_store.relaxed.i64 %v2, %v1",
+    )
+    if nc2 == clean || audit_o0_vs_o2_kir(clean, nc2, specs, "nc2").is_ok() {
+        return Err("NC2 FAIL: downgraded atomic_store.release -> relaxed was NOT rejected!")
+    }
+
+    // NC3: Downgrade `atomic_cas.acq_rel` -> `atomic_cas.relaxed` in `lock_acquire_ticket`
+    let nc3 = clean.replace_first(
+        "atomic_cas.acq_rel.i64 %v3, %v4, %v1",
+        "atomic_cas.relaxed.i64 %v3, %v4, %v1",
+    )
+    if nc3 == clean || audit_o0_vs_o2_kir(clean, nc3, specs, "nc3").is_ok() {
+        return Err("NC3 FAIL: downgraded atomic_cas.acq_rel -> relaxed was NOT rejected!")
+    }
+
+    // NC4: Drop `atomic_store.release` before `ret` in `publish_work` (-O2 barrier DCE!)
+    let nc4 = clean.replace_first("    atomic_store.release.i64 %v4, %v1\n", "")
+    if nc4 == clean || audit_o0_vs_o2_kir(clean, nc4, specs, "nc4").is_ok() {
+        return Err("NC4 FAIL: dropped atomic_store.release in publish_work was NOT rejected!")
+    }
+
+    // NC5: Hoist critical-section `load.i64` above `lock_acquire_ticket` in `smp_ticket_lock_inc_counter`
+    let nc5 = clean.replace_first(
+        "    %v4 = call.i64 @taut_fn___m__SmpArena__lock_acquire_ticket(%v1, %v2, %v3)\n    %v5 = bitcast.ptr<as0> %v0\n    %v6 = load.i64 %v5, align 8",
+        "    %v5 = bitcast.ptr<as0> %v0\n    %v6 = load.i64 %v5, align 8\n    %v4 = call.i64 @taut_fn___m__SmpArena__lock_acquire_ticket(%v1, %v2, %v3)",
+    )
+    if nc5 == clean || audit_o0_vs_o2_kir(clean, nc5, specs, "nc5").is_ok() {
+        return Err("NC5 FAIL: hoisted critical-section load above acquire was NOT rejected!")
+    }
+
+    // NC6: Sink critical-section `store` below `lock_release` in `smp_ticket_lock_inc_counter`
+    let nc6 = clean.replace_first(
+        "    store %v5, %v6, align 8\n    %v7 = call.i64 @taut_fn___m__SmpArena__lock_release(%v1, %v2)",
+        "    %v7 = call.i64 @taut_fn___m__SmpArena__lock_release(%v1, %v2)\n    store %v5, %v6, align 8",
+    )
+    if nc6 == clean || audit_o0_vs_o2_kir(clean, nc6, specs, "nc6").is_ok() {
+        return Err("NC6 FAIL: sunk critical-section store below release was NOT rejected!")
+    }
+
+    // NC7: Non-atomic `store` to shared SMP state in `SmpArena.init` (exact regression for real FTDD defect!)
+    let nc7 = clean.replace_first(
+        "atomic_store.release.i64 %v1, %v2",
+        "store %v1, %v2, align 8",
+    )
+    if nc7 == clean || audit_o0_vs_o2_kir(clean, nc7, specs, "nc7").is_ok() {
+        return Err("NC7 FAIL: non-atomic store to shared SMP state in SmpArena.init was NOT rejected!")
+    }
+
+    // NC8: Hoist SharedRing payload `load.i64` above `atomic_load.acquire` in `pop_pair`
+    let nc8 = clean.replace_first(
+        "    %v5 = atomic_load.acquire.i64 %v4\n    %v6 = load.i64 %v4, align 8",
+        "    %v6 = load.i64 %v4, align 8\n    %v5 = atomic_load.acquire.i64 %v4",
+    )
+    if nc8 == clean || audit_o0_vs_o2_kir(clean, nc8, specs, "nc8").is_ok() {
+        return Err("NC8 FAIL: hoisted SharedRing payload load above acquire was NOT rejected!")
+    }
+
+    // NC9: Drop `atomic_store.release` after payload read in `pop_pair` (slot recycle race!)
+    let nc9 = clean.replace_first("    atomic_store.release.i64 %v4, %v5\n", "")
+    if nc9 == clean || audit_o0_vs_o2_kir(clean, nc9, specs, "nc9").is_ok() {
+        return Err("NC9 FAIL: dropped release store in SharedRingArena.pop_pair was NOT rejected!")
+    }
+
+    Ok(9)
+}
+
+// Runs live adversarial mutations directly against REAL compiled `-O2` kernel KIR!
+pub pure fn run_live_real_kir_negative_controls(real_kir_o0 Text, real_kir_o2 Text) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n == 6
+    Err(_) => true
+}
+{
+    let specs = keel_smp_weakmem_specs()
+    // L1: Mutate `atomic_load.acquire.i64` -> `atomic_load.relaxed.i64` in REAL -O2 KIR
+    let m1_all = real_kir_o2.replace_all("atomic_load.acquire.i64", "atomic_load.relaxed.i64")
+    if m1_all == real_kir_o2 || audit_o0_vs_o2_kir(real_kir_o0, m1_all, specs, "live-nc1").is_ok() {
+        return Err("LIVE-NC1 FAIL: real -O2 KIR with acquire->relaxed was NOT rejected!")
+    }
+
+    // L2: Mutate `atomic_store.release.i64` -> `atomic_store.relaxed.i64` in REAL -O2 KIR
+    let m2_all = real_kir_o2.replace_all("atomic_store.release.i64", "atomic_store.relaxed.i64")
+    if m2_all == real_kir_o2 || audit_o0_vs_o2_kir(real_kir_o0, m2_all, specs, "live-nc2").is_ok() {
+        return Err("LIVE-NC2 FAIL: real -O2 KIR with release->relaxed was NOT rejected!")
+    }
+
+    // L3: Mutate `atomic_cas.acq_rel.i64` -> `atomic_cas.relaxed.i64` in REAL -O2 KIR
+    let m3_all = real_kir_o2.replace_all("atomic_cas.acq_rel.i64", "atomic_cas.relaxed.i64")
+    if m3_all == real_kir_o2 || audit_o0_vs_o2_kir(real_kir_o0, m3_all, specs, "live-nc3").is_ok() {
+        return Err("LIVE-NC3 FAIL: real -O2 KIR with cas.acq_rel->relaxed was NOT rejected!")
+    }
+
+    // L4: Strip `call.i64 @taut_fn___m__SmpArena__lock_release` from REAL -O2 KIR
+    let m4 = real_kir_o2.replace_all(
+        "call.i64 @taut_fn___m__SmpArena__lock_release",
+        "call.i64 @taut_fn_noop_stripped_release",
+    )
+    if m4 == real_kir_o2 || audit_o0_vs_o2_kir(real_kir_o0, m4, specs, "live-nc4").is_ok() {
+        return Err("LIVE-NC4 FAIL: real -O2 KIR with stripped lock_release call was NOT rejected!")
+    }
+
+    // L5: Strip `call.i64 @taut_fn___m__SmpArena__lock_acquire_ticket` from REAL -O2 KIR
+    let m5 = real_kir_o2.replace_all(
+        "call.i64 @taut_fn___m__SmpArena__lock_acquire_ticket",
+        "call.i64 @taut_fn_noop_stripped_acquire",
+    )
+    if m5 == real_kir_o2 || audit_o0_vs_o2_kir(real_kir_o0, m5, specs, "live-nc5").is_ok() {
+        return Err("LIVE-NC5 FAIL: real -O2 KIR with stripped lock_acquire_ticket call was NOT rejected!")
+    }
+
+    // L6: Replace `atomic_store.release.i64` with non-atomic `store` inside REAL -O2 KIR
+    let m6 = real_kir_o2.replace_all("atomic_store.release.i64", "store")
+    if m6 == real_kir_o2 || audit_o0_vs_o2_kir(real_kir_o0, m6, specs, "live-nc6").is_ok() {
+        return Err("LIVE-NC6 FAIL: real -O2 KIR with atomic_store.release->plain store was NOT rejected!")
+    }
+
+    Ok(6)
+}

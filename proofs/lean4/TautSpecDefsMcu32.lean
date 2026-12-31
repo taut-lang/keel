@@ -530,6 +530,44 @@ def TICKET_MOD : Int := 4294967296
 def TICKET_WAITERS_OVERFLOW : Int := 9
 def TLB_GEN_MAX : Int := 9223372036854775806
 def TLB_NO_FRAME_RAW : Int := 4294967295
+def SMP_MAX_BOOT_CORES : Int := 4
+def SMP_MAX_BOOT_CORES_U64 : Int := 4
+def SMP_BOOT_MASK_ALL : Int := 15
+def SMP_KSTACK_GUARD_BYTES : Int := 4096
+def SMP_BSP_STACK_BYTES : Int := 28672
+def SMP_BSP_SLOT_BYTES : Int := 32768
+def SMP_AP_STACK_BYTES : Int := 8192
+def SMP_AP_SLOT_BYTES : Int := 12288
+def SMP_TOTAL_STACK_REGION_BYTES : Int := 69632
+def SMP_LOCK_ITERS_PER_CPU : Int := 64
+def SMP_RING_MSGS_PER_CPU : Int := 16
+def SMP_TLB_SHOOTDOWN_ROUNDS : Int := 2
+def SMP_RT_ONLINE_MASK : Int := 976
+def SMP_RT_TARGET_CPUS : Int := 977
+def SMP_RT_WORK_CMD : Int := 978
+def SMP_RT_WORK_EPOCH : Int := 979
+def SMP_RT_TLB_GEN : Int := 980
+def SMP_RT_TLB_VA : Int := 981
+def SMP_RT_LOCK_COUNTER : Int := 982
+def SMP_RT_RING_PRODUCED : Int := 983
+def SMP_RT_RING_CONSUMED : Int := 984
+def SMP_RT_RING_CHECKSUM : Int := 985
+def SMP_RT_IPI_SENT_TOTAL : Int := 986
+def SMP_RT_IPI_ACK_TOTAL : Int := 987
+def SMP_RT_TLB_ACK_TOTAL : Int := 988
+def SMP_RT_BOOT_STAGE : Int := 989
+def SMP_RT_BOOT_MMU_CTRL : Int := 990
+def SMP_RT_ERR_FLAGS : Int := 991
+def SMP_CPU_SLOTS_OFF : Int := 992
+def SMP_CPU_STRIDE : Int := 8
+def CPU_F_STATE : Int := 0
+def CPU_F_STACK_SP : Int := 1
+def CPU_F_MMU_CTRL : Int := 2
+def CPU_F_IPI_COUNT : Int := 3
+def CPU_F_TLB_ACK_GEN : Int := 4
+def CPU_F_LOCK_ITERS : Int := 5
+def CPU_F_RING_SENT : Int := 6
+def CPU_F_DONE_EPOCH : Int := 7
 def ADDR_WIDTH_BYTES : Int := 4
 def ADDR_WIDTH_BITS : Int := (ADDR_WIDTH_BYTES * 8)
 def ARCH_MCU32_ADDR_MAX : Int := 4294967295
@@ -739,6 +777,36 @@ def RV64_SIFIVE_FINISHER_PASS : Int := 21845
 def RV64_SIFIVE_FINISHER_FAIL : Int := 13107
 def SV39_PPN_MAX : Int := 17592186044415
 def SV39_PA_MAX : Int := 72057594037927935
+def RV64_CLINT_BASE : Int := 33554432
+def RV64_CLINT_MSIP_STRIDE : Int := 4
+def RV64_MCAUSE_MSI : Int := (-9223372036854775805)
+def RV64_MIE_MSIE_BIT : Int := (tautShl 1 3)
+def RV64_MIDELEG_SSIP_BIT : Int := (tautShl 1 1)
+def RV64_SIP_SSIP_BIT : Int := (tautShl 1 1)
+def A64_PSCI_CPU_ON_64 : Int := 3288334339
+def A64_GICD_BASE : Int := 134217728
+def A64_GICC_BASE : Int := 134283264
+def A64_GICD_SGIR_OFF : Int := 3840
+def A64_GICC_IAR_OFF : Int := 12
+def A64_GICC_EOIR_OFF : Int := 16
+def A64_SGI_SMP_IPI : Int := 1
+def X64_LAPIC_MMIO_BASE : Int := 4276092928
+def X64_LAPIC_ID_OFF : Int := 32
+def X64_LAPIC_EOI_OFF : Int := 176
+def X64_LAPIC_SVR_OFF : Int := 240
+def X64_LAPIC_ICR_LO_OFF : Int := 768
+def X64_LAPIC_ICR_HI_OFF : Int := 784
+def X64_AP_TRAMPOLINE_PA : Int := 32768
+def X64_AP_PARAMS_PA : Int := 36864
+def X64_AP_TRAMPOLINE_VEC : Int := 8
+def X64_VEC_SMP_IPI : Int := 240
+def FDT_MAGIC : Int := 3490578157
+def FDT_MAX_TOTAL_SIZE : Int := 2097152
+def FDT_BEGIN_NODE : Int := 1
+def FDT_END_NODE : Int := 2
+def FDT_PROP : Int := 3
+def FDT_NOP : Int := 4
+def FDT_END : Int := 9
 def X64_CANONICAL_LOW_MAX : Int := 140737488355327
 def X64_CANONICAL_HIGH_TOP17 : Int := 131071
 def X64_CANONICAL_HIGH_MIN : Int := (-140737488355328)
@@ -835,6 +903,8 @@ def TicketNum := { value : Int // (((0 ≤ value) ∧ (value ≤ 184467440737095
 def TlbGen := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 9223372036854775806)) }
 def CoreMask := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value ≤ 255)) }
 abbrev SmpArena := Int
+def BootCpuId := { value : Int // (((0 ≤ value) ∧ (value ≤ 18446744073709551615)) ∧ (value < 4)) }
+abbrev SmpRuntime := Int
 abbrev PhysAddr := Int
 abbrev VirtAddr := Int
 def MmioAddr := { value : Int // (((0 ≤ value) ∧ (value ≤ 4294967295)) ∧ (value ≤ ARCH_CANONICAL_ADDR_MAX)) }
@@ -942,6 +1012,38 @@ inductive TicketAcquireAction where
   | SpinWait
   deriving Inhabited, DecidableEq
 open TicketAcquireAction
+
+inductive CpuBootState where
+  | Offline
+  | Booting
+  | Online
+  | RunningWork
+  | Parked
+  deriving Inhabited, DecidableEq
+open CpuBootState
+
+inductive SmpWorkCmd where
+  | Idle
+  | TicketStress
+  | TlbShootdown
+  | RingIpcStress
+  | ShutdownPark
+  deriving Inhabited, DecidableEq
+open SmpWorkCmd
+
+inductive SmpHandoffAction where
+  | Reject
+  | ReleaseSecondary
+  | AlreadyOnline
+  deriving Inhabited, DecidableEq
+open SmpHandoffAction
+
+inductive SmpIpiWakeAction where
+  | SleepWait
+  | HandleWork
+  | SpuriousClear
+  deriving Inhabited, DecidableEq
+open SmpIpiWakeAction
 
 inductive CapKind where
   | Null
@@ -1908,6 +2010,58 @@ def TicketAcquireAction_from_tag (v : Int) : (Option TicketAcquireAction) :=
 def TicketAcquireAction_name (self : TicketAcquireAction) : String :=
   (match self with | TicketAcquireAction.Reject => "Reject" | TicketAcquireAction.EnterNow => "EnterNow" | TicketAcquireAction.SpinWait => "SpinWait")
 
+def CpuBootState_tag (self : CpuBootState) : Int :=
+  (match self with | CpuBootState.Offline => 0 | CpuBootState.Booting => 1 | CpuBootState.Online => 2 | CpuBootState.RunningWork => 3 | CpuBootState.Parked => 4)
+
+-- Taut Obligation: CpuBootState_tag::ensures_0 [ensures] sha256=06ff3df6383045b5
+theorem taut_obl_CpuBootState_tag_ensures_0 (self : CpuBootState) : (let result := (CpuBootState_tag self); ((result ≥ 0) ∧ (result ≤ 4))) := by
+  cases self <;> dsimp only [CpuBootState_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def CpuBootState_from_tag (v : Int) : (Option CpuBootState) :=
+  (match v with | 0 => (Option.some CpuBootState.Offline) | 1 => (Option.some CpuBootState.Booting) | 2 => (Option.some CpuBootState.Online) | 3 => (Option.some CpuBootState.RunningWork) | 4 => (Option.some CpuBootState.Parked) | _ => Option.none)
+
+def CpuBootState_name (self : CpuBootState) : String :=
+  (match self with | CpuBootState.Offline => "Offline" | CpuBootState.Booting => "Booting" | CpuBootState.Online => "Online" | CpuBootState.RunningWork => "RunningWork" | CpuBootState.Parked => "Parked")
+
+def SmpWorkCmd_tag (self : SmpWorkCmd) : Int :=
+  (match self with | SmpWorkCmd.Idle => 0 | SmpWorkCmd.TicketStress => 1 | SmpWorkCmd.TlbShootdown => 2 | SmpWorkCmd.RingIpcStress => 3 | SmpWorkCmd.ShutdownPark => 4)
+
+-- Taut Obligation: SmpWorkCmd_tag::ensures_0 [ensures] sha256=d63487a01907f1eb
+theorem taut_obl_SmpWorkCmd_tag_ensures_0 (self : SmpWorkCmd) : (let result := (SmpWorkCmd_tag self); ((result ≥ 0) ∧ (result ≤ 4))) := by
+  cases self <;> dsimp only [SmpWorkCmd_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def SmpWorkCmd_from_tag (v : Int) : (Option SmpWorkCmd) :=
+  (match v with | 0 => (Option.some SmpWorkCmd.Idle) | 1 => (Option.some SmpWorkCmd.TicketStress) | 2 => (Option.some SmpWorkCmd.TlbShootdown) | 3 => (Option.some SmpWorkCmd.RingIpcStress) | 4 => (Option.some SmpWorkCmd.ShutdownPark) | _ => Option.none)
+
+def SmpWorkCmd_name (self : SmpWorkCmd) : String :=
+  (match self with | SmpWorkCmd.Idle => "Idle" | SmpWorkCmd.TicketStress => "TicketStress" | SmpWorkCmd.TlbShootdown => "TlbShootdown" | SmpWorkCmd.RingIpcStress => "RingIpcStress" | SmpWorkCmd.ShutdownPark => "ShutdownPark")
+
+def SmpHandoffAction_tag (self : SmpHandoffAction) : Int :=
+  (match self with | SmpHandoffAction.Reject => 0 | SmpHandoffAction.ReleaseSecondary => 1 | SmpHandoffAction.AlreadyOnline => 2)
+
+-- Taut Obligation: SmpHandoffAction_tag::ensures_0 [ensures] sha256=f8bdbe9bb0fc835e
+theorem taut_obl_SmpHandoffAction_tag_ensures_0 (self : SmpHandoffAction) : (let result := (SmpHandoffAction_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+  cases self <;> dsimp only [SmpHandoffAction_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def SmpHandoffAction_from_tag (v : Int) : (Option SmpHandoffAction) :=
+  (match v with | 0 => (Option.some SmpHandoffAction.Reject) | 1 => (Option.some SmpHandoffAction.ReleaseSecondary) | 2 => (Option.some SmpHandoffAction.AlreadyOnline) | _ => Option.none)
+
+def SmpHandoffAction_name (self : SmpHandoffAction) : String :=
+  (match self with | SmpHandoffAction.Reject => "Reject" | SmpHandoffAction.ReleaseSecondary => "ReleaseSecondary" | SmpHandoffAction.AlreadyOnline => "AlreadyOnline")
+
+def SmpIpiWakeAction_tag (self : SmpIpiWakeAction) : Int :=
+  (match self with | SmpIpiWakeAction.SleepWait => 0 | SmpIpiWakeAction.HandleWork => 1 | SmpIpiWakeAction.SpuriousClear => 2)
+
+-- Taut Obligation: SmpIpiWakeAction_tag::ensures_0 [ensures] sha256=f6a0ba3a4fc65939
+theorem taut_obl_SmpIpiWakeAction_tag_ensures_0 (self : SmpIpiWakeAction) : (let result := (SmpIpiWakeAction_tag self); ((result ≥ 0) ∧ (result ≤ 2))) := by
+  cases self <;> dsimp only [SmpIpiWakeAction_tag] at * <;> repeat' (first | rfl | decide | omega | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def SmpIpiWakeAction_from_tag (v : Int) : (Option SmpIpiWakeAction) :=
+  (match v with | 0 => (Option.some SmpIpiWakeAction.SleepWait) | 1 => (Option.some SmpIpiWakeAction.HandleWork) | 2 => (Option.some SmpIpiWakeAction.SpuriousClear) | _ => Option.none)
+
+def SmpIpiWakeAction_name (self : SmpIpiWakeAction) : String :=
+  (match self with | SmpIpiWakeAction.SleepWait => "SleepWait" | SmpIpiWakeAction.HandleWork => "HandleWork" | SmpIpiWakeAction.SpuriousClear => "SpuriousClear")
+
 def CapKind_tag (self : CapKind) : Int :=
   (match self with | CapKind.Null => 0 | CapKind.Frame => 1 | CapKind.Endpoint => 2 | CapKind.Task => 3 | CapKind.Irq => 4 | CapKind.Console => 5 | CapKind.Ramfs => 6 | CapKind.Power => 7 | CapKind.Introspect => 8 | CapKind.SchedContext => 9 | CapKind.SharedRing => 10 | CapKind.Mmio => 11)
 
@@ -2673,7 +2827,7 @@ def taut_obl_prop_sched_bitset_pick_tid_for_prio_ensures_0 : Prop :=
   ∀ (run_mask : Int) (best_p : Int) (prio_lo : Int) (prio_hi : Int) (cur_tid : Int) (h_req_0 : ((best_p ≥ 0) ∧ (best_p ≤ 255))), (let result := (sched_bitset_pick_tid_for_prio run_mask best_p prio_lo prio_hi cur_tid); ((result ≥ (-1)) ∧ (result < 16)))
 
 def SchedBitset_pick_tid (self : SchedBitset) (cur_tid : Int) : Int :=
-  (let best_p := (sched_bitset_pick_prio self.l1 self.l2_0 self.l2_1 self.l2_2 self.l2_3); (if ((best_p < 0) ∨ (best_p > 255)) then (-1) else (sched_bitset_pick_tid_for_prio self.run_mask best_p self.prio_lo self.prio_hi cur_tid)))
+  (let best_p := (sched_bitset_pick_prio self.l1 self.l2_0 self.l2_1 self.l2_2 self.l2_3); (if ((best_p ≥ 0) ∧ (best_p ≤ 255)) then (let tid := (sched_bitset_pick_tid_for_prio self.run_mask best_p self.prio_lo self.prio_hi cur_tid); (if ((tid ≥ 0) ∧ (tid < 16)) then tid else (-1))) else (-1)))
 
 -- Taut Obligation: SchedBitset_pick_tid::ensures_0 [ensures] sha256=bb8d4da702fe5cb5
 def taut_obl_prop_SchedBitset_pick_tid_ensures_0 : Prop :=
@@ -3698,6 +3852,106 @@ def SmpArena_arena (self : Int) : Int :=
 
 -- Single-inout Lean 4 projection refused fail-closed for `SmpArena_tlb_ack_step`: multiple `inout` parameters (2) outside single-inout scope (verified by Taut L0/L1)
 
+def BootCpuId_index (self : Int) : Int :=
+  self
+
+-- Taut Obligation: BootCpuId_index::ensures_0 [ensures] sha256=9c73a8d7d90102ea
+theorem taut_obl_BootCpuId_index_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 4))) : (let result := (BootCpuId_index self); ((result ≥ 0) ∧ (result < 4))) := by
+  dsimp only [BootCpuId_index] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def BootCpuId_to_core_id (self : Int) : Int :=
+  self
+
+-- Taut Obligation: BootCpuId_to_core_id::ret_refinement [ret_refinement] sha256=450e9d24d5ded00a
+theorem taut_obl_BootCpuId_to_core_id_ret_refinement (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 4))) : (let result := (BootCpuId_to_core_id self); (result < 8)) := by
+  dsimp only [BootCpuId_to_core_id] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def BootCpuId_bit (self : Int) : Int :=
+  (let id := self; (if (id = 0) then 1 else (if (id = 1) then 2 else (if (id = 2) then 4 else 8))))
+
+-- Taut Obligation: BootCpuId_bit::ensures_0 [ensures] sha256=8b18d44697347bd5
+theorem taut_obl_BootCpuId_bit_ensures_0 (self : Int) (h_alias_self : (((0 ≤ self) ∧ (self ≤ 18446744073709551615)) ∧ (self < 4))) : (let result := (BootCpuId_bit self); ((result ≥ 1) ∧ (result ≤ 8))) := by
+  dsimp only [BootCpuId_bit] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | intro _h | trivial)
+
+def smp_boot_cpu_valid (cpu_id : Int) (max_cpus : Int) : Bool :=
+  (((decide (max_cpus ≥ 1)) && (decide (max_cpus ≤ 4))) && (decide (cpu_id < max_cpus)))
+
+-- Taut Obligation: smp_boot_cpu_valid::ensures_0 [ensures] sha256=dd86253256c15d75
+theorem taut_obl_smp_boot_cpu_valid_ensures_0 (cpu_id : Int) (max_cpus : Int) : (let result := (smp_boot_cpu_valid cpu_id max_cpus); (result = (((decide (max_cpus ≥ 1)) && (decide (max_cpus ≤ 4))) && (decide (cpu_id < max_cpus))))) := by
+  first | rfl | (dsimp only [smp_boot_cpu_valid]; rfl)
+
+def smp_cpu_guard_addr (kguard0 : Int) (cpu_id : Int) : Int :=
+  (if ((((cpu_id ≥ 4) ∨ (kguard0 = 0)) ∨ ((tautBand kguard0 4095) ≠ 0)) ∨ (kguard0 > 281470681743360)) then 0 else (if (cpu_id = 0) then kguard0 else ((kguard0 + SMP_BSP_SLOT_BYTES) + ((cpu_id - 1) * SMP_AP_SLOT_BYTES))))
+
+def smp_cpu_stack_bottom (kguard0 : Int) (cpu_id : Int) : Int :=
+  (let g := (smp_cpu_guard_addr kguard0 cpu_id); (if ((g = 0) ∨ (g > (281470681743360 + SMP_TOTAL_STACK_REGION_BYTES))) then 0 else (g + SMP_KSTACK_GUARD_BYTES)))
+
+def smp_cpu_stack_top (kguard0 : Int) (cpu_id : Int) : Int :=
+  (let g := (smp_cpu_guard_addr kguard0 cpu_id); (if ((g = 0) ∨ (g > (281470681743360 + SMP_TOTAL_STACK_REGION_BYTES))) then 0 else (if (cpu_id = 0) then (g + SMP_BSP_SLOT_BYTES) else (g + SMP_AP_SLOT_BYTES))))
+
+def smp_cpu_sp_in_own_stack (kguard0 : Int) (cpu_id : Int) (sp : Int) : Bool :=
+  (let lo := (smp_cpu_stack_bottom kguard0 cpu_id); let hi := (smp_cpu_stack_top kguard0 cpu_id); (((((lo != 0) && (decide (hi > lo))) && ((tautBand sp 15) == 0)) && (decide (sp ≥ lo))) && (decide (sp ≤ hi))))
+
+def smp_cpu_stacks_disjoint (kguard0 : Int) (cpu_a : Int) (cpu_b : Int) : Bool :=
+  (let ga := (smp_cpu_guard_addr kguard0 cpu_a); let ta := (smp_cpu_stack_top kguard0 cpu_a); let gb := (smp_cpu_guard_addr kguard0 cpu_b); let tb := (smp_cpu_stack_top kguard0 cpu_b); (((((ga != 0) && (gb != 0)) && (decide (ta > ga))) && (decide (tb > gb))) && ((decide (ta ≤ gb)) || (decide (tb ≤ ga)))))
+
+def smp_cpu_slot_word (cpu_idx : Int) (field : Int) : Int :=
+  ((SMP_CPU_SLOTS_OFF + (cpu_idx * SMP_CPU_STRIDE)) + field)
+
+-- Taut Obligation: smp_cpu_slot_word::ensures_0 [ensures] sha256=c01baccdb32c1f41
+theorem taut_obl_smp_cpu_slot_word_ensures_0 (cpu_idx : Int) (field : Int) (h_req_0 : ((((cpu_idx ≥ 0) ∧ (cpu_idx < 4)) ∧ (field ≥ 0)) ∧ (field < 8))) : (let result := (smp_cpu_slot_word cpu_idx field); ((result ≥ 992) ∧ (result < 1024))) := by
+  dsimp only [smp_cpu_slot_word, SMP_CPU_SLOTS_OFF, SMP_CPU_STRIDE] at *
+  repeat (first | omega | (have _hmul : 0 ≤ cpu_idx * SMP_CPU_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+def smp_expected_online_mask (num_cpus : Int) : Int :=
+  (if (num_cpus = 1) then 1 else (if (num_cpus = 2) then 3 else (if (num_cpus = 3) then 7 else (if (num_cpus = 4) then 15 else 0))))
+
+-- Taut Obligation: smp_expected_online_mask::ensures_0 [ensures] sha256=777206c52d34ea15
+theorem taut_obl_smp_expected_online_mask_ensures_0 (num_cpus : Int) : (let result := (smp_expected_online_mask num_cpus); (result ≤ SMP_BOOT_MASK_ALL)) := by
+  dsimp only [smp_expected_online_mask] at *
+  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff]) | simp only [Bool.false_eq_true, Bool.true_eq_false, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, ite_eq_left_iff, ite_eq_right_iff, imp_false, Decidable.not_not, eq_self, and_true, true_and, true_iff, false_iff] at * | dsimp only [SMP_BOOT_MASK_ALL] at * | intro _h | trivial)
+
+def smp_quorum_reached (online_mask : Int) (num_cpus : Int) : Bool :=
+  (let exp := (smp_expected_online_mask num_cpus); ((exp != 0) && (online_mask == exp)))
+
+def smp_handoff_decide (mmu_ready : Bool) (boot_stage : Int) (target_cpu : Int) (num_cpus : Int) (online_mask : Int) : SmpHandoffAction :=
+  (if (((((((¬ mmu_ready) ∨ (boot_stage = 0)) ∨ (num_cpus < 2)) ∨ (num_cpus > 4)) ∨ (target_cpu = 0)) ∨ (target_cpu ≥ num_cpus)) ∨ (¬ (tlb_mask_has_core online_mask 0))) then SmpHandoffAction.Reject else (if (tlb_mask_has_core online_mask target_cpu) then SmpHandoffAction.AlreadyOnline else SmpHandoffAction.ReleaseSecondary))
+
+def smp_ipi_wake_decide (work_epoch : Int) (done_epoch : Int) (ipi_pending : Bool) : SmpIpiWakeAction :=
+  (if (work_epoch > done_epoch) then SmpIpiWakeAction.HandleWork else (if ipi_pending then SmpIpiWakeAction.SpuriousClear else SmpIpiWakeAction.SleepWait))
+
+def smp_tlb_shootdown_quorum (target_mask : Int) (ack_mask : Int) (shootdown_gen : Int) (min_ack_gen : Int) : Bool :=
+  (((((target_mask != 0) && ((tautBand target_mask (-14 - 1)) == 0)) && (ack_mask == target_mask)) && (decide (shootdown_gen > 0))) && (decide (min_ack_gen ≥ shootdown_gen)))
+
+def smp_ticket_stress_expected (online_cpus : Int) (iters_per_cpu : Int) : Int :=
+  (if (iters_per_cpu > 262144) then 0 else (if (online_cpus = 1) then iters_per_cpu else (if (online_cpus = 2) then (iters_per_cpu * 2) else (if (online_cpus = 3) then (iters_per_cpu * 3) else (if (online_cpus = 4) then (iters_per_cpu * 4) else 0)))))
+
+-- Taut Obligation: smp_ticket_stress_expected::ensures_0 [ensures] sha256=13e18ba58ee804e2
+def taut_obl_prop_smp_ticket_stress_expected_ensures_0 : Prop :=
+  ∀ (online_cpus : Int) (iters_per_cpu : Int), (let result := (smp_ticket_stress_expected online_cpus iters_per_cpu); (result ≤ 1048576))
+
+def smp_ring_stress_expected (worker_cpus : Int) (msgs_per_worker : Int) : Int :=
+  (if (msgs_per_worker > 16384) then 0 else (if (worker_cpus = 1) then msgs_per_worker else (if (worker_cpus = 2) then (msgs_per_worker * 2) else (if (worker_cpus = 3) then (msgs_per_worker * 3) else 0))))
+
+-- Taut Obligation: smp_ring_stress_expected::ensures_0 [ensures] sha256=6bbff9284ec02e7a
+def taut_obl_prop_smp_ring_stress_expected_ensures_0 : Prop :=
+  ∀ (worker_cpus : Int) (msgs_per_worker : Int), (let result := (smp_ring_stress_expected worker_cpus msgs_per_worker); (result ≤ 65536))
+
+def smp_ring_msg_payload (sender_cpu : Int) (seq : Int) : Int :=
+  (if ((sender_cpu < 4) ∧ (seq < 1024)) then (tautBxor (tautBxor (tautShl sender_cpu 12) seq) 42405) else 0)
+
+def smp_work_cmd_from_raw (raw : Int) : SmpWorkCmd :=
+  (if (raw = 1) then SmpWorkCmd.TicketStress else (if (raw = 2) then SmpWorkCmd.TlbShootdown else (if (raw = 3) then SmpWorkCmd.RingIpcStress else (if (raw = 4) then SmpWorkCmd.ShutdownPark else SmpWorkCmd.Idle))))
+
+def SmpRuntime_from_arena (arena : Int) : Int :=
+  arena
+
+def SmpRuntime_arena (self : Int) : Int :=
+  self
+
 -- Taut Obligation: RingReservation_release_empty::ensures_0 [ensures] sha256=ded34038b442ce0c
 def taut_obl_prop_RingReservation_release_empty_ensures_0 : Prop :=
   ∀ (self : RingReservation) (result : Unit) (h_req_0 : (self.ticket ≥ 9223372036854775776)), (self.ticket ≥ 9223372036854775776)
@@ -4412,6 +4666,8 @@ theorem taut_obl_A64SpsrEl1_el0t_masked_ensures_0  : (let result := A64SpsrEl1_e
 
 -- Imperative/loop obligation `a64_map_l3_range::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
+-- Loop-invariant VC for `a64_build_boot_tables` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 def arch_is_freestanding  : Bool :=
   true
 
@@ -4824,6 +5080,77 @@ def taut_obl_prop_rv64_sifive_finisher_word_ensures_0 : Prop :=
 -- Loop-invariant VC for `sv39_map_l0_range` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
 
 -- Imperative/loop obligation `sv39_map_l0_range::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
+
+-- Loop-invariant VC for `sv39_build_boot_tables` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+def rv64_clint_msip_addr (hart_id : Int) : Int :=
+  (if (hart_id ≥ 4) then 0 else (RV64_CLINT_BASE + (hart_id * RV64_CLINT_MSIP_STRIDE)))
+
+-- Taut Obligation: rv64_clint_msip_addr::ensures_0 [ensures] sha256=cf1a33b09444cdc4
+theorem taut_obl_rv64_clint_msip_addr_ensures_0 (hart_id : Int) : (let result := (rv64_clint_msip_addr hart_id); ((hart_id ≥ 4) → (result = 0))) := by
+  dsimp only [rv64_clint_msip_addr, RV64_CLINT_BASE, RV64_CLINT_MSIP_STRIDE] at *
+  repeat (first | omega | (have _hmul : 0 ≤ hart_id * RV64_CLINT_MSIP_STRIDE := Int.mul_nonneg (by omega) (by omega); omega) | split)
+
+-- Taut Obligation: rv64_clint_msip_addr::ensures_1 [ensures] sha256=dcdfe50b630ae274
+def taut_obl_prop_rv64_clint_msip_addr_ensures_1 : Prop :=
+  ∀ (hart_id : Int), (let result := (rv64_clint_msip_addr hart_id); ((hart_id < 4) → (result = (RV64_CLINT_BASE + (hart_id * RV64_CLINT_MSIP_STRIDE)))))
+
+def rv64_mcause_is_clint_msi (mcause : Int) : Bool :=
+  (mcause == RV64_MCAUSE_MSI)
+
+def a64_gicv2_sgir_target_word (target_cpu : Int) (sgi_id : Int) : Int :=
+  (if ((target_cpu ≥ 4) ∨ (sgi_id ≥ 16)) then 0 else (let bit := (if (target_cpu = 0) then 1 else (if (target_cpu = 1) then 2 else (if (target_cpu = 2) then 4 else 8))); (tautBor (tautShl bit 16) (tautBand sgi_id 15))))
+
+-- Taut Obligation: a64_gicv2_sgir_target_word::ensures_0 [ensures] sha256=87237ab8a8f60386
+def taut_obl_prop_a64_gicv2_sgir_target_word_ensures_0 : Prop :=
+  ∀ (target_cpu : Int) (sgi_id : Int), (let result := (a64_gicv2_sgir_target_word target_cpu sgi_id); (((target_cpu ≥ 4) ∨ (sgi_id ≥ 16)) → (result = 0)))
+
+def a64_gicv2_iar_is_sgi (iar : Int) (expected_sgi : Int) : Bool :=
+  ((decide (expected_sgi < 16)) && ((tautBand iar 1023) == expected_sgi))
+
+def a64_psci_cpu_on_valid_target (cpu_id : Int) (entry_pa : Int) : Bool :=
+  (((((decide (cpu_id ≥ 1)) && (decide (cpu_id < 4))) && (entry_pa != 0)) && ((tautBand entry_pa 3) == 0)) && (decide (entry_pa ≤ A64_PA_MAX)))
+
+def x64_lapic_icr_hi (apic_id : Int) : Int :=
+  (if (apic_id ≥ 4) then 0 else (tautShl (tautBand apic_id 255) 24))
+
+-- Taut Obligation: x64_lapic_icr_hi::ensures_0 [ensures] sha256=5c56cbed63ab6038
+def taut_obl_prop_x64_lapic_icr_hi_ensures_0 : Prop :=
+  ∀ (apic_id : Int), (let result := (x64_lapic_icr_hi apic_id); ((apic_id ≥ 4) → (result = 0)))
+
+def x64_lapic_icr_lo_init  : Int :=
+  17664
+
+-- Taut Obligation: x64_lapic_icr_lo_init::ensures_0 [ensures] sha256=ea77874992958518
+theorem taut_obl_x64_lapic_icr_lo_init_ensures_0  : (let result := x64_lapic_icr_lo_init; (result = 17664)) := by
+  dsimp only [x64_lapic_icr_lo_init] <;> decide
+
+def x64_lapic_icr_lo_sipi (page_vec : Int) : Int :=
+  (tautBor 17920 page_vec)
+
+def x64_lapic_icr_lo_fixed_ipi (vec : Int) : Int :=
+  (if (vec < 32) then 0 else (tautBor 16384 vec))
+
+-- Taut Obligation: x64_lapic_icr_lo_fixed_ipi::ensures_0 [ensures] sha256=3733e58c08035595
+def taut_obl_prop_x64_lapic_icr_lo_fixed_ipi_ensures_0 : Prop :=
+  ∀ (vec : Int), (let result := (x64_lapic_icr_lo_fixed_ipi vec); ((vec < 32) → (result = 0)))
+
+def x64_cpuid_logical_cpus (ebx : Int) (edx : Int) : Int :=
+  (if ((tautBand edx (tautShl 1 28)) = 0) then 1 else (let raw := (tautBand (tautUshr ebx 16) 255); (if (raw ≤ 1) then 1 else (if (raw ≥ 4) then 4 else raw))))
+
+-- Taut Obligation: x64_cpuid_logical_cpus::ensures_0 [ensures] sha256=5094b7743333b83f
+def taut_obl_prop_x64_cpuid_logical_cpus_ensures_0 : Prop :=
+  ∀ (ebx : Int) (edx : Int), (let result := (x64_cpuid_logical_cpus ebx edx); ((result ≥ 1) ∧ (result ≤ 4)))
+
+def fdt_align4 (off : Int) : Int :=
+  (tautBand (off + 3) (-3 - 1))
+
+def fdt_header_valid (magic : Int) (totalsize : Int) (off_struct : Int) (size_struct : Int) : Bool :=
+  (((((((magic == FDT_MAGIC) && (decide (totalsize ≥ 40))) && (decide (totalsize ≤ FDT_MAX_TOTAL_SIZE))) && (decide (off_struct ≥ 40))) && (decide (off_struct ≤ totalsize))) && (decide (size_struct ≤ (totalsize - off_struct)))) && ((tautBand off_struct 3) == 0))
+
+-- Loop-invariant VC for `fdt_count_cpus` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
+-- Imperative/loop obligation `fdt_count_cpus::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
 def x64_va_is_canonical (va : Int) : Bool :=
   (let top17 := (tautUshr va 47); ((top17 == 0) || (top17 == X64_CANONICAL_HIGH_TOP17)))
@@ -5351,6 +5678,8 @@ def X64Rflags_user_default  : Int :=
 
 -- Imperative/loop obligation `x64_map_pt_range::ensures_0` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)
 
+-- Loop-invariant VC for `x64_build_boot_tables` skipped fail-closed (loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation; verified by Taut L0/L1)
+
 def x64_page_offset (va : Int) : Int :=
   (tautBand va 4095)
 
@@ -5643,6 +5972,9 @@ def TlbGen_try_from (v : Int) : (Option Int) :=
 
 def CoreMask_try_from (v : Int) : (Option Int) :=
   (if (v ≤ 255) then (Option.some v) else Option.none)
+
+def BootCpuId_try_from (v : Int) : (Option Int) :=
+  (if (v < 4) then (Option.some v) else Option.none)
 
 def MmioAddr_try_from (v : Int) : (Option Int) :=
   (if (v ≤ ARCH_CANONICAL_ADDR_MAX) then (Option.some v) else Option.none)

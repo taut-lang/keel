@@ -492,6 +492,13 @@ pure fn expected_safety_models() List[Text] {
         "keel_smp_ticket_lock_safe",
         "keel_smp_tlb_shootdown_safe",
         "keel_cdt_transitive_revoke_safe",
+        "keel_smp_multicore_boot_safe",
+        "keel_smp_ipi_wakeup_safe",
+        "keel_smp_4core_tlb_gen_safe",
+        "keel_smp_ticket_liveness_safe",
+        "keel_smp_tlb_liveness_safe",
+        "keel_smp_ring_liveness_safe",
+        "keel_smp_weakmem_mp_safe",
         "keel_x64_irq_sched_safe",
         "keel_x64_cr3_tlb_shootdown_safe",
         "keel_x64_cap_ring3_isolation_safe",
@@ -524,6 +531,13 @@ pure fn expected_fault_models() List[Text] {
         "keel_smp_ticket_lock_fault_skip_turn",
         "keel_smp_tlb_shootdown_fault_early_reclaim",
         "keel_cdt_fault_shallow_revoke",
+        "keel_smp_multicore_boot_fault_premature_release",
+        "keel_smp_ipi_wakeup_fault_lost_wakeup",
+        "keel_smp_4core_tlb_gen_fault_stale_gen_ack",
+        "keel_smp_ticket_liveness_fault_tas_starvation",
+        "keel_smp_tlb_liveness_fault_odd_even_aba",
+        "keel_smp_ring_liveness_fault_slot_overwrite",
+        "keel_smp_weakmem_mp_fault_relaxed_reorder",
         "keel_x64_irq_sched_fault_preempt_masked",
         "keel_x64_cr3_tlb_fault_stale_switch",
         "keel_x64_cap_ring3_fault_noncanonical_iret",
@@ -556,7 +570,7 @@ impl ModelCheckInventory {
         if len(verify_dir) <= 0 {
             return Err("ModelCheckInventory.collect: empty verify_dir")
         }
-        let req_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut", "model_check_x86_64.taut"]
+        let req_files = ["model_check.taut", "model_check_m2.taut", "model_check_m3.taut", "model_check_m3_atomic.taut", "model_check_m4.taut", "model_check_m5.taut", "model_check_m6.taut", "model_check_smp.taut", "model_check_smp_liveness.taut", "model_check_x86_64.taut"]
         let nrf = len(req_files)
         var ri = 0
         while ri < nrf
@@ -690,7 +704,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text]
     }
     let exp_total = nes + nef
     let expected_pass_line = f"ALL {exp_total} PROTOCOL CHECKS PASSED"
-    let suites = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut", "verify/model_check_x86_64.taut"]
+    let suites = ["verify/model_check.taut", "verify/model_check_m2.taut", "verify/model_check_m3.taut", "verify/model_check_m3_atomic.taut", "verify/model_check_m4.taut", "verify/model_check_m5.taut", "verify/model_check_m6.taut", "verify/model_check_smp.taut", "verify/model_check_smp_liveness.taut", "verify/model_check_x86_64.taut"]
     let nsu = len(suites)
     var ridx = 0
     while ridx < nsu
@@ -757,7 +771,7 @@ fn verify_modelcheck_execution(taut Text, cwd Text) Result[Int, Text]
         ridx = ridx + 1
     }
     io.println(
-        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({nes} safety + {nef} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6,_x86_64}}.taut)"
+        f"[pins]  modelcheck PASS: {exp_total}/{exp_total} exact models verified & executed ({nes} safety + {nef} fault-injected across model_check{{,_m2,_m3,_m3_atomic,_m4,_m5,_m6,_smp,_smp_liveness,_x86_64}}.taut)"
     )
     Ok(exp_total)
 }
@@ -883,6 +897,7 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
         ("KeelX86_64Parity.lean", "KeelX86_64Parity.olean"),
         ("KeelIsolationSafety.lean", "KeelIsolationSafety.olean"),
         ("KeelTier3VelocitySoundness.lean", "KeelTier3VelocitySoundness.olean"),
+        ("KeelSmpMulticoreSoundness.lean", "KeelSmpMulticoreSoundness.olean"),
     ]
     let ni = len(items)
     var idx = 0
@@ -908,6 +923,80 @@ fn prepare_committed_lean_oleans(lean Text, cwd Text, export_dir Text) Result[In
     Ok(0)
 }
 
+fn verify_pure_taut_pins(cwd Text, update_mode Bool) Result[Int, Text]
+    ensures match result {
+    Ok(n) => n >= 18
+    Err(_) => true
+}
+{
+    let pins_file = f"{cwd}/verify/pure_taut_pins.txt"
+    var m = vk.PinManifest.new(pins_file)
+    m.add("proofs/smp_liveness_proofs.taut", "liveness_ticket_dist", "pure-taut:liveness_ticket_dist")
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "liveness_ticket_unlock_rank_nowrap",
+        "pure-taut:liveness_ticket_unlock_rank_nowrap"
+    )
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "liveness_ticket_unlock_rank_wrap_mid",
+        "pure-taut:liveness_ticket_unlock_rank_wrap_mid"
+    )
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "liveness_ticket_unlock_rank_wrap_max",
+        "pure-taut:liveness_ticket_unlock_rank_wrap_max"
+    )
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "liveness_ticket_rank_reaches_zero",
+        "pure-taut:liveness_ticket_rank_reaches_zero"
+    )
+    m.add("proofs/smp_liveness_proofs.taut", "tas_lock_starvation_witness", "pure-taut:tas_lock_starvation_witness")
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "fifo_ticket_requeue_separation",
+        "pure-taut:fifo_ticket_requeue_separation"
+    )
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "tlb_quorum_complete_at_n_minus_1",
+        "pure-taut:tlb_quorum_complete_at_n_minus_1"
+    )
+    m.add(
+        "proofs/smp_liveness_proofs.taut",
+        "ring_mpsc_publish_waiting_step",
+        "pure-taut:ring_mpsc_publish_waiting_step"
+    )
+    m.add("proofs/smp_liveness_proofs.taut", "weakmem_o0_o2_pair_sound", "pure-taut:weakmem_o0_o2_pair_sound")
+    m.add("tools/verify_weakmem_kir/kir_parse.taut", "kir_order_from_name", "pure-taut:kir_order_from_name")
+    m.add("tools/verify_weakmem_kir/kir_parse.taut", "kir_order_has_acquire", "pure-taut:kir_order_has_acquire")
+    m.add("tools/verify_weakmem_kir/kir_parse.taut", "kir_order_has_release", "pure-taut:kir_order_has_release")
+    m.add("tools/verify_weakmem_kir/kir_parse.taut", "kir_order_is_relaxed", "pure-taut:kir_order_is_relaxed")
+    m.add("tools/verify_weakmem_kir/weakmem_audit.taut", "keel_smp_weakmem_specs", "pure-taut:keel_smp_weakmem_specs")
+    m.add("tools/verify_weakmem_kir/weakmem_audit.taut", "check_cfg_bracketing", "pure-taut:check_cfg_bracketing")
+    m.add(
+        "tools/verify_weakmem_kir/weakmem_audit.taut",
+        "audit_kir_module_with_specs",
+        "pure-taut:audit_kir_module_with_specs"
+    )
+    m.add("tools/verify_weakmem_kir/weakmem_audit.taut", "audit_o0_vs_o2_kir", "pure-taut:audit_o0_vs_o2_kir")
+    if update_mode {
+        let hdr = "# Keel P1-3 Pure-Taut Critical Decision Kernel SHA-256 Token Pins (3-Solver Verified: taut-kernel + taut-lean --strict + lean4)\n"
+        discard m.write_manifest(hdr)?
+    }
+    let rep = m.verify()?
+    if !rep.is_ok() || rep.total < 18 || rep.matched != rep.total {
+        return Err(
+            f"FAIL-CLOSED: verify/pure_taut_pins.txt drift detected (matched={rep.matched}/{rep.total}, mismatched={rep.mismatched})"
+        )
+    }
+    io.println(
+        f"[pins]  pure-taut-pins PASS: {rep.matched}/{rep.total} critical Pure-Taut liveness & weakmem-KIR kernels matched SHA-256 token manifest"
+    )
+    Ok(rep.matched)
+}
+
 fn run_main() Result[Int, Text]
     ensures match result {
     Ok(rc) => rc == 0
@@ -917,9 +1006,10 @@ fn run_main() Result[Int, Text]
     let parsed = args.parse_args(common.cli_tail_args(), ["min-pins"])
     let self_test = parsed.has_flag("self-test")
     let use_committed_specs = parsed.has_flag("use-committed-specs")
-    let min_pins = match parsed.get_int_opt("min-pins", 312) {
+    let update_pure_pins = parsed.has_flag("update-pure-pins")
+    let min_pins = match parsed.get_int_opt("min-pins", 339) {
         Ok(v) => v
-        Err(_) => 312
+        Err(_) => 339
     }
 
     let cwd = env.Env.cwd()
@@ -950,6 +1040,7 @@ fn run_main() Result[Int, Text]
                 || !fs.is_file(f"{export_dir}/KeelX86_64Parity.olean")
                 || !fs.is_file(f"{export_dir}/KeelIsolationSafety.olean")
                 || !fs.is_file(f"{export_dir}/KeelTier3VelocitySoundness.olean")
+                || !fs.is_file(f"{export_dir}/KeelSmpMulticoreSoundness.olean")
             {
                 if use_committed_specs {
                     discard prepare_committed_lean_oleans(lean_bin, cwd, export_dir)?
@@ -1007,6 +1098,7 @@ fn run_main() Result[Int, Text]
     if !ramfs_src.contains(expected_mc_banner) {
         return Err(f"FAIL-CLOSED: core/ramfs.taut `/proc/proofs` Tier-2 telemetry drifted (expected `{expected_mc_banner}`)")
     }
+    discard verify_pure_taut_pins(cwd, update_pure_pins)?
     if self_test {
         discard run_self_test(taut, cwd)?
         discard run_unique_result_negative_controls(taut, cwd)?

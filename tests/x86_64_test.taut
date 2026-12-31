@@ -250,7 +250,7 @@ fn test_x86_64_ports_msrs_cr_pit_lapic_and_negative_controls() {
 @test
 fn test_x86_64_build_boot_tables_wx_guard_and_negative_controls() {
     let info_raw = alloc_x64_words(32usize)
-    let pt_raw = alloc_x64_words(3072usize)
+    let pt_raw = alloc_x64_words(4608usize)
     let pt_aligned = align_up_4k_x64(pt_raw)
     let info = kernel.BootInfoPtr.from(info_raw)
 

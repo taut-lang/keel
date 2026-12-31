@@ -161,6 +161,41 @@ fn parse_kova_tv_stats(output Text, min_proved Int, label Text) Result[TvStats, 
     Err(f"FAIL-CLOSED: `--validate-lowering` requested for `{label}` but `KIR translation valid.:` output was absent!")
 }
 
+// Compiles emitted AArch64 LLVM IR with `-mstrict-align` so pre-MMU (`SCTLR_EL1.M == 0`,
+// Device-nGnRnE) stores never fault on LLVM SLP-vectorized unaligned 128-bit `stp q0, q0`!
+fn recompile_a64_llvm_strict_align(ll_path Text, obj_path Text, opt Text, label Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
+    let clang = common.require_tool(
+        "clang",
+        ["/opt/homebrew/opt/llvm/bin/clang", "/opt/homebrew/bin/clang", "/usr/bin/clang", "clang"]
+    )?
+    let res = common.run_spawn_checked(
+        clang,
+        [
+            "-target",
+            "aarch64-unknown-none-elf",
+            "-mstrict-align",
+            f"-{opt}",
+            "-Wno-override-module",
+            "-c",
+            ll_path,
+            "-o",
+            obj_path,
+        ],
+        f"clang -mstrict-align ({label})",
+        true,
+    )
+    discard fs.remove_file(ll_path)
+    match res {
+        Ok(_) => Ok(0)
+        Err(e) => Err(e)
+    }
+}
+
 fn build_arch(
     arch Text,
     backend Text,
@@ -204,7 +239,13 @@ fn build_arch(
 
     // 1. Build Pure-Taut microkernel (`kernel/boot.taut`)
     let kern_obj = f"{build_dir}/keel-{arch}-{backend}.o"
+    let kern_ll = f"{build_dir}/keel-{arch}-{backend}.tmp.ll"
+    let need_a64_strict = !is_rv64 && !is_x64 && backend == "llvm"
     var k_args = ["build", "kernel/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", kern_obj]
+    if need_a64_strict {
+        k_args.push("--emit-llvm")
+        k_args.push(kern_ll)
+    }
     let run_kova_tv = validate_lowering && backend == "kova"
     if run_kova_tv {
         k_args.push("--validate-lowering")
@@ -216,6 +257,9 @@ fn build_arch(
         f"taut build kernel ({arch}/{backend})",
         true,
     )?
+    if need_a64_strict {
+        discard recompile_a64_llvm_strict_align(kern_ll, kern_obj, opt, "kernel/aarch64/llvm")?
+    }
     if len(k_out.trim()) > 0 {
         io.println(k_out.trim())
     }
@@ -234,6 +278,13 @@ fn build_arch(
             "keel_arch_read_user_u8",
             "keel_arch_write_user_u64",
             "keel_arch_write_user_u8",
+            "keel_arch_smp_start_cpu",
+            "keel_arch_smp_send_ipi",
+            "keel_arch_smp_poll_ipi",
+            "keel_arch_smp_wait_ipi",
+            "keel_arch_smp_tlb_flush_local",
+            "keel_arch_smp_read_sp",
+            "keel_arch_smp_pause",
         ]
     } else if is_x64 {
         [
@@ -243,6 +294,13 @@ fn build_arch(
             "keel_arch_read_user_u8",
             "keel_arch_write_user_u64",
             "keel_arch_write_user_u8",
+            "keel_arch_smp_start_cpu",
+            "keel_arch_smp_send_ipi",
+            "keel_arch_smp_poll_ipi",
+            "keel_arch_smp_wait_ipi",
+            "keel_arch_smp_tlb_flush_local",
+            "keel_arch_smp_read_sp",
+            "keel_arch_smp_pause",
             "keel_x86_inb",
             "keel_x86_outb",
             "keel_x86_outw",
@@ -255,6 +313,7 @@ fn build_arch(
             "keel_x86_invlpg",
             "keel_x86_cpuid_eax",
             "keel_x86_cpuid_ebx",
+            "keel_x86_cpuid_edx",
             "keel_x86_cli",
             "keel_x86_sti",
             "keel_x86_hlt",
@@ -268,13 +327,20 @@ fn build_arch(
             "keel_arch_read_user_u8",
             "keel_arch_write_user_u64",
             "keel_arch_write_user_u8",
+            "keel_arch_smp_start_cpu",
+            "keel_arch_smp_send_ipi",
+            "keel_arch_smp_poll_ipi",
+            "keel_arch_smp_wait_ipi",
+            "keel_arch_smp_tlb_flush_local",
+            "keel_arch_smp_read_sp",
+            "keel_arch_smp_pause",
         ]
     }
     let k_audit = audit_freestanding_object(
         kern_obj,
         e_machine,
         e_machine_name,
-        ["keel_main", "keel_boot_magic", "keel_trap_dispatch"],
+        ["keel_main", "keel_secondary_main", "keel_boot_magic", "keel_trap_dispatch"],
         ".text.boot",
         hal_allowed,
     )?
@@ -418,7 +484,13 @@ fn build_arch_bare(
 
     // 1. Build Pure-Taut Tier-1 `keel-bare` (`profiles/bare/boot.taut` + `core/` ONLY — ZERO MMU/user/HAL imports!)
     let bare_obj = f"{build_dir}/keel-bare-{arch}-{backend}.o"
+    let bare_ll = f"{build_dir}/keel-bare-{arch}-{backend}.tmp.ll"
+    let need_a64_strict = !is_rv64 && !is_x64 && backend == "llvm"
     var b_args = ["build", "profiles/bare/boot.taut", "--target", taut_target, "--backend", backend, "--lib", "obj", "--no-runtime", "--opt", opt, "-o", bare_obj]
+    if need_a64_strict {
+        b_args.push("--emit-llvm")
+        b_args.push(bare_ll)
+    }
     let run_kova_tv = validate_lowering && backend == "kova"
     if run_kova_tv {
         b_args.push("--validate-lowering")
@@ -430,6 +502,9 @@ fn build_arch_bare(
         f"taut build keel-bare ({arch}/{backend})",
         true,
     )?
+    if need_a64_strict {
+        discard recompile_a64_llvm_strict_align(bare_ll, bare_obj, opt, "bare/aarch64/llvm")?
+    }
     if len(b_out.trim()) > 0 {
         io.println(b_out.trim())
     }

@@ -43,7 +43,7 @@ pure fn mcu32_required_markers(arch Text) List[Text] {
     ]
 }
 
-pure fn required_markers(arch Text) List[Text] {
+pure fn required_markers(arch Text, smp Int) List[Text] {
     var m List[Text] = [
         f"[KEEL] BOOT arch={arch}",
         "[KEEL] PASS mmu_wx",
@@ -103,6 +103,21 @@ pure fn required_markers(arch Text) List[Text] {
         "[KEEL] PASS m2_umode_shell",
         "[KEEL] ALL_PASS tests=13/13",
     ]
+    if smp == 2 {
+        m.push("[KEEL] PASS smp_live cpus=0x0000000000000002 mask=0x0000000000000003 stacks=OK mmu=OK")
+        m.push("[KEEL] PASS smp_ticket_lock count=0x0000000000000080 expected=0x0000000000000080")
+        m.push("[KEEL] PASS smp_ipi_tlb sent=0x0000000000000005")
+        m.push("tlb_gens=0x0000000000000002 tlb_acks=0x0000000000000002")
+        m.push("[KEEL] PASS smp_ring_ipc msgs=0x0000000000000010 expected=0x0000000000000010 errs=0x0000000000000000")
+    } else if smp == 4 {
+        m.push("[KEEL] PASS smp_live cpus=0x0000000000000004 mask=0x000000000000000f stacks=OK mmu=OK")
+        m.push("[KEEL] PASS smp_ticket_lock count=0x0000000000000100 expected=0x0000000000000100")
+        m.push("[KEEL] PASS smp_ipi_tlb sent=0x000000000000000f")
+        m.push("tlb_gens=0x0000000000000002 tlb_acks=0x0000000000000006")
+        m.push("[KEEL] PASS smp_ring_ipc msgs=0x0000000000000030 expected=0x0000000000000030 errs=0x0000000000000000")
+    } else {
+        m.push("[KEEL] PASS smp_live cpus=0x0000000000000001 mask=0x0000000000000001 mode=single_core")
+    }
     if arch == "riscv64" {
         m.push("Keel OS M2 (riscv64 Sv39 U-mode)")
     } else if arch == "x86_64" {
@@ -113,7 +128,35 @@ pure fn required_markers(arch Text) List[Text] {
     m
 }
 
-fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text]
+fn qemu_cmdline_with_bin(arch Text, bin Text, elf_path Text, smp Int) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(arch) > 0 && len(bin) > 0 && len(elf_path) > 0
+    Err(_) => true
+}
+{
+    if len(arch) <= 0 || len(bin) <= 0 || len(elf_path) <= 0 {
+        return Err("empty arch, bin, or elf_path")
+    }
+    let smp_flag = if smp > 1 && smp <= 4 { f" -smp {smp}" } else { "" }
+    let qbin = common.shell_quote(bin)
+    let qelf = common.shell_quote(elf_path)
+    let cmd = if arch == "riscv64" {
+        f"{qbin} -machine virt -bios none{smp_flag} -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    } else if arch == "aarch64" {
+        f"{qbin} -machine virt -cpu cortex-a72{smp_flag} -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    } else if arch == "x86_64" {
+        f"{qbin} -machine pc -cpu qemu64{smp_flag} -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}"
+    } else if arch == "riscv32" {
+        f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}"
+    } else if arch == "armv7em" {
+        f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}"
+    } else {
+        return Err(f"unsupported arch: {arch}")
+    }
+    if len(cmd) > 0 { Ok(cmd) } else { Err("empty qemu command") }
+}
+
+fn qemu_cmdline(arch Text, elf_path Text, smp Int) Result[Text, Text]
     ensures match result {
     Ok(_) => len(arch) > 0 && len(elf_path) > 0
     Err(_) => true
@@ -122,34 +165,20 @@ fn qemu_cmdline(arch Text, elf_path Text) Result[Text, Text]
     if len(arch) <= 0 || len(elf_path) <= 0 {
         return Err("empty arch or elf_path")
     }
-    let cmd = if arch == "riscv64" {
-        let bin = common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine virt -bios none -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+    let bin = if arch == "riscv64" {
+        common.require_tool("qemu-system-riscv64", ["/opt/homebrew/bin/qemu-system-riscv64", "/usr/bin/qemu-system-riscv64", "qemu-system-riscv64"])?
     } else if arch == "aarch64" {
-        let bin = common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine virt -cpu cortex-a72 -nographic -serial mon:stdio -m 128M -kernel {qelf}"
+        common.require_tool("qemu-system-aarch64", ["/opt/homebrew/bin/qemu-system-aarch64", "/usr/bin/qemu-system-aarch64", "qemu-system-aarch64"])?
     } else if arch == "x86_64" {
-        let bin = common.require_tool("qemu-system-x86_64", ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64", "qemu-system-x86_64"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine pc -cpu qemu64 -m 640M -nic none -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 -kernel {qelf}"
+        common.require_tool("qemu-system-x86_64", ["/opt/homebrew/bin/qemu-system-x86_64", "/usr/bin/qemu-system-x86_64", "qemu-system-x86_64"])?
     } else if arch == "riscv32" {
-        let bin = common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine virt -bios none -nographic -m 4M -kernel {qelf}"
+        common.require_tool("qemu-system-riscv32", ["/opt/homebrew/bin/qemu-system-riscv32", "/usr/bin/qemu-system-riscv32", "qemu-system-riscv32"])?
     } else if arch == "armv7em" {
-        let bin = common.require_tool("qemu-system-arm", ["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm", "qemu-system-arm"])?
-        let qbin = common.shell_quote(bin)
-        let qelf = common.shell_quote(elf_path)
-        f"{qbin} -machine mps2-an386 -nographic -semihosting-config enable=on,target=native -kernel {qelf}"
+        common.require_tool("qemu-system-arm", ["/opt/homebrew/bin/qemu-system-arm", "/usr/bin/qemu-system-arm", "qemu-system-arm"])?
     } else {
         return Err(f"unsupported arch: {arch}")
     }
+    let cmd = qemu_cmdline_with_bin(arch, bin, elf_path, smp)?
     if len(cmd) > 0 { Ok(cmd) } else { Err("empty qemu command") }
 }
 
@@ -182,7 +211,7 @@ fn ensure_kernel_image(
         }
         return Ok(0)
     }
-    let home = env.Env.get("HOME").unwrap_or("")
+    let home = env.Env.get("HOME") ?? ""
     let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
     discard env.Env.set("KEEL_ARCH", arch)
     discard env.Env.set("KEEL_BACKEND", backend)
@@ -212,7 +241,7 @@ fn boot_arch_bare(arch Text, backend Text, timeout_s Int, force_build Bool) Resu
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{cwd}/build/keel-bare-{arch}{suffix}.elf"
     discard ensure_kernel_image(cwd, arch, backend, "bare", elf_path, force_build)?
-    let base_cmd = qemu_cmdline(arch, elf_path)?
+    let base_cmd = qemu_cmdline(arch, elf_path, 1)?
 
     let cmd = f"sh -c \"{base_cmd} </dev/null 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
     io.println(f"[qemu] booting keel-bare {arch} ({backend}) [no-MMU, 0 threads, flat HAL]...")
@@ -375,7 +404,21 @@ fn run_boot_qemu_self_test() Result[Int, Text]
         Err(_) => {}
     }
 
-    io.println("[gate] PASS boot_qemu self-test: strict 6-line MCU32 validation rejects forged hex, duplicates, reordered lines, whitespace, and blank lines!")
+    // Verify multi-core SMP QEMU cmdline flags & strict `-smp 1`/`-smp 2`/`-smp 4` markers (QEMU-free host safe!)
+    let cmd_rv4 = qemu_cmdline_with_bin("riscv64", "qemu-system-riscv64", "build/keel-riscv64.elf", 4)?
+    let cmd_a64_2 = qemu_cmdline_with_bin("aarch64", "qemu-system-aarch64", "build/keel-aarch64.elf", 2)?
+    let cmd_x64_4 = qemu_cmdline_with_bin("x86_64", "qemu-system-x86_64", "build/keel-x86_64.elf", 4)?
+    if !cmd_rv4.contains("-smp 4") || !cmd_a64_2.contains("-smp 2") || !cmd_x64_4.contains("-smp 4") {
+        return Err("boot_qemu self-test FAILED: qemu_cmdline missing expected -smp flag")
+    }
+    let m_smp4 = required_markers("riscv64", 4)
+    let m_smp2 = required_markers("aarch64", 2)
+    let m_smp1 = required_markers("x86_64", 1)
+    if len(m_smp4) <= len(m_smp1) || len(m_smp2) <= len(m_smp1) {
+        return Err("boot_qemu self-test FAILED: multi-core SMP markers not populated for -smp 2/-smp 4")
+    }
+
+    io.println("[gate] PASS boot_qemu self-test: strict 6-line MCU32 validation + multi-core -smp 1/2/4 markers & cmdlines verified!")
     Ok(0)
 }
 
@@ -396,7 +439,7 @@ fn boot_arch_mcu32(arch Text, backend Text, timeout_s Int, force_build Bool) Res
     let cwd = env.Env.cwd()
     let elf_path = f"{cwd}/build/keel-mcu32-{arch}.elf"
     discard ensure_kernel_image(cwd, arch, backend, "mcu32", elf_path, force_build)?
-    let base_cmd = qemu_cmdline(arch, elf_path)?
+    let base_cmd = qemu_cmdline(arch, elf_path, 1)?
 
     let cmd = f"sh -c \"{base_cmd} </dev/null 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
     io.println(f"[qemu] booting keel-mcu32 {arch} (32-bit MCU, 2560 B SRAM, 0 B RamFS, Flash XIP ROMFS)...")
@@ -418,7 +461,7 @@ fn boot_arch_mcu32(arch Text, backend Text, timeout_s Int, force_build Bool) Res
     Ok(0)
 }
 
-fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text]
+fn boot_arch(arch Text, backend Text, smp Int, timeout_s Int, interactive Bool, force_build Bool) Result[Int, Text]
     ensures match result {
     Ok(rc) => rc == 0
     Err(_) => true
@@ -428,19 +471,19 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
     let suffix = if backend == "kova" { "" } else { f"-{backend}" }
     let elf_path = f"{cwd}/build/keel-{arch}{suffix}.elf"
     discard ensure_kernel_image(cwd, arch, backend, "micro", elf_path, force_build)?
-    let base_cmd = qemu_cmdline(arch, elf_path)?
+    let base_cmd = qemu_cmdline(arch, elf_path, smp)?
 
     if interactive {
-        io.println(f"[qemu] interactive TTY boot ({arch}/{backend}) — type `help`, `audit`, `halt` (Ctrl-A X to quit):")
+        io.println(f"[qemu] interactive TTY boot ({arch}/{backend}/smp={smp}) — type `help`, `audit`, `halt` (Ctrl-A X to quit):")
         let rc = common.run_tty_passthrough(base_cmd)
         if rc != 0 {
-            return Err(f"interactive QEMU {arch} ({backend}) exited with code {rc}")
+            return Err(f"interactive QEMU {arch} ({backend}/smp={smp}) exited with code {rc}")
         }
         return Ok(0)
     }
 
     discard fs.mkdir_all(f"{cwd}/build")
-    let stdin_file = f"{cwd}/build/qemu_stdin_{arch}_{backend}.txt"
+    let stdin_file = f"{cwd}/build/qemu_stdin_{arch}_{backend}_smp{smp}.txt"
     match fs.write(stdin_file, qemu_shell_script()) {
         Ok(_) => {}
         Err(e) => { return Err(e.message()) }
@@ -449,17 +492,17 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
     // Portable POSIX watchdog timeout (redirects watchdog FDs to /dev/null so stdout EOF is instant!).
     let q_in = common.shell_quote(stdin_file)
     let cmd = f"sh -c \"{base_cmd} < {q_in} 2>&1 & pid=\\$!; (sleep {timeout_s} >/dev/null 2>&1 & spid=\\$!; wait \\$spid && kill -9 \\$pid >/dev/null 2>&1) >/dev/null 2>&1 & wpid=\\$!; wait \\$pid; rc=\\$?; pkill -P \\$wpid >/dev/null 2>&1 || true; kill \\$wpid >/dev/null 2>&1 || true; exit \\$rc\""
-    io.println(f"[qemu] booting {arch} ({backend}) with scripted M2 interactive shell session...")
+    io.println(f"[qemu] booting {arch} ({backend}, -smp {smp}) with scripted M2 interactive shell session...")
     let t0 = time.Instant.now()
     let res = process.Process.exec(cmd)
     let elapsed_ms = t0.elapsed_ms()
 
-    io.println(f"--- UART output ({arch}/{backend}, {elapsed_ms} ms, exit={res.exit_code}) ---")
+    io.println(f"--- UART output ({arch}/{backend}/smp={smp}, {elapsed_ms} ms, exit={res.exit_code}) ---")
     io.println(res.output.trim_end())
     io.println("--- end UART ---")
 
     if res.exit_code != 0 {
-        return Err(f"QEMU {arch} ({backend}) exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
+        return Err(f"QEMU {arch} ({backend}/smp={smp}) exited with non-zero code {res.exit_code} (or timed out after {timeout_s}s)")
     }
 
     let forbidden = ["[KEEL] FAIL", "[KEEL] TRAP", "[AUDIT] FAIL", "[IPC] FAIL", "[DRV] FAIL", "cap=40"]
@@ -470,12 +513,12 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
         decreases nf - fi
     {
         if res.output.contains(forbidden[fi]) {
-            return Err(f"QEMU {arch} ({backend}) emitted forbidden marker `{forbidden[fi]}`")
+            return Err(f"QEMU {arch} ({backend}/smp={smp}) emitted forbidden marker `{forbidden[fi]}`")
         }
         fi = fi + 1
     }
 
-    let markers = required_markers(arch)
+    let markers = required_markers(arch, smp)
     let nm = len(markers)
     var mi = 0
     while mi < nm
@@ -483,18 +526,18 @@ fn boot_arch(arch Text, backend Text, timeout_s Int, interactive Bool, force_bui
         decreases nm - mi
     {
         if !res.output.contains(markers[mi]) {
-            return Err(f"QEMU {arch} ({backend}) missing required marker: `{markers[mi]}`")
+            return Err(f"QEMU {arch} ({backend}/smp={smp}) missing required marker: `{markers[mi]}`")
         }
         mi = mi + 1
     }
 
-    io.println(f"[qemu] PASS {arch} ({backend}): full M5 kernel + interactive U-mode/EL0 shell + Tier-3 driver isolation + 10/10 audit passed in {elapsed_ms} ms!")
+    io.println(f"[qemu] PASS {arch} ({backend}, -smp {smp}): full kernel + live SMP + interactive U-mode/EL0 shell + Tier-3 driver isolation + 10/10 audit passed in {elapsed_ms} ms!")
     Ok(0)
 }
 
 pub fn main() Int {
     discard common.setup_tool_env()
-    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout", "profile"])
+    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "backend", "timeout", "profile", "smp"])
     if parsed.has_flag("self-test") {
         match run_boot_qemu_self_test() {
             Ok(_) => { return 0 }
@@ -504,8 +547,8 @@ pub fn main() Int {
             }
         }
     }
-    let default_arch = env.Env.get("KEEL_ARCH").unwrap_or("all")
-    let default_profile = env.Env.get("KEEL_PROFILE").unwrap_or("micro")
+    let default_arch = env.Env.get("KEEL_ARCH") ?? "all"
+    let default_profile = env.Env.get("KEEL_PROFILE") ?? "micro"
     let arch = parsed.get_opt_or("arch", default_arch)
     let profile = parsed.get_opt_or("profile", default_profile)
     let backend = match parsed.get_opt("backend") {
@@ -515,8 +558,26 @@ pub fn main() Int {
             None => if profile == "mcu32" { "llvm" } else { "kova" }
         }
     }
-    let interactive = parsed.has_flag("interactive") || env.Env.get("KEEL_INTERACTIVE").unwrap_or("0") == "1"
-    let force_build = parsed.has_flag("build") || env.Env.get("KEEL_BUILD").unwrap_or("0") == "1"
+    let interactive = parsed.has_flag("interactive") || (env.Env.get("KEEL_INTERACTIVE") ?? "0") == "1"
+    let force_build = parsed.has_flag("build") || (env.Env.get("KEEL_BUILD") ?? "0") == "1"
+    let default_smp = match env.Env.get("KEEL_SMP") {
+        Some(v) => match v.parse_int() {
+            Ok(n) => if n.match(1 | 2 | 4) { n } else { 1 }
+            Err(_) => 1
+        }
+        None => 1
+    }
+    let smp = match parsed.get_int_opt("smp", default_smp) {
+        Ok(v) => v
+        Err(_) => {
+            io.eprintln("ERROR: invalid --smp value (expected 1, 2, or 4)")
+            return 1
+        }
+    }
+    if !smp.match(1 | 2 | 4) {
+        io.eprintln(f"ERROR: unsupported --smp `{smp}` (expected 1, 2, or 4)")
+        return 1
+    }
     let default_timeout = match env.Env.get("KEEL_TIMEOUT") {
         Some(v) => match v.parse_int() {
             Ok(n) => if n > 0 { n } else { 15 }
@@ -597,7 +658,7 @@ pub fn main() Int {
             }
         }
         if profile == "micro" || profile == "all" {
-            match boot_arch(arches[i], backend, timeout_s, interactive, force_build) {
+            match boot_arch(arches[i], backend, smp, timeout_s, interactive, force_build) {
                 Ok(_) => {}
                 Err(msg) => {
                     io.eprintln(f"ERROR: {msg}")

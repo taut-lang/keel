@@ -359,7 +359,7 @@ pub const RING_MASK UInt64 = 15u64
 //   [824..840)  M6 Cross-Core TLB Shootdown IPI state (8 words) + per-core TLB shadow (8 words)
 //   [840..968)  M6 Hierarchical CDT (Capability Derivation Tree): 32 nodes x 4 words
 //   [968..976)  Tier-3 O(1) 2-Level 256-Priority Bitset + SWAR64 Scheduler Cache (1 cache line = 64 B)
-//   [976..1024) Reserved for future Tier-3 keel-server extensions
+//   [976..1024) Live SMP Multi-Core Runtime Control (16w) + 4 x 64B Per-CPU Cache-Line Slots (32w)
 pub const KMEM_MIN_WORDS Int = 1024
 pub const KMEM_MIN_BYTES USize = 8192usize
 

@@ -43,6 +43,27 @@ extern "C" fn keel_arch_write_user_u64(addr MutPtr[UInt64], val UInt64)
 extern "C" fn keel_arch_write_user_u8(addr MutPtr[UInt8], val UInt64)
 
 @target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_start_cpu(cpu_id UInt64, satp UInt64) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_send_ipi(cpu_id UInt64) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_poll_ipi() UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_wait_ipi() UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_tlb_flush_local(va UInt64) UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_read_sp() UInt64
+
+@target(os = "freestanding", arch = "riscv64")
+extern "C" fn keel_arch_smp_pause()
+
+@target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_is_user_syscall_cause(cause UInt64) Bool {
     cause == RV64_SCAUSE_ECALL_U
@@ -150,6 +171,71 @@ pub fn arch_write_user_u8(addr USize, val UInt8) {
     unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
 }
 
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_detect_cpus(dtb_addr USize) UInt64
+    ensures result >= 1u64 && result <= 4u64
+{
+    fdt_count_cpus(dtb_addr)
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_uses_psci_probe() Bool {
+    false
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_start_cpu(cpu BootCpuId, mmu_ctrl UInt64) Bool {
+    if cpu.raw() == 0u64 || mmu_ctrl == 0u64 {
+        return false
+    }
+    unsafe { keel_arch_smp_start_cpu(cpu.raw(), mmu_ctrl) == 0u64 }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_send_ipi(cpu BootCpuId) Bool {
+    if rv64_clint_msip_addr(cpu.raw()) == 0u64 {
+        return false
+    }
+    unsafe { keel_arch_smp_send_ipi(cpu.raw()) == 0u64 }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_poll_ipi() UInt64 {
+    unsafe { keel_arch_smp_poll_ipi() }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_wait_ipi() UInt64 {
+    unsafe { keel_arch_smp_wait_ipi() }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_tlb_flush_local(va UInt64) UInt64 {
+    unsafe { keel_arch_smp_tlb_flush_local(va) }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_read_sp() UInt64 {
+    unsafe { keel_arch_smp_read_sp() }
+}
+
+@target(os = "freestanding", arch = "riscv64")
+@mem.no_heap
+pub fn arch_smp_pause() KernelErr
+    ensures result == KernelErr.Ok
+{
+    unsafe { keel_arch_smp_pause() }
+    KernelErr.Ok
+}
+
 // ============================================================================
 // AArch64 Freestanding Hardware HAL (`arch/aarch64/hal.S`)
 // ============================================================================
@@ -190,6 +276,27 @@ extern "C" fn keel_arch_write_user_u64(addr MutPtr[UInt64], val UInt64)
 
 @target(os = "freestanding", arch = "aarch64")
 extern "C" fn keel_arch_write_user_u8(addr MutPtr[UInt8], val UInt64)
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_start_cpu(cpu_id UInt64, ttbr0 UInt64) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_send_ipi(sgir_word UInt64) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_poll_ipi() UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_wait_ipi() UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_tlb_flush_local(va UInt64) UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_read_sp() UInt64
+
+@target(os = "freestanding", arch = "aarch64")
+extern "C" fn keel_arch_smp_pause()
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
@@ -296,6 +403,73 @@ pub fn arch_write_user_u8(addr USize, val UInt8) {
     unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
 }
 
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_detect_cpus(dtb_addr USize) UInt64
+    ensures result >= 1u64 && result <= 4u64
+{
+    discard dtb_addr
+    4u64
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_uses_psci_probe() Bool {
+    true
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_start_cpu(cpu BootCpuId, mmu_ctrl UInt64) Bool {
+    if cpu.raw() == 0u64 || mmu_ctrl == 0u64 {
+        return false
+    }
+    unsafe { keel_arch_smp_start_cpu(cpu.raw(), mmu_ctrl) == 0u64 }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_send_ipi(cpu BootCpuId) Bool {
+    let sgir = a64_gicv2_sgir_target_word(cpu.raw(), A64_SGI_SMP_IPI)
+    if sgir == 0u64 {
+        return false
+    }
+    unsafe { keel_arch_smp_send_ipi(sgir) == 0u64 }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_poll_ipi() UInt64 {
+    unsafe { keel_arch_smp_poll_ipi() }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_wait_ipi() UInt64 {
+    unsafe { keel_arch_smp_wait_ipi() }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_tlb_flush_local(va UInt64) UInt64 {
+    unsafe { keel_arch_smp_tlb_flush_local(va) }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_read_sp() UInt64 {
+    unsafe { keel_arch_smp_read_sp() }
+}
+
+@target(os = "freestanding", arch = "aarch64")
+@mem.no_heap
+pub fn arch_smp_pause() KernelErr
+    ensures result == KernelErr.Ok
+{
+    unsafe { keel_arch_smp_pause() }
+    KernelErr.Ok
+}
+
 // ============================================================================
 // x86_64 Freestanding Hardware HAL (`arch/x86_64/hal.S`)
 // ============================================================================
@@ -371,6 +545,30 @@ extern "C" fn keel_x86_cpuid_eax(leaf UInt32, subleaf UInt32) UInt32
 
 @target(os = "freestanding", arch = "x86_64")
 extern "C" fn keel_x86_cpuid_ebx(leaf UInt32, subleaf UInt32) UInt32
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_x86_cpuid_edx(leaf UInt32, subleaf UInt32) UInt32
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_start_cpu(apic_id UInt64, cr3 UInt64) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_send_ipi(apic_id UInt64) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_poll_ipi() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_wait_ipi() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_tlb_flush_local(va UInt64) UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_read_sp() UInt64
+
+@target(os = "freestanding", arch = "x86_64")
+extern "C" fn keel_arch_smp_pause()
 
 @target(os = "freestanding", arch = "x86_64")
 extern "C" fn keel_x86_cli()
@@ -501,6 +699,74 @@ pub fn arch_write_user_u64(addr USize, val UInt64) {
 @mem.no_heap
 pub fn arch_write_user_u8(addr USize, val UInt8) {
     unsafe { keel_arch_write_user_u8(addr.as(MutPtr[UInt8]), val.as(UInt64)) }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_detect_cpus(dtb_addr USize) UInt64
+    ensures result >= 1u64 && result <= 4u64
+{
+    discard dtb_addr
+    let ebx = unsafe { keel_x86_cpuid_ebx(1u32, 0u32) }
+    let edx = unsafe { keel_x86_cpuid_edx(1u32, 0u32) }
+    x64_cpuid_logical_cpus(ebx, edx)
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_uses_psci_probe() Bool {
+    false
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_start_cpu(cpu BootCpuId, mmu_ctrl UInt64) Bool {
+    if cpu.raw() == 0u64 || mmu_ctrl == 0u64 {
+        return false
+    }
+    unsafe { keel_arch_smp_start_cpu(cpu.raw(), mmu_ctrl) == 0u64 }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_send_ipi(cpu BootCpuId) Bool {
+    if x64_lapic_icr_lo_fixed_ipi(X64_VEC_SMP_IPI) == 0u32 {
+        return false
+    }
+    unsafe { keel_arch_smp_send_ipi(cpu.raw()) == 0u64 }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_poll_ipi() UInt64 {
+    unsafe { keel_arch_smp_poll_ipi() }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_wait_ipi() UInt64 {
+    unsafe { keel_arch_smp_wait_ipi() }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_tlb_flush_local(va UInt64) UInt64 {
+    unsafe { keel_arch_smp_tlb_flush_local(va) }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_read_sp() UInt64 {
+    unsafe { keel_arch_smp_read_sp() }
+}
+
+@target(os = "freestanding", arch = "x86_64")
+@mem.no_heap
+pub fn arch_smp_pause() KernelErr
+    ensures result == KernelErr.Ok
+{
+    unsafe { keel_arch_smp_pause() }
+    KernelErr.Ok
 }
 
 // Typed x86_64 hardware port/MSR/CR/CPUID/PIC/PIT/shutdown OOP helpers (freestanding x86_64).
@@ -729,6 +995,83 @@ pub fn arch_write_user_u8(addr USize, val UInt8) {
     }
 }
 
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_detect_cpus(dtb_addr USize) UInt64
+    ensures result >= 1u64 && result <= 4u64
+{
+    discard dtb_addr
+    1u64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_uses_psci_probe() Bool
+    ensures !result
+{
+    false
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_start_cpu(cpu BootCpuId, mmu_ctrl UInt64) Bool
+    ensures !result
+{
+    discard cpu
+    discard mmu_ctrl
+    false
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_send_ipi(cpu BootCpuId) Bool
+    ensures result
+{
+    discard cpu
+    true
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_poll_ipi() UInt64
+    ensures result == 0u64
+{
+    0u64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_wait_ipi() UInt64
+    ensures result == 0u64
+{
+    0u64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_tlb_flush_local(va UInt64) UInt64
+    ensures result == 1u64
+{
+    discard va
+    1u64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_read_sp() UInt64
+    ensures result == 0u64
+{
+    0u64
+}
+
+@target(os = "unix")
+@mem.no_heap
+pub fn arch_smp_pause() KernelErr
+    ensures result == KernelErr.Ok
+{
+    KernelErr.Ok
+}
+
 @target(os = "windows")
 @mem.no_heap
 pub pure fn arch_is_freestanding() Bool {
@@ -859,4 +1202,81 @@ pub fn arch_write_user_u8(addr USize, val UInt8) {
         let p = addr.as(MutPtr[UInt8])
         p.write_volatile(val)
     }
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_detect_cpus(dtb_addr USize) UInt64
+    ensures result >= 1u64 && result <= 4u64
+{
+    discard dtb_addr
+    1u64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_uses_psci_probe() Bool
+    ensures !result
+{
+    false
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_start_cpu(cpu BootCpuId, mmu_ctrl UInt64) Bool
+    ensures !result
+{
+    discard cpu
+    discard mmu_ctrl
+    false
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_send_ipi(cpu BootCpuId) Bool
+    ensures result
+{
+    discard cpu
+    true
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_poll_ipi() UInt64
+    ensures result == 0u64
+{
+    0u64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_wait_ipi() UInt64
+    ensures result == 0u64
+{
+    0u64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_tlb_flush_local(va UInt64) UInt64
+    ensures result == 1u64
+{
+    discard va
+    1u64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_read_sp() UInt64
+    ensures result == 0u64
+{
+    0u64
+}
+
+@target(os = "windows")
+@mem.no_heap
+pub fn arch_smp_pause() KernelErr
+    ensures result == KernelErr.Ok
+{
+    KernelErr.Ok
 }

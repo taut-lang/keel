@@ -105,6 +105,11 @@ keel_arch_read_mmfr0:
     /* `keel_arch_enable_mmu(ttbr0=x0, mair=x1, tcr=x2, sctlr_mask=x3)` — all sysregs verified in Pure Taut! */
     .global keel_arch_enable_mmu
 keel_arch_enable_mmu:
+    adrp    x5, _keel_a64_smp_mmu
+    add     x5, x5, :lo12:_keel_a64_smp_mmu
+    stp     x0, x1, [x5, #0]
+    stp     x2, x3, [x5, #16]
+    dsb     ish
     msr     mair_el1, x1
     msr     tcr_el1, x2
     msr     ttbr0_el1, x0
@@ -117,6 +122,155 @@ keel_arch_enable_mmu:
     msr     sctlr_el1, x4
     isb
     mrs     x0, sctlr_el1
+    ret
+
+    .balign 4
+_keel_a64_secondary_entry:
+    cbz     x0, _keel_park
+    cmp     x0, #4
+    b.hs    _keel_park
+    mov     x20, x0
+    mov     x1, #(3 << 20)
+    msr     cpacr_el1, x1
+    isb
+    msr     spsel, #1
+    adrp    x1, _keel_vectors
+    add     x1, x1, :lo12:_keel_vectors
+    msr     vbar_el1, x1
+    isb
+    /* Disjoint per-CPU kernel stack top: guard0 + 32768 + cpu_id * 12288 */
+    adrp    x1, __kstack_guard_start
+    add     x1, x1, :lo12:__kstack_guard_start
+    movz    x2, #32768
+    add     x1, x1, x2
+    lsl     x2, x20, #13
+    add     x1, x1, x2
+    lsl     x2, x20, #12
+    add     x1, x1, x2
+    mov     sp, x1
+    adrp    x5, _keel_a64_smp_mmu
+    add     x5, x5, :lo12:_keel_a64_smp_mmu
+    ldp     x0, x1, [x5, #0]
+    ldp     x2, x3, [x5, #16]
+    msr     mair_el1, x1
+    msr     tcr_el1, x2
+    msr     ttbr0_el1, x0
+    dsb     ish
+    tlbi    vmalle1
+    dsb     sy
+    isb
+    mrs     x4, sctlr_el1
+    orr     x4, x4, x3
+    msr     sctlr_el1, x4
+    isb
+    /* Enable banked SGIs (GICD_ISENABLER0 @ 0x0800_0100) + GICv2 CPU interface (GICC @ 0x0801_0000) */
+    movz    x1, #0x0800, lsl #16
+    movz    x2, #0xFFFF
+    str     w2, [x1, #256]
+    movz    x1, #0x0801, lsl #16
+    movz    x2, #0x00FF
+    str     w2, [x1, #4]
+    movz    x2, #1
+    str     w2, [x1, #0]
+    dsb     sy
+    isb
+    mov     x0, x20
+    mov     x1, sp
+    adrp    x2, __keel_boot_info
+    add     x2, x2, :lo12:__keel_boot_info
+    bl      keel_secondary_main
+    b       _keel_park
+
+    .global keel_arch_smp_start_cpu
+keel_arch_smp_start_cpu:
+    cbz     x0, 1f
+    cmp     x0, #4
+    b.hs    1f
+    /* Enable GICv2 Distributor (0x0800_0000) & BSP GICC (0x0801_0000) before starting APs */
+    movz    x4, #0x0800, lsl #16
+    movz    x5, #1
+    str     w5, [x4, #0]
+    movz    x4, #0x0801, lsl #16
+    movz    x5, #0x00FF
+    str     w5, [x4, #4]
+    movz    x5, #1
+    str     w5, [x4, #0]
+    dsb     ish
+    mov     x1, x0
+    mov     x3, x0
+    adrp    x2, _keel_a64_secondary_entry
+    add     x2, x2, :lo12:_keel_a64_secondary_entry
+    movz    x0, #0x0003
+    movk    x0, #0xC400, lsl #16
+    hvc     #0
+    ret
+1:  movz    x0, #1
+    ret
+
+    .global keel_arch_smp_send_ipi
+keel_arch_smp_send_ipi:
+    dsb     ish
+    movz    x1, #0x0800, lsl #16
+    movz    x2, #0x0F00
+    add     x1, x1, x2
+    str     w0, [x1, #0]
+    dsb     sy
+    movz    x0, #0
+    ret
+
+    .global keel_arch_smp_poll_ipi
+keel_arch_smp_poll_ipi:
+    movz    x1, #0x0801, lsl #16
+    ldr     w2, [x1, #12]
+    and     w3, w2, #0x3FF
+    cmp     w3, #1020
+    b.hs    1f
+    str     w2, [x1, #16]
+    dsb     sy
+    movz    x0, #1
+    ret
+1:  movz    x0, #0
+    ret
+
+    .global keel_arch_smp_wait_ipi
+keel_arch_smp_wait_ipi:
+    movz    x1, #0x0801, lsl #16
+    ldr     w2, [x1, #12]
+    and     w3, w2, #0x3FF
+    cmp     w3, #1020
+    b.lo    1f
+    wfi
+    ldr     w2, [x1, #12]
+    and     w3, w2, #0x3FF
+    cmp     w3, #1020
+    b.hs    2f
+1:  str     w2, [x1, #16]
+    dsb     sy
+    movz    x0, #1
+    ret
+2:  movz    x0, #0
+    ret
+
+    .global keel_arch_smp_tlb_flush_local
+keel_arch_smp_tlb_flush_local:
+    dsb     ish
+    tlbi    vmalle1is
+    dsb     ish
+    isb
+    mrs     x0, sctlr_el1
+    ret
+
+    .global keel_arch_smp_read_sp
+keel_arch_smp_read_sp:
+    mov     x0, sp
+    ret
+
+    .global keel_arch_smp_pause
+keel_arch_smp_pause:
+    nop
+    nop
+    nop
+    nop
     ret
 
     .global keel_arch_read_user_u8
@@ -355,6 +509,14 @@ keel_ecall:
     mov     x4, x5
     svc     #0
     ret
+
+    .section .data
+    .balign 8
+_keel_a64_smp_mmu:
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
 
     .section .bss
     .balign 8

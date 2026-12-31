@@ -1,0 +1,765 @@
+// tools/verify_weakmem_kir/kir_parse.taut — Pure-Taut Kova KIR v0.1 Parser & SSA Pointer-Provenance Tracker
+// Parses real compiled Kova KIR v0.1 modules (both `-O0` and post-`kova opt -O2`) into structured
+// per-function CFGs with exact memory-ordering classifications, fence detection, call-graph edges,
+// and SSA pointer provenance (`LocalPrivate` stack slots / caller-private `ptr<as0>` inout params vs
+// `SharedArena` kernel `.bss` pointers). Zero `unsafe`, zero FFI, 100.0% LOCKED_100!
+
+import std.text
+import std.ffi
+
+@ffi.repr(UInt8)
+pub enum KirMemOrder {
+    Relaxed = 0,
+    Acquire = 1,
+    Release = 2,
+    AcqRel = 3,
+    SeqCst = 4,
+    NoneOrd = 5,
+}
+
+@ffi.repr(UInt8)
+pub enum KirInstKind {
+    Other = 0,
+    StackSlot = 1,
+    PtrAlias = 2,
+    PlainLoad = 3,
+    PlainStore = 4,
+    AtomicLoad = 5,
+    AtomicStore = 6,
+    AtomicRmw = 7,
+    AtomicCas = 8,
+    Fence = 9,
+    Call = 10,
+}
+
+@ffi.repr(UInt8)
+pub enum PtrOrigin {
+    Unknown = 0,
+    LocalPrivate = 1,
+    SharedArena = 2,
+}
+
+pub record KirInst {
+    pub line_no   Int
+    pub kind      KirInstKind
+    pub ord       KirMemOrder
+    pub dst_reg   Text
+    pub ptr_reg   Text
+    pub callee    Text
+    pub origin    PtrOrigin
+}
+
+pub record KirBlock {
+    pub id      Int
+    pub insts   List[KirInst]
+    pub succs   List[Int]
+    pub has_ret Bool
+}
+
+pub record KirFunc {
+    pub name          Text
+    pub start_line    Int
+    pub ptr_param_ids List[Int]
+    pub blocks        List[KirBlock]
+}
+
+// ============================================================================
+// Pure Formally Verified Memory-Ordering & Token Helpers
+// ============================================================================
+
+pub pure fn kir_order_from_name(s Text) KirMemOrder {
+    if s == "relaxed" {
+        KirMemOrder.Relaxed
+    } else if s == "acquire" {
+        KirMemOrder.Acquire
+    } else if s == "release" {
+        KirMemOrder.Release
+    } else if s == "acq_rel" {
+        KirMemOrder.AcqRel
+    } else if s == "seq_cst" {
+        KirMemOrder.SeqCst
+    } else {
+        KirMemOrder.NoneOrd
+    }
+}
+
+pub pure fn kir_order_has_acquire(ord KirMemOrder) Bool
+    ensures result == (ord == KirMemOrder.Acquire || ord == KirMemOrder.AcqRel || ord == KirMemOrder.SeqCst)
+{
+    ord.match(KirMemOrder.Acquire | KirMemOrder.AcqRel | KirMemOrder.SeqCst)
+}
+
+pub pure fn kir_order_has_release(ord KirMemOrder) Bool
+    ensures result == (ord == KirMemOrder.Release || ord == KirMemOrder.AcqRel || ord == KirMemOrder.SeqCst)
+{
+    ord.match(KirMemOrder.Release | KirMemOrder.AcqRel | KirMemOrder.SeqCst)
+}
+
+pub pure fn kir_order_is_relaxed(ord KirMemOrder) Bool
+    ensures result == (ord == KirMemOrder.Relaxed)
+{
+    ord == KirMemOrder.Relaxed
+}
+
+pure fn kir_is_ident_byte(b Int) Bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 46
+}
+
+pure fn kir_is_digit_byte(b Int) Bool {
+    b >= 48 && b <= 57
+}
+
+pure fn kir_parse_nonneg_int(s Text) Int
+    ensures result >= -1 && result <= 10000000
+{
+    let n = len(s)
+    if n <= 0 || n > 7 {
+        return -1
+    }
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        invariant acc >= 0 && acc <= 10000000
+        decreases n - i
+    {
+        let b = s.byte_at(i)
+        if !kir_is_digit_byte(b) {
+            return -1
+        }
+        if acc > 999999 {
+            return -1
+        }
+        acc = acc * 10 + (b - 48)
+        i = i + 1
+    }
+    acc
+}
+
+pure fn kir_extract_first_reg(s Text) Text {
+    let n = len(s)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        if s.byte_at(i) == 37 {
+            var j = i + 1
+            while j < n && kir_is_ident_byte(s.byte_at(j))
+                invariant j >= i + 1 && j <= n
+                decreases n - j
+            {
+                j = j + 1
+            }
+            if j > i + 1 {
+                return s[i..j]
+            }
+        }
+        i = i + 1
+    }
+    ""
+}
+
+pure fn kir_extract_at_sym(s Text) Text {
+    let n = len(s)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        if s.byte_at(i) == 64 {
+            var j = i + 1
+            while j < n && kir_is_ident_byte(s.byte_at(j))
+                invariant j >= i + 1 && j <= n
+                decreases n - j
+            {
+                j = j + 1
+            }
+            if j > i + 1 {
+                return s[i + 1..j]
+            }
+        }
+        i = i + 1
+    }
+    ""
+}
+
+pure fn kir_first_word(s Text) Text {
+    let t = s.trim()
+    let n = len(t)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        let b = t.byte_at(i)
+        if b.match(32 | 9 | 40 | 44) {
+            break
+        }
+        i = i + 1
+    }
+    if i > 0 { t[..i] } else { "" }
+}
+
+pure fn kir_after_first_word(s Text) Text {
+    let t = s.trim()
+    let n = len(t)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        let b = t.byte_at(i)
+        if b.match(32 | 9 | 40 | 44) {
+            break
+        }
+        i = i + 1
+    }
+    if i < n { t[i..].trim() } else { "" }
+}
+
+pure fn kir_extract_bb_targets(s Text) List[Int] {
+    var out List[Int] = []
+    let n = len(s)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        var next_i = i + 1
+        if i + 2 < n && s.byte_at(i) == 98 && s.byte_at(i + 1) == 98 && kir_is_digit_byte(s.byte_at(i + 2)) {
+            let left_ok = i == 0 || !kir_is_ident_byte(s.byte_at(i - 1))
+            if left_ok {
+                var j = i + 2
+                while j < n && kir_is_digit_byte(s.byte_at(j))
+                    invariant j >= i + 2 && j <= n
+                    decreases n - j
+                {
+                    j = j + 1
+                }
+                let bid = kir_parse_nonneg_int(s[i + 2..j])
+                if bid >= 0 {
+                    out.push(bid)
+                }
+                if j > i && j <= n {
+                    next_i = j
+                }
+            }
+        }
+        if next_i > i && next_i <= n {
+            i = next_i
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+pure fn kir_parse_fn_header_ptr_params(hdr Text) List[Int] {
+    var out List[Int] = []
+    let open = hdr.find("(") ?? -1
+    let close = hdr.find(")") ?? -1
+    if open < 0 || close <= open + 1 || close > len(hdr) {
+        return out
+    }
+    let param_str = hdr[open + 1..close]
+    let parts = param_str.split(",")
+    let np = len(parts)
+    var pi = 0
+    while pi < np
+        invariant pi >= 0 && pi <= np
+        decreases np - pi
+    {
+        let p = parts[pi].trim()
+        if p.contains("ptr<") || p == "ptr" {
+            out.push(pi)
+        }
+        pi = pi + 1
+    }
+    out
+}
+
+pure fn kir_extract_bb0_param_regs(bb0_hdr Text) List[Text] {
+    var out List[Text] = []
+    let open = bb0_hdr.find("(") ?? -1
+    let close = bb0_hdr.find(")") ?? -1
+    if open < 0 || close <= open + 1 || close > len(bb0_hdr) {
+        return out
+    }
+    let inside = bb0_hdr[open + 1..close]
+    let parts = inside.split(",")
+    let np = len(parts)
+    var i = 0
+    while i < np
+        invariant i >= 0 && i <= np
+        decreases np - i
+    {
+        let reg = kir_extract_first_reg(parts[i])
+        out.push(reg)
+        i = i + 1
+    }
+    out
+}
+
+pure fn kir_int_list_has(xs List[Int], v Int) Bool {
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        if xs[i] == v {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn kir_text_list_has(xs List[Text], needle Text) Bool {
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        if xs[i] == needle {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+pure fn kir_parse_atomic_order_from_op(op_tok Text) KirMemOrder {
+    let parts = op_tok.split(".")
+    if len(parts) >= 2 {
+        kir_order_from_name(parts[1])
+    } else {
+        KirMemOrder.NoneOrd
+    }
+}
+
+pure fn kir_parse_fence_order(op_tok Text, rest Text) KirMemOrder {
+    if op_tok.starts_with("barrier.") {
+        KirMemOrder.SeqCst
+    } else if op_tok.starts_with("fence.") {
+        let ord = kir_parse_atomic_order_from_op(op_tok)
+        if ord == KirMemOrder.NoneOrd { KirMemOrder.SeqCst } else { ord }
+    } else if op_tok == "fence" {
+        KirMemOrder.SeqCst
+    } else if op_tok.starts_with("target_op") || op_tok.starts_with("inline_asm") {
+        if rest.contains("x64.mfence") || rest.contains("rv.fence") || rest.contains("\"fence\"")
+            || rest.contains("\"dmb\"") || rest.contains("\"mfence\"")
+        {
+            KirMemOrder.SeqCst
+        } else if rest.contains("x64.lfence") {
+            KirMemOrder.Acquire
+        } else if rest.contains("x64.sfence") {
+            KirMemOrder.Release
+        } else {
+            KirMemOrder.NoneOrd
+        }
+    } else {
+        KirMemOrder.NoneOrd
+    }
+}
+
+pure fn kir_parse_inst_line(line_no Int, raw Text) Result[KirInst, Text]
+    requires line_no >= 1
+    ensures match result {
+    Ok(inst) => inst.line_no == line_no
+    Err(_) => true
+}
+{
+    let t = raw.trim()
+    var dst = ""
+    var rhs = t
+    if t.starts_with("%") {
+        match t.find(" = ") {
+            Some(eq_idx) => {
+                if eq_idx > 0 && eq_idx + 3 <= len(t) {
+                    dst = t[..eq_idx].trim()
+                    rhs = t[eq_idx + 3..].trim()
+                }
+            }
+            None => {}
+        }
+    }
+    let op_tok = kir_first_word(rhs)
+    let rest = kir_after_first_word(rhs)
+
+    if op_tok.starts_with("atomic_load.") {
+        let ord = kir_parse_atomic_order_from_op(op_tok)
+        if ord == KirMemOrder.NoneOrd {
+            return Err(f"FAIL-CLOSED KIR parse line {line_no}: unknown ordering in `{op_tok}`")
+        }
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.AtomicLoad,
+                ord = ord,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.SharedArena,
+        })
+    }
+    if op_tok.starts_with("atomic_store.") {
+        let ord = kir_parse_atomic_order_from_op(op_tok)
+        if ord == KirMemOrder.NoneOrd {
+            return Err(f"FAIL-CLOSED KIR parse line {line_no}: unknown ordering in `{op_tok}`")
+        }
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.AtomicStore,
+                ord = ord,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.SharedArena,
+        })
+    }
+    if op_tok.starts_with("atomic_cas.") {
+        let ord = kir_parse_atomic_order_from_op(op_tok)
+        if ord == KirMemOrder.NoneOrd {
+            return Err(f"FAIL-CLOSED KIR parse line {line_no}: unknown ordering in `{op_tok}`")
+        }
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.AtomicCas,
+                ord = ord,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.SharedArena,
+        })
+    }
+    if op_tok.starts_with("atomic_add.") || op_tok.starts_with("atomic_xchg.")
+        || op_tok.starts_with("atomic_and.") || op_tok.starts_with("atomic_or.")
+    {
+        let ord = kir_parse_atomic_order_from_op(op_tok)
+        if ord == KirMemOrder.NoneOrd {
+            return Err(f"FAIL-CLOSED KIR parse line {line_no}: unknown ordering in `{op_tok}`")
+        }
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.AtomicRmw,
+                ord = ord,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.SharedArena,
+        })
+    }
+    let fence_ord = kir_parse_fence_order(op_tok, rest)
+    if fence_ord != KirMemOrder.NoneOrd {
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.Fence,
+                ord = fence_ord,
+                dst_reg = dst,
+                ptr_reg = "",
+                callee = "",
+                origin = PtrOrigin.Unknown,
+        })
+    }
+    if op_tok.starts_with("stack_slot") {
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.StackSlot,
+                ord = KirMemOrder.NoneOrd,
+                dst_reg = dst,
+                ptr_reg = "",
+                callee = "",
+                origin = PtrOrigin.LocalPrivate,
+        })
+    }
+    if op_tok.starts_with("ptr_add") || op_tok.starts_with("bitcast.ptr") {
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.PtrAlias,
+                ord = KirMemOrder.NoneOrd,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.Unknown,
+        })
+    }
+    if op_tok == "load" || op_tok.starts_with("load.") {
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.PlainLoad,
+                ord = KirMemOrder.NoneOrd,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.Unknown,
+        })
+    }
+    if op_tok == "store" || op_tok.starts_with("store.") {
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.PlainStore,
+                ord = KirMemOrder.NoneOrd,
+                dst_reg = dst,
+                ptr_reg = kir_extract_first_reg(rest),
+                callee = "",
+                origin = PtrOrigin.Unknown,
+        })
+    }
+    if op_tok == "call" || op_tok.starts_with("call.") || op_tok == "tailcall" || op_tok.starts_with("tailcall.") {
+        return Ok(KirInst {
+                line_no = line_no,
+                kind = KirInstKind.Call,
+                ord = KirMemOrder.NoneOrd,
+                dst_reg = dst,
+                ptr_reg = "",
+                callee = kir_extract_at_sym(rest),
+                origin = PtrOrigin.Unknown,
+        })
+    }
+    Ok(KirInst {
+            line_no = line_no,
+            kind = KirInstKind.Other,
+            ord = KirMemOrder.NoneOrd,
+            dst_reg = dst,
+            ptr_reg = "",
+            callee = "",
+            origin = PtrOrigin.Unknown,
+    })
+}
+
+pure fn kir_is_terminator_line(t Text) Bool {
+    t.starts_with("jmp ") || t.starts_with("br ") || t.starts_with("br.") || t.starts_with("switch ")
+        || t == "ret" || t.starts_with("ret ") || t.starts_with("trap ") || t == "unreachable"
+}
+
+// Resolves SSA pointer origins for every `PlainLoad` and `PlainStore` inside `func`:
+//   - Registers bound to `stack_slot` or `ptr<as0>` caller-private out-params -> `LocalPrivate`
+//   - Derived `ptr_add`/`bitcast.ptr` from a `LocalPrivate` register -> `LocalPrivate`
+//   - All other pointer registers (e.g., `bitcast.ptr` of `i64` arena base + `ptr_add`) -> `SharedArena`
+pure fn kir_resolve_ptr_origins(
+    ptr_param_ids List[Int],
+    bb0_regs List[Text],
+    blocks List[KirBlock],
+) List[KirBlock]
+    ensures len(result) == len(blocks)
+{
+    var local_regs List[Text] = []
+    let nbr = len(bb0_regs)
+    var pi = 0
+    while pi < nbr
+        invariant pi >= 0 && pi <= nbr
+        decreases nbr - pi
+    {
+        if kir_int_list_has(ptr_param_ids, pi) && len(bb0_regs[pi]) > 0 {
+            local_regs.push(bb0_regs[pi])
+        }
+        pi = pi + 1
+    }
+
+    // Collect `stack_slot` and transitively derived local pointers (2 passes handle forward defs).
+    let nb = len(blocks)
+    var pass = 0
+    while pass < 3
+        invariant pass >= 0 && pass <= 3
+        decreases 3 - pass
+    {
+        var bi = 0
+        while bi < nb
+            invariant bi >= 0 && bi <= nb
+            decreases nb - bi
+        {
+            let insts = blocks[bi].insts
+            let ni = len(insts)
+            var ii = 0
+            while ii < ni
+                invariant ii >= 0 && ii <= ni
+                decreases ni - ii
+            {
+                let ins = insts[ii]
+                if ins.kind == KirInstKind.StackSlot && len(ins.dst_reg) > 0 {
+                    if !kir_text_list_has(local_regs, ins.dst_reg) {
+                        local_regs.push(ins.dst_reg)
+                    }
+                } else if ins.kind == KirInstKind.PtrAlias && len(ins.dst_reg) > 0
+                    && kir_text_list_has(local_regs, ins.ptr_reg)
+                {
+                    if !kir_text_list_has(local_regs, ins.dst_reg) {
+                        local_regs.push(ins.dst_reg)
+                    }
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        pass = pass + 1
+    }
+
+    // Annotate every PlainLoad / PlainStore with exact `LocalPrivate` vs `SharedArena` provenance.
+    var out_blocks List[KirBlock] = []
+    var bi2 = 0
+    while bi2 < nb
+        invariant bi2 >= 0 && bi2 <= nb
+        invariant len(out_blocks) == bi2
+        decreases nb - bi2
+    {
+        let blk = blocks[bi2]
+        var new_insts List[KirInst] = []
+        let ni = len(blk.insts)
+        var ii = 0
+        while ii < ni
+            invariant ii >= 0 && ii <= ni
+            invariant len(new_insts) == ii
+            decreases ni - ii
+        {
+            let ins = blk.insts[ii]
+            if ins.kind.match(KirInstKind.PlainLoad | KirInstKind.PlainStore) {
+                let orig = if kir_text_list_has(local_regs, ins.ptr_reg) {
+                    PtrOrigin.LocalPrivate
+                } else {
+                    PtrOrigin.SharedArena
+                }
+                new_insts.push(KirInst {
+                        line_no = ins.line_no,
+                        kind = ins.kind,
+                        ord = ins.ord,
+                        dst_reg = ins.dst_reg,
+                        ptr_reg = ins.ptr_reg,
+                        callee = ins.callee,
+                        origin = orig,
+                })
+            } else {
+                new_insts.push(ins)
+            }
+            ii = ii + 1
+        }
+        out_blocks.push(KirBlock {
+                id = blk.id,
+                insts = new_insts,
+                succs = blk.succs,
+                has_ret = blk.has_ret,
+        })
+        bi2 = bi2 + 1
+    }
+    out_blocks
+}
+
+// Parses an entire real Kova KIR v0.1 text module into structured `KirFunc` records.
+pub pure fn parse_kir_module(src Text) Result[List[KirFunc], Text]
+    ensures match result {
+    Ok(fns) => len(fns) >= 0
+    Err(_) => true
+}
+{
+    let lines = src.lines()
+    let nl = len(lines)
+    var funcs List[KirFunc] = []
+    var in_fn = false
+    var cur_name = ""
+    var cur_start = 0
+    var cur_ptr_params List[Int] = []
+    var cur_bb0_regs List[Text] = []
+    var cur_blocks List[KirBlock] = []
+    var has_blk = false
+    var cur_bid = 0
+    var cur_insts List[KirInst] = []
+    var cur_succs List[Int] = []
+    var cur_ret = false
+
+    var li = 0
+    while li < nl
+        invariant li >= 0 && li <= nl
+        decreases nl - li
+    {
+        let raw = lines[li]
+        let t = raw.trim()
+        if !in_fn {
+            if t.starts_with("fn @") && t.ends_with("{") {
+                let nm = kir_extract_at_sym(t)
+                if len(nm) > 0 {
+                    in_fn = true
+                    cur_name = nm
+                    cur_start = li + 1
+                    cur_ptr_params = kir_parse_fn_header_ptr_params(t)
+                    cur_bb0_regs = []
+                    cur_blocks = []
+                    has_blk = false
+                    cur_bid = 0
+                    cur_insts = []
+                    cur_succs = []
+                    cur_ret = false
+                }
+            }
+        } else {
+            if t == "}" {
+                if has_blk {
+                    cur_blocks.push(KirBlock {
+                            id = cur_bid,
+                            insts = cur_insts,
+                            succs = cur_succs,
+                            has_ret = cur_ret,
+                    })
+                }
+                let resolved = kir_resolve_ptr_origins(cur_ptr_params, cur_bb0_regs, cur_blocks)
+                funcs.push(KirFunc {
+                        name = cur_name,
+                        start_line = cur_start,
+                        ptr_param_ids = cur_ptr_params,
+                        blocks = resolved,
+                })
+                in_fn = false
+                has_blk = false
+            } else if (t.starts_with("bb") || t.starts_with("entry")) && t.ends_with(":") {
+                if has_blk {
+                    cur_blocks.push(KirBlock {
+                            id = cur_bid,
+                            insts = cur_insts,
+                            succs = cur_succs,
+                            has_ret = cur_ret,
+                    })
+                }
+                let bid = if t.starts_with("entry") {
+                    0
+                } else {
+                    let open_p = t.find("(") ?? (len(t) - 1)
+                    if open_p > 2 && open_p <= len(t) {
+                        kir_parse_nonneg_int(t[2..open_p])
+                    } else {
+                        len(cur_blocks)
+                    }
+                }
+                cur_bid = if bid >= 0 { bid } else { len(cur_blocks) }
+                if cur_bid == 0 && len(cur_bb0_regs) == 0 {
+                    cur_bb0_regs = kir_extract_bb0_param_regs(t)
+                }
+                cur_insts = []
+                cur_succs = []
+                cur_ret = false
+                has_blk = true
+            } else if has_blk && len(t) > 0 && !t.starts_with(";") && !t.starts_with("//") {
+                if kir_is_terminator_line(t) {
+                    if t == "ret" || t.starts_with("ret ") {
+                        cur_ret = true
+                    } else {
+                        let targets = kir_extract_bb_targets(t)
+                        let nt = len(targets)
+                        var ti = 0
+                        while ti < nt
+                            invariant ti >= 0 && ti <= nt
+                            decreases nt - ti
+                        {
+                            cur_succs.push(targets[ti])
+                            ti = ti + 1
+                        }
+                    }
+                } else {
+                    let inst = kir_parse_inst_line(li + 1, t)?
+                    cur_insts.push(inst)
+                }
+            }
+        }
+        li = li + 1
+    }
+    Ok(funcs)
+}

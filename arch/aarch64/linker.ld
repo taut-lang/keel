@@ -64,13 +64,28 @@ SECTIONS
         . += 16384;
         __keel_state_end = .;
         . = ALIGN(4096);
-        /* KEEL-07: 4 KiB unmapped kernel stack guard page below __stack_bottom */
+        /* KEEL-07 + SMP: 4 disjoint per-CPU stacks, each above its own 4 KiB unmapped guard page (68 KiB exact, +0 B .bss!) */
         __kstack_guard_start = .;
         . += 4096;
         __kstack_guard_end = .;
         __stack_bottom = .;
-        . += 65536;
+        . += 28672;
         __stack_top = .;
+        __kstack_guard_cpu1 = .;
+        . += 4096;
+        __stack_bottom_cpu1 = .;
+        . += 8192;
+        __stack_top_cpu1 = .;
+        __kstack_guard_cpu2 = .;
+        . += 4096;
+        __stack_bottom_cpu2 = .;
+        . += 8192;
+        __stack_top_cpu2 = .;
+        __kstack_guard_cpu3 = .;
+        . += 4096;
+        __stack_bottom_cpu3 = .;
+        . += 8192;
+        __stack_top_cpu3 = .;
         . = ALIGN(4096);
         __kbss_end = .;
     }

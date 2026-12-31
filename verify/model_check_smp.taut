@@ -1,0 +1,732 @@
+// Keel Microkernel (SMP Live Multi-Core) — Tier 2 Exhaustive State-Space Model Checking (Models 28–30)
+//
+// Models 3 formally verified live multi-core QEMU SMP protocols + 3 paired fault-injected negative controls
+// (6/6 new; 60/60 total across `verify/model_check*.taut`):
+//   28. 4-Core Secondary-CPU Bringup & Acquire/Release Boot Handoff (`keel_smp_multicore_boot_safe` with
+//       `deadlock_free = true` + `keel_smp_multicore_boot_fault_premature_release`):
+//       Verifies BSP MMU enable -> boot_stage publish -> `smp_handoff_decide` gating -> per-CPU disjoint
+//       stack & MMU activation -> full 4-core quorum (`0xF`); pairs with premature AP release before MMU
+//       enable, caught directly by `inv_boot_no_ap_before_mmu`.
+//   29. Lost-Wakeup-Free Cross-Core Hardware IPI Epoch Dispatch (`keel_smp_ipi_wakeup_safe` with
+//       `deadlock_free = true` + `keel_smp_ipi_wakeup_fault_lost_wakeup`):
+//       Verifies release-epoch work publication + hardware IPI + `smp_ipi_wake_decide` under adversarial
+//       IPI/sleep races; pairs with a check-then-sleep lost-wakeup fault caught directly by
+//       `inv_ipi_no_lost_wakeup`.
+//   30. 4-Core Multi-Generation Hardware TLB Shootdown Quorum (`keel_smp_4core_tlb_gen_safe` with
+//       `deadlock_free = true` + `keel_smp_4core_tlb_gen_fault_stale_gen_ack`):
+//       Verifies 4-core (BSP + CPUs 1, 2, 3) back-to-back generation-stamped TLB shootdowns gated by
+//       `smp_tlb_shootdown_quorum`; pairs with a stale previous-generation ack fault caught directly by
+//       `inv_4core_tlb_reclaim_requires_fresh_gen`.
+
+import core
+import std.ffi
+import std.verify
+
+// ============================================================================
+// Model 28: 4-Core Secondary-CPU Bringup & Acquire/Release Boot Handoff
+//           (`deadlock_free = true`)
+// ============================================================================
+
+pub enum SmpBootEvent {
+    BspEnableMmuAndPublish,
+    ReleaseAp1,
+    Ap1ComeOnline,
+    ReleaseAp2,
+    Ap2ComeOnline,
+    ReleaseAp3,
+    Ap3ComeOnline,
+    ResetBootCycle,
+    FaultReleaseApBeforeMmu,
+}
+
+pub record SmpMulticoreBootState {
+    mmu_ready     Bool
+    boot_stage    UInt64
+    online_mask   UInt64
+    c1_state      core.CpuBootState
+    c2_state      core.CpuBootState
+    c3_state      core.CpuBootState
+    c1_mmu_active Bool
+    c2_mmu_active Bool
+    c3_mmu_active Bool
+    quorum_cycles Int
+}
+
+pure fn init_smp_boot_model() SmpMulticoreBootState {
+    SmpMulticoreBootState {
+        mmu_ready = false,
+        boot_stage = 0u64,
+        online_mask = 0u64,
+        c1_state = core.CpuBootState.Offline,
+        c2_state = core.CpuBootState.Offline,
+        c3_state = core.CpuBootState.Offline,
+        c1_mmu_active = false,
+        c2_mmu_active = false,
+        c3_mmu_active = false,
+        quorum_cycles = 0,
+    }
+}
+
+pure fn smp_boot_safe_events(s SmpMulticoreBootState) List[SmpBootEvent]
+    ensures len(result) == 8
+{
+    discard s
+    [
+        SmpBootEvent.BspEnableMmuAndPublish,
+        SmpBootEvent.ReleaseAp1,
+        SmpBootEvent.Ap1ComeOnline,
+        SmpBootEvent.ReleaseAp2,
+        SmpBootEvent.Ap2ComeOnline,
+        SmpBootEvent.ReleaseAp3,
+        SmpBootEvent.Ap3ComeOnline,
+        SmpBootEvent.ResetBootCycle,
+    ]
+}
+
+pure fn smp_boot_fault_events(s SmpMulticoreBootState) List[SmpBootEvent]
+    ensures len(result) == 2
+{
+    discard s
+    [
+        SmpBootEvent.FaultReleaseApBeforeMmu,
+        SmpBootEvent.BspEnableMmuAndPublish,
+    ]
+}
+
+pure fn inv_boot_no_ap_before_mmu(s SmpMulticoreBootState) Bool {
+    let any_ap_started = s.c1_state != core.CpuBootState.Offline
+        || s.c2_state != core.CpuBootState.Offline
+        || s.c3_state != core.CpuBootState.Offline
+    !any_ap_started || (s.mmu_ready && s.boot_stage >= 1u64 && (s.online_mask & 1u64) != 0u64)
+}
+
+pure fn inv_boot_online_mask_exact(s SmpMulticoreBootState) Bool {
+    let b0 = if s.mmu_ready { 1u64 } else { 0u64 }
+    let b1 = if s.c1_state == core.CpuBootState.Online { 2u64 } else { 0u64 }
+    let b2 = if s.c2_state == core.CpuBootState.Online { 4u64 } else { 0u64 }
+    let b3 = if s.c3_state == core.CpuBootState.Online { 8u64 } else { 0u64 }
+    s.online_mask == (b0 | b1 | b2 | b3) && s.online_mask <= core.SMP_BOOT_MASK_ALL
+}
+
+pure fn inv_boot_quorum_implies_all_online(s SmpMulticoreBootState) Bool {
+    let q = core.smp_quorum_reached(s.online_mask, 4u64)
+    !q || (s.mmu_ready && s.c1_mmu_active && s.c2_mmu_active && s.c3_mmu_active
+        && s.c1_state == core.CpuBootState.Online
+        && s.c2_state == core.CpuBootState.Online
+        && s.c3_state == core.CpuBootState.Online)
+}
+
+pure fn witness_boot_4core_quorum(s SmpMulticoreBootState) Bool {
+    s.quorum_cycles >= 1 && core.smp_quorum_reached(s.online_mask, 4u64)
+}
+
+pure fn smp_boot_step(self_s SmpMulticoreBootState, ev SmpBootEvent) Result[SmpMulticoreBootState, ModelReject] {
+    match ev {
+        SmpBootEvent.BspEnableMmuAndPublish => {
+            if self_s.mmu_ready {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpMulticoreBootState {
+                        ..self_s,
+                        mmu_ready = true,
+                        boot_stage = 1u64,
+                        online_mask = 1u64,
+                })
+            }
+        },
+        SmpBootEvent.ReleaseAp1 => {
+            let act = core.smp_handoff_decide(self_s.mmu_ready, self_s.boot_stage, 1u64, 4u64, self_s.online_mask)
+            if self_s.c1_state != core.CpuBootState.Offline || act != core.SmpHandoffAction.ReleaseSecondary {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpMulticoreBootState { ..self_s, c1_state = core.CpuBootState.Booting })
+            }
+        },
+        SmpBootEvent.Ap1ComeOnline => {
+            if self_s.c1_state != core.CpuBootState.Booting {
+                Err(ModelReject.Disabled)
+            } else {
+                let nm = self_s.online_mask | 2u64
+                let qc = if core.smp_quorum_reached(nm, 4u64) && self_s.quorum_cycles < 2 {
+                    self_s.quorum_cycles + 1
+                } else {
+                    self_s.quorum_cycles
+                }
+                Ok(SmpMulticoreBootState {
+                        ..self_s,
+                        online_mask = nm,
+                        c1_state = core.CpuBootState.Online,
+                        c1_mmu_active = true,
+                        quorum_cycles = qc,
+                })
+            }
+        },
+        SmpBootEvent.ReleaseAp2 => {
+            let act = core.smp_handoff_decide(self_s.mmu_ready, self_s.boot_stage, 2u64, 4u64, self_s.online_mask)
+            if self_s.c2_state != core.CpuBootState.Offline || act != core.SmpHandoffAction.ReleaseSecondary {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpMulticoreBootState { ..self_s, c2_state = core.CpuBootState.Booting })
+            }
+        },
+        SmpBootEvent.Ap2ComeOnline => {
+            if self_s.c2_state != core.CpuBootState.Booting {
+                Err(ModelReject.Disabled)
+            } else {
+                let nm = self_s.online_mask | 4u64
+                let qc = if core.smp_quorum_reached(nm, 4u64) && self_s.quorum_cycles < 2 {
+                    self_s.quorum_cycles + 1
+                } else {
+                    self_s.quorum_cycles
+                }
+                Ok(SmpMulticoreBootState {
+                        ..self_s,
+                        online_mask = nm,
+                        c2_state = core.CpuBootState.Online,
+                        c2_mmu_active = true,
+                        quorum_cycles = qc,
+                })
+            }
+        },
+        SmpBootEvent.ReleaseAp3 => {
+            let act = core.smp_handoff_decide(self_s.mmu_ready, self_s.boot_stage, 3u64, 4u64, self_s.online_mask)
+            if self_s.c3_state != core.CpuBootState.Offline || act != core.SmpHandoffAction.ReleaseSecondary {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpMulticoreBootState { ..self_s, c3_state = core.CpuBootState.Booting })
+            }
+        },
+        SmpBootEvent.Ap3ComeOnline => {
+            if self_s.c3_state != core.CpuBootState.Booting {
+                Err(ModelReject.Disabled)
+            } else {
+                let nm = self_s.online_mask | 8u64
+                let qc = if core.smp_quorum_reached(nm, 4u64) && self_s.quorum_cycles < 2 {
+                    self_s.quorum_cycles + 1
+                } else {
+                    self_s.quorum_cycles
+                }
+                Ok(SmpMulticoreBootState {
+                        ..self_s,
+                        online_mask = nm,
+                        c3_state = core.CpuBootState.Online,
+                        c3_mmu_active = true,
+                        quorum_cycles = qc,
+                })
+            }
+        },
+        SmpBootEvent.ResetBootCycle => {
+            if !core.smp_quorum_reached(self_s.online_mask, 4u64) {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpMulticoreBootState {
+                        mmu_ready = false,
+                        boot_stage = 0u64,
+                        online_mask = 0u64,
+                        c1_state = core.CpuBootState.Offline,
+                        c2_state = core.CpuBootState.Offline,
+                        c3_state = core.CpuBootState.Offline,
+                        c1_mmu_active = false,
+                        c2_mmu_active = false,
+                        c3_mmu_active = false,
+                        quorum_cycles = self_s.quorum_cycles,
+                })
+            }
+        },
+        SmpBootEvent.FaultReleaseApBeforeMmu => {
+            if self_s.mmu_ready || self_s.c1_state != core.CpuBootState.Offline {
+                Err(ModelReject.Disabled)
+            } else {
+                // Fault injection: releases AP 1 before BSP enables MMU or publishes page-table root!
+                Ok(SmpMulticoreBootState { ..self_s, c1_state = core.CpuBootState.Booting })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_multicore_boot_safe",
+    init = init_smp_boot_model,
+    events = smp_boot_safe_events,
+    invariants = [inv_boot_no_ap_before_mmu, inv_boot_online_mask_exact, inv_boot_quorum_implies_all_online],
+    witnesses = [witness_boot_4core_quorum],
+    deadlock_free = true,
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_smp_multicore_boot_fault_premature_release",
+    baseline = keel_smp_multicore_boot_safe,
+    fault_action = FaultReleaseApBeforeMmu,
+    init = init_smp_boot_model,
+    events = smp_boot_fault_events,
+    invariants = [inv_boot_no_ap_before_mmu, inv_boot_online_mask_exact, inv_boot_quorum_implies_all_online],
+    expect_violation = "inv_boot_no_ap_before_mmu",
+    max_states = 256
+)
+impl StateMachine for SmpMulticoreBootState {
+    type Event = SmpBootEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev SmpBootEvent) Result[SmpMulticoreBootState, ModelReject] {
+        smp_boot_step(self, ev)
+    }
+}
+
+// ============================================================================
+// Model 29: Lost-Wakeup-Free Cross-Core Hardware IPI Epoch Dispatch
+//           (`deadlock_free = true`)
+// ============================================================================
+
+@ffi.repr(UInt8)
+pub enum ApWorkerPhase {
+    Polling = 0,
+    SleepingWfi = 1,
+}
+
+pub enum SmpIpiWakeEvent {
+    BspPublishWorkAndSendIpi,
+    BspSendSpuriousIpi,
+    ApPollStep,
+    ApWakeFromIpi,
+    ResetEpochCycle,
+    FaultSleepWithoutEpochRecheck,
+}
+
+pub record SmpIpiWakeState {
+    work_epoch         UInt64
+    done_epoch         UInt64
+    exec_count         UInt64
+    ipi_pending        Bool
+    ap_phase           ApWorkerPhase
+    saw_spurious_clear Bool
+}
+
+pure fn init_smp_ipi_wake_model() SmpIpiWakeState {
+    SmpIpiWakeState {
+        work_epoch = 0u64,
+        done_epoch = 0u64,
+        exec_count = 0u64,
+        ipi_pending = false,
+        ap_phase = ApWorkerPhase.Polling,
+        saw_spurious_clear = false,
+    }
+}
+
+pure fn smp_ipi_wake_safe_events(s SmpIpiWakeState) List[SmpIpiWakeEvent]
+    ensures len(result) == 5
+{
+    discard s
+    [
+        SmpIpiWakeEvent.BspPublishWorkAndSendIpi,
+        SmpIpiWakeEvent.BspSendSpuriousIpi,
+        SmpIpiWakeEvent.ApPollStep,
+        SmpIpiWakeEvent.ApWakeFromIpi,
+        SmpIpiWakeEvent.ResetEpochCycle,
+    ]
+}
+
+pure fn smp_ipi_wake_fault_events(s SmpIpiWakeState) List[SmpIpiWakeEvent]
+    ensures len(result) == 3
+{
+    discard s
+    [
+        SmpIpiWakeEvent.BspPublishWorkAndSendIpi,
+        SmpIpiWakeEvent.ApPollStep,
+        SmpIpiWakeEvent.FaultSleepWithoutEpochRecheck,
+    ]
+}
+
+pure fn inv_ipi_no_lost_wakeup(s SmpIpiWakeState) Bool {
+    !(s.ap_phase == ApWorkerPhase.SleepingWfi && s.work_epoch > s.done_epoch && !s.ipi_pending)
+}
+
+pure fn inv_ipi_done_le_work(s SmpIpiWakeState) Bool {
+    s.done_epoch <= s.work_epoch && s.work_epoch <= 2u64
+}
+
+pure fn inv_ipi_no_double_exec(s SmpIpiWakeState) Bool {
+    s.exec_count == s.done_epoch
+}
+
+pure fn witness_ipi_race_survived(s SmpIpiWakeState) Bool {
+    s.done_epoch == 2u64 && s.saw_spurious_clear
+}
+
+pure fn smp_ipi_wake_step(self_s SmpIpiWakeState, ev SmpIpiWakeEvent) Result[SmpIpiWakeState, ModelReject] {
+    match ev {
+        SmpIpiWakeEvent.BspPublishWorkAndSendIpi => {
+            if self_s.work_epoch != self_s.done_epoch || self_s.work_epoch >= 2u64 {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpIpiWakeState {
+                        ..self_s,
+                        work_epoch = self_s.work_epoch + 1u64,
+                        ipi_pending = true,
+                })
+            }
+        },
+        SmpIpiWakeEvent.BspSendSpuriousIpi => {
+            if self_s.ipi_pending {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpIpiWakeState { ..self_s, ipi_pending = true })
+            }
+        },
+        SmpIpiWakeEvent.ApPollStep => {
+            if self_s.ap_phase != ApWorkerPhase.Polling {
+                Err(ModelReject.Disabled)
+            } else {
+                let act = core.smp_ipi_wake_decide(self_s.work_epoch, self_s.done_epoch, self_s.ipi_pending)
+                match act {
+                    core.SmpIpiWakeAction.HandleWork => Ok(SmpIpiWakeState {
+                            ..self_s,
+                            done_epoch = self_s.work_epoch,
+                            exec_count = self_s.exec_count + 1u64,
+                            ipi_pending = false,
+                    }),
+                    core.SmpIpiWakeAction.SpuriousClear => Ok(SmpIpiWakeState {
+                            ..self_s,
+                            ipi_pending = false,
+                            saw_spurious_clear = true,
+                    }),
+                    core.SmpIpiWakeAction.SleepWait => Ok(SmpIpiWakeState {
+                            ..self_s,
+                            ap_phase = ApWorkerPhase.SleepingWfi,
+                    }),
+                }
+            }
+        },
+        SmpIpiWakeEvent.ApWakeFromIpi => {
+            if self_s.ap_phase != ApWorkerPhase.SleepingWfi || !self_s.ipi_pending {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpIpiWakeState {
+                        ..self_s,
+                        ipi_pending = false,
+                        ap_phase = ApWorkerPhase.Polling,
+                })
+            }
+        },
+        SmpIpiWakeEvent.ResetEpochCycle => {
+            if self_s.work_epoch != 2u64 || self_s.done_epoch != 2u64 || self_s.ap_phase != ApWorkerPhase.Polling {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(SmpIpiWakeState {
+                        work_epoch = 0u64,
+                        done_epoch = 0u64,
+                        exec_count = 0u64,
+                        ipi_pending = false,
+                        ap_phase = ApWorkerPhase.Polling,
+                        saw_spurious_clear = self_s.saw_spurious_clear,
+                })
+            }
+        },
+        SmpIpiWakeEvent.FaultSleepWithoutEpochRecheck => {
+            if self_s.ap_phase != ApWorkerPhase.Polling || self_s.work_epoch <= self_s.done_epoch {
+                Err(ModelReject.Disabled)
+            } else {
+                // Fault injection: AP clears pending IPI & enters WFI/HLT without re-checking `work_epoch > done_epoch`!
+                Ok(SmpIpiWakeState {
+                        ..self_s,
+                        ipi_pending = false,
+                        ap_phase = ApWorkerPhase.SleepingWfi,
+                })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_ipi_wakeup_safe",
+    init = init_smp_ipi_wake_model,
+    events = smp_ipi_wake_safe_events,
+    invariants = [inv_ipi_no_lost_wakeup, inv_ipi_done_le_work, inv_ipi_no_double_exec],
+    witnesses = [witness_ipi_race_survived],
+    deadlock_free = true,
+    max_states = 512
+)
+@verify.model_check(
+    name = "keel_smp_ipi_wakeup_fault_lost_wakeup",
+    baseline = keel_smp_ipi_wakeup_safe,
+    fault_action = FaultSleepWithoutEpochRecheck,
+    init = init_smp_ipi_wake_model,
+    events = smp_ipi_wake_fault_events,
+    invariants = [inv_ipi_no_lost_wakeup, inv_ipi_done_le_work, inv_ipi_no_double_exec],
+    expect_violation = "inv_ipi_no_lost_wakeup",
+    max_states = 256
+)
+impl StateMachine for SmpIpiWakeState {
+    type Event = SmpIpiWakeEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev SmpIpiWakeEvent) Result[SmpIpiWakeState, ModelReject] {
+        smp_ipi_wake_step(self, ev)
+    }
+}
+
+// ============================================================================
+// Model 30: 4-Core Multi-Generation Hardware TLB Shootdown Quorum
+//           (`deadlock_free = true`)
+// ============================================================================
+
+pub enum Smp4CoreTlbEvent {
+    BeginGen,
+    Core1FlushAck,
+    Core2FlushAck,
+    Core3FlushAck,
+    ReclaimFrameQuorum,
+    RemapAll4Cores,
+    FaultAcceptStaleGenAck,
+}
+
+pub record Smp4CoreTlbState {
+    phase          core.ShootdownPhase
+    reclaimed      Bool
+    gen            UInt64
+    ack_mask       UInt64
+    stale_mask     UInt64
+    c1_ack_gen     UInt64
+    c2_ack_gen     UInt64
+    c3_ack_gen     UInt64
+    completed_gens Int
+}
+
+pure fn init_smp_4core_tlb_model() Smp4CoreTlbState {
+    Smp4CoreTlbState {
+        phase = core.ShootdownPhase.Idle,
+        reclaimed = false,
+        gen = 0u64,
+        ack_mask = 0u64,
+        stale_mask = 15u64, // All 4 cores (0, 1, 2, 3) hold cached PTE
+        c1_ack_gen = 0u64,
+        c2_ack_gen = 0u64,
+        c3_ack_gen = 0u64,
+        completed_gens = 0,
+    }
+}
+
+pure fn smp_4core_tlb_safe_events(s Smp4CoreTlbState) List[Smp4CoreTlbEvent]
+    ensures len(result) == 6
+{
+    discard s
+    [
+        Smp4CoreTlbEvent.BeginGen,
+        Smp4CoreTlbEvent.Core1FlushAck,
+        Smp4CoreTlbEvent.Core2FlushAck,
+        Smp4CoreTlbEvent.Core3FlushAck,
+        Smp4CoreTlbEvent.ReclaimFrameQuorum,
+        Smp4CoreTlbEvent.RemapAll4Cores,
+    ]
+}
+
+pure fn smp_4core_tlb_fault_events(s Smp4CoreTlbState) List[Smp4CoreTlbEvent]
+    ensures len(result) == 7
+{
+    discard s
+    [
+        Smp4CoreTlbEvent.BeginGen,
+        Smp4CoreTlbEvent.Core1FlushAck,
+        Smp4CoreTlbEvent.Core2FlushAck,
+        Smp4CoreTlbEvent.Core3FlushAck,
+        Smp4CoreTlbEvent.ReclaimFrameQuorum,
+        Smp4CoreTlbEvent.RemapAll4Cores,
+        Smp4CoreTlbEvent.FaultAcceptStaleGenAck,
+    ]
+}
+
+pure fn min_three_u64(a UInt64, b UInt64, c UInt64) UInt64
+    ensures result <= a && result <= b && result <= c
+{
+    let ab = if a < b { a } else { b }
+    if ab < c { ab } else { c }
+}
+
+pure fn inv_4core_tlb_reclaim_requires_fresh_gen(s Smp4CoreTlbState) Bool {
+    !s.reclaimed || (s.stale_mask == 0u64
+        && s.gen > 0u64
+        && s.c1_ack_gen >= s.gen
+        && s.c2_ack_gen >= s.gen
+        && s.c3_ack_gen >= s.gen)
+}
+
+pure fn inv_4core_tlb_ack_implies_flushed(s Smp4CoreTlbState) Bool {
+    let ok1 = (s.ack_mask & 2u64) == 0u64 || ((s.stale_mask & 2u64) == 0u64 && s.c1_ack_gen == s.gen)
+    let ok2 = (s.ack_mask & 4u64) == 0u64 || ((s.stale_mask & 4u64) == 0u64 && s.c2_ack_gen == s.gen)
+    let ok3 = (s.ack_mask & 8u64) == 0u64 || ((s.stale_mask & 8u64) == 0u64 && s.c3_ack_gen == s.gen)
+    ok1 && ok2 && ok3 && (s.ack_mask & (~14u64)) == 0u64
+}
+
+pure fn inv_4core_tlb_quorum_sound(s Smp4CoreTlbState) Bool {
+    let mn = min_three_u64(s.c1_ack_gen, s.c2_ack_gen, s.c3_ack_gen)
+    let q = core.smp_tlb_shootdown_quorum(14u64, s.ack_mask, s.gen, mn)
+    !q || (s.ack_mask == 14u64 && s.stale_mask == 0u64)
+}
+
+pure fn witness_4core_tlb_gen2_reclaimed(s Smp4CoreTlbState) Bool {
+    s.gen == 2u64 && s.completed_gens >= 2 && s.reclaimed && s.stale_mask == 0u64
+}
+
+pure fn smp_4core_tlb_step(self_s Smp4CoreTlbState, ev Smp4CoreTlbEvent) Result[Smp4CoreTlbState, ModelReject] {
+    match ev {
+        Smp4CoreTlbEvent.BeginGen => {
+            if self_s.reclaimed || self_s.phase != core.ShootdownPhase.Idle {
+                Err(ModelReject.Disabled)
+            } else {
+                let next_ph = core.tlb_shootdown_begin(self_s.phase, self_s.gen, 0u64, 15u64, 7u64)
+                if next_ph != core.ShootdownPhase.PendingIpi {
+                    Err(ModelReject.Disabled)
+                } else {
+                    let next_g = if self_s.gen < 2u64 { self_s.gen + 1u64 } else { 1u64 }
+                    let reset_c1 = if next_g == 1u64 { 0u64 } else { self_s.c1_ack_gen }
+                    let reset_c2 = if next_g == 1u64 { 0u64 } else { self_s.c2_ack_gen }
+                    let reset_c3 = if next_g == 1u64 { 0u64 } else { self_s.c3_ack_gen }
+                    Ok(Smp4CoreTlbState {
+                            ..self_s,
+                            phase = next_ph,
+                            gen = next_g,
+                            ack_mask = 0u64,
+                            stale_mask = self_s.stale_mask & (~1u64),
+                            c1_ack_gen = reset_c1,
+                            c2_ack_gen = reset_c2,
+                            c3_ack_gen = reset_c3,
+                    })
+                }
+            }
+        },
+        Smp4CoreTlbEvent.Core1FlushAck => {
+            let act = core.tlb_shootdown_core_ack(self_s.phase, 14u64, self_s.ack_mask, 1u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 2u64,
+                        stale_mask = self_s.stale_mask & (~2u64),
+                        c1_ack_gen = self_s.gen,
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 2u64,
+                        stale_mask = self_s.stale_mask & (~2u64),
+                        c1_ack_gen = self_s.gen,
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        Smp4CoreTlbEvent.Core2FlushAck => {
+            let act = core.tlb_shootdown_core_ack(self_s.phase, 14u64, self_s.ack_mask, 2u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 4u64,
+                        stale_mask = self_s.stale_mask & (~4u64),
+                        c2_ack_gen = self_s.gen,
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 4u64,
+                        stale_mask = self_s.stale_mask & (~4u64),
+                        c2_ack_gen = self_s.gen,
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        Smp4CoreTlbEvent.Core3FlushAck => {
+            let act = core.tlb_shootdown_core_ack(self_s.phase, 14u64, self_s.ack_mask, 3u64)
+            match act {
+                core.IpiAckAction.FlushAndAck => Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        ack_mask = self_s.ack_mask | 8u64,
+                        stale_mask = self_s.stale_mask & (~8u64),
+                        c3_ack_gen = self_s.gen,
+                }),
+                core.IpiAckAction.CompleteShootdown => Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.FlushedReady,
+                        ack_mask = self_s.ack_mask | 8u64,
+                        stale_mask = self_s.stale_mask & (~8u64),
+                        c3_ack_gen = self_s.gen,
+                }),
+                core.IpiAckAction.AlreadyAcked => Err(ModelReject.Disabled),
+                core.IpiAckAction.Reject => Err(ModelReject.Disabled),
+            }
+        },
+        Smp4CoreTlbEvent.ReclaimFrameQuorum => {
+            let mn = min_three_u64(self_s.c1_ack_gen, self_s.c2_ack_gen, self_s.c3_ack_gen)
+            if self_s.reclaimed
+                || !core.smp_tlb_shootdown_quorum(14u64, self_s.ack_mask, self_s.gen, mn)
+                || !core.tlb_frame_reclaim_allowed(self_s.phase, 14u64, self_s.ack_mask, self_s.stale_mask)
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                let nxt = if self_s.completed_gens < 2 { self_s.completed_gens + 1 } else { 2 }
+                Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.Idle,
+                        reclaimed = true,
+                        completed_gens = nxt,
+                })
+            }
+        },
+        Smp4CoreTlbEvent.RemapAll4Cores => {
+            if !self_s.reclaimed {
+                Err(ModelReject.Disabled)
+            } else {
+                Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.Idle,
+                        reclaimed = false,
+                        ack_mask = 0u64,
+                        stale_mask = 15u64,
+                })
+            }
+        },
+        Smp4CoreTlbEvent.FaultAcceptStaleGenAck => {
+            if self_s.reclaimed
+                || self_s.phase != core.ShootdownPhase.PendingIpi
+                || self_s.gen != 2u64
+                || self_s.ack_mask != 6u64
+                || self_s.c3_ack_gen != 1u64
+            {
+                Err(ModelReject.Disabled)
+            } else {
+                // Fault injection: accepts Core 3's stale gen-1 ack during gen-2 shootdown and reclaims!
+                Ok(Smp4CoreTlbState {
+                        ..self_s,
+                        phase = core.ShootdownPhase.Idle,
+                        reclaimed = true,
+                })
+            }
+        },
+    }
+}
+
+@verify.model_check(
+    name = "keel_smp_4core_tlb_gen_safe",
+    init = init_smp_4core_tlb_model,
+    events = smp_4core_tlb_safe_events,
+    invariants = [inv_4core_tlb_reclaim_requires_fresh_gen, inv_4core_tlb_ack_implies_flushed, inv_4core_tlb_quorum_sound],
+    witnesses = [witness_4core_tlb_gen2_reclaimed],
+    deadlock_free = true,
+    max_states = 1024
+)
+@verify.model_check(
+    name = "keel_smp_4core_tlb_gen_fault_stale_gen_ack",
+    baseline = keel_smp_4core_tlb_gen_safe,
+    fault_action = FaultAcceptStaleGenAck,
+    init = init_smp_4core_tlb_model,
+    events = smp_4core_tlb_fault_events,
+    invariants = [inv_4core_tlb_reclaim_requires_fresh_gen, inv_4core_tlb_ack_implies_flushed, inv_4core_tlb_quorum_sound],
+    expect_violation = "inv_4core_tlb_reclaim_requires_fresh_gen",
+    max_states = 1024
+)
+impl StateMachine for Smp4CoreTlbState {
+    type Event = Smp4CoreTlbEvent
+    type Rejection = ModelReject
+
+    pub pure fn step(self, ev Smp4CoreTlbEvent) Result[Smp4CoreTlbState, ModelReject] {
+        smp_4core_tlb_step(self, ev)
+    }
+}

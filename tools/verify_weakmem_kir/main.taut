@@ -1,0 +1,171 @@
+// tools/verify_weakmem_kir/main.taut — Pure-Taut Real-KIR Weak-Memory Barrier Verifier CLI (0 Python/Sh/C!)
+// Compiles REAL Keel SMP kernel KIR at `-O0` (`taut build --backend kova --emit-kir`) AND `-O2`
+// (`kova opt -O2`), verifies all 38 SMP/SharedRing memory-ordering & CFG bracketing contracts across
+// both `-O0` and `-O2`, AND executes 9 unit + 6 live mutated-real-KIR adversarial negative controls!
+//
+// Usage:
+//   verify_weakmem_kir --self-test
+//   verify_weakmem_kir --kir-o0 <o0.kir> --kir-o2 <o2.kir> [--arch riscv64]
+//   verify_weakmem_kir --arch <riscv64|aarch64|x86_64|all3>
+
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import tools.common
+
+fn read_kir_file(path Text) Result[Text, Text]
+    ensures match result {
+    Ok(_) => len(path) > 0
+    Err(_) => true
+}
+{
+    if len(path) <= 0 {
+        return Err("FAIL-CLOSED: empty KIR path")
+    }
+    match fs.read(path) {
+        Ok(s) => Ok(s)
+        Err(e) => Err(f"FAIL-CLOSED: cannot read KIR `{path}`: {e.message()}")
+    }
+}
+
+fn emit_and_audit_arch(cwd Text, taut Text, kova Text, arch Text) Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
+    let taut_target = if arch == "riscv64" {
+        "riscv64-freestanding"
+    } else if arch == "x86_64" {
+        "x86_64-freestanding"
+    } else if arch == "aarch64" {
+        "aarch64-freestanding"
+    } else {
+        return Err(f"FAIL-CLOSED: unsupported --arch `{arch}` (expected riscv64|aarch64|x86_64|all3)")
+    }
+    let out_dir = f"{cwd}/build/weakmem_kir"
+    discard fs.mkdir_all(out_dir)
+    let kir_o0_path = f"{out_dir}/kernel-{arch}-O0.kir"
+    let obj_o0_path = f"{out_dir}/kernel-{arch}-O0.o"
+    let kir_o2_path = f"{out_dir}/kernel-{arch}-O2.kir"
+
+    // 1. Emit REAL -O0 Kova KIR directly from `kernel/boot.taut`
+    discard common.run_spawn_checked(
+        taut,
+        [
+            "build",
+            "kernel/boot.taut",
+            "--target",
+            taut_target,
+            "--backend",
+            "kova",
+            "--lib",
+            "obj",
+            "--no-runtime",
+            "--opt",
+            "O0",
+            "--emit-kir",
+            kir_o0_path,
+            "-o",
+            obj_o0_path,
+        ],
+        f"emit real -O0 KIR ({arch})",
+        false,
+    )?
+
+    // 2. Run REAL Kova 4-stage optimizer (`kova opt <o0.kir> -O2`) to capture post-O2 KIR!
+    let opt_proc = process.Process.spawn_capture(kova, ["opt", kir_o0_path, "-O2"])
+    if !opt_proc.is_ok() || len(opt_proc.stdout) == 0 {
+        return Err(f"FAIL-CLOSED: `kova opt {kir_o0_path} -O2` failed (exit={opt_proc.exit_code}): {opt_proc.stderr}")
+    }
+    match fs.write(kir_o2_path, opt_proc.stdout) {
+        Ok(_) => {}
+        Err(e) => { return Err(f"FAIL-CLOSED: write `{kir_o2_path}` failed: {e.message()}") }
+    }
+
+    let kir_o0 = read_kir_file(kir_o0_path)?
+    let kir_o2 = opt_proc.stdout
+    let specs = keel_smp_weakmem_specs()
+    let (r0, r2) = audit_o0_vs_o2_kir(kir_o0, kir_o2, specs, arch)?
+    let live_nc = run_live_real_kir_negative_controls(kir_o0, kir_o2)?
+    io.println(
+        f"[weakmem-kir] PASS {arch} (O0 vs O2): {r0.specs_passed}/{r0.specs_audited} SMP/Ring contracts (O0 funcs={r0.funcs_parsed}, O2 funcs={r2.funcs_parsed}, O2 acq={r2.total_acq_ops}, rel={r2.total_rel_ops}, cas={r2.total_cas_ops}, bracketed={r2.total_bracketed_ops}, relaxed=0, live_neg_ctrl={live_nc}/{live_nc})"
+    )
+    Ok(0)
+}
+
+fn run_cli() Result[Int, Text]
+    ensures match result {
+    Ok(rc) => rc == 0
+    Err(_) => true
+}
+{
+    let parsed = args.parse_args(common.cli_tail_args(), ["arch", "kir-o0", "kir-o2"])
+    let n_ctrl = run_weakmem_self_test()?
+    io.println(
+        f"[weakmem-kir] PASS self-test ({n_ctrl}/{n_ctrl} adversarial mutated-KIR negative controls rejected fail-closed)"
+    )
+
+    let kir_o0_opt = parsed.get_opt("kir-o0") ?? ""
+    let kir_o2_opt = parsed.get_opt("kir-o2") ?? ""
+    if len(kir_o0_opt) > 0 || len(kir_o2_opt) > 0 {
+        if len(kir_o0_opt) <= 0 || len(kir_o2_opt) <= 0 {
+            return Err("FAIL-CLOSED: both `--kir-o0 <path>` and `--kir-o2 <path>` must be provided together")
+        }
+        let arch_lbl = parsed.get_opt_or("arch", "custom")
+        let kir_o0 = read_kir_file(kir_o0_opt)?
+        let kir_o2 = read_kir_file(kir_o2_opt)?
+        let specs = keel_smp_weakmem_specs()
+        let (r0, r2) = audit_o0_vs_o2_kir(kir_o0, kir_o2, specs, arch_lbl)?
+        let live_nc = run_live_real_kir_negative_controls(kir_o0, kir_o2)?
+        io.println(
+            f"[weakmem-kir] PASS {arch_lbl} (O0 vs O2): {r0.specs_passed}/{r0.specs_audited} SMP/Ring contracts (O0 funcs={r0.funcs_parsed}, O2 funcs={r2.funcs_parsed}, O2 acq={r2.total_acq_ops}, rel={r2.total_rel_ops}, cas={r2.total_cas_ops}, bracketed={r2.total_bracketed_ops}, relaxed=0, live_neg_ctrl={live_nc}/{live_nc})"
+        )
+        return Ok(0)
+    }
+
+    if parsed.has_flag("self-test") && parsed.get_opt("arch").is_none() {
+        return Ok(0)
+    }
+
+    let cwd = env.Env.cwd()
+    let home = env.Env.get("HOME") ?? ""
+    let taut = common.require_env_or_tool("TAUT_BIN", "taut", ["taut", f"{home}/.local/bin/taut"])?
+    let kova = common.require_env_or_tool("KOVA_BIN", "kova", ["kova", f"{home}/.local/bin/kova"])?
+    let arch = parsed.get_opt_or("arch", "all3")
+    var arches List[Text] = []
+    if arch == "all3" {
+        arches.push("riscv64")
+        arches.push("aarch64")
+        arches.push("x86_64")
+    } else if arch == "all" {
+        arches.push("riscv64")
+        arches.push("aarch64")
+    } else {
+        arches.push(arch)
+    }
+    let na = len(arches)
+    var i = 0
+    while i < na
+        invariant i >= 0 && i <= na
+        decreases na - i
+    {
+        discard emit_and_audit_arch(cwd, taut, kova, arches[i])?
+        i = i + 1
+    }
+    Ok(0)
+}
+
+pub fn main() Int {
+    discard common.setup_tool_env()
+    match run_cli() {
+        Ok(_) => 0
+        Err(msg) => {
+            io.eprintln(f"ERROR: {msg}")
+            1
+        }
+    }
+}
